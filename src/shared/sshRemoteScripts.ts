@@ -21,19 +21,22 @@ poracode_resolve_native_hostd() {
     Darwin) _pc_os="darwin" ;;
     *) return 1 ;;
   esac
-  if [ "$_pc_os" = "darwin" ] && [ -x "$_pc_rt/hostd/darwin-universal/poracode-hostd" ]; then
-    printf '%s\n' "$_pc_rt/hostd/darwin-universal/poracode-hostd"
-    return 0
-  fi
   _pc_arch=""
   case "$(uname -m 2>/dev/null || true)" in
     x86_64|amd64) _pc_arch="x64" ;;
     arm64|aarch64) _pc_arch="arm64" ;;
     *) return 1 ;;
   esac
-  _pc_bin="$_pc_rt/hostd/$_pc_os-$_pc_arch/poracode-hostd"
-  [ -x "$_pc_bin" ] || return 1
-  printf '%s\n' "$_pc_bin"
+  # A published release keeps its programs under resources/.
+  for _pc_dir in "$_pc_rt/resources/hostd" "$_pc_rt/hostd"; do
+    for _pc_target in "$_pc_os-universal" "$_pc_os-$_pc_arch"; do
+      if [ -x "$_pc_dir/$_pc_target/poracode-hostd" ]; then
+        printf '%s\n' "$_pc_dir/$_pc_target/poracode-hostd"
+        return 0
+      fi
+    done
+  done
+  return 1
 }
 `;
 
@@ -61,6 +64,95 @@ printf 'install\n'
 
 export const PREPARE_REMOTE_UPLOAD_SCRIPT = String.raw`set -eu
 mkdir -p "$HOME/.poracode/ssh/uploads" "$HOME/.poracode/ssh/runtime" "$HOME/.poracode/ssh/locks"
+`;
+
+/**
+ * Fetches the published host package on the remote machine itself.
+ *
+ * `target` prints the package name for this machine, or `unsupported-<reason>`
+ * when no published package runs here. `fetch URL SHA256 NAME` downloads the package
+ * into the upload directory and prints `fetched` only for the exact expected
+ * bytes. It prints `unavailable` when this machine cannot download it (no
+ * internet access, no curl or wget), so the client sends the package instead.
+ */
+export const RELEASE_REMOTE_RUNTIME_SCRIPT = String.raw`set -eu
+poracode_release_target() {
+  case "$(uname -s 2>/dev/null || true)" in
+    Linux) _pc_os="linux" ;;
+    Darwin) _pc_os="darwin" ;;
+    *) printf 'unsupported-system\n'; return 0 ;;
+  esac
+  case "$(uname -m 2>/dev/null || true)" in
+    x86_64|amd64) _pc_arch="x64" ;;
+    arm64|aarch64) _pc_arch="arm64" ;;
+    *) printf 'unsupported-processor\n'; return 0 ;;
+  esac
+  # An x64 shell under Rosetta still gets the Apple silicon package.
+  if [ "$_pc_os" = "darwin" ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || printf '0')" = "1" ]; then
+    _pc_arch="arm64"
+  fi
+  if [ "$_pc_os" = "linux" ] &&
+    ! getconf GNU_LIBC_VERSION 2>/dev/null | grep -q '^glibc ' &&
+    { ls /lib/ld-musl-* >/dev/null 2>&1 || ldd --version 2>&1 | grep -qi musl; }; then
+    printf 'unsupported-musl\n'
+    return 0
+  fi
+  if ! command -v tar >/dev/null 2>&1; then
+    printf 'unsupported-tar\n'
+    return 0
+  fi
+  printf '%s-%s\n' "$_pc_os" "$_pc_arch"
+}
+
+poracode_release_fetch() {
+  URL="$1"
+  EXPECTED="$2"
+  ARCHIVE_NAME="$3"
+  case "$URL" in
+    https://*) ;;
+    *) printf 'Invalid Poracode package address.\n' >&2; exit 2 ;;
+  esac
+  case "$EXPECTED" in
+    *[!0-9a-f]*|'') printf 'Invalid Poracode package checksum.\n' >&2; exit 2 ;;
+  esac
+  case "$ARCHIVE_NAME" in
+    */*|'') printf 'Invalid Poracode runtime archive name.\n' >&2; exit 2 ;;
+  esac
+  if command -v sha256sum >/dev/null 2>&1; then
+    checksum() { sha256sum <"$1" | cut -d' ' -f1; }
+  elif command -v shasum >/dev/null 2>&1; then
+    checksum() { shasum -a 256 <"$1" | cut -d' ' -f1; }
+  else
+    printf 'unavailable\n'
+    exit 0
+  fi
+  UPLOADS="$HOME/.poracode/ssh/uploads"
+  mkdir -p "$UPLOADS"
+  PART="$UPLOADS/$ARCHIVE_NAME.part"
+  trap 'rm -f "$PART"' EXIT
+  trap 'exit 143' HUP INT TERM
+  FETCHED=0
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 \
+      --speed-limit 1024 --speed-time 60 -o "$PART" "$URL" </dev/null >/dev/null 2>&1 && FETCHED=1
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -T 60 -O "$PART" "$URL" </dev/null >/dev/null 2>&1 && FETCHED=1
+  fi
+  if [ "$FETCHED" -eq 1 ] && [ "$(checksum "$PART")" = "$EXPECTED" ]; then
+    mv "$PART" "$UPLOADS/$ARCHIVE_NAME"
+    printf 'fetched\n'
+  else
+    printf 'unavailable\n'
+  fi
+}
+
+STEP="$1"
+shift
+case "$STEP" in
+  target) poracode_release_target ;;
+  fetch) poracode_release_fetch "$@" ;;
+  *) printf 'Invalid Poracode package step.\n' >&2; exit 2 ;;
+esac
 `;
 
 /**
@@ -138,10 +230,13 @@ mkdir -p "$STAGE"
 mv "$ARCHIVE" "$STAGE.tar.gz"
 tar -xzf "$STAGE.tar.gz" -C "$STAGE"
 rm -f "$STAGE.tar.gz"
-for _pc_bin in "$STAGE"/bin/poracode-hostd "$STAGE"/hostd/*/* "$STAGE"/wsl-helpers/*/*/* "$STAGE"/execd/*/*; do
-  if [ -f "$_pc_bin" ]; then
-    chmod +x "$_pc_bin" 2>/dev/null || true
-  fi
+# A published release keeps its programs under resources/.
+for _pc_root in "$STAGE" "$STAGE/resources"; do
+  for _pc_bin in "$_pc_root"/bin/poracode-hostd "$_pc_root"/hostd/*/* "$_pc_root"/wsl-helpers/*/*/* "$_pc_root"/execd/*/*; do
+    if [ -f "$_pc_bin" ]; then
+      chmod +x "$_pc_bin" 2>/dev/null || true
+    fi
+  done
 done
 if ! poracode_resolve_native_hostd "$STAGE" >/dev/null 2>&1; then
   ensure_poracode_node || {
@@ -158,9 +253,12 @@ if ! poracode_resolve_native_hostd "$STAGE" >/dev/null 2>&1; then
   )
 fi
 mkdir -p "$HOME/.poracode/agent-plugins"
-if [ -d "$STAGE/agent-plugins" ]; then
-  cp -R "$STAGE/agent-plugins/." "$HOME/.poracode/agent-plugins/"
-fi
+for _pc_plugins in "$STAGE/resources/agent-plugins" "$STAGE/agent-plugins"; do
+  if [ -d "$_pc_plugins" ]; then
+    cp -R "$_pc_plugins/." "$HOME/.poracode/agent-plugins/"
+    break
+  fi
+done
 printf '%s\n' "$HASH" >"$STAGE/.ready"
 if [ -d "$FINAL" ]; then
   mv "$FINAL" "$PREVIOUS"
@@ -470,9 +568,25 @@ poracode_start_new_owner() {
       x86_64|amd64) _pc_execd_arch="x64" ;;
       arm64|aarch64) _pc_execd_arch="arm64" ;;
     esac
+    # A published release keeps its programs under resources/ and its Node code
+    # under lib/.
+    _pc_assets="$RUNTIME"
+    _pc_sidecar="$RUNTIME/sidecarEntry.cjs"
+    if [ -d "$RUNTIME/resources" ]; then
+      _pc_assets="$RUNTIME/resources"
+      _pc_sidecar="$RUNTIME/lib/sidecarEntry.cjs"
+    fi
     _pc_execd_bin=""
-    if [ -n "$_pc_execd_os" ] && [ -n "$_pc_execd_arch" ] && [ -x "$RUNTIME/execd/$_pc_execd_os-$_pc_execd_arch/execd-v1" ]; then
-      _pc_execd_bin="$RUNTIME/execd/$_pc_execd_os-$_pc_execd_arch/execd-v1"
+    if [ -n "$_pc_execd_os" ] && [ -n "$_pc_execd_arch" ] && [ -x "$_pc_assets/execd/$_pc_execd_os-$_pc_execd_arch/execd-v1" ]; then
+      _pc_execd_bin="$_pc_assets/execd/$_pc_execd_os-$_pc_execd_arch/execd-v1"
+    fi
+    # The host itself needs no Node. Chats that run on a Node SDK do, and a
+    # non-interactive SSH shell rarely has a version manager's Node on PATH.
+    # The subshell keeps a failing version manager from ending this script.
+    _pc_node_path="$(ensure_poracode_node >/dev/null 2>&1 && printf '%s' "$PATH" || true)"
+    if [ -n "$_pc_node_path" ]; then
+      PATH="$_pc_node_path"
+      export PATH
     fi
     set -- --serve --root "$DATA_DIR" --host 127.0.0.1 --port "$PORT" --host-control --hook-ingress
     if [ -n "$APP_VERSION" ]; then
@@ -484,10 +598,11 @@ poracode_start_new_owner() {
       PORACODE_REMOTE_ACCESS_ADVERTISED_HOST=127.0.0.1 \
       PORACODE_REMOTE_ACCESS_PORT="$PORT" \
       PORACODE_APP_VERSION="$APP_VERSION" \
-      PORACODE_WSL_HELPERS_DIR="$RUNTIME/wsl-helpers" \
-      PORACODE_BUNDLED_SKILLS_DIR="$RUNTIME/skills" \
-      PORACODE_BUNDLED_PLUGINS_DIR="$RUNTIME/plugins" \
+      PORACODE_WSL_HELPERS_DIR="$_pc_assets/wsl-helpers" \
+      PORACODE_BUNDLED_SKILLS_DIR="$_pc_assets/skills" \
+      PORACODE_BUNDLED_PLUGINS_DIR="$_pc_assets/plugins" \
       PORACODE_EXECD_PATH="$_pc_execd_bin" \
+      PORACODE_SIDECAR_PATH="$_pc_sidecar" \
       "$NATIVE_HOSTD" "$@" >>"$LOG_FILE" 2>&1 </dev/null &
   else
     nohup env \

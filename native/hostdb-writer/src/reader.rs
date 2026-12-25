@@ -258,12 +258,16 @@ fn required_json_column(raw: &str, column: &str) -> OpResult<Value> {
         .map_err(|error| failed(format!("{column} is not valid JSON: {error}")))
 }
 
+/// The message catalog's `modelSelection.unsupportedStoredData`.
+pub const UNSUPPORTED_SELECTION: &str =
+    "These model settings contain unsupported selection data. Update the app before changing them.";
+
 /// Whether the stored value is the recognized v1 selection-binding record.
 /// Mirrors `isRecognizedSelectionBinding` in `src/shared/selectionBinding.ts`
 /// closely enough for the read projection: strict keys, literal
 /// version/kind, owner shape, nonempty model, and a nonempty carrier map with
 /// exact value types.
-pub(crate) fn is_recognized_selection_binding(value: &Value) -> bool {
+pub fn is_recognized_selection_binding(value: &Value) -> bool {
     let Some(record) = value.as_object() else {
         return false;
     };
@@ -590,7 +594,8 @@ fn wsl_drvfs_to_windows_path(linux_path: &str) -> Option<String> {
     ))
 }
 
-fn project_icon_cache_key(
+/// What a cached icon was resolved for: `{folder}|auto` or `{folder}|file:{path}`.
+pub fn project_icon_cache_key(
     id: &str,
     icon: Option<&str>,
     location_kind: &str,
@@ -926,10 +931,12 @@ fn thread_value(row: ThreadRow) -> OpResult<Value> {
 /// Read the admin response before releasing the edit transaction.
 pub(crate) fn edited_thread(conn: &Connection, id: &str) -> OpResult<Value> {
     let sql = format!("SELECT {THREAD_COLUMNS} FROM threads WHERE id=?");
-    thread_value(
+    let mut thread = thread_value(
         conn.query_row(&sql, [id], read_thread_row)
             .map_err(sql_failed)?,
-    )
+    )?;
+    crate::writer::thread_pull_requests::attach_for_thread(conn, &mut thread)?;
+    Ok(thread)
 }
 
 /// Full thread catalog, ordered exactly like `dbGetThreads`.
@@ -941,6 +948,7 @@ pub fn op_read_threads(conn: &Connection, _params: &Value) -> OpResult<Value> {
     for row in rows {
         threads.push(thread_value(row.map_err(sql_failed)?)?);
     }
+    crate::writer::thread_pull_requests::attach_for_threads(conn, &mut threads)?;
     Ok(Value::Array(threads))
 }
 
@@ -1142,6 +1150,10 @@ fn normalize_schedule_recurrence(mut recurrence: Value) -> Value {
         }
     }
     recurrence
+}
+
+pub fn read_schedule(conn: &Connection, id: &str) -> OpResult<Option<Value>> {
+    timers::get(conn, id)?.map(schedule_value).transpose()
 }
 
 /// All schedules, ordered exactly like `dbGetSchedules`.
@@ -1409,7 +1421,7 @@ ORDER BY position DESC
 LIMIT ?"#;
 
 pub(crate) mod schedule_runs;
-pub use schedule_runs::op_read_schedule_runs;
+pub use schedule_runs::{op_read_schedule_runs, schedule_run_result};
 
 // ── Thread pages, runtime history, and legacy thread catalog ─────────
 
@@ -1564,6 +1576,7 @@ pub fn op_read_threads_page(conn: &Connection, params: &Value) -> OpResult<Value
     for row in rows {
         threads.push(thread_value(row.thread)?);
     }
+    crate::writer::thread_pull_requests::attach_for_threads(conn, &mut threads)?;
     Ok(serde_json::json!({
         "threads": threads,
         "nextCursor": next_cursor.map_or(Value::Null, Value::String),
@@ -1573,27 +1586,29 @@ pub fn op_read_threads_page(conn: &Connection, params: &Value) -> OpResult<Value
 /// `dbReadThreadRuntimeSummaries`: item count, latest item metadata, and the
 /// parsed context usage for every requested thread.
 fn runtime_summaries(conn: &Connection, thread_ids: &[String]) -> OpResult<Value> {
-    let mut unique: Vec<String> = Vec::new();
-    for id in thread_ids {
-        if !id.is_empty() && !unique.contains(id) {
-            unique.push(id.clone());
-        }
-    }
+    let mut seen = std::collections::HashSet::with_capacity(thread_ids.len());
+    let unique: Vec<&str> = thread_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .collect();
     let mut summaries = Map::new();
     for id in &unique {
-        summaries.insert(id.clone(), serde_json::json!({"itemCount": 0}));
+        summaries.insert((*id).to_owned(), serde_json::json!({"itemCount": 0}));
     }
     if unique.is_empty() {
         return Ok(Value::Object(summaries));
     }
     let placeholders = vec!["?"; unique.len()].join(", ");
+    let wanted = vec!["(?)"; unique.len()].join(", ");
     let sql = format!(
-        "SELECT thread_id, item_count, item_id, type, state FROM (\
-           SELECT thread_id, item_id, type, state, \
-             COUNT(*) OVER (PARTITION BY thread_id) AS item_count, \
-             ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY position DESC) AS rn \
-           FROM thread_runtime_items WHERE thread_id IN ({placeholders})\
-         ) WHERE rn = 1"
+        "WITH wanted(thread_id) AS (VALUES {wanted}) \
+         SELECT w.thread_id, \
+           (SELECT count(*) FROM thread_runtime_items WHERE thread_id = w.thread_id), \
+           r.item_id, r.type, r.state \
+         FROM wanted w JOIN thread_runtime_items r ON r.thread_id = w.thread_id \
+           AND r.item_id = (SELECT item_id FROM thread_runtime_items \
+             WHERE thread_id = w.thread_id ORDER BY position DESC, rowid ASC LIMIT 1)"
     );
     let mut stmt = conn.prepare(&sql).map_err(sql_failed)?;
     let rows = stmt
@@ -1660,6 +1675,7 @@ pub fn op_read_legacy_thread_catalog(conn: &Connection, params: &Value) -> OpRes
     for row in rows {
         threads.push(thread_value(row.thread)?);
     }
+    crate::writer::thread_pull_requests::attach_for_threads(&tx, &mut threads)?;
     tx.commit().map_err(sql_failed)?;
     Ok(serde_json::json!({
         "threads": threads,
@@ -1838,7 +1854,22 @@ fn runtime_item_value(
         "state".into(),
         Value::String(runtime_item_state(&row.state).to_string()),
     );
-    if let Some(payload) = parsed_payload(row.payload.as_deref()) {
+    if let Some(mut payload) = parsed_payload(row.payload.as_deref()) {
+        // Older hosts dropped the source. Only attachment segments carried a MIME type.
+        if row.item_type == "user_message"
+            && let Some(blocks) = payload.get_mut("content").and_then(Value::as_array_mut)
+        {
+            for block in blocks {
+                if block["kind"] == "file"
+                    && block.get("source").is_none()
+                    && block["mimeType"]
+                        .as_str()
+                        .is_some_and(|mime| mime.starts_with("image/"))
+                {
+                    block["source"] = Value::from("attachment");
+                }
+            }
+        }
         item.insert("payload".into(), payload);
     }
     if let Some(streams) = streams {
@@ -1864,6 +1895,17 @@ pub fn stage_thread_transfer(database: &std::path::Path, params: &Value) -> OpRe
 
 #[path = "reader/inline_images.rs"]
 pub(crate) mod inline_images;
+
+/// The history reference projection, for a payload already persisted but still
+/// travelling inline on a live event.
+pub fn reference_inline_images(thread_id: &str, item_id: &str, payload: &mut Value) {
+    inline_images::reference_inline_images(
+        thread_id,
+        item_id,
+        payload,
+        &mut inline_images::Previews::default(),
+    );
+}
 
 /// Map rows to the persisted wire shape in one database snapshot.
 fn materialize_runtime_items(
@@ -3937,8 +3979,8 @@ fn add_cost_sample(totals: &mut CostTotals, value: i64, details: Option<&Value>)
                 let price = |key: &str| pricing_number(pricing, key).unwrap_or(0.0);
                 let one_hour = categories[3]
                     .min(
-                        pricing
-                            .get("cacheWrite1h")
+                        tokens
+                            .and_then(|tokens| tokens.get("cacheWrite1h"))
                             .and_then(Value::as_i64)
                             .unwrap_or(0),
                     )
@@ -4524,6 +4566,7 @@ fn catalog_thread_phase1(
     order: &str,
     limit: i64,
     cursor: Option<&str>,
+    ids_only: bool,
 ) -> OpResult<Option<CatalogPhase1Page>> {
     if !(1..=CATALOG_PAGE_MAX_LIMIT).contains(&limit) {
         return Ok(None);
@@ -4605,6 +4648,25 @@ fn catalog_thread_phase1(
     } else {
         format!("WHERE {}", conditions.join(" AND "))
     };
+    if ids_only {
+        // The inventory cursor only uses the id. Stay on the primary-key
+        // index and pack the escaped strings without the full row envelope.
+        let sql = format!(
+            "SELECT t.id, 0, '', '', 0, {}, {} FROM threads t {where_sql} ORDER BY t.id LIMIT ?",
+            guarded_escaped_bytes("t.id"),
+            guarded_escaped_code_points("t.id")
+        );
+        bind.push(bind_int(limit + 1));
+        let (mut rows, more_beyond_window) = read_catalog_phase1_rows(conn, &sql, &bind, limit)?;
+        for row in &mut rows {
+            row.bound_wire_bytes = row.lower_bound_wire_bytes + 3;
+        }
+        return Ok(Some(CatalogPhase1Page {
+            rows,
+            more_beyond_window,
+            frontier,
+        }));
+    }
     let sql = format!(
         "SELECT t.id, t.sort_order, t.updated_at, t.created_at, \
          {} AS bound_wire, {} AS lower_wire, {} AS lower_cps \
@@ -4911,6 +4973,7 @@ fn catalog_threads_by_ids(conn: &Connection, ids: &[String]) -> OpResult<Vec<Val
             threads.push(thread_value(row)?);
         }
     }
+    crate::writer::thread_pull_requests::attach_for_threads(conn, &mut threads)?;
     Ok(threads)
 }
 
@@ -4964,15 +5027,15 @@ fn catalog_runtime_summaries_for(conn: &Connection, threads: &[Value]) -> OpResu
 }
 
 fn catalog_git_summaries_for(all: Option<&Value>, threads: &[Value]) -> Value {
-    let ids: Vec<&str> = threads
+    let ids: std::collections::HashSet<&str> = threads
         .iter()
         .filter_map(|thread| thread.get("id").and_then(Value::as_str))
         .collect();
     let mut sliced = Map::new();
     if let Some(Value::Object(summaries)) = all {
-        for (thread_id, summary) in summaries {
-            if ids.contains(&thread_id.as_str()) {
-                sliced.insert(thread_id.clone(), summary.clone());
+        for (id, summary) in summaries {
+            if ids.contains(id.as_str()) {
+                sliced.insert(id.clone(), summary.clone());
             }
         }
     }
@@ -5103,6 +5166,7 @@ fn catalog_thread_page(
     negotiation: &Map<String, Value>,
     cursor: Option<&str>,
     projection: &Map<String, Value>,
+    git_for_ids: Option<CatalogGitLookup<'_>>,
 ) -> OpResult<Option<Value>> {
     let Some(caps) = catalog_caps(negotiation.get("caps")) else {
         return Ok(None);
@@ -5119,7 +5183,9 @@ fn catalog_thread_page(
     let Some(summaries) = negotiation.get("summaries").and_then(Value::as_bool) else {
         return Ok(None);
     };
-    let Some(phase1) = catalog_thread_phase1(conn, mode, order, limit, cursor)? else {
+    let ids_only =
+        mode == "inventory" && negotiation.get("inventoryIds") == Some(&Value::Bool(true));
+    let Some(phase1) = catalog_thread_phase1(conn, mode, order, limit, cursor, ids_only)? else {
         return Ok(cursor.map(|_| catalog::cursor_error("thread")));
     };
     let (packed, pack_has_more) = pack_catalog_rows(&phase1.rows, limit, caps.soft_pack_wire);
@@ -5128,11 +5194,6 @@ fn catalog_thread_page(
         return Ok(Some(error));
     }
     let ids: Vec<String> = packed.iter().map(|row| row.id.clone()).collect();
-    let mut threads = catalog_threads_by_ids(conn, &ids)?;
-    if overlay_catalog_threads(&mut threads, projection).is_none() {
-        return Ok(None);
-    }
-    catalog::order_rows(&mut threads, false);
     let next_cursor = if has_more {
         match packed.last() {
             Some(last) => {
@@ -5151,6 +5212,30 @@ fn catalog_thread_page(
     } else {
         None
     };
+    if ids_only {
+        // The parallel manual-order walk owns row contents. Keep the same
+        // inventory frontier and cursor, without loading configs or Git state.
+        let mut page = serde_json::json!({
+            "reads": CATALOG_READS_CAPABILITY, "threads": [], "inventoryIds": ids,
+            "runtimeSummariesByThread": {}, "nextCursor": next_cursor,
+        });
+        if cursor.is_none()
+            && let Some(frontier) = phase1.frontier
+        {
+            page["inventoryFrontier"] = Value::String(frontier);
+        }
+        let raw = format!("{}\n", json_string(&page));
+        return Ok(Some(if catalog_body_fits(&raw, &caps) {
+            Value::String(raw)
+        } else {
+            refusal::exact_refusal("thread", None, &raw, &caps)
+        }));
+    }
+    let mut threads = catalog_threads_by_ids(conn, &ids)?;
+    if overlay_catalog_threads(&mut threads, projection).is_none() {
+        return Ok(None);
+    }
+    catalog::order_rows(&mut threads, false);
     let mut page = Map::new();
     page.insert("threads".into(), Value::Array(threads.clone()));
     page.insert(
@@ -5161,10 +5246,13 @@ fn catalog_thread_page(
             Value::Object(Map::new())
         },
     );
-    page.insert(
-        "gitSummariesByThread".into(),
-        catalog_git_summaries_for(projection.get("gitSummaries"), &threads),
-    );
+    let git = if let Some(get) = git_for_ids {
+        let ids: Vec<&str> = threads.iter().filter_map(|t| t["id"].as_str()).collect();
+        get(&ids)
+    } else {
+        catalog_git_summaries_for(projection.get("gitSummaries"), &threads)
+    };
+    page.insert("gitSummariesByThread".into(), git);
     page.insert(
         "nextCursor".into(),
         next_cursor.map_or(Value::Null, Value::String),
@@ -5251,6 +5339,7 @@ fn catalog_shell_page_body(
     conn: &Connection,
     projection: &Value,
     negotiation: &Value,
+    git_for_ids: Option<CatalogGitLookup<'_>>,
 ) -> OpResult<Option<Value>> {
     let Some(projection) = projection.as_object() else {
         return Ok(None);
@@ -5276,10 +5365,12 @@ fn catalog_shell_page_body(
     let Some(seq) = projection.get("seq").and_then(Value::as_i64) else {
         return Ok(None);
     };
-    let Some(git_summaries) = projection.get("gitSummaries") else {
+    let git_summaries = projection.get("gitSummaries");
+    if git_summaries.is_none() && git_for_ids.is_none() {
         return Ok(None);
-    };
-    let Some(thread_phase1) = catalog_thread_phase1(conn, "page", order, limit, None)? else {
+    }
+    let Some(thread_phase1) = catalog_thread_phase1(conn, "page", order, limit, None, false)?
+    else {
         return Ok(None);
     };
     let (thread_pack, thread_pack_more) =
@@ -5335,13 +5426,24 @@ fn catalog_shell_page_body(
     } else {
         None
     };
+    let runtime_summaries = if summaries {
+        catalog_runtime_summaries_for(conn, &threads)?
+    } else {
+        Value::Object(Map::new())
+    };
+    let git_summaries = if let Some(get) = git_for_ids {
+        let ids: Vec<&str> = threads.iter().filter_map(|t| t["id"].as_str()).collect();
+        get(&ids)
+    } else {
+        catalog_git_summaries_for(git_summaries, &threads)
+    };
     let mut content = Map::new();
     content.insert("snapshotSeq".into(), Value::from(seq));
     if let Some(epoch) = projection.get("snapshotEpoch").and_then(Value::as_str) {
         content.insert("snapshotEpoch".into(), Value::String(epoch.to_string()));
     }
     content.insert("projects".into(), Value::Array(projects));
-    content.insert("threads".into(), Value::Array(threads.clone()));
+    content.insert("threads".into(), Value::Array(threads));
     content.insert(
         "threadsNextCursor".into(),
         threads_next_cursor.map_or(Value::Null, Value::String),
@@ -5354,18 +5456,8 @@ fn catalog_shell_page_body(
         "projectsNextCursor".into(),
         projects_next_cursor.map_or(Value::Null, Value::String),
     );
-    content.insert(
-        "runtimeSummariesByThread".into(),
-        if summaries {
-            catalog_runtime_summaries_for(conn, &threads)?
-        } else {
-            Value::Object(Map::new())
-        },
-    );
-    content.insert(
-        "gitSummariesByThread".into(),
-        catalog_git_summaries_for(Some(git_summaries), &threads),
-    );
+    content.insert("runtimeSummariesByThread".into(), runtime_summaries);
+    content.insert("gitSummariesByThread".into(), git_summaries);
     if let Some(git_state) = projection.get("gitState") {
         content.insert("gitState".into(), git_state.clone());
     }
@@ -5395,6 +5487,16 @@ fn catalog_snapshot(
 }
 
 pub fn op_read_catalog_thread_page(conn: &Connection, params: &Value) -> OpResult<Value> {
+    read_catalog_thread_page_with_git(conn, params, None)
+}
+
+pub type CatalogGitLookup<'a> = &'a dyn Fn(&[&str]) -> Value;
+
+pub fn read_catalog_thread_page_with_git(
+    conn: &Connection,
+    params: &Value,
+    git_for_ids: Option<CatalogGitLookup<'_>>,
+) -> OpResult<Value> {
     let negotiation = params["negotiation"]
         .as_object()
         .ok_or_else(|| failed("params.negotiation must be an object"))?;
@@ -5407,7 +5509,7 @@ pub fn op_read_catalog_thread_page(conn: &Connection, params: &Value) -> OpResul
         _ => return Ok(catalog::cursor_error("thread")),
     };
     catalog_snapshot(conn, |tx| {
-        catalog_thread_page(tx, negotiation, cursor, projection)
+        catalog_thread_page(tx, negotiation, cursor, projection, git_for_ids)
     })
 }
 
@@ -5561,8 +5663,21 @@ pub fn op_read_catalog_project_page(conn: &Connection, params: &Value) -> OpResu
 }
 
 pub fn op_read_catalog_shell(conn: &Connection, params: &Value) -> OpResult<Value> {
+    read_catalog_shell_with_git(conn, params, None)
+}
+
+pub fn read_catalog_shell_with_git(
+    conn: &Connection,
+    params: &Value,
+    git_for_ids: Option<CatalogGitLookup<'_>>,
+) -> OpResult<Value> {
     catalog_snapshot(conn, |tx| {
-        catalog_shell_page_body(tx, &params["projection"], &params["negotiation"])
+        catalog_shell_page_body(
+            tx,
+            &params["projection"],
+            &params["negotiation"],
+            git_for_ids,
+        )
     })
 }
 
@@ -5674,6 +5789,8 @@ pub fn op_read_legacy_shell_catalog(conn: &Connection, params: &Value) -> OpResu
         }
         (read_all_projects(&tx)?, (threads, None))
     };
+    let mut threads = threads;
+    crate::writer::thread_pull_requests::attach_for_threads(&tx, &mut threads)?;
     let summary_ids: Vec<String> = threads
         .iter()
         .filter(|thread| thread.get("archived").and_then(Value::as_bool) != Some(true))
@@ -6119,6 +6236,41 @@ pub(crate) fn op_read_image_reference(conn: &Connection, params: &Value) -> OpRe
     Ok(result)
 }
 
+/// Decode either representation returned by a full image reference read.
+pub fn decode_image_reference(reference: &Value) -> Option<(String, Vec<u8>)> {
+    use crate::migrations::transforms::{ImageKind, classify_inline_image};
+    use base64::engine::general_purpose::STANDARD;
+
+    match reference["kind"].as_str()? {
+        "blob" => Some((
+            reference["mime"].as_str()?.to_owned(),
+            STANDARD.decode(reference["data"].as_str()?).ok()?,
+        )),
+        "inline" => {
+            let value = reference["value"].as_str()?;
+            let image = classify_inline_image(value)?;
+            let data = match image.kind {
+                ImageKind::RawSvg => return Some((image.mime, value.as_bytes().to_vec())),
+                ImageKind::Base64 => value,
+                ImageKind::DataUrl => {
+                    let (header, data) = value.split_once(',')?;
+                    if !header.to_ascii_lowercase().ends_with(";base64") {
+                        return None;
+                    }
+                    data
+                }
+            };
+            let bytes = if data.contains(char::is_whitespace) {
+                STANDARD.decode(data.replace(char::is_whitespace, ""))
+            } else {
+                STANDARD.decode(data)
+            };
+            Some((image.mime, bytes.ok()?))
+        }
+        _ => None,
+    }
+}
+
 pub fn op_read_bounded_snapshot(conn: &Connection, params: &Value) -> OpResult<Value> {
     let tx = conn.unchecked_transaction().map_err(sql_failed)?;
     let mut previews = inline_images::Previews::new(params);
@@ -6181,20 +6333,27 @@ fn bounded_snapshot(
     } else {
         String::new()
     };
-    let mut result = serde_json::json!({
-        "keptMeta": window.meta,
-        "projectedDesc": window.items,
-        "itemsOmitted": window.omitted,
-        "turnsMeta": turns_meta.iter().map(completed_turn_value).collect::<Vec<_>>(),
-        "turnsOmitted": turns_omitted,
-        "goal": goal,
-        "contextUsage": context_usage,
-        "terminalScrollback": terminal_scrollback,
-    });
-    if let Some(first) = window.meta.first() {
-        result["newestCandidatePosition"] = first["position"].clone();
+    let newest_position = window.meta.first().map(|first| first["position"].clone());
+    let mut result = Map::from_iter([
+        ("keptMeta".to_owned(), Value::Array(window.meta)),
+        ("projectedDesc".to_owned(), Value::Array(window.items)),
+        ("itemsOmitted".to_owned(), Value::Bool(window.omitted)),
+        (
+            "turnsMeta".to_owned(),
+            Value::Array(turns_meta.iter().map(completed_turn_value).collect()),
+        ),
+        ("turnsOmitted".to_owned(), Value::Bool(turns_omitted)),
+        ("goal".to_owned(), goal),
+        ("contextUsage".to_owned(), context_usage),
+        (
+            "terminalScrollback".to_owned(),
+            Value::String(terminal_scrollback),
+        ),
+    ]);
+    if let Some(position) = newest_position {
+        result.insert("newestCandidatePosition".to_owned(), position);
     }
-    Ok(result)
+    Ok(Value::Object(result))
 }
 
 pub fn op_read_bounded_history_items(conn: &Connection, params: &Value) -> OpResult<Value> {
@@ -6358,6 +6517,25 @@ mod tests {
     use super::*;
     use crate::migrations::run_database_migrations;
     use serde_json::json;
+
+    #[test]
+    fn cache_write_hour_cost_uses_token_count() {
+        for (one_hour, expected) in [(None, 200.0), (Some(25), 250.0), (Some(200), 400.0)] {
+            let mut details = json!({
+                "tokens": {"input":0,"output":0,"cacheRead":0,"cacheWrite":100},
+                "estimate": {"amount":1.0,"pricing":{
+                    "input":0,"output":0,"cacheRead":0,"cacheWrite":2,"cacheWrite1h":4
+                }}
+            });
+            if let Some(count) = one_hour {
+                details["tokens"]["cacheWrite1h"] = Value::from(count);
+            }
+            let mut totals = CostTotals::empty();
+            add_cost_sample(&mut totals, 100, Some(&details));
+            let actual = totals.category_cost_usd.unwrap_or_default()[3];
+            assert!((actual - expected / 1_000_000.0).abs() < 1e-12);
+        }
+    }
 
     fn migrated_memory_db() -> Result<Connection, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
@@ -7809,6 +7987,36 @@ mod tests {
     }
 
     #[test]
+    fn read_user_message_recovers_legacy_image_attachments() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let payload = json!({"content":[
+            {"kind":"file","path":r"C:\attachments\draft-123\Image 1.png","mimeType":"image/png"},
+            {"kind":"file","path":"reference.png"},
+            {"kind":"file","path":"explicit.png","mimeType":"image/png","source":"mention"}
+        ]});
+        insert_runtime_item(
+            &conn,
+            "u1",
+            0,
+            "user_message",
+            "completed",
+            Some(&payload.to_string()),
+            "{}",
+            None,
+        )?;
+        let items = read_op(
+            &conn,
+            "read_thread_runtime_items",
+            json!({"threadId": "t1"}),
+        )?;
+        let mut expected = payload;
+        expected["content"][0]["source"] = json!("attachment");
+        assert_eq!(items[0]["payload"], expected);
+        Ok(())
+    }
+
+    #[test]
     fn read_thread_runtime_items_matches_transcript_shape_and_order() -> Result<(), String> {
         let conn = migrated_memory_db()?;
         seed_thread(&conn)?;
@@ -8492,6 +8700,35 @@ mod tests {
             )?,
             json!({"items": [], "nextCursor": null})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_summaries_count_all_items_and_keep_first_at_highest_position() -> Result<(), String>
+    {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "CREATE TABLE thread_runtime_items (thread_id TEXT, item_id TEXT, position INTEGER, type TEXT, state TEXT, PRIMARY KEY(thread_id,item_id));
+             CREATE INDEX idx_runtime_items_thread_pos ON thread_runtime_items(thread_id,position);
+             CREATE TABLE thread_context_usage (thread_id TEXT, usage TEXT);
+             INSERT INTO thread_runtime_items VALUES
+               ('a','old',0,'user_message','completed'), ('a','new',2,'assistant_message','completed'),
+               ('a','tie',2,'tool_call','completed'), ('b','only',1,'user_message','completed');"
+        ).map_err(|e| e.to_string())?;
+        let actual =
+            runtime_summaries(&conn, &["a".into(), "b".into(), "empty".into(), "a".into()])
+                .map_err(|e| e.message)?;
+        assert_eq!(
+            actual["a"],
+            json!({"itemCount":3,"latestItemId":"new",
+            "latestItemType":"assistant_message","latestItemState":"completed"})
+        );
+        assert_eq!(
+            actual["b"],
+            json!({"itemCount":1,"latestItemId":"only",
+            "latestItemType":"user_message","latestItemState":"completed"})
+        );
+        assert_eq!(actual["empty"], json!({"itemCount":0}));
         Ok(())
     }
 
@@ -9550,6 +9787,30 @@ mod tests {
     }
 
     #[test]
+    fn catalog_thread_page_requests_git_only_for_packed_threads() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        seed_thread_with_order(&conn, "t2", 1)?;
+        seed_thread_with_order(&conn, "t3", 2)?;
+        let params = json!({
+            "projection": {"seq": 3, "gitSummaries": {"t1": {"branch": "main"}, "t2": {"branch": "dev"}, "t3": {"branch": "other"}}},
+            "negotiation": {"mode": "page", "order": "manual", "limit": 2, "summaries": false, "caps": caps_value()}
+        });
+        let expected = read_catalog_thread_page_with_git(
+            &conn,
+            &params,
+            Some(&|ids| {
+                assert_eq!(ids, &["t1", "t2"]);
+                json!({"t1": {"branch": "main"}, "t2": {"branch": "dev"}})
+            }),
+        )
+        .map_err(|error| error.message)?;
+        let actual = op_read_catalog_thread_page(&conn, &params).map_err(|error| error.message)?;
+        assert_eq!(parse_body(&expected)?, parse_body(&actual)?);
+        Ok(())
+    }
+
+    #[test]
     fn catalog_thread_page_pages_paint_and_inventory_walks() -> Result<(), String> {
         let conn = migrated_memory_db()?;
         seed_thread(&conn)?;
@@ -9705,6 +9966,47 @@ mod tests {
         assert_eq!(measure(Some(0))?, base);
         assert_eq!(measure(Some(1))?, base + 10);
         assert_eq!(measure(None)?, base + 20);
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_shell_scoped_git_preserves_prefix_and_hash() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        seed_thread_with_order(&conn, "t2", 1)?;
+        seed_thread_with_order(&conn, "t3", 2)?;
+        let git: Map<String, Value> = serde_json::from_str(
+            r#"{"t3":{"branch":"other"},"t2":{"branch":"dev"},"t1":{"branch":"main"}}"#,
+        )
+        .map_err(|error| error.to_string())?;
+        let negotiation = json!({
+            "mode": "page", "order": "manual", "limit": 2, "projectLimit": 10,
+            "summaries": true, "caps": caps_value()
+        });
+        let params = json!({"projection": {"seq": 3, "snapshotEpoch": "epoch", "gitSummaries": git},
+            "negotiation": negotiation});
+        let expected = op_read_catalog_shell(&conn, &params).map_err(|error| error.message)?;
+        let scoped = read_catalog_shell_with_git(
+            &conn,
+            &params,
+            Some(&|ids| {
+                assert_eq!(ids, &["t1", "t2"]);
+                let mut selected = Map::new();
+                for (id, value) in &git {
+                    if ids.contains(&id.as_str()) {
+                        selected.insert(id.clone(), value.clone());
+                    }
+                }
+                Value::Object(selected)
+            }),
+        )
+        .map_err(|error| error.message)?;
+        assert_eq!(scoped, expected);
+        assert!(
+            scoped["jsonPrefix"]
+                .as_str()
+                .is_some_and(|s| s.contains(r#""t2":{"branch":"dev"},"t1":"#))
+        );
         Ok(())
     }
 
@@ -10193,6 +10495,12 @@ mod tests {
         assert_eq!(snapshot["terminalScrollback"], json!(""));
 
         insert_item(&conn, "u1", 1, "user_message", Some("{}"), "{}")?;
+        let scrollback = "terminal output ".repeat(12_000);
+        conn.execute(
+            "INSERT INTO thread_terminal_scrollback (thread_id, transcript, output_length) VALUES ('t1', ?, ?)",
+            params![scrollback, scrollback.len() as i64],
+        )
+        .map_err(|error| error.to_string())?;
         let with_items = execute(
             &conn,
             "read_bounded_snapshot",
@@ -10208,6 +10516,10 @@ mod tests {
         assert_eq!(with_items["keptMeta"][0]["position"], 1);
         assert_eq!(with_items["newestCandidatePosition"], 1);
         assert_eq!(with_items["itemsOmitted"], false);
+        assert_eq!(
+            with_items["terminalScrollback"].as_str(),
+            Some(scrollback.as_str())
+        );
         Ok(())
     }
 

@@ -22,6 +22,7 @@ import {
   retainClientDraftAsset,
   queueClientDraftAssetReclamation,
 } from "@/renderer/state/composerDrafts/clientDraftDatabase";
+import { attachmentPromptSegments, type CanvasAreaPrompt } from "@/shared/canvasAreaPrompt";
 
 export interface Attachment {
   id: string;
@@ -33,8 +34,10 @@ export interface Attachment {
   source?: { remoteServerId?: string | undefined; path?: string | undefined };
   /** Optional CSS selector when this attachment was produced by the browser element picker. */
   selector?: string;
-  /** Optional source page URL for picker attachments. */
+  /** Page the image came from: a picked element or a browser capture's canvas area. */
   sourceUrl?: string;
+  /** Instruction for exactly this image, written in canvas mode. Sent right after it. */
+  prompt?: string;
   /**
    * Object URL of the pasted bytes. `path` may live on a remote desktop (the
    * paste is uploaded there), so composer previews render from this local copy
@@ -276,11 +279,12 @@ export function useAttachments(
     );
   }
 
-  function addClipboardImage(file: File) {
-    return uploadClipboardImage(file, crypto.randomUUID());
+  /** `area` links the image to the prompt written for it in canvas mode. */
+  function addClipboardImage(file: File, area: Partial<CanvasAreaPrompt> = {}) {
+    return uploadClipboardImage(file, crypto.randomUUID(), area);
   }
 
-  async function uploadClipboardImage(file: File, id: string) {
+  async function uploadClipboardImage(file: File, id: string, area: Partial<CanvasAreaPrompt>) {
     const pasteGeneration = pasteGenerationRef.current;
     const ext = file.type.split("/")[1]?.replace("svg+xml", "svg") ?? "png";
     const previewUrl = URL.createObjectURL(file);
@@ -304,6 +308,8 @@ export function useAttachments(
         isImage: true,
         previewUrl,
         uploading: true,
+        ...(area.prompt ? { prompt: area.prompt } : {}),
+        ...(area.prompt && area.sourceUrl ? { sourceUrl: area.sourceUrl } : {}),
       },
     ]);
     try {
@@ -349,14 +355,23 @@ export function useAttachments(
     if (attachmentsRef.current.length > 0) updateAttachments([]);
   }
 
-  function toSegments(): PromptSegment[] {
-    return attachmentsRef.current
-      .filter((a) => !a.uploading)
-      .map((a) => ({
-        kind: "attachment" as const,
-        path: a.path,
-        ...(a.mimeType ? { mimeType: a.mimeType } : {}),
-      }));
+  /** The whole message: `typed` between the attachments and the canvas areas. */
+  function toSegments(typed: readonly PromptSegment[] = []): PromptSegment[] {
+    return attachmentPromptSegments(
+      attachmentsRef.current
+        .filter((a) => !a.uploading)
+        .map((a) => ({
+          segment: {
+            kind: "attachment" as const,
+            path: a.path,
+            ...(a.mimeType ? { mimeType: a.mimeType } : {}),
+          },
+          isImage: a.isImage,
+          prompt: a.prompt,
+          sourceUrl: a.sourceUrl,
+        })),
+      typed,
+    );
   }
 
   function restore(saved: Attachment[]) {

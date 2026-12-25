@@ -86,8 +86,13 @@ vi.mock("./SidebarThreadRow", () => ({
     row: { key: string; sortDisabled?: boolean };
     project: { name: string };
     projectTag?: React.ReactNode;
+    gapBefore?: boolean;
   }) => (
-    <div data-testid="row" data-sort-disabled={String(props.row.sortDisabled ?? false)}>
+    <div
+      data-testid="row"
+      data-gap-before={String(props.gapBefore ?? false)}
+      data-sort-disabled={String(props.row.sortDisabled ?? false)}
+    >
       {props.row.key} in {props.project.name}
       {props.projectTag}
     </div>
@@ -372,6 +377,14 @@ describe("SidebarFlatThreadList", () => {
       "false",
       "false",
       "true",
+    ]);
+    // One gap sets the pinned rows apart from the rest.
+    expect(rows.map((row) => row.dataset.gapBefore)).toEqual([
+      "false",
+      "true",
+      "false",
+      "false",
+      "false",
     ]);
     // Done is pinned below the scrolling rows, as in the date modes.
     const scroller = container.querySelector(".overflow-y-auto");

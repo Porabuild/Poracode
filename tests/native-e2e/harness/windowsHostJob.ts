@@ -17,6 +17,9 @@ const bootstrap = `process.once("message", () => {
     return;
   }
   process.argv = [process.execPath, entry, ...JSON.parse(process.argv[3] || "[]")];
+  // Node -e exposes synthetic paths globally. ESM helpers must resolve from their own file.
+  delete globalThis.__dirname;
+  delete globalThis.__filename;
   require("node:module").runMain(entry);
 });
 process.send("waiting");`;

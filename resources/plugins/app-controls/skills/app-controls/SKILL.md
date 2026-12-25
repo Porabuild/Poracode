@@ -134,6 +134,12 @@ The host chooses transcript access or transfers context using the app's
 handoff rules. If context preparation fails, ask before continuing with
 `withoutContext: true`. Reuse the same `operationKey` after a lost response.
 
+`manage_provider_hooks` reports and changes the CLI status hooks of a provider.
+`status` takes `agentKind` and `envs`. Call `install` or `uninstall` only when
+the user asks, with one `env`: installing can edit the provider's hook settings
+in the user's home directory. Some providers get their hooks with every launch
+and have nothing to install or remove.
+
 Use `thread_transfer` for Move to another machine from the desktop that owns
 the source thread. List `destinations` for its paired projects, then
 `preview` the selected project. Confirm the destination and any interruption
@@ -195,12 +201,6 @@ Use `git_repository` to initialize Git or add a remote to a registered
 project. Use `git_branch` with `delete` to remove an exact local or remote
 branch after authorization. A local deletion uses Git's non-forcing
 behavior unless the user chooses `force: true`.
-
-Use `project_action` to list or invoke a project's saved scripts. Select the
-checkout and action ID, and reuse the run's operation key after an uncertain
-reply. Use the returned terminal ID to inspect status or output, or to stop
-the run. An exit code of zero means the script succeeded. The owning host
-tracks these runs without depending on an open terminal panel.
 
 Use `create_worktree` to create a checkout before starting a thread. An
 explicit `path` overrides the host's placement. Confirm with the user
@@ -309,20 +309,17 @@ request. Incognito threads stay private. Dream consolidates across the host.
 Run `dream` at the user's request and pass the latest `runId` to `undo`.
 Use `suggestions` with `includeBody: true` to review a proposed skill before
 using `suggestion` to approve it. Approval writes the skill to disk.
-Use `manage_memory` with `action: "sync"` for the desktop's **Sync now**.
-It requires the owning desktop window and enabled memory sync, and uses the
-desktop's existing permissions for its online paired hosts.
+Memory **Sync now** is done in the desktop app.
 
-Use `manage_experiment` on the experiment's owning desktop. List by
+Use `manage_experiment` for experiments on this host. List by
 `projectId` or get an exact `experimentId` to see candidates and the current
 `revision`. Pass that revision to `rename` or `select_winner`. Winner
 selection records a manual crown for review. Use `candidate_stats` with a
-candidate's thread ID to compare its owned checkout against the experiment base.
-Use `launch` with the composer prompt, local base branch and candidate
-configurations. Use `judge` to compare changes or responses, and
-`cancel_judge` to stop a judge. `merge_winner`, `create_pr`,
-`retry_cleanup`, and `discard` mirror the desktop's actions. Obtain the
-user's authorization before publishing, merging, or discarding. Supply a fresh
+candidate's thread ID to compare its owned checkout against the experiment base,
+and `cancel_judge` to stop a judge. `launch`, `judge`, `merge_winner`,
+`create_pr`, `retry_cleanup` and `discard` mirror the desktop's actions and run
+in the owning desktop app; a headless host refuses them. Obtain the user's
+authorization before publishing, merging, or discarding. Supply a fresh
 `operationKey` for each workflow and reuse it for a retry. If a workflow
 reports failure or uncertainty, check the experiment and its Git state before
 starting another operation.
@@ -345,9 +342,8 @@ sign out at the user's request. Complete desktop terminal sign-in in the
 app's private login panel. Use `status` to check the result.
 Use `manage_provider_installation` to search the ACP Registry, inspect saved
 installations, or use the app's provider updater. Registry removal applies
-across environments and stops the provider's threads. Use
-`manage_provider_hooks` to inspect the bundled hooks or install or uninstall
-them in a specific native or WSL environment.
+across environments and stops that provider's running threads, so confirm they
+are finished first.
 Use `manage_provider_profiles` to manage saved profiles. List or get a
 profile before making changes and pass its current revision. Environment
 edits take only changed values and names to remove.
@@ -372,6 +368,13 @@ sends input verbatim. Include Enter only when submitting input on the user's
 behalf. Obtain authorization before submitting commands to or closing
 their shell. A started shell runs on the host and can be controlled through
 MCP. The user’s client manages its own Terminal tabs.
+
+For a project's saved actions (its build, test or serve scripts), use
+`project_action` instead of typing the command into a shell. `list` returns the
+action IDs and recent runs. `run` starts one in the project root or a registered
+worktree; pass a fresh `operationKey` and reuse it after a lost reply. Follow
+the returned `terminalId` with `status`, `read` or `stop`. Exit code zero means
+success. Running or stopping an action needs the user's authorization.
 
 ## Boundaries
 

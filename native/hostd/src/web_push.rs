@@ -1,12 +1,8 @@
 //! Full WebPush VAPID key management, RFC 8292 ES256 JWT signing,
 //! RFC 8291 / RFC 8188 `aes128gcm` payload encryption, HTTP push delivery with
-//! `404`/`410` subscription pruning, and the [`PushCoordinator`] event pump.
+//! `404`/`410` subscription pruning.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::aead::{AES_128_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
@@ -16,22 +12,15 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
-
-use crate::db::EmbeddedDb;
-use crate::events::EventBus;
-use crate::managed_push;
-use crate::settings_authority::{SettingsAuthority, read_compat_shared_object};
 
 const VAPID_FILE_NAME: &str = "web-push-vapid.json";
 const VAPID_FORMAT_VERSION: u64 = 1;
 const DEFAULT_VAPID_SUBJECT: &str = "mailto:push@poracode.com";
-const DEFAULT_PUSH_GATEWAY_URL: &str = "https://poracode.com/api/push";
 const DEFAULT_TTL_SECS: &str = "86400";
 const VAPID_JWT_EXPIRY_SECS: u64 = 12 * 3600;
-const GENERIC_ALERT_TITLE: &str = "Poracode";
 const RECORD_SIZE_BYTES: u32 = 4096;
 
 #[derive(Clone)]
@@ -352,11 +341,8 @@ pub fn send_web_push_request(
         .header("Content-Encoding", "aes128gcm")
         .header("TTL", DEFAULT_TTL_SECS)
         .header("Urgency", urgency);
-    if let Some(t) = topic
-        && !t.is_empty()
-        && t.len() <= 32
-    {
-        req = req.header("Topic", t);
+    if let Some(topic) = topic.and_then(web_push_topic) {
+        req = req.header("Topic", topic);
     }
 
     match req.send(&encrypted[..]) {
@@ -374,6 +360,19 @@ pub fn send_web_push_request(
             unregistered: false,
         },
     }
+}
+
+/// The `Topic` header for a collapse id. RFC 8030 allows at most 32 characters
+/// of the URL-safe base64 alphabet, and a push service may refuse the whole
+/// message otherwise. The dot of the shared `pc1.` form is the one character
+/// outside it; the id itself stays as the gateway and Android compute it.
+fn web_push_topic(collapse_id: &str) -> Option<String> {
+    let topic = collapse_id.replace('.', "-");
+    let allowed = (1..=32).contains(&topic.len())
+        && topic
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    allowed.then_some(topic)
 }
 
 /// Deterministic length-prefixed SHA-256 collapse id matching `pushRouting.ts`.
@@ -414,35 +413,7 @@ fn hash_len_prefixed(hasher: &mut Sha256, value: &str) {
     hasher.update(b";");
 }
 
-fn thread_attention_status<'a>(status: &'a str, attention: Option<&'a str>) -> &'a str {
-    match (status, attention) {
-        ("error" | "inactive" | "launching", _) => status,
-        ("needs_approval", _) | (_, Some("needs_approval")) => "needs_approval",
-        ("needs_reply", _) | (_, Some("needs_reply")) => "needs_reply",
-        _ => status,
-    }
-}
-
-fn alert_category(status: &str) -> Option<&'static str> {
-    match status {
-        "finished" => Some("done"),
-        "needs_approval" | "needs_reply" => Some("needsAttention"),
-        "error" => Some("error"),
-        _ => None,
-    }
-}
-
-fn alert_body_for_status(status: &str) -> Option<&'static str> {
-    match status {
-        "finished" => Some("Finished"),
-        "error" => Some("Ended with an error"),
-        "needs_approval" => Some("Needs your approval"),
-        "needs_reply" => Some("Needs your input"),
-        _ => None,
-    }
-}
-
-fn build_http_agent() -> ureq::Agent {
+pub(crate) fn build_http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
@@ -496,12 +467,17 @@ impl ureq::unversioned::resolver::Resolver for PublicPushResolver {
     }
 }
 
-fn build_push_http_agent() -> ureq::Agent {
+pub(crate) fn build_push_http_agent() -> ureq::Agent {
+    build_public_http_agent(Duration::from_secs(10))
+}
+
+/// An agent that connects only to public addresses, with no proxy or redirects.
+pub(crate) fn build_public_http_agent(timeout: Duration) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .proxy(None)
         .http_status_as_error(false)
         .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(10)))
+        .timeout_global(Some(timeout))
         .build();
     ureq::Agent::with_parts(
         config,
@@ -510,7 +486,7 @@ fn build_push_http_agent() -> ureq::Agent {
     )
 }
 
-fn encode_uri_component(input: &str) -> String {
+pub(crate) fn encode_uri_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for b in input.bytes() {
         match b {
@@ -532,318 +508,6 @@ fn encode_uri_component(input: &str) -> String {
     out
 }
 
-/// Asynchronous EventBus subscriber dispatching WebPush & gateway alerts for
-/// supervisor `thread-state` transitions across both desktop and standalone hosts.
-pub struct PushCoordinator {
-    base_dir: PathBuf,
-    db: Arc<EmbeddedDb>,
-    settings: Option<Arc<SettingsAuthority>>,
-    events: Arc<EventBus>,
-    desktop_id: String,
-    http_agent: ureq::Agent,
-    push_http_agent: ureq::Agent,
-    last_state_by_thread: Mutex<HashMap<String, (String, String)>>,
-    gateway_url: Option<String>,
-}
-
-impl PushCoordinator {
-    pub fn new(
-        base_dir: PathBuf,
-        db: Arc<EmbeddedDb>,
-        settings: Option<Arc<SettingsAuthority>>,
-        events: Arc<EventBus>,
-        desktop_id: String,
-    ) -> Arc<Self> {
-        let env_gateway = std::env::var("PORACODE_PUSH_GATEWAY_URL")
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let gateway_url = if cfg!(test) {
-            env_gateway
-        } else {
-            Some(env_gateway.unwrap_or_else(|| DEFAULT_PUSH_GATEWAY_URL.to_owned()))
-        };
-        Arc::new(Self {
-            base_dir,
-            db,
-            settings,
-            events,
-            desktop_id,
-            http_agent: build_http_agent(),
-            push_http_agent: build_push_http_agent(),
-            last_state_by_thread: Mutex::new(HashMap::new()),
-            gateway_url,
-        })
-    }
-
-    #[cfg(test)]
-    pub fn with_gateway_url(mut self, gateway_url: Option<String>) -> Self {
-        self.gateway_url = gateway_url;
-        self
-    }
-
-    pub fn spawn(self: &Arc<Self>) -> PushCoordinatorHandle {
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&shutdown);
-        let svc = Arc::clone(self);
-        let (sub_id, mut rx) = self.events.subscribe_thread_states();
-        let join = thread::Builder::new()
-            .name("hostd-push-coordinator".to_owned())
-            .spawn(move || {
-                use tokio::sync::broadcast::error::RecvError;
-                while !stop_flag.load(Ordering::Acquire) {
-                    match rx.blocking_recv() {
-                        Ok(event) => svc.handle_thread_state(&event, &stop_flag),
-                        Err(RecvError::Closed) => break,
-                        Err(RecvError::Lagged(_)) => {
-                            // A transition may have been skipped. Do not suppress a
-                            // new alert based on a stale pre-overflow status.
-                            svc.last_state_by_thread
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .clear();
-                        }
-                    }
-                }
-            })
-            .ok();
-        PushCoordinatorHandle {
-            shutdown,
-            events: Arc::clone(&self.events),
-            sub_id,
-            join,
-        }
-    }
-
-    fn handle_thread_state(&self, event: &Value, shutdown: &AtomicBool) {
-        let Some(thread_id) = event.get("threadId").and_then(Value::as_str) else {
-            return;
-        };
-        if thread_id.is_empty() {
-            return;
-        }
-        let raw_status = event.get("status").and_then(Value::as_str).unwrap_or("");
-        let raw_attention = event.get("attention").and_then(Value::as_str);
-        let effective = thread_attention_status(raw_status, raw_attention);
-
-        let changed = {
-            let mut prev_map = self
-                .last_state_by_thread
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let prev = prev_map.get(thread_id).cloned();
-            if prev.is_none()
-                && prev_map.len() >= 4096
-                && let Some(key) = prev_map.keys().next().cloned()
-            {
-                prev_map.remove(&key);
-            }
-            prev_map.insert(
-                thread_id.to_owned(),
-                (raw_status.to_owned(), effective.to_owned()),
-            );
-            match prev {
-                Some((prev_raw, prev_eff)) => {
-                    effective != prev_eff && (effective != "finished" || raw_status != prev_raw)
-                }
-                None => true,
-            }
-        };
-
-        let suppress = event
-            .get("forceCloseActiveTurn")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !changed || suppress {
-            return;
-        }
-
-        let Some(body) = alert_body_for_status(effective) else {
-            return;
-        };
-
-        let (enabled, redact) = self.read_notification_settings();
-        if !enabled {
-            return;
-        }
-
-        let Ok(rows_val) = managed_push::dispatch(&self.base_dir, "host.push.list", &json!({}))
-        else {
-            return;
-        };
-        let Some(rows) = rows_val.as_array() else {
-            return;
-        };
-        if rows.is_empty() {
-            return;
-        }
-
-        let title = if redact {
-            GENERIC_ALERT_TITLE.to_owned()
-        } else {
-            self.resolve_thread_title(thread_id)
-                .unwrap_or_else(|| GENERIC_ALERT_TITLE.to_owned())
-        };
-
-        let vapid = VapidKeys::load_or_create(&self.base_dir).ok();
-        let category = alert_category(effective);
-
-        for reg in rows {
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-            let platform = reg.get("platform").and_then(Value::as_str).unwrap_or("");
-            if platform == "web" {
-                let Some(ref vapid_keys) = vapid else {
-                    continue;
-                };
-                let Some(sub) = reg.get("webPushSubscription") else {
-                    continue;
-                };
-                let base_path = reg
-                    .get("webAppBasePath")
-                    .and_then(Value::as_str)
-                    .unwrap_or("/");
-                let prefix = if base_path == "/" {
-                    String::new()
-                } else {
-                    base_path.trim_end_matches('/').to_owned()
-                };
-                let payload = json!({
-                    "title": title,
-                    "body": body,
-                    "threadId": thread_id,
-                    "url": format!("{prefix}/thread/{}", encode_uri_component(thread_id)),
-                });
-                let Ok(bytes) = serde_json::to_vec(&payload) else {
-                    continue;
-                };
-                let collapse = push_collapse_id(reg, &self.desktop_id, thread_id);
-                let outcome = send_web_push_request(
-                    vapid_keys,
-                    &self.push_http_agent,
-                    sub,
-                    &bytes,
-                    "high",
-                    Some(&collapse),
-                );
-                if outcome.unregistered {
-                    let _ = managed_push::dispatch(
-                        &self.base_dir,
-                        "host.push.removeToken",
-                        &json!({ "sent": reg, "ref": { "kind": "web" } }),
-                    );
-                }
-                continue;
-            }
-
-            if let Some(cat) = category
-                && reg
-                    .pointer(&format!("/alertPreferences/statuses/{cat}"))
-                    .and_then(Value::as_bool)
-                    == Some(false)
-            {
-                continue;
-            }
-
-            if let Some(ref gw_url) = self.gateway_url
-                && let Some(token) = reg.get("deviceToken").and_then(Value::as_str)
-            {
-                let mut req_body = Map::new();
-                req_body.insert("token".to_owned(), json!(token));
-                req_body.insert("platform".to_owned(), json!(platform));
-                req_body.insert("pushType".to_owned(), json!("alert"));
-                req_body.insert("priority".to_owned(), json!(10));
-                let desktop = reg
-                    .pointer("/routing/desktopId")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&self.desktop_id);
-                req_body.insert(
-                    "collapseId".to_owned(),
-                    json!(push_collapse_id(reg, desktop, thread_id)),
-                );
-                req_body.insert(
-                    "payload".to_owned(),
-                    json!({
-                        "title": title,
-                        "body": body,
-                        "threadId": thread_id,
-                    }),
-                );
-                if let Ok(encoded) = serde_json::to_vec(&Value::Object(req_body))
-                    && let Ok(resp) = self
-                        .http_agent
-                        .post(gw_url)
-                        .header("Content-Type", "application/json")
-                        .send(&encoded[..])
-                    && resp.status().as_u16() == 410
-                {
-                    let _ = managed_push::dispatch(
-                        &self.base_dir,
-                        "host.push.removeToken",
-                        &json!({ "sent": reg, "ref": { "kind": "device" } }),
-                    );
-                }
-            }
-        }
-    }
-
-    fn read_notification_settings(&self) -> (bool, bool) {
-        let Ok((doc, _)) = read_compat_shared_object(self.settings.as_deref(), Some(&self.db))
-        else {
-            return (true, false);
-        };
-        let enabled = doc
-            .pointer("/remotePush/enabled")
-            .and_then(Value::as_bool)
-            .or_else(|| {
-                doc.pointer("/notifications/pushEnabled")
-                    .and_then(Value::as_bool)
-            })
-            .unwrap_or(true);
-        let redact = doc
-            .pointer("/remotePush/redactContent")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        (enabled, redact)
-    }
-
-    fn resolve_thread_title(&self, thread_id: &str) -> Option<String> {
-        let val = self
-            .db
-            .execute_op("read_thread", &json!({ "id": thread_id }))
-            .ok()?;
-        val.get("title")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    }
-}
-
-pub struct PushCoordinatorHandle {
-    shutdown: Arc<AtomicBool>,
-    events: Arc<EventBus>,
-    sub_id: String,
-    join: Option<JoinHandle<()>>,
-}
-
-impl PushCoordinatorHandle {
-    pub fn shutdown(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        self.events.unsubscribe(&self.sub_id);
-        if let Some(handle) = self.join.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-impl Drop for PushCoordinatorHandle {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
-}
-
 fn unix_secs_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -852,29 +516,37 @@ fn unix_secs_now() -> u64 {
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::socket::PrivateClone as _;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, JoinHandle};
+
+    use crate::managed_push;
+
     use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey as SigPublicKey};
     use std::collections::VecDeque;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
 
-    struct RecordedRequest {
+    pub(crate) struct RecordedRequest {
         path: String,
         headers: HashMap<String, String>,
-        body: Vec<u8>,
+        pub(crate) body: Vec<u8>,
     }
 
-    struct MockPushServer {
+    pub(crate) struct MockPushServer {
         addr: SocketAddr,
         stop: Arc<AtomicBool>,
-        requests: Arc<Mutex<Vec<RecordedRequest>>>,
-        received: std::sync::mpsc::Receiver<()>,
+        pub(crate) requests: Arc<Mutex<Vec<RecordedRequest>>>,
+        pub(crate) received: std::sync::mpsc::Receiver<()>,
         handle: Option<JoinHandle<()>>,
     }
 
     impl MockPushServer {
-        fn start(statuses: Vec<u16>) -> Self {
+        pub(crate) fn start(statuses: Vec<u16>) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
             let addr = listener.local_addr().expect("local_addr");
             let stop = Arc::new(AtomicBool::new(false));
@@ -891,7 +563,7 @@ mod tests {
                     if stop_flag.load(Ordering::Acquire) {
                         break;
                     }
-                    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                    let mut reader = BufReader::new(stream.try_clone_private().expect("clone"));
                     let mut req_line = String::new();
                     let _ = reader.read_line(&mut req_line);
                     let path = req_line.split_whitespace().nth(1).unwrap_or("/").to_owned();
@@ -942,7 +614,7 @@ mod tests {
             }
         }
 
-        fn url(&self, path: &str) -> String {
+        pub(crate) fn url(&self, path: &str) -> String {
             format!("http://{}{path}", self.addr)
         }
     }
@@ -1110,10 +782,17 @@ mod tests {
                 .get("authorization")
                 .is_some_and(|v| v.starts_with("vapid t=") && v.contains(&vapid.public_key_b64u))
         );
-        assert_eq!(
-            recorded[0].headers.get("topic").map(String::as_str),
-            Some(topic.as_str())
+        let sent_topic = recorded[0].headers.get("topic").expect("topic header");
+        assert_eq!(*sent_topic, topic.replacen("pc1.", "pc1-", 1));
+        assert!(sent_topic.len() <= 32);
+        assert!(
+            sent_topic
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+            "{sent_topic}"
         );
+        // The same message keeps the same topic, so it still replaces.
+        assert_eq!(recorded[1].headers.get("topic"), Some(sent_topic));
         let decrypted =
             decrypt_aes128gcm_for_test(ua_priv, ua_pub.as_ref(), &auth_secret, &recorded[0].body);
         assert_eq!(decrypted, payload);
@@ -1129,77 +808,6 @@ mod tests {
         )
         .expect("prune");
         assert_eq!(pruned.as_array().expect("arr").len(), 0);
-    }
-
-    #[test]
-    fn coordinator_dispatches_on_thread_state_and_prunes_via_gateway() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
-        let events = Arc::new(EventBus::new());
-        let server = MockPushServer::start(vec![200, 410]);
-
-        managed_push::dispatch(
-            dir.path(),
-            "host.push.upsert",
-            &json!({
-                "registration": {
-                    "deviceId": "ios-device-1234",
-                    "platform": "ios",
-                    "deviceToken": "apns-tok-1",
-                    "activityTokens": {},
-                }
-            }),
-        )
-        .expect("upsert ios");
-
-        let coord = PushCoordinator::new(
-            dir.path().to_path_buf(),
-            db,
-            None,
-            events,
-            "desk-1".to_owned(),
-        );
-        let coord = Arc::new(
-            Arc::try_unwrap(coord)
-                .ok()
-                .expect("unwrap")
-                .with_gateway_url(Some(server.url("/api/push"))),
-        );
-
-        let mut worker = coord.spawn();
-        // First transition -> finished delivers gateway push (200).
-        coord.events.publish(json!({
-            "type": "thread-state",
-            "threadId": "t-1",
-            "status": "finished",
-        }));
-        // Same state again is deduplicated.
-        coord.events.publish(json!({
-            "type": "thread-state",
-            "threadId": "t-1",
-            "status": "finished",
-        }));
-        // Next transition -> needs_approval gets 410 -> prunes token.
-        coord.events.publish(json!({
-            "type": "thread-state",
-            "threadId": "t-1",
-            "status": "working",
-            "attention": "needs_approval",
-        }));
-
-        for _ in 0..2 {
-            server
-                .received
-                .recv_timeout(Duration::from_secs(5))
-                .expect("gateway request");
-        }
-        worker.shutdown();
-        let reqs = server.requests.lock().expect("reqs");
-        assert_eq!(reqs.len(), 2);
-        let last: Value = serde_json::from_slice(&reqs[1].body).unwrap();
-        assert_eq!(last["payload"]["body"], "Needs your approval");
-        let after = managed_push::dispatch(dir.path(), "host.push.list", &json!({})).expect("list");
-        assert_eq!(after.as_array().expect("arr").len(), 0);
     }
 
     #[test]
@@ -1221,27 +829,6 @@ mod tests {
             super::endpoint_audience("https://push.example/path").unwrap(),
             "https://push.example"
         );
-    }
-
-    #[test]
-    fn idle_worker_unsubscribes_and_joins() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = std::sync::Arc::new(
-            crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap(),
-        );
-        let events = std::sync::Arc::new(crate::events::EventBus::new());
-        let coordinator = super::PushCoordinator::new(
-            dir.path().to_owned(),
-            db,
-            None,
-            events.clone(),
-            "test".into(),
-        );
-        let mut handle = coordinator.spawn();
-        assert_eq!(events.subscriber_count(), 1);
-        handle.shutdown();
-        assert_eq!(events.subscriber_count(), 0);
-        handle.shutdown();
     }
 
     #[test]

@@ -9,8 +9,14 @@
 //! [`dispatch_v3_api`] so `http.rs` can delegate Remote-v3 routes with minimal
 //! adapter code.
 
+mod agent_profiles;
 pub mod devices_env;
+mod presentation;
+mod request_schema;
+pub(crate) use presentation::mcp_server_name;
+pub(crate) mod public_errors;
 pub mod session;
+mod stable_updated_at;
 pub mod threads;
 pub mod workspace;
 
@@ -21,8 +27,8 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use crate::auth::{AuthError, AuthStore, AuthenticatedSession, parse_bearer};
-use crate::child_media::ChildMedia;
 use crate::db::EmbeddedDb;
+use crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock;
 use crate::durable::DurableServices;
 use crate::events::EventBus;
 use crate::image_store::ImageStore;
@@ -200,19 +206,43 @@ pub struct V3Response {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
-    pub file: Option<std::sync::Arc<std::fs::File>>,
+    pub file: Option<std::sync::Arc<ResponseFile>>,
     pub content_length: Option<usize>,
     pub cache_control: Option<Box<str>>,
     pub headers: Vec<(String, String)>,
 }
 
+/// A response body streamed from disk.
+#[derive(Debug)]
+pub struct ResponseFile {
+    pub file: std::fs::File,
+    /// Set when the stream runs under a grant that can end early.
+    pub(crate) guard: Option<MediaStreamGuard>,
+}
+
+/// What ends a media stream before its last byte.
+pub struct MediaStreamGuard {
+    pub(crate) lifetime: crate::forward_registry::ForwardLifetime,
+    pub(crate) deadline_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl std::fmt::Debug for MediaStreamGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaStreamGuard").finish_non_exhaustive()
+    }
+}
+
 impl V3Response {
     /// Construct a JSON response.
     pub fn json(status: u16, value: Value) -> Self {
+        Self::serialized_json(status, value.to_string())
+    }
+
+    fn serialized_json(status: u16, body: String) -> Self {
         Self {
             status,
             content_type: "application/json".to_owned(),
-            body: value.to_string().into_bytes(),
+            body: body.into_bytes(),
             file: None,
             content_length: None,
             cache_control: Some("no-store".into()),
@@ -313,6 +343,19 @@ impl V3Response {
     }
 }
 
+impl V3Response {
+    /// Turns an error envelope back into the error it carries.
+    pub(crate) fn into_command_error(self) -> crate::command::CommandError {
+        let body: Value = serde_json::from_slice(&self.body).unwrap_or_default();
+        crate::command::CommandError::new(
+            self.status,
+            body["error"]["code"].as_str().unwrap_or("supervisor_error"),
+            self.error_message()
+                .unwrap_or_else(|| "The supervisor could not run this command.".to_owned()),
+        )
+    }
+}
+
 /// Borrowed host state passed into [`dispatch_v3_api`].
 ///
 /// Decoupled from private fields of `crate::http::ServerState` so `http.rs` can
@@ -341,7 +384,6 @@ pub struct V3DispatchContext<'a> {
     pub uploads: Option<&'a Mutex<Uploads>>,
     pub local_images: Option<&'a Mutex<LocalImages>>,
     pub image_store: Option<&'a Mutex<ImageStore>>,
-    pub child_media: Option<&'a Mutex<ChildMedia>>,
     pub uptime_ms: u64,
     pub requests_total: u64,
     pub ws_active: u64,
@@ -439,15 +481,40 @@ impl<'a> V3DispatchContext<'a> {
                 "Process launch overrides are not allowed.",
             ));
         }
-        if let Some(native) = self.native_supervisor
-            && let Some(outcome) = native.try_dispatch(method, &payload)
-        {
-            return outcome.map_err(|msg| map_supervisor_reply_error(&msg));
+        // A send or start from a remote client waits out a checkpoint revert.
+        let thread_lock = ThreadProcedureLock::new(method, &payload);
+        let _thread_guard = thread_lock.as_ref().map(ThreadProcedureLock::guard);
+        if let Some(native) = self.native_supervisor {
+            if matches!(
+                method,
+                "startThread" | "sendThreadInput" | "ensureThreadRunning"
+            ) {
+                use crate::native_supervisor::sessions::ThreadCommandError;
+                return native.dispatch_thread_command(method, &payload).map_err(
+                    |error| match error {
+                        ThreadCommandError::MissingSession(msg) => {
+                            V3Response::error(422, "unknown_thread_session", &msg)
+                        }
+                        ThreadCommandError::LaunchFailed(msg) => {
+                            V3Response::error(422, "thread_launch_failed", &msg)
+                        }
+                        refused @ ThreadCommandError::ReadUnavailable => V3Response::error(
+                            422,
+                            "thread_read_unavailable",
+                            &refused.into_message(),
+                        ),
+                        ThreadCommandError::Other(msg) => map_supervisor_reply_error(method, &msg),
+                    },
+                );
+            }
+            if let Some(outcome) = native.try_dispatch(method, &payload) {
+                return outcome.map_err(|msg| map_supervisor_reply_error(method, &msg));
+            }
         }
         let bridge = self.require_supervisor()?;
         bridge
             .request(method, payload)
-            .map_err(map_supervisor_error)
+            .map_err(|err| map_supervisor_error(method, err))
     }
 
     /// Invoke an Electron main-process `native-request` when attached (desktop mode).
@@ -462,48 +529,13 @@ impl<'a> V3DispatchContext<'a> {
         })
     }
 
-    /// Merge supplemental git summaries from desktop IPC cache and durable `GitStateCache`.
+    /// The host's git summaries of these threads, else the desktop window's.
     pub(crate) fn supplemental_git_summaries(&self, thread_ids: &[&str]) -> Value {
-        let mut merged = serde_json::Map::new();
-        if let Some(durable) = self.durable
-            && let Some(map) = durable.git_summaries_for(thread_ids).as_object()
-        {
-            for (k, v) in map {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
-        if let Some(support) = self.service_support
-            && let Some(supp) = support.git_summaries()
-            && let Some(map) = supp.as_object()
-        {
-            for id in thread_ids {
-                if let Some(v) = map.get(*id) {
-                    merged.insert((*id).to_owned(), v.clone());
-                }
-            }
-        }
-        Value::Object(merged)
+        self.events.git_summaries_for(thread_ids)
     }
 
-    /// Merge all cached git summaries from durable cache and desktop IPC support.
-    pub(crate) fn all_git_summaries(&self) -> Value {
-        let mut merged = serde_json::Map::new();
-        if let Some(durable) = self.durable
-            && let Some(map) = durable.all_git_summaries().as_object()
-        {
-            for (k, v) in map {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
-        if let Some(support) = self.service_support
-            && let Some(supp) = support.git_summaries()
-            && let Some(map) = supp.as_object()
-        {
-            for (k, v) in map {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
-        Value::Object(merged)
+    pub(crate) fn ordered_git_summaries(&self, thread_ids: &[&str]) -> Value {
+        self.events.git_summaries_in_order(thread_ids)
     }
 
     /// Optional variant of [`Self::call_supervisor`] returning `None` when
@@ -523,12 +555,12 @@ impl<'a> V3DispatchContext<'a> {
         if let Some(native) = self.native_supervisor
             && let Some(outcome) = native.try_dispatch(method, &payload)
         {
-            return Some(outcome.map_err(|msg| map_supervisor_reply_error(&msg)));
+            return Some(outcome.map_err(|msg| map_supervisor_reply_error(method, &msg)));
         }
         self.supervisor_bridge.map(|bridge| {
             bridge
                 .request(method, payload)
-                .map_err(map_supervisor_error)
+                .map_err(|err| map_supervisor_error(method, err))
         })
     }
 
@@ -547,29 +579,40 @@ impl<'a> V3DispatchContext<'a> {
 
 const FILE_SAVE_CONFLICT_MESSAGE: &str = "The file changed on disk. Reload it before saving.";
 
-fn map_supervisor_reply_error(msg: &str) -> V3Response {
+fn map_supervisor_reply_error(method: &str, msg: &str) -> V3Response {
     if msg == FILE_SAVE_CONFLICT_MESSAGE {
         return V3Response::error(409, "file_save_conflict", msg);
     }
-    for code in [
-        "git_admission_queue_full",
-        "git_admission_wait_timeout",
-        "git_admission_cancelled",
-        "host_resource_busy",
-        "host_resource_policy_unavailable",
+    // A host that will not start more work says so definitely; a client reads
+    // any 5xx as "may have happened".
+    for (status, code) in [
+        (503, "git_admission_queue_full"),
+        (503, "git_admission_wait_timeout"),
+        (503, "git_admission_cancelled"),
+        (429, "host_resource_busy"),
+        (429, "host_resource_policy_unavailable"),
     ] {
         if let Some(rest) = msg.strip_prefix(code)
             && rest.starts_with(':')
         {
-            return V3Response::error(503, code, msg);
+            return V3Response::error(status, code, msg);
         }
+    }
+    if (method.starts_with("gh") || method.starts_with("forge"))
+        && let Some(reason) = public_errors::github_failure(msg)
+    {
+        eprintln!(
+            "[poracode-hostd] {method} failed: {}",
+            public_errors::loggable(msg)
+        );
+        return V3Response::error(502, "github_request_failed", &reason);
     }
     V3Response::error(502, "supervisor_bridge_error", msg)
 }
 
-fn map_supervisor_error(err: SupervisorBridgeError) -> V3Response {
+fn map_supervisor_error(method: &str, err: SupervisorBridgeError) -> V3Response {
     match err {
-        SupervisorBridgeError::Reply(msg) => map_supervisor_reply_error(&msg),
+        SupervisorBridgeError::Reply(msg) => map_supervisor_reply_error(method, &msg),
         other => V3Response::error(
             502,
             "supervisor_bridge_error",
@@ -1934,6 +1977,53 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+// Match hasExplicitThreadRuntimeSelection on the client. A legacy route must
+// never silently discard a runtime pin, including a pin in a crew binding.
+fn explicit_runtime(body: &Value) -> bool {
+    let config = &body["config"];
+    config.get("runtimeVariant").is_some()
+        || matches!(config["crew"]["version"].as_u64(), Some(2 | 3))
+}
+
+fn require_runtime_route(launch: Option<&Value>, versioned: bool) -> Result<(), V3Response> {
+    let explicit = launch.is_some_and(explicit_runtime);
+    if versioned != explicit {
+        return Err(V3Response::error(
+            400,
+            "thread_runtime_selection_unsupported",
+            if versioned {
+                "This launch requires an explicit runtime selection."
+            } else {
+                "Use the versioned thread runtime route for an explicit runtime selection."
+            },
+        ));
+    }
+    if let Some(variant) = launch.and_then(|body| body["config"].get("runtimeVariant"))
+        && !variant.as_str().is_some_and(|s| !s.trim().is_empty())
+    {
+        return Err(V3Response::error(
+            400,
+            "invalid_request",
+            "Invalid runtime variant.",
+        ));
+    }
+    Ok(())
+}
+
+/// The settings a request saves with a thread must name a model. Clients refuse a
+/// whole thread list when one thread in it has none.
+fn require_config_model(body: &Value, required: bool) -> Result<(), V3Response> {
+    let config = &body["config"];
+    if (config.is_null() && !required) || config["model"].as_str().is_some_and(|s| !s.is_empty()) {
+        return Ok(());
+    }
+    Err(V3Response::error(
+        400,
+        "invalid_request",
+        "A thread configuration requires a model.",
+    ))
+}
+
 /// Reject process-launch fields reserved for trusted host callers.
 pub(crate) fn has_untrusted_launch_overrides(method: &str, payload: &Value) -> bool {
     let launch = match method {
@@ -1954,6 +2044,10 @@ pub(crate) fn has_untrusted_launch_overrides(method: &str, payload: &Value) -> b
 /// Enforces route matching, bearer auth + scope checks, and
 /// `x-poracode-protocol-version` generation checks before dispatching to the
 /// group handler. Returns `None` when `(method, path)` is not in [`V3_ROUTES`].
+fn malformed_request() -> V3Response {
+    V3Response::error(400, "invalid_request", "Request payload is invalid.")
+}
+
 pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> Option<V3Response> {
     let (route, params) = match_route(request.method, request.path)?;
 
@@ -1999,6 +2093,60 @@ pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
         return Some(resp);
     }
 
+    // Recorded before the handler runs: a failed attempt is still an attempt.
+    if let Some(kind) = crate::remote_audit::route_kind(route.id)
+        && let Some(auth) = ctx.auth
+    {
+        let mut detail =
+            json!({ "route": route.id, "method": route.method, "path": route.template });
+        if route.procedure_defined_scopes
+            && let Some(procedure) = request
+                .json_body()
+                .ok()
+                .and_then(|body| body["procedure"].as_str().map(str::to_owned))
+        {
+            detail["procedure"] = json!(procedure);
+        }
+        auth.audit().record(
+            kind,
+            session.as_ref().map(|session| session.session_id.as_str()),
+            detail,
+        );
+    }
+
+    // A default the contract fills in replaces the body the handler reads.
+    let mut checked = Vec::new();
+    if request.method != "GET"
+        && !request.body.is_empty()
+        && !request_schema::CHECKED_BY_HANDLER.contains(&route.id)
+    {
+        let mut body = match request.json_body() {
+            Ok(body) => body,
+            // Uploads are not JSON; the other handlers report a bad body.
+            Err(_) => Value::Null,
+        };
+        if !body.is_null() {
+            match request_schema::check_route(route.id, &params, &mut body) {
+                Ok(true) => checked = body.to_string().into_bytes(),
+                Ok(false) => {}
+                Err(request_schema::Malformed) => {
+                    // Clients act on this answer, so it comes first.
+                    let selection = (route.id == "thread-runtime-start")
+                        .then(|| require_runtime_route(Some(&body), true).err());
+                    return Some(selection.flatten().unwrap_or_else(malformed_request));
+                }
+            }
+        }
+    }
+    let request = &V3Request {
+        body: if checked.is_empty() {
+            request.body
+        } else {
+            &checked
+        },
+        ..*request
+    };
+
     let response = match route.group {
         RouteGroup::Session => session::handle(
             route.id,
@@ -2016,321 +2164,8 @@ pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
             devices_env::handle(route.id, request, ctx, &params, session.as_ref())
         }
     };
-    Some(response)
+    Some(public_errors::withhold_internal_detail(route.id, response))
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used, clippy::unwrap_used)]
-
-    use super::*;
-    use crate::auth::OPERATOR_SCOPES;
-    use std::collections::HashSet;
-
-    fn test_ctx<'a>(
-        db: &'a EmbeddedDb,
-        auth: &'a AuthStore,
-        events: &'a EventBus,
-    ) -> V3DispatchContext<'a> {
-        V3DispatchContext {
-            owner_generation: "gen-1",
-            desktop_id: "desk-1",
-            host_label: "Test Host",
-            host_mode: "helper",
-            app_version: "1.0.0",
-            http_base_url: "http://127.0.0.1:8080",
-            ws_base_url: "ws://127.0.0.1:8080/ws",
-            direct_loopback_peer: true,
-            forwards: None,
-            environments: None,
-            db: Some(db),
-            auth: Some(auth),
-            settings: None,
-            events,
-            native_supervisor: None,
-            supervisor_bridge: None,
-            supervisor_sessions: None,
-            provider_dispatcher: None,
-            base_dir: None,
-            durable: None,
-            uploads: None,
-            local_images: None,
-            image_store: None,
-            child_media: None,
-            uptime_ms: 100,
-            requests_total: 1,
-            ws_active: 0,
-            helpers: None,
-            service_support: None,
-            native_requests: None,
-            host_capabilities: None,
-            computer_use: None,
-        }
-    }
-
-    fn mint_token(auth: &AuthStore, scopes: &[&str]) -> String {
-        let (pairing, _, _) = auth
-            .mint_pairing_with_options(
-                crate::auth::PairingOptions {
-                    scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
-                    label: Some("test".to_owned()),
-                    ttl_ms: crate::auth::PAIRING_TTL_MS,
-                    ephemeral: false,
-                    session_ttl_ms: None,
-                },
-                false,
-            )
-            .expect("mint pairing");
-        let exchanged = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange");
-        exchanged["accessToken"]
-            .as_str()
-            .expect("access token")
-            .to_owned()
-    }
-
-    #[test]
-    fn untrusted_launch_overrides_are_rejected_at_each_launch_boundary() {
-        for key in ["commandOverride", "argsOverride", "env", "extra"] {
-            let launch = json!({(key): null, "threadId": "t"});
-            assert!(has_untrusted_launch_overrides("startThread", &launch));
-            assert!(has_untrusted_launch_overrides(
-                "ensureThreadRunning",
-                &launch
-            ));
-            assert!(has_untrusted_launch_overrides(
-                "controlThreadExecution",
-                &json!({"action":"start", "launch":launch}),
-            ));
-            assert!(!has_untrusted_launch_overrides("sendThreadInput", &launch));
-        }
-        assert!(!has_untrusted_launch_overrides(
-            "startThread",
-            &json!({"threadId":"t","config":{"env":{"SAFE":"value"}}}),
-        ));
-    }
-
-    #[test]
-    fn forwarding_requires_authorization_and_a_configured_registry() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
-        let auth = AuthStore::open(&dir.path().join("auth.json"));
-        let events = EventBus::new();
-        let ctx = test_ctx(&db, &auth, &events);
-        let body = br#"{"targetPort":3000}"#;
-        let request = V3Request {
-            method: "POST",
-            path: "/api/ports/forward",
-            query: &[],
-            headers: &[],
-            body,
-        };
-        assert_eq!(dispatch_v3_api(&request, &ctx).expect("route").status, 401);
-        let token = mint_token(&auth, &["ports:forward"]);
-        let headers = vec![
-            ("authorization".to_owned(), format!("Bearer {token}")),
-            (
-                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                crate::REMOTE_PROTOCOL_VERSION.to_string(),
-            ),
-        ];
-        let request = V3Request {
-            headers: &headers,
-            ..request
-        };
-        assert_eq!(dispatch_v3_api(&request, &ctx).expect("route").status, 503);
-        let enter = V3Request {
-            method: "GET",
-            path: "/forward/01234567-89ab-4cde-8f01-23456789abcd/enter",
-            query: &[],
-            headers: &[],
-            body: &[],
-        };
-        assert_eq!(dispatch_v3_api(&enter, &ctx).expect("route").status, 503);
-        let query = vec![("fwt".to_owned(), "invalid".to_owned())];
-        let enter = V3Request {
-            query: &query,
-            ..enter
-        };
-        assert_eq!(dispatch_v3_api(&enter, &ctx).expect("route").status, 503);
-    }
-
-    #[test]
-    fn browser_forward_capability_and_entry_availability_follow_registry_and_ingress() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
-        let auth = std::sync::Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let events = EventBus::new();
-        let forwards = crate::forward_registry::ForwardRegistry::new(
-            std::sync::Arc::clone(&auth),
-            std::net::SocketAddr::from(([127, 0, 0, 1], 8080)),
-        )
-        .expect("registry");
-        let mut ctx = test_ctx(&db, &auth, &events);
-        assert!(
-            session::build_environment_descriptor(&ctx)["capabilities"]
-                .get("browserForward")
-                .is_none()
-        );
-        ctx.forwards = Some(&forwards);
-        assert_eq!(
-            session::build_environment_descriptor(&ctx)["capabilities"]["browserForward"]["versions"],
-            json!([1])
-        );
-        let request = V3Request {
-            method: "GET",
-            path: "/forward/01234567-89ab-4cde-8f01-23456789abcd/enter",
-            query: &[],
-            headers: &[],
-            body: &[],
-        };
-        assert_eq!(dispatch_v3_api(&request, &ctx).expect("route").status, 503);
-        forwards
-            .set_direct_origin(Some(crate::relay_client::RelayForwardOrigin {
-                base_url: "https://apps.example.test".to_owned(),
-                owner_id: "a".repeat(24),
-            }))
-            .expect("origin");
-        assert_eq!(dispatch_v3_api(&request, &ctx).expect("route").status, 400);
-        let headers = vec![("x-poracode-relay-request".to_owned(), "1".to_owned())];
-        let relay_request = V3Request {
-            headers: &headers,
-            ..request
-        };
-        assert_eq!(
-            dispatch_v3_api(&relay_request, &ctx).expect("route").status,
-            503
-        );
-    }
-
-    #[test]
-    fn route_manifest_covers_all_136_routes_without_duplicate_ids() {
-        assert_eq!(V3_ROUTES.len(), 136);
-        let mut ids = HashSet::new();
-        for route in V3_ROUTES {
-            assert!(ids.insert(route.id), "duplicate route id: {}", route.id);
-        }
-    }
-
-    #[test]
-    fn literal_routes_win_over_parameterized_routes() {
-        let (m1, _) = match_route("POST", "/api/threads/start").expect("threads/start");
-        assert_eq!(m1.id, "thread-start-existing");
-
-        let (m2, p2) = match_route("POST", "/api/threads/t1/command").expect("threads/t1/command");
-        assert_eq!(m2.id, "thread-command");
-        assert_eq!(p2.get("threadId").map(String::as_str), Some("t1"));
-
-        let (m3, _) = match_route("GET", "/api/schedules/runs").expect("schedules/runs");
-        assert_eq!(m3.id, "schedule-runs-read");
-
-        let (m4, _) = match_route("POST", "/api/devices/duo").expect("devices/duo");
-        assert_eq!(m4.id, "device-create-duo");
-    }
-
-    #[test]
-    fn enforces_scopes_and_protocol_version_mismatch_across_groups() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
-        let auth = AuthStore::open(&tmp.path().join("auth.json"));
-        let events = EventBus::new();
-        let ctx = test_ctx(&db, &auth, &events);
-
-        let read_only_token = mint_token(&auth, &["session:read"]);
-        let full_token = mint_token(&auth, &OPERATOR_SCOPES);
-
-        // 1. Missing bearer -> 401
-        let r1 = dispatch_v3_api(
-            &V3Request {
-                method: "GET",
-                path: "/api/settings",
-                query: &[],
-                headers: &[],
-                body: &[],
-            },
-            &ctx,
-        )
-        .expect("matched");
-        assert_eq!(r1.status, 401);
-
-        // 2. Missing scope -> 403
-        let r2 = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/settings",
-                query: &[],
-                headers: &[
-                    (
-                        "authorization".to_owned(),
-                        format!("Bearer {read_only_token}"),
-                    ),
-                    (
-                        REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                        crate::REMOTE_PROTOCOL_VERSION.to_string(),
-                    ),
-                ],
-                body: br#"{"themeMode":"dark"}"#,
-            },
-            &ctx,
-        )
-        .expect("matched");
-        assert_eq!(r2.status, 403);
-
-        // 3. Stale or missing protocol version on writer route -> 409 protocol_version_mismatch
-        for (method, path, body) in [
-            (
-                "POST",
-                "/api/settings",
-                br#"{"themeMode":"dark"}"#.as_slice(),
-            ),
-            (
-                "POST",
-                "/api/threads/t1/send",
-                br#"{"prompt":"hi"}"#.as_slice(),
-            ),
-            (
-                "POST",
-                "/api/schedules/command",
-                br#"{"kind":"run-now","id":"s1"}"#.as_slice(),
-            ),
-            ("POST", "/api/devices/duo", b"".as_slice()),
-        ] {
-            let r = dispatch_v3_api(
-                &V3Request {
-                    method,
-                    path,
-                    query: &[],
-                    headers: &[
-                        ("authorization".to_owned(), format!("Bearer {full_token}")),
-                        (REMOTE_PROTOCOL_VERSION_HEADER.to_owned(), "12".to_owned()),
-                    ],
-                    body,
-                },
-                &ctx,
-            )
-            .expect("matched");
-            assert_eq!(r.status, 409, "expected 409 for {method} {path}");
-            let body_val: Value = serde_json::from_slice(&r.body).expect("json");
-            assert_eq!(body_val["error"]["code"], "protocol_version_mismatch");
-        }
-    }
-
-    #[test]
-    fn error_message_extracts_nested_and_top_level_messages() {
-        let nested = V3Response::error(500, "worktree_remove_failed", "Expected branch X, got Y");
-        assert_eq!(
-            nested.error_message().as_deref(),
-            Some("Expected branch X, got Y")
-        );
-
-        let top_level = V3Response::json(400, json!({ "message": "Top-level detail" }));
-        assert_eq!(
-            top_level.error_message().as_deref(),
-            Some("Top-level detail")
-        );
-
-        let missing = V3Response::json(500, json!({ "ok": false }));
-        assert_eq!(missing.error_message(), None);
-    }
-}
+mod tests;

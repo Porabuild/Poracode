@@ -10,6 +10,17 @@ describe("provider usage display metadata compatibility", () => {
     expect(providerUsageResponseSchema.parse(previous)).toEqual(previous);
   });
 
+  it("keeps recorded activity separate from provider quota for older clients", () => {
+    const old = { providerId: "agent", status: "auth-missing", windows: [], fetchedAt: 10 };
+    const legacy = usageSnapshotSchema.omit({ localActivity: true });
+    expect(usageSnapshotSchema.parse(old)).toEqual(old);
+    for (const localActivity of [{ tokens: 200 }, { creditsUsed: 1.2 }]) {
+      const updated = { ...old, localActivity };
+      expect(usageSnapshotSchema.parse(updated)).toEqual(updated);
+      expect(legacy.parse(updated)).toEqual(old);
+    }
+  });
+
   it("keeps previous readers correct when selected window IDs are added", () => {
     const legacyReader = z.object({
       snapshots: z.array(usageSnapshotSchema),

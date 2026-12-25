@@ -71,9 +71,14 @@ impl RuntimePublisher {
             && self.db.touch_runtime_thread(thread_id).is_err()
         {
             let events: Vec<_> = events.into_iter().collect();
-            let _ = self
-                .db
-                .record_runtime_admission_failure(thread_id, &events, &self.events);
+            if let Err(error) =
+                self.db
+                    .record_runtime_admission_failure(thread_id, &events, &self.events)
+            {
+                eprintln!(
+                    "poracode-hostd: could not record missing history for {thread_id}: {error}"
+                );
+            }
             self.fail_session(thread_id);
             return;
         }
@@ -283,7 +288,7 @@ mod tests {
         let history = db.thread_history("t").expect("history").expect("thread");
         assert_eq!(history["items"][0]["streams"]["assistant_text"], expected);
         let page = db
-            .thread_history_items_page("t", 10, None)
+            .thread_history_items_page("t", 10, None, None)
             .expect("page")
             .expect("thread");
         assert_eq!(page["items"][0]["streams"]["assistant_text"], expected);

@@ -3,6 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [master]
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
     branches: [master]
@@ -14,8 +15,9 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer branch push has its own diff and cannot replace a pending check for an older one.
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  # Master runs never overlap. A newer push replaces the one still waiting, and the
+  # classifier covers every commit since the last green run, so no merge goes untested.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -37,6 +39,7 @@ jobs:
       rust_helper_runners: ${{ steps.scope.outputs.rust_helper_runners }}
       core: ${{ steps.scope.outputs.core }}
       web_build: ${{ steps.scope.outputs.web_build }}
+      browser_layout: ${{ steps.scope.outputs.browser_layout }}
       website: ${{ steps.scope.outputs.website }}
       preflight: ${{ steps.scope.outputs.preflight }}
       tui: ${{ steps.scope.outputs.tui }}
@@ -46,6 +49,7 @@ jobs:
       mcp_relay: ${{ steps.scope.outputs.mcp_relay }}
       git_helper: ${{ steps.scope.outputs.git_helper }}
       host_services: ${{ steps.scope.outputs.host_services }}
+      rust_quality: ${{ steps.scope.outputs.rust_quality }}
       mcp_relay_runners: ${{ steps.scope.outputs.mcp_relay_runners }}
       git_helper_runners: ${{ steps.scope.outputs.git_helper_runners }}
       host_services_runners: ${{ steps.scope.outputs.host_services_runners }}
@@ -62,8 +66,16 @@ jobs:
           CI_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
           CI_HEAD_SHA: ${{ github.sha }}
           CI_WORKFLOW: ci
-          GITHUB_TOKEN: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && github.token || '' }}
+          CI_PR_DRAFT: ${{ github.event.pull_request.draft && 'true' || 'false' }}
+          GITHUB_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.token || '' }}
         run: node scripts/ci-change-scope.mjs
+
+      - name: Review new Rust resource lifetimes
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          HEAD: ${{ github.sha }}
+        run: node scripts/rust-review.mjs "$BASE" "$HEAD"
 
   # The web build and TUI checks share the typecheck runner's pinned workspace install.
   typecheck:
@@ -79,7 +91,7 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: bun
+          registry-cache: none
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
@@ -100,7 +112,7 @@ jobs:
         if: ${{ needs.changes.outputs.web_build == 'true' }}
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
 
       - name: Cache Rust build
         if: ${{ needs.changes.outputs.web_build == 'true' }}
@@ -161,7 +173,7 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: bun
+          registry-cache: none
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
@@ -175,6 +187,11 @@ jobs:
       - name: Desktop packaging regression tests
         run: node --test scripts/build-desktop-artifact.test.mjs scripts/mac-notarization-dependency.test.mjs
 
+      - name: Native resource checks
+        run: |
+          node --test scripts/ci-change-scope.test.mjs scripts/ci-change-events.test.mjs scripts/ci-change-evidence.test.mjs scripts/rust-review.test.mjs scripts/rust-idle-qualify.test.mjs scripts/v2-perf-qualify.test.mjs
+          bun run vitest run --config tests/native-e2e/vitest.config.ts helpers/resourceBudgets.test.ts helpers/qualificationCell.test.ts helpers/processMemorySampler.test.ts helpers/processCpuSampler.test.ts helpers/windowsProcessSampler.test.ts
+
       - name: Execd preparation regression tests
         run: node --test scripts/prepare-execd.test.mjs
 
@@ -182,7 +199,7 @@ jobs:
         run: node --test scripts/dev-runtime-watch.test.mjs scripts/dev-launch.test.mjs scripts/vite-lingui-macro-worker.test.mjs
 
       - name: Turbo and test runner regression tests
-        run: node --test scripts/local-ci.test.mjs scripts/turbo.test.mjs scripts/heavy-run-gate.test.mjs scripts/local-test-impact.test.mjs scripts/local-test-leaf.test.mjs scripts/test-local.test.mjs scripts/merge-po-catalogs.test.mjs
+        run: node --test scripts/check-changed.test.mjs scripts/local-ci.test.mjs scripts/turbo.test.mjs scripts/heavy-run-gate.test.mjs scripts/native-build-seed.test.mjs scripts/native-artifact-cache.test.mjs scripts/local-test-impact.test.mjs scripts/local-test-leaf.test.mjs scripts/test-local.test.mjs scripts/merge-po-catalogs.test.mjs
 
       # Native theme and news resources come from the PWA; edits without regeneration
       # must fail here. Needs Bun (set up above).
@@ -218,7 +235,7 @@ jobs:
         run: node --test scripts/native-e2e.test.mjs scripts/native-e2e-signals.test.mjs
 
       - name: Nightly qualification regression tests
-        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-*.test.mjs scripts/qualify-nightly-pwa.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/prepare-forge-http.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
+        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-*.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/prepare-forge-http.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
 
       - name: Desktop CLI packaging and bootstrap regressions
         run: node --test scripts/prepare-desktop-cli.test.mjs
@@ -263,6 +280,8 @@ jobs:
     name: Rust helper (${{ matrix.os }})
     needs: changes
     if: ${{ needs.changes.outputs.rust_helper == 'true' }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -279,7 +298,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           components: rustfmt, clippy
 
       - name: Cache Rust build
@@ -287,7 +306,7 @@ jobs:
         with:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
+          prefix-key: rust-helper-ci
 
       - name: Install Linux integration-test tools
         if: runner.os == 'Linux'
@@ -328,7 +347,7 @@ jobs:
         run: >-
           cargo test --locked -p poracode-framing -p poracode-hello
           -p poracode-custody -p poracode-paths -p poracode-terminal
-          -p poracode-winres
+          -p poracode-winres -p poracode-json-fields -p poracode-watch
 
       - name: Test WSL native helpers
         if: runner.os == 'Linux'
@@ -339,7 +358,8 @@ jobs:
           cargo clippy --locked --all-targets --all-features
           -p poracode-framing -p poracode-hello -p poracode-custody
           -p poracode-paths -p poracode-terminal -p poracode-winres
-          -p poracode-service-launcher -- -D warnings
+          -p poracode-service-launcher -p poracode-json-fields
+          -p poracode-watch -- -D warnings
 
       - name: Test execd
         run: cargo --config execd/.cargo/config.toml test -p poracode-execd --locked
@@ -382,6 +402,8 @@ jobs:
     name: MCP relay (${{ matrix.os }})
     needs: changes
     if: ${{ needs.changes.outputs.mcp_relay == 'true' }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -398,7 +420,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           components: rustfmt, clippy
 
       - name: Cache Rust build
@@ -449,6 +471,8 @@ jobs:
     name: Git helper (${{ matrix.os }})
     needs: changes
     if: ${{ needs.changes.outputs.git_helper == 'true' }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -469,7 +493,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           components: rustfmt, clippy
 
       - name: Cache Rust build
@@ -508,7 +532,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: bun
+          registry-cache: none
 
       - name: Install dependencies
         if: runner.os == 'Linux'
@@ -543,6 +567,8 @@ jobs:
     name: Host services (${{ matrix.os }})
     needs: changes
     if: ${{ needs.changes.outputs.host_services == 'true' }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -559,7 +585,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           components: rustfmt, clippy
 
       - name: Cache Rust build
@@ -585,7 +611,10 @@ jobs:
           -p poracode-supervisor -p poracode-cli -p poracode-relay -p poracode-chrome-native-host -- -D warnings
 
       - name: Build execd binary for host services integration tests
-        run: cargo build --locked -p poracode-execd
+        run: cargo build --locked -p poracode-execd -p poracode-hostd
+
+      - name: Check idle host CPU, memory, I/O and shutdown
+        run: node ../scripts/rust-idle-qualify.mjs
 
       - name: Test host services
         # Keep SQLite fixtures on the runner work volume, away from Windows profile I/O.
@@ -622,7 +651,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: bun
+          registry-cache: none
 
       - name: Install dependencies
         if: runner.os == 'Linux'
@@ -646,6 +675,9 @@ jobs:
     if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      # Each shard downloads these binaries. Keep debug assertions without DWARF.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -653,7 +685,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -661,6 +693,15 @@ jobs:
           workspaces: native
           save-if: ${{ github.ref == 'refs/heads/master' }}
           prefix-key: test-helpers-ci
+
+      - name: Check framing, ordering and allocation budgets
+        if: needs.changes.outputs.rust_quality == 'true'
+        working-directory: native
+        env:
+          CARGO_TARGET_DIR: target
+        run: |
+          cargo test --locked --manifest-path quality/Cargo.toml --tests
+          cargo check --locked --manifest-path quality/fuzz/Cargo.toml --bin decode
 
       - name: Build debug native helpers for unit tests
         working-directory: native
@@ -706,10 +747,12 @@ jobs:
           retention-days: 1
 
       - name: Build optimized git-helper for perf suites
+        if: ${{ needs.changes.outputs.test_perf == 'true' }}
         working-directory: native
         run: cargo build --locked --profile ci-release -p poracode-git-helper
 
       - name: Upload optimized git-helper for perf suites
+        if: ${{ needs.changes.outputs.test_perf == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-perf-git-helper
@@ -746,10 +789,30 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: bun
+          registry-cache: none
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
+
+      # Vitest 5 content-hashes transformed modules in `node_modules/.vitest-cache`.
+      # Master pushes refresh each shard's cache; PRs and merge_group restore read-only.
+      - name: Cache Vitest module transforms (master)
+        if: github.ref == 'refs/heads/master'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.vitest-cache
+          key: vitest-fs-${{ runner.os }}-shard-${{ matrix.shard }}-${{ hashFiles('bun.lock', 'vitest.config.ts', 'tsconfig.json', 'lingui.config.ts') }}-${{ github.sha }}
+          restore-keys: |
+            vitest-fs-${{ runner.os }}-shard-${{ matrix.shard }}-${{ hashFiles('bun.lock', 'vitest.config.ts', 'tsconfig.json', 'lingui.config.ts') }}-
+
+      - name: Restore Vitest module transforms
+        if: github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.vitest-cache
+          key: vitest-fs-${{ runner.os }}-shard-${{ matrix.shard }}-${{ hashFiles('bun.lock', 'vitest.config.ts', 'tsconfig.json', 'lingui.config.ts') }}-${{ github.sha }}
+          restore-keys: |
+            vitest-fs-${{ runner.os }}-shard-${{ matrix.shard }}-${{ hashFiles('bun.lock', 'vitest.config.ts', 'tsconfig.json', 'lingui.config.ts') }}-
 
       - name: Download debug native helpers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -799,7 +862,7 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: bun
+          registry-cache: none
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
@@ -853,7 +916,7 @@ jobs:
 
   browser_layout:
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.browser_layout == 'true' }}
     uses: ./.github/workflows/browser-layout.yml
 
   ci_gate:
@@ -886,6 +949,7 @@ jobs:
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
           CORE_REQUIRED: ${{ needs.changes.outputs.core }}
+          BROWSER_LAYOUT_REQUIRED: ${{ needs.changes.outputs.browser_layout }}
           TUI_REQUIRED: ${{ needs.changes.outputs.tui }}
           WEBSITE_REQUIRED: ${{ needs.changes.outputs.website }}
           TEST_PERF_REQUIRED: ${{ needs.changes.outputs.test_perf }}
@@ -898,6 +962,7 @@ jobs:
           const jobs = JSON.parse(process.env.JOB_RESULTS);
           for (const key of [
             "CORE_REQUIRED",
+            "BROWSER_LAYOUT_REQUIRED",
             "TUI_REQUIRED",
             "WEBSITE_REQUIRED",
             "TEST_PERF_REQUIRED",
@@ -911,11 +976,11 @@ jobs:
           const required = new Set(["changes", "fmt"]);
           if (process.env.CORE_REQUIRED === "true" || process.env.TUI_REQUIRED === "true" || process.env.WEBSITE_REQUIRED === "true") required.add("typecheck");
           if (process.env.CORE_REQUIRED === "true") {
-            required.add("browser_layout");
             required.add("lint");
             required.add("test_native_helpers");
             required.add("test_shard");
           }
+          if (process.env.BROWSER_LAYOUT_REQUIRED === "true") required.add("browser_layout");
           if (process.env.TEST_PERF_REQUIRED === "true") required.add("test_perf");
           if (process.env.RUST_HELPER_REQUIRED === "true") required.add("rust_helper");
           if (process.env.MCP_RELAY_REQUIRED === "true") required.add("mcp_relay");

@@ -5,19 +5,23 @@ import {
   ExternalLink,
   FileDiff,
   GitPullRequest,
+  Layers,
   RefreshCw,
 } from "lucide-react";
 import { plural } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
-import type { GitFileChange, GitStatusResult } from "@/shared/contracts";
+import type { GitFileChange, GitStatusResult, ThreadPullRequestLink } from "@/shared/contracts";
+import { orderThreadPullRequestsForDisplay } from "@/shared/threadPullRequests";
 import type { SyncAction } from "@/renderer/actions/gitCommandRunner";
 import { gitPull, gitPush, gitSync } from "@/renderer/actions/gitActions";
 import { isGitActionLeaseHeld } from "@/renderer/actions/gitActionFeedback";
 import { openGitReview } from "@/renderer/actions/panelActions";
 import { DiffStat } from "@/renderer/components/common";
+import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { StartTruncatedText } from "@/renderer/components/common/StartTruncatedText";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
+import { useThread } from "@/renderer/state/useThread";
 import {
   gitReviewActionStoreKey,
   useGitReviewActionStore,
@@ -29,6 +33,7 @@ import {
   describePrStatus,
   getPrStatusTone,
   isPrVisible,
+  normalizeMergeQueueRemovalReason,
   PR_STATUS_LABEL,
   PR_TONE_TEXT_CLASS,
   summarizePrChecks,
@@ -47,8 +52,15 @@ import {
   type ThreadToolPreviewRow,
 } from "./ThreadToolPreviewCard";
 import { useCloseRailCard } from "./ThreadToolRailButton";
+import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
 const MAX_CHANGED_FILE_LINES = 3;
+const MAX_LINKED_PR_LINES = 3;
+
+function MoreItemsLabel({ hidden }: { hidden: number }) {
+  const { t } = useLingui();
+  return <span className="text-muted">{t`+${hidden} more`}</span>;
+}
 
 /** Changed files once each: conflicted first, then staged, then unstaged. */
 export function orderedChangedFiles(status: GitStatusResult): GitFileChange[] {
@@ -89,6 +101,7 @@ export function GitToolPreview(props: {
   const { threadId, projectId, worktreePath } = props;
   const { t } = useLingui();
   const closeCard = useCloseRailCard();
+  const thread = useThread(threadId);
   const status = useGitStore((s) =>
     worktreePath ? s.worktreeStatuses[worktreePath] : s.statuses[projectId],
   );
@@ -96,12 +109,11 @@ export function GitToolPreview(props: {
     worktreePath ? s.worktreeSourceInfo[worktreePath] : undefined,
   );
   const pr = useGitStore((s) => s.prData[resolvePrKey(projectId, worktreePath)] ?? undefined);
-  const checks = useGitStore((s) =>
-    pr?.number ? s.prDetails[`${projectId}#${pr.number}`]?.checks : undefined,
+  const details = useGitStore((s) =>
+    pr?.number ? s.prDetails[`${projectId}#${pr.number}`] : undefined,
   );
-  const headBranch = useGitStore((s) =>
-    pr?.number ? s.prDetails[`${projectId}#${pr.number}`]?.headBranch : undefined,
-  );
+  const checks = details?.checks;
+  const headBranch = details?.headBranch;
   const visibility = useGitStore(
     useShallow((s) =>
       worktreePath ? deriveWorktreeActionVisibility(s, projectId, worktreePath) : null,
@@ -115,6 +127,7 @@ export function GitToolPreview(props: {
     return <ThreadToolPreviewCard icon={FileDiff} title={title} empty={t`Not a Git repository`} />;
   }
 
+  const orderedLinkedPrs = orderThreadPullRequestsForDisplay(thread?.pullRequests ?? []);
   const topRows: ThreadToolPreviewRow[] = [];
   const bottomRows: ThreadToolPreviewRow[] = [];
   const changed = status ? orderedChangedFiles(status) : [];
@@ -179,6 +192,18 @@ export function GitToolPreview(props: {
   const hidden = changed.length - shownFiles.length;
   const fetchProblem = status?.remoteFetchProblem;
 
+  function openLinkedPr(link: ThreadPullRequestLink) {
+    if (link.projectId === projectId && link.number > 0) {
+      openPullRequestReview({ projectId, worktreePath, prNumber: link.number });
+      closeCard();
+      return;
+    }
+    if (link.url) {
+      openExternalWithFeedback(link.url);
+      closeCard();
+    }
+  }
+
   const hasVisiblePr = pr !== undefined && isPrVisible(pr.state, worktreePath !== undefined);
   let prBlock = null;
   if (pr && hasVisiblePr) {
@@ -188,8 +213,27 @@ export function GitToolPreview(props: {
       mergeable: pr.mergeable,
       mergeStateStatus: pr.mergeStateStatus,
     };
-    const tone = getPrStatusTone(pr.state, checksStatus, mergeStatus);
-    const phrase = describePrStatus(pr.state, checksStatus, mergeStatus);
+    const isInMergeQueue = details?.isInMergeQueue ?? pr.isInMergeQueue ?? false;
+    const mergeQueue = details?.mergeQueue ?? pr.mergeQueue;
+    const mergeQueueRemoval = details?.mergeQueueRemoval;
+    const tone = getPrStatusTone(pr.state, checksStatus, mergeStatus, isInMergeQueue);
+    const phrase = describePrStatus(pr.state, checksStatus, mergeStatus, isInMergeQueue);
+    const queuePositionSuffix =
+      isInMergeQueue && pr.state === "open" && mergeQueue?.position && mergeQueue.position > 0
+        ? ` #${mergeQueue.position}`
+        : "";
+    const statusText = `${t(PR_STATUS_LABEL[phrase])}${queuePositionSuffix}`;
+    const matchingLink = orderedLinkedPrs.find(
+      (item) => item.effective.projectId === projectId && item.effective.number === pr.number,
+    );
+    const stack =
+      pr.stack && pr.stack.size > 1
+        ? pr.stack
+        : matchingLink?.effective.stack && matchingLink.effective.stack.size > 1
+          ? matchingLink.effective.stack
+          : matchingLink?.stackPosition && matchingLink.stackSize && matchingLink.stackSize > 1
+            ? { position: matchingLink.stackPosition, size: matchingLink.stackSize }
+            : undefined;
     const counts = checks && checks.length > 0 ? summarizePrChecks(checks) : undefined;
     const checksLine = counts
       ? [
@@ -205,18 +249,35 @@ export function GitToolPreview(props: {
         ].join(" · ")
       : "";
     const head = headBranch ?? status?.branch;
+    const removalReason = normalizeMergeQueueRemovalReason(mergeQueueRemoval?.reason);
+    const removalText =
+      removalReason === "checks-failed"
+        ? t`Removed from merge queue: checks failed`
+        : removalReason === "merge-conflict"
+          ? t`Removed from merge queue: merge conflict`
+          : t`Removed from merge queue`;
     prBlock = (
-      <div className="space-y-0.5">
+      <div className="space-y-0.5 pt-1">
         <ThreadToolPreviewRows
           rows={[
             {
               key: "pr",
               label: t`Pull request`,
               value: (
-                <>
-                  #{pr.number}{" "}
-                  <span className={PR_TONE_TEXT_CLASS[tone]}>{t(PR_STATUS_LABEL[phrase])}</span>
-                </>
+                <span className="inline-flex items-center justify-end gap-1.5">
+                  <span>
+                    #{pr.number} <span className={PR_TONE_TEXT_CLASS[tone]}>{statusText}</span>
+                  </span>
+                  {stack ? (
+                    <span
+                      className="inline-flex shrink-0 items-center gap-0.5 rounded-2xl border border-[var(--hairline-soft)] bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted tabular-nums"
+                      title={t`Stack ${stack.position}/${stack.size}`}
+                    >
+                      <Layers className="size-2.5 shrink-0" aria-hidden="true" />
+                      {stack.position}/{stack.size}
+                    </span>
+                  ) : null}
+                </span>
               ),
             },
           ]}
@@ -231,10 +292,117 @@ export function GitToolPreview(props: {
             {pr.baseBranch} ← {head}
           </p>
         ) : null}
+        {!isInMergeQueue && mergeQueueRemoval ? (
+          <p className="truncate text-[11px] leading-4 text-warning">{removalText}</p>
+        ) : null}
         {checksLine ? <ThreadToolPreviewNote>{checksLine}</ThreadToolPreviewNote> : null}
       </div>
     );
   }
+
+  const otherLinkedPrs =
+    pr && hasVisiblePr
+      ? orderedLinkedPrs.filter(
+          (item) =>
+            !(item.effective.projectId === projectId && item.effective.number === pr.number),
+        )
+      : orderedLinkedPrs;
+  const shownLinkedPrs = otherLinkedPrs.slice(0, MAX_LINKED_PR_LINES);
+  const hiddenLinkedPrs = otherLinkedPrs.length - shownLinkedPrs.length;
+  const linkedPrBlock =
+    otherLinkedPrs.length > 0 ? (
+      <div className="space-y-1 pt-1">
+        <ThreadToolPreviewRows
+          rows={[
+            {
+              key: "linked-prs",
+              label:
+                orderedLinkedPrs.length > 1 || (pr && hasVisiblePr)
+                  ? t`Pull requests`
+                  : t`Pull request`,
+              value: String(otherLinkedPrs.length),
+            },
+          ]}
+        />
+        <ThreadToolPreviewItems
+          items={[
+            ...shownLinkedPrs.map(({ effective: link, stackPosition, stackSize }) => {
+              const state = link.state ?? "open";
+              const isQueued = Boolean(link.isInMergeQueue && state === "open");
+              const isNonOpenOrDraft =
+                state === "merged" || state === "closed" || state === "draft" || link.isDraft;
+              const linkMergeStatus = {
+                reviewDecision: link.reviewDecision,
+                mergeable: link.mergeable,
+                mergeStateStatus: link.mergeStateStatus,
+              };
+              const linkTone = getPrStatusTone(state, link.checksStatus, linkMergeStatus, isQueued);
+              const linkPhrase = describePrStatus(
+                state,
+                link.checksStatus,
+                linkMergeStatus,
+                isQueued,
+              );
+              const queuePos = link.mergeQueue?.position;
+              const linkStack =
+                link.stack && link.stack.size > 1
+                  ? link.stack
+                  : stackPosition && stackSize && stackSize > 1
+                    ? { position: stackPosition, size: stackSize }
+                    : undefined;
+              const canOpen =
+                (link.projectId === projectId && link.number > 0) || Boolean(link.url);
+              const titleText = link.title || t`Pull request #${link.number}`;
+              return {
+                key: `${link.projectId}:${link.repository}#${link.number}`,
+                ariaLabel: `${titleText} #${link.number}`,
+                label: (
+                  <span className="flex w-full min-w-0 items-center gap-1.5">
+                    <PrStateIcon
+                      state={state}
+                      isDraft={link.isDraft}
+                      isInMergeQueue={isQueued}
+                      tone={linkTone}
+                      size={12}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{titleText}</span>
+                  </span>
+                ),
+                detail: (
+                  <span className="inline-flex items-center gap-1 text-[10px] tabular-nums">
+                    <span className="font-mono">#{link.number}</span>
+                    {isQueued ? (
+                      <span className="text-warning">
+                        {queuePos && queuePos > 0 ? `${t`Queued`} #${queuePos}` : t`Queued`}
+                      </span>
+                    ) : isNonOpenOrDraft ? (
+                      <span className={PR_TONE_TEXT_CLASS[linkTone]}>
+                        {t(PR_STATUS_LABEL[linkPhrase])}
+                      </span>
+                    ) : null}
+                    {linkStack ? (
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-2xl border border-[var(--hairline-soft)] bg-foreground/[0.04] px-1 py-px font-mono text-[10px] leading-none text-muted tabular-nums">
+                        <Layers className="size-2.5 shrink-0" aria-hidden="true" />
+                        {linkStack.position}/{linkStack.size}
+                      </span>
+                    ) : null}
+                  </span>
+                ),
+                ...(canOpen ? { onPress: () => openLinkedPr(link) } : {}),
+              };
+            }),
+            ...(hiddenLinkedPrs > 0
+              ? [
+                  {
+                    key: "more-prs",
+                    label: <MoreItemsLabel hidden={hiddenLinkedPrs} />,
+                  },
+                ]
+              : []),
+          ]}
+        />
+      </div>
+    ) : null;
 
   const syncAction = status
     ? railGitSyncAction({ status, worktreeSyncAction: visibility?.syncAction })
@@ -287,6 +455,7 @@ export function GitToolPreview(props: {
         <ThreadToolPreviewNote>{t`Couldn't fetch from ${fetchProblem.remote}`}</ThreadToolPreviewNote>
       ) : null}
       {prBlock}
+      {linkedPrBlock}
       {hasActions ? (
         <ThreadToolPreviewActions>
           {syncAction !== null ? (

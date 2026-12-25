@@ -11378,79 +11378,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Starred"
+            "value": "Pinned"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mit Stern"
+            "value": "Angepinnt"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Destacado"
+            "value": "Fijado"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Favori"
+            "value": "Épinglé"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "スター付き"
+            "value": "ピン留め済み"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "별표 표시됨"
+            "value": "고정됨"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Oznaczony gwiazdką"
+            "value": "Przypięty"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Favorita"
+            "value": "Fixado"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Со звездой"
+            "value": "Закреплён"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Yıldızlı"
+            "value": "Sabitlendi"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Із зіркою"
+            "value": "Закріплено"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Đã gắn sao"
+            "value": "Đã ghim"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已加星标"
+            "value": "已固定"
           }
         }
       }

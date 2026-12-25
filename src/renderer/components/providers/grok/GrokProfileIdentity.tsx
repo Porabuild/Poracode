@@ -21,6 +21,7 @@ export function GrokProfileIdentity(props: {
   /** Detected auth state for this profile's key, rendered on the key row. */
   authDescription: string;
   refreshStatus: () => Promise<unknown>;
+  refreshPackageStatus: () => Promise<unknown>;
 }) {
   if (!useAgentSettingsHost().canManageProfiles) return null;
   return <GrokProfileIdentityBody {...props} />;
@@ -32,6 +33,7 @@ function GrokProfileIdentityBody(props: {
   sdkPackageStatus: AgentStatus | undefined;
   authDescription: string;
   refreshStatus: () => Promise<unknown>;
+  refreshPackageStatus: () => Promise<unknown>;
 }) {
   const { t } = useLingui();
   const settingsHost = useAgentSettingsHost();
@@ -134,6 +136,7 @@ function GrokProfileIdentityBody(props: {
           packageStatus={props.sdkPackageStatus}
           authDescription={props.authDescription}
           refreshStatus={props.refreshStatus}
+          refreshPackageStatus={props.refreshPackageStatus}
         />
       </div>
     </div>

@@ -93,6 +93,14 @@ export function usePrReviewData(input: {
           useGitStore.getState().setPrDetails(cacheKey, res.details);
           if (res.pr) useGitStore.getState().setPrData(prKey, res.pr);
           const resolvedSource = res.details.source ?? res.pr?.source ?? source;
+          void reviewClient(resolvedSource)
+            .stack({ projectLocation: location, prNumber })
+            .then((stackRes) => {
+              if (isCurrent()) useGitStore.getState().setPrStack(cacheKey, stackRes.stack);
+            })
+            .catch(() => {
+              if (isCurrent()) useGitStore.getState().setPrStack(cacheKey, null);
+            });
           if (resolvedSource && !resolvedSource.capabilities.reviewThreads) return;
           const { threads } = await reviewClient(resolvedSource).threads({
             projectLocation: location,

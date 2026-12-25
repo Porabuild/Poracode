@@ -135,6 +135,10 @@ const INVALID_RESULT_CASES = [
   ["ghCreatePr", null],
   ["forgeCreatePr", null],
   ["forgePostPrComment", null],
+  ["forgeGetPrStack", null],
+  ["forgeLinkPrStack", null],
+  ["forgeRestackPr", null],
+  ["forgeMergePrStack", null],
   ["ghPostPrComment", null],
   ["startThread", null],
   ["ensureThreadRunning", null],
@@ -164,15 +168,15 @@ describe("remote procedure result goldens", () => {
     );
   });
 
-  it("counts 195 allowlisted procedures, contracts, and unique contracts", () => {
+  it("counts 201 allowlisted procedures, contracts, and unique contracts", () => {
     expect({
       allowlisted: PROCEDURE_NAMES.length,
       contracts: REMOTE_PROCEDURE_CONTRACTS.length,
       uniqueContracts: CONTRACTS_BY_NAME.size,
-    }).toEqual({ allowlisted: 195, contracts: 195, uniqueContracts: 195 });
+    }).toEqual({ allowlisted: 201, contracts: 201, uniqueContracts: 201 });
   });
 
-  it("partitions 67 omitted and 128 json result procedures by fixture and producer schema", () => {
+  it("partitions 69 omitted and 132 json result procedures by fixture and producer schema", () => {
     expect(
       OMITTED_NAMES.filter((name) => ipcProcedureMap[name].resultSchema !== omittedResultSchema),
       "fixture-omitted procedures missing the producer omitted schema",
@@ -186,9 +190,9 @@ describe("remote procedure result goldens", () => {
       jsonContracts: JSON_NAMES.length,
       omittedSchemas: OMITTED_SCHEMA_NAMES.length,
     }).toEqual({
-      omittedFixtures: 67,
-      jsonContracts: 128,
-      omittedSchemas: 67,
+      omittedFixtures: 69,
+      jsonContracts: 132,
+      omittedSchemas: 69,
     });
   });
 

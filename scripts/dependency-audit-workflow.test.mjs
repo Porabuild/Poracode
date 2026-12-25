@@ -32,11 +32,26 @@ void test("dependency audit fails on high or critical production advisories only
   assert.deepEqual(workflow.permissions, { contents: "read" });
 });
 
+void test("dependency audit checks advisories for every Rust workspace crate", async () => {
+  const workflow = parse(await readFile(workflowUrl, "utf8"));
+  const audit = workflow.jobs.rust.steps.find(
+    (step) => step.name === "Audit every workspace crate",
+  );
+  assert.match(audit.run, /^cargo deny .*--workspace .*check advisories$/u);
+  assert.equal(audit["continue-on-error"], undefined, "a failing audit must fail the job");
+});
+
 void test("dependency audit runs on manifest changes and on a weekly schedule", async () => {
   const workflow = parse(await readFile(workflowUrl, "utf8"));
   for (const event of ["pull_request", "push"]) {
     const paths = workflow.on[event].paths;
-    for (const path of ["package.json", "bun.lock", "bunfig.toml", "website/package.json"]) {
+    for (const path of [
+      "package.json",
+      "bun.lock",
+      "bunfig.toml",
+      "website/package.json",
+      "native/Cargo.lock",
+    ]) {
       assert.ok(paths.includes(path), `${event} must trigger on ${path}`);
     }
   }

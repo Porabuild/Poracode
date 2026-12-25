@@ -30,9 +30,11 @@ after(() => {
   }
 });
 
-function compilerArtifact(args) {
+function compilerArtifact(args, { env }) {
+  const targetDirectory = args[args.indexOf("--target-dir") + 1];
+  assert.equal(env.CARGO_BUILD_BUILD_DIR, targetDirectory, "no reused intermediates");
   return join(
-    args[args.indexOf("--target-dir") + 1],
+    targetDirectory,
     args[args.indexOf("--target") + 1],
     "launcher",
     "poracode-pty-job-owner.exe",
@@ -64,7 +66,7 @@ function fakeCompiler(command, args, options) {
   assert(args.includes("warnings"));
   assert.equal(options.windowsHide, true);
   assert.equal(options.cwd, resolve("native"));
-  const compiled = compilerArtifact(args);
+  const compiled = compilerArtifact(args, options);
   mkdirSync(dirname(compiled), { recursive: true });
   writeFileSync(compiled, guiBytes(args[args.indexOf("--target") + 1]));
 }
@@ -239,7 +241,8 @@ if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
           hostOnly: true,
           run: (command, args, options) => {
             const value = fakeCompiler(command, args, options);
-            if (command === "cargo") writeFileSync(compilerArtifact(args), "not a GUI executable");
+            if (command === "cargo")
+              writeFileSync(compilerArtifact(args, options), "not a GUI executable");
             return value;
           },
         }),
@@ -256,7 +259,7 @@ if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
       run: (command, args, options) => {
         const result = fakeCompiler(command, args, options);
         if (command === "cargo") {
-          sidecar = `${compilerArtifact(args)}.pdb`;
+          sidecar = `${compilerArtifact(args, options)}.pdb`;
           writeFileSync(sidecar, "retained compiler debug data");
         }
         return result;
@@ -267,7 +270,7 @@ if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
     assert.equal(paths.length, 3);
     assert(paths.includes("manifest.json"));
     for (const target of ["win32-x64", "win32-arm64"])
-      assert(paths.includes(`${target}/pty-job-owner-v1.exe`));
+      assert(paths.includes(`${target}/poracode-pty-job-owner.exe`));
   });
 
   void test("reuses verified matching bytes without recompiling or rewriting the manifest", () => {
@@ -329,6 +332,12 @@ if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
     });
     assert.equal(builds, 1);
     assert.notEqual(updated.sourceSha256, manifest.sourceSha256);
+    assert.equal(
+      updated.targets[hostTarget].relativePath,
+      `${hostTarget}/poracode-pty-job-owner.exe`,
+    );
+    assert.equal(existsSync(join(directory, filename)), false);
+    assert.deepEqual(ptyJobOwnerResource(outDir).manifest, updated);
     preparePtyJobOwner({
       outDir,
       hostOnly: true,
@@ -359,7 +368,7 @@ if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
   void test("preserves changed cached executable bytes without a rebuild fallback", () => {
     const outDir = join(root, "changed-cache");
     preparePtyJobOwner({ outDir, run: fakeCompiler });
-    const path = join(outDir, `win32-${process.arch}`, "pty-job-owner-v1.exe");
+    const path = join(outDir, `win32-${process.arch}`, "poracode-pty-job-owner.exe");
     writeFileSync(path, "changed owned fixture");
     let calls = 0;
     assert.throws(() => preparePtyJobOwner({ outDir, run: () => calls++ }), /content.*differs/);
@@ -384,7 +393,7 @@ if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
   void test("preserves a partial build rather than overwriting it", () => {
     const outDir = join(root, "partial");
     mkdirSync(join(outDir, `win32-${process.arch}`), { recursive: true });
-    const pending = join(outDir, `win32-${process.arch}`, "pty-job-owner-v1.exe.pending.exe");
+    const pending = join(outDir, `win32-${process.arch}`, "poracode-pty-job-owner.exe.pending.exe");
     writeFileSync(pending, "retained partial artifact");
     let calls = 0;
     assert.throws(() => preparePtyJobOwner({ outDir, run: () => calls++ }), /partial.*preserve/);

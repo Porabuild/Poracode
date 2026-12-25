@@ -40,15 +40,24 @@ function rendererProject(
 }
 
 // Dedicated CI shard runners only execute Vitest, so they can use all vCPUs.
-// Local runs keep half the cores and split further when heavy-run-gate.mjs
-// reports sibling worktrees so developer machines stay responsive.
+// Local runs cap workers conservatively (at most 4 total across active gate
+// slots) so parallel coding agents and desktop responsiveness stay unaffected.
+const explicitMaxWorkers = process.env.PORACODE_VITEST_MAX_WORKERS?.trim();
 const gatePeers = Number.parseInt(process.env.PORACODE_HEAVY_GATE_PEERS ?? "", 10);
-const maxWorkers =
-  process.env.CI && !gatePeers
+const gateSlots = Number.parseInt(process.env.PORACODE_HEAVY_GATE_SLOTS ?? "", 10);
+const localConcurrency = Math.max(
+  1,
+  Number.isInteger(gateSlots) && gateSlots > 0 ? gateSlots : 1,
+  Number.isInteger(gatePeers) && gatePeers > 0 ? gatePeers : 1,
+);
+const localBudget = Math.min(4, Math.max(2, Math.floor(availableParallelism() / 2)));
+const maxWorkers = explicitMaxWorkers
+  ? Number.isInteger(Number(explicitMaxWorkers)) && Number(explicitMaxWorkers) > 0
+    ? Number(explicitMaxWorkers)
+    : explicitMaxWorkers
+  : process.env.CI && !gatePeers
     ? "100%"
-    : gatePeers > 1
-      ? Math.max(2, Math.floor(availableParallelism() / 2 / gatePeers))
-      : "50%";
+    : Math.max(2, Math.floor(localBudget / localConcurrency));
 
 // PR runs can scope unit shards to the architecture layer touched ("renderer"
 // or "node"); master pushes, shared edits, and local runs keep all projects.

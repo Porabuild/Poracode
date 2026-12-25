@@ -210,6 +210,24 @@ mod tests {
             [],
         )?;
 
+        let session = super::super::ManagedCustodySession::new(&owner, path.as_ref())
+            .map_err(|e| e.message)?;
+        let blocked = session
+            .read(&json!({"path":path,"authority":authority,"query":"startupBlockedScopes"}))
+            .map_err(|e| e.message)?;
+        assert_eq!(blocked, json!(["scope-active", "scope-quarantined"]));
+        for (query, key, expected) in [
+            ("executionScopesClear", "unrelated", false),
+            ("recoveryScopesClear", "unrelated", true),
+            ("recoveryScopesClear", "scope-quarantined", false),
+            ("recoveryScopesClear", "scope-active", false),
+        ] {
+            let clear = session
+                .read(&json!({"path":path,"authority":authority,"query":query,"scopeKeys":[key]}))
+                .map_err(|e| e.message)?;
+            assert_eq!(clear, expected);
+        }
+
         let projection = super::super::read(
             &owner,
             &json!({"path":path,"authority":authority,"query":"projection"}),

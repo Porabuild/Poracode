@@ -1,44 +1,68 @@
-//! Native agent detection, usage, ACP registry, hooks, session import, LSP,
+//! Native agent detection, usage, ACP registry, hooks
 //! and HexVoice service (`DetectionUsageService`) for `poracode-hostd`.
 //!
 //! PROVIDER ISOLATION: All built-in provider metadata is declared in the
 //! static `AGENT_DETECTION_SPECS` table. Every handler operates uniformly over
 //! `&AgentDetectionSpec` with zero `kind == "<provider>"` branches.
 
+use super::hook_plugins::HookPlugins;
 use poracode_forge_http::tls_config;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::env;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
 
+use super::agent_cli::AgentTarget;
 use super::binary_exec::{command_for_binary, run_command_with_timeout};
+use super::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
 use super::detection::binary::{
-    invalidate_binary_caches, read_binary_version_bounded, resolve_binary,
+    extract_semver_like, invalidate_binary_caches, read_binary_version_bounded, resolve_binary,
     resolve_binary_with_search, user_home_dir,
 };
-use super::detection::capabilities::apply_status_overlay;
+use super::detection::capabilities::{ProviderStatusOverlay, apply_status_overlay};
+#[cfg(any(windows, test))]
+use super::detection::providers::managed_install;
 use super::detection::providers::{
-    ConfiguredAgentInstance, parse_configured_agent_instances, probe_acp_generic,
-    probe_provider_runtime,
+    ConfiguredAgentInstance, apply_agent_settings, config_defaults, configured_agent_instances,
+    configured_agent_instances_in, detected_executable, probe_acp_generic, probe_provider_runtime,
+    reuses_startup_inventory,
 };
-use super::detection::status_cache::{read_status_cache_at, write_status_cache_atomic};
+use super::detection::status_cache::{
+    StartupVersions, read_status_cache_at, write_status_cache_with_versions,
+};
+use super::lsp::LanguageServers;
+use super::providers::account_support::package_support;
+use super::session_import::{ImportStore, SessionImportScanner, import_events, import_stores};
 use super::usage::UsageService;
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
+
+mod accounts;
+mod model_providers;
+mod status_seed;
+mod update_run;
+#[cfg(any(windows, test))]
+mod wsl_detection;
+use update_run::UpdateTarget;
+#[cfg(any(windows, test))]
+pub(super) use wsl_detection::quote_posix_sh;
+#[cfg(windows)]
+pub(super) use wsl_detection::{login_path_prefix, run_wsl_script};
+
 const ACP_REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
-const MAX_LSP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const HEX_MAX_AUDIO_BYTES: usize = 16_000 * 2 * 300 + 44;
 const HEX_JOBS_MAX_ENTRIES: usize = 16;
 const HEX_JOB_TERMINAL_TTL_MS: u128 = 300_000;
+/// A busy machine takes seconds to start a CLI.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const LATEST_VERSION_TTL: Duration = Duration::from_secs(15 * 60);
 const LATEST_VERSION_MAX_ENTRIES: usize = 64;
 const ACCOUNT_CACHE_TTL_MS: u128 = 60_000;
@@ -79,7 +103,7 @@ const HANDLED_METHODS: &[&str] = &[
     "hexVoice",
 ];
 
-// Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ Declarative Provider Detection Registry Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
+// --- Declarative Provider Detection Registry ---
 
 #[derive(Clone, Copy, Debug)]
 pub struct AgentDetectionSpec {
@@ -94,6 +118,11 @@ pub struct AgentDetectionSpec {
     pub base_spawn_env: &'static [(&'static str, &'static str)],
     pub built_in_update: Option<(&'static str, &'static [&'static str])>,
     pub verify_built_in_version_change: bool,
+    /// After an update, confirm that the CLI starts and repair it once if not.
+    pub verify_install_after_update: bool,
+    /// Prefer the owning package manager. Native self-updates must not
+    /// fall back to installing a second copy through npm or brew.
+    pub self_update_only: bool,
     pub prefer_package_manager_on_windows: &'static [&'static str],
     pub windows_npm_install_args: &'static [&'static str],
     pub npm_package: Option<&'static str>,
@@ -105,12 +134,16 @@ pub struct AgentDetectionSpec {
     pub latest_version_urls: &'static [&'static str],
     pub auth_logout_supported: bool,
     pub first_class_acp_registry_id: Option<&'static str>,
-    pub hook_plugin_dir_name: Option<&'static str>,
     pub hook_plugin_bundled_version: &'static str,
-    pub session_roots: &'static [&'static str],
-    pub session_ext: Option<&'static str>,
     pub supports_one_shot: bool,
+    /// Delegated runs may use the one-shot command while no chat runtime of
+    /// this agent is ready. Every delegated run is a chat session for now, so
+    /// no agent declares it.
+    pub delegates_one_shot: bool,
     pub supports_resume: bool,
+    /// Longest a blocking host MCP tool call may stay open before this
+    /// agent's client stops waiting for it; unset keeps the host's limit.
+    pub mcp_max_blocking_call_ms: Option<u64>,
     pub presentation_mode: &'static str,
     pub presentation_modes: &'static [&'static str],
     pub wsl_presentation_modes: Option<&'static [&'static str]>,
@@ -136,6 +169,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: Some(("claude", &["update"])),
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: Some("@anthropic-ai/claude-code"),
@@ -147,12 +182,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("claude-hook"),
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[".claude/projects"],
-        session_ext: Some("jsonl"),
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -195,6 +229,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: Some(("codex", &["update"])),
         verify_built_in_version_change: false,
+        verify_install_after_update: true,
+        self_update_only: false,
         prefer_package_manager_on_windows: &["npm-global", "pnpm-global", "bun-global"],
         windows_npm_install_args: &[],
         npm_package: Some("@openai/codex"),
@@ -206,12 +242,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: true,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("codex-hook"),
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[".codex/sessions"],
-        session_ext: Some("jsonl"),
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -251,6 +286,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: None,
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: Some("@google/gemini-cli"),
@@ -262,12 +299,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("gemini-hook"),
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[".gemini/tmp"],
-        session_ext: Some("json"),
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -275,7 +311,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         mcp_scope_gui: "launch",
         default_models: &[
             ("gemini-2.5-pro", "2.5 Pro"),
-            ("gemini-2.5-flash", "2.5 Flash"),
+            ("gemini-3.5-flash-lite", "3.5 Flash Lite"),
+            ("gemini-3.8-flash", "3.8 Flash"),
         ],
         default_efforts: &[],
         default_effort: None,
@@ -294,6 +331,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: Some(("copilot", &["update"])),
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: Some("@github/copilot"),
@@ -305,12 +344,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("copilot-hook"),
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -341,29 +379,47 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: Some(("qwen", &["update"])),
         verify_built_in_version_change: true,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
-        npm_package: Some("@qwen-code/qwen-code"),
+        npm_package: None,
         homebrew_cask: None,
-        brew_formula: Some("qwen-code"),
+        brew_formula: None,
         winget: None,
-        installer_posix: None,
-        installer_windows: None,
-        latest_version_urls: &[],
+        installer_posix: Some((
+            "sh",
+            &[
+                "-c",
+                "curl -fsSL https://qwen-code.oss-accelerate.aliyuncs.com/install.sh | bash",
+            ],
+        )),
+        installer_windows: Some((
+            "powershell.exe",
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "irm https://qwen-code.oss-accelerate.aliyuncs.com/install.ps1 | iex",
+            ],
+        )),
+        latest_version_urls: &[
+            "https://qwen-code.oss-accelerate.aliyuncs.com/channels/manifest.json",
+        ],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
-        hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
+        hook_plugin_bundled_version: "1.0.0",
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
-        default_models: &[("qwen3.8-max", "Qwen3.8 Max")],
+        default_models: &[("qwen3.8-flash", "Qwen3.8 Flash")],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
@@ -381,6 +437,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: Some(("qodercli", &["update"])),
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: Some("@qoder-ai/qodercli"),
@@ -392,12 +450,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("qoder-hook"),
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -421,6 +478,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: Some(("grok", &["update"])),
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: true,
         prefer_package_manager_on_windows: &["npm-global"],
         windows_npm_install_args: &["--allow-scripts=@xai-official/grok"],
         npm_package: Some("@xai-official/grok"),
@@ -435,12 +494,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         ],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("grok-hook"),
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -467,6 +525,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: None,
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: Some("@moonshot-ai/kimi-code"),
@@ -493,12 +553,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &["https://code.kimi.com/kimi-code/latest"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -526,6 +585,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[("MUSE_NO_AUTO_UPDATE", "1")],
         built_in_update: None,
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: None,
@@ -546,15 +607,14 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
                 "irm https://dev.meta.ai/install.ps1 | iex",
             ],
         )),
-        latest_version_urls: &[],
+        latest_version_urls: &["https://api.meta.ai/muse-code/channels/muse-stable"],
         auth_logout_supported: true,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -579,9 +639,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         ],
         config_files: &[".gemini/antigravity/settings.json"],
         login_command: Some("agy"),
-        base_spawn_env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
+        base_spawn_env: &[poracode_supervisor::ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV],
         built_in_update: Some(("agy", &["update"])),
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: None,
@@ -595,12 +657,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         ],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -624,6 +685,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[("COMMANDCODE_SKIP_UPDATES", "1")],
         built_in_update: Some(("command-code", &["update"])),
         verify_built_in_version_change: false,
+        verify_install_after_update: true,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: Some("command-code"),
@@ -635,12 +698,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("commandcode-hook"),
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -664,6 +726,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: None,
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: None,
@@ -674,7 +738,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
             "sh",
             &[
                 "-c",
-                "npm install --ignore-scripts --include=optional --prefix \"$HOME/.opencode2\" \"@opencode/cli@^2.0.0\" && npm --prefix \"$HOME/.opencode2/node_modules/@opencode/cli\" run postinstall && \"$HOME/.opencode2/node_modules/@opencode/cli/bin/opencode.exe\" --version",
+                "npm install --ignore-scripts --include=optional --prefix \"$HOME/.opencode2\" \"@opencode/cli@^2.4.1\" && npm --prefix \"$HOME/.opencode2/node_modules/@opencode/cli\" run postinstall && \"$HOME/.opencode2/node_modules/@opencode/cli/bin/opencode.exe\" --version",
             ],
         )),
         installer_windows: Some((
@@ -682,18 +746,17 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
             &[
                 "-NoProfile",
                 "-Command",
-                "$ErrorActionPreference = \"Stop\"; npm install --ignore-scripts --include=optional --prefix \"$env:USERPROFILE/.opencode2\" \"@opencode/cli@^2.0.0\"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm --prefix \"$env:USERPROFILE/.opencode2/node_modules/@opencode/cli\" run postinstall; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & \"$env:USERPROFILE/.opencode2/node_modules/@opencode/cli/bin/opencode.exe\" --version; exit $LASTEXITCODE",
+                "$ErrorActionPreference = \"Stop\"; npm install --ignore-scripts --include=optional --prefix \"$env:USERPROFILE/.opencode2\" \"@opencode/cli@^2.4.1\"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm --prefix \"$env:USERPROFILE/.opencode2/node_modules/@opencode/cli\" run postinstall; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & \"$env:USERPROFILE/.opencode2/node_modules/@opencode/cli/bin/opencode.exe\" --version; exit $LASTEXITCODE",
             ],
         )),
         latest_version_urls: &["https://registry.npmjs.org/@opencode%2Fcli/latest"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: Some("opencode-hook"),
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "gui",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -726,6 +789,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: Some(("pi", &["update", "self"])),
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: Some("@earendil-works/pi-coding-agent"),
@@ -744,12 +809,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[".pi/agent/sessions"],
-        session_ext: Some("jsonl"),
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: Some(&["terminal"]),
@@ -773,6 +837,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[("DROID_DISABLE_AUTO_UPDATE", "true")],
         built_in_update: Some(("droid", &["update"])),
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: Some("droid"),
@@ -783,13 +849,12 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         installer_windows: None,
         latest_version_urls: &[],
         auth_logout_supported: false,
-        first_class_acp_registry_id: Some("factory-droid"),
-        hook_plugin_dir_name: None,
+        first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "gui",
         presentation_modes: &["gui"],
         wsl_presentation_modes: None,
@@ -813,6 +878,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: None,
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: None,
@@ -836,12 +903,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &["https://static.devin.ai/cli/current/manifest.json"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: Some(90_000),
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -870,6 +936,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         base_spawn_env: &[],
         built_in_update: None,
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: Some("@deepseek-ai/dsh"),
@@ -881,12 +949,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &[],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "gui",
         presentation_modes: &["gui"],
         wsl_presentation_modes: None,
@@ -908,11 +975,13 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         version_args: &["--version"],
         auth_env_vars: &["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
         auth_files: &[],
-        config_files: &[".fx/config.json"],
+        config_files: &[".fx/settings.json"],
         login_command: Some("fx login"),
         base_spawn_env: &[("FX_AUTO_UPGRADE", "0")],
         built_in_update: Some(("fx", &["upgrade"])),
         verify_built_in_version_change: false,
+        verify_install_after_update: false,
+        self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
         npm_package: None,
@@ -924,12 +993,11 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         latest_version_urls: &["https://releases.fx.sh/latest.txt"],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_dir_name: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -942,86 +1010,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         default_sandbox_modes: &[],
     },
 ];
-
-// Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ Declarative LSP Server Registry Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
-
-struct LspServerSpec {
-    language_id: &'static str,
-    commands: &'static [(&'static str, &'static [&'static str])],
-}
-
-const LSP_SERVER_SPECS: &[LspServerSpec] = &[
-    LspServerSpec {
-        language_id: "typescript",
-        commands: &[
-            ("node_modules/.bin/typescript-language-server", &["--stdio"]),
-            ("typescript-language-server", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "python",
-        commands: &[("pyright-langserver", &["--stdio"]), ("pylsp", &[])],
-    },
-    LspServerSpec {
-        language_id: "go",
-        commands: &[("gopls", &["serve"])],
-    },
-    LspServerSpec {
-        language_id: "css",
-        commands: &[
-            ("node_modules/.bin/vscode-css-language-server", &["--stdio"]),
-            ("vscode-css-language-server", &["--stdio"]),
-            ("css-languageserver", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "html",
-        commands: &[
-            (
-                "node_modules/.bin/vscode-html-language-server",
-                &["--stdio"],
-            ),
-            ("vscode-html-language-server", &["--stdio"]),
-            ("html-languageserver", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "json",
-        commands: &[
-            (
-                "node_modules/.bin/vscode-json-language-server",
-                &["--stdio"],
-            ),
-            ("vscode-json-language-server", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "rust",
-        commands: &[("rust-analyzer", &[])],
-    },
-];
-
-struct LspSession {
-    language_id: String,
-    stdin: Arc<Mutex<ChildStdin>>,
-    child: Arc<Mutex<Child>>,
-    pending_responses: Arc<Mutex<HashMap<String, mpsc::Sender<Value>>>>,
-    shutdown: Arc<AtomicBool>,
-    reader_thread: Option<JoinHandle<()>>,
-}
-
-impl LspSession {
-    fn terminate(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if let Some(handle) = self.reader_thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 pub(super) struct HexVoiceJob {
@@ -1210,6 +1198,47 @@ fn status_wsl_distro(status: &Value) -> Option<&str> {
         .or_else(|| status["wslDistro"].as_str())
 }
 
+fn accepted_status<'a>(
+    statuses: &'a (Vec<Value>, Vec<Value>),
+    agent_kind: &str,
+    wsl_distro: Option<&str>,
+) -> Option<&'a Value> {
+    let rows = if wsl_distro.is_some() {
+        &statuses.1
+    } else {
+        &statuses.0
+    };
+    rows.iter().find(|row| {
+        row["kind"] == agent_kind
+            && wsl_distro.is_none_or(|distro| status_wsl_distro(row) == Some(distro))
+    })
+}
+
+/// The version of `agent_kind` its accepted status on this host reports.
+pub(super) fn accepted_version(statuses: &AcceptedStatuses, agent_kind: &str) -> Option<String> {
+    let guard = statuses.lock().unwrap_or_else(|p| p.into_inner());
+    accepted_status(&guard, agent_kind, None)?["version"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The skill names the accepted status of `agent_kind` reports as disabled,
+/// on this host or in `wsl_distro`.
+pub(super) fn disabled_skill_names(
+    statuses: &AcceptedStatuses,
+    agent_kind: &str,
+    wsl_distro: Option<&str>,
+) -> Vec<String> {
+    let guard = statuses.lock().unwrap_or_else(|p| p.into_inner());
+    accepted_status(&guard, agent_kind, wsl_distro)
+        .and_then(|row| row["capabilities"]["disabledSkillNames"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
 fn normalize_cached_wsl_status(mut item: Value) -> Value {
     if let Some(obj) = item.as_object_mut()
         && let Some(distro) = obj.remove("wslDistro")
@@ -1233,7 +1262,10 @@ fn filter_wsl_statuses(statuses: &[Value], allowed: Option<&[String]>) -> Vec<Va
 
 pub(super) type AcceptedStatuses = Arc<Mutex<(Vec<Value>, Vec<Value>)>>;
 
+type SessionCloser = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct DetectionUsageService {
+    pub(super) sidecar_config: Option<super::sidecar_host::SidecarHostConfig>,
     base_dir: PathBuf,
     db: Arc<EmbeddedDb>,
     settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
@@ -1242,22 +1274,41 @@ pub struct DetectionUsageService {
     acp_registry_url: String,
     discovery_cancelled: Arc<AtomicBool>,
     discovery_epoch: Arc<AtomicU64>,
+    /// What supersedes a scoped refresh: a full one or shutdown, never cancel.
+    refresh_epoch: AtomicU64,
     startup_state: Arc<Mutex<StartupDiscoveryState>>,
     accepted_statuses: AcceptedStatuses,
+    status_cache_complete: Arc<AtomicBool>,
+    // Retain the discovery row only while a live quota read supplies auth.
+    usage_auth_sources: Mutex<HashMap<String, (Value, Value)>>,
     sweep_commit_lock: Arc<Mutex<()>>,
     probe_slots: Arc<DiscoveryProbeSlots>,
     usage: UsageService,
     acp_auth_ops: Mutex<HashMap<String, (u128, Arc<AtomicBool>)>>,
-    lsp_sessions: Mutex<HashMap<String, LspSession>>,
+    /// Sign-ins that finished or were cancelled; their ids cannot start again.
+    retired_logins: Mutex<VecDeque<String>>,
+    language_servers: LanguageServers,
+    session_import: SessionImportScanner,
     hex_jobs: Arc<Mutex<HashMap<String, HexVoiceJob>>>,
     hex_voice: super::hex_voice::HexVoiceRuntime,
     account_cache: Mutex<HashMap<String, (u128, Value)>>,
     latest_version_cache: Mutex<HashMap<String, (Instant, Value)>>,
     search_path_override: Option<Vec<PathBuf>>,
     acp_skip_warm_probe: bool,
+    /// Stops the live sessions of an adapter kind before its install goes.
+    session_closer: Option<SessionCloser>,
+    /// Where the packaged helpers, the hook forwarder among them, are.
+    helpers_dir: Option<PathBuf>,
+    /// Stands in for the user's home when hook files are edited.
+    #[cfg(test)]
+    hook_home: Option<PathBuf>,
 }
 
 impl DetectionUsageService {
+    pub(super) fn diagnostics_source(&self) -> super::lsp::diagnostics::Source {
+        self.language_servers.diagnostics_source()
+    }
+
     pub(super) fn routing_statuses(&self) -> AcceptedStatuses {
         Arc::clone(&self.accepted_statuses)
     }
@@ -1278,30 +1329,41 @@ impl DetectionUsageService {
                 .build()
                 .into(),
         };
+        super::detection::binary::set_probe_root(&base_dir);
         let usage = UsageService::new(base_dir.clone(), Arc::clone(&db), None, Arc::clone(&events));
         let hex_voice = super::hex_voice::HexVoiceRuntime::new(&base_dir);
         let mut svc = Self {
             base_dir,
             db,
             settings: None,
+            language_servers: LanguageServers::new(Arc::clone(&events)),
             events,
             http_agent,
             acp_registry_url: ACP_REGISTRY_URL.to_owned(),
             discovery_cancelled: Arc::new(AtomicBool::new(false)),
             discovery_epoch: Arc::new(AtomicU64::new(0)),
+            refresh_epoch: AtomicU64::new(0),
             startup_state: Arc::new(Mutex::new(StartupDiscoveryState::default())),
             accepted_statuses: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
+            status_cache_complete: Arc::new(AtomicBool::new(false)),
+            usage_auth_sources: Mutex::new(HashMap::new()),
             sweep_commit_lock: Arc::new(Mutex::new(())),
             probe_slots: Arc::new(DiscoveryProbeSlots::default()),
+            sidecar_config: None,
             usage,
             acp_auth_ops: Mutex::new(HashMap::new()),
-            lsp_sessions: Mutex::new(HashMap::new()),
+            retired_logins: Mutex::new(VecDeque::new()),
+            session_import: SessionImportScanner::default(),
             hex_jobs: Arc::new(Mutex::new(HashMap::new())),
             hex_voice,
             account_cache: Mutex::new(HashMap::new()),
             latest_version_cache: Mutex::new(HashMap::new()),
             search_path_override: None,
             acp_skip_warm_probe: false,
+            session_closer: None,
+            helpers_dir: super::hook_plugins::installed_helpers_dir(),
+            #[cfg(test)]
+            hook_home: None,
         };
         svc.preload_caches();
         svc
@@ -1313,17 +1375,30 @@ impl DetectionUsageService {
         self
     }
 
+    pub fn close_sessions_with(&mut self, closer: impl Fn(&str) + Send + Sync + 'static) {
+        self.session_closer = Some(Box::new(closer));
+    }
+
     fn preload_caches(&mut self) {
         if let Some(decoded) = self.read_status_cache_from_disk()
             && !decoded.future_version
             && let Ok(mut guard) = self.accepted_statuses.lock()
         {
+            self.status_cache_complete
+                .store(decoded.from_cache, Ordering::Release);
             *guard = (decoded.windows, decoded.wsl);
+        }
+        if let Some(path) = status_seed::seed_path(|name| std::env::var(name).ok()) {
+            self.seed_statuses(&path, Self::is_mock_agents_mode());
         }
     }
 
     pub fn handles_method(&self, method: &str) -> bool {
         HANDLED_METHODS.contains(&method)
+    }
+
+    pub(super) fn disable_usage_collection(&self) {
+        self.usage.disable_collection();
     }
 
     pub fn with_settings(
@@ -1341,13 +1416,10 @@ impl DetectionUsageService {
         self
     }
 
-    pub fn set_secret_storage_key(&self, key_b64: &str) {
-        self.usage.set_secret_storage_key(key_b64);
-    }
-
     pub fn clean_shutdown(&self) {
         self.discovery_cancelled.store(true, Ordering::Release);
         self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
+        self.refresh_epoch.fetch_add(1, Ordering::SeqCst);
         self.probe_slots.wake_waiters();
         self.usage.clean_shutdown();
         if let Ok(mut ops) = self.acp_auth_ops.lock() {
@@ -1355,11 +1427,7 @@ impl DetectionUsageService {
                 flag.store(true, Ordering::Release);
             }
         }
-        if let Ok(mut sessions) = self.lsp_sessions.lock() {
-            for (_, mut session) in sessions.drain() {
-                session.terminate();
-            }
-        }
+        self.language_servers.shutdown();
         self.hex_voice.clean_shutdown();
         if let Ok(mut jobs) = self.hex_jobs.lock() {
             jobs.clear();
@@ -1393,24 +1461,29 @@ impl DetectionUsageService {
             "manageAgentCredentials" => self.manage_agent_credentials(params),
             "manageModelProviders" => self.manage_model_providers(params),
             "getAgentHookPluginStatuses" => self.get_agent_hook_plugin_statuses(params),
-            "installAgentHookPlugin" => self.install_agent_hook_plugin(params),
-            "uninstallAgentHookPlugin" => self.uninstall_agent_hook_plugin(params),
+            "installAgentHookPlugin" => self.change_agent_hook_plugin(params, HookPlugins::install),
+            "uninstallAgentHookPlugin" => {
+                self.change_agent_hook_plugin(params, HookPlugins::uninstall)
+            }
             "listImportableSessions" => self.list_importable_sessions(params),
             "importSessionTranscript" => self.import_session_transcript(params),
-            "lspStart" => self.lsp_start(params),
-            "lspStop" => self.lsp_stop(params),
-            "lspSendMessage" => self.lsp_send_message(params),
+            "lspStart" => self.language_servers.start(params),
+            "lspStop" => self.language_servers.stop(params),
+            "lspSendMessage" => self.language_servers.send(params),
             "hexVoice" => self.hex_voice(params),
             _ => Err(format!("Unsupported detection/usage method: {method}")),
         }
     }
 
-    // Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ Agent Detection & Status Cache Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
+    // --- Agent Detection & Status Cache ---
 
     fn read_status_cache_from_disk(
         &self,
     ) -> Option<super::detection::status_cache::DecodedStatusCache> {
         let mut decoded = read_status_cache_at(&self.base_dir)?;
+        for status in &mut decoded.windows {
+            apply_terminal_login_env(status);
+        }
         decoded.wsl = decoded
             .wsl
             .into_iter()
@@ -1504,25 +1577,7 @@ impl DetectionUsageService {
 
     fn get_agent_statuses(&self, params: &Value) -> Result<Value, String> {
         let wsl_distros = Self::parse_wsl_distros(params);
-        let result = if let Some(decoded) = self.read_status_cache_from_disk() {
-            if decoded.future_version {
-                json!({
-                    "windows": [],
-                    "wsl": [],
-                    "fromCache": false,
-                })
-            } else {
-                if let Ok(mut guard) = self.accepted_statuses.lock() {
-                    *guard = (decoded.windows.clone(), decoded.wsl.clone());
-                }
-                let filtered_wsl = filter_wsl_statuses(&decoded.wsl, wsl_distros.as_deref());
-                json!({
-                    "windows": decoded.windows,
-                    "wsl": filtered_wsl,
-                    "fromCache": decoded.from_cache,
-                })
-            }
-        } else {
+        let result = {
             let guard = self
                 .accepted_statuses
                 .lock()
@@ -1531,50 +1586,46 @@ impl DetectionUsageService {
             json!({
                 "windows": guard.0,
                 "wsl": filtered_wsl,
-                "fromCache": !guard.0.is_empty() || !filtered_wsl.is_empty(),
+                "fromCache": self.status_cache_complete.load(Ordering::Acquire),
             })
         };
 
-        let pending_sweep = if !self.discovery_cancelled.load(Ordering::Acquire) {
+        // Cancel reset what has started, so this request can begin it again.
+        let pending_sweep = {
             let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
-            if self.discovery_cancelled.load(Ordering::Acquire) {
-                None
-            } else {
-                let start_native = !startup.native_started;
-                if start_native {
-                    startup.native_started = true;
-                }
-                let new_wsl_distros: Vec<String> = if let Some(ref distros) = wsl_distros {
-                    distros
-                        .iter()
-                        .filter(|d| startup.wsl_distros.insert((*d).clone()))
-                        .cloned()
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-
-                if start_native || !new_wsl_distros.is_empty() {
-                    // Read or bump discovery_epoch under startup_state so concurrent
-                    // getAgentStatuses calls cannot race and abort each other.
-                    let epoch = if start_native {
-                        self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1
-                    } else {
-                        self.discovery_epoch.load(Ordering::Acquire)
-                    };
-                    let sweep_wsl =
-                        if start_native && new_wsl_distros.is_empty() && wsl_distros.is_none() {
-                            None
-                        } else {
-                            Some(new_wsl_distros)
-                        };
-                    Some((start_native, sweep_wsl, epoch))
-                } else {
-                    None
-                }
+            let start_native = !startup.native_started;
+            if start_native {
+                startup.native_started = true;
             }
-        } else {
-            None
+            let new_wsl_distros: Vec<String> = if let Some(ref distros) = wsl_distros {
+                distros
+                    .iter()
+                    .filter(|d| startup.wsl_distros.insert((*d).clone()))
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            if start_native || !new_wsl_distros.is_empty() {
+                self.discovery_cancelled.store(false, Ordering::Release);
+                // Read or bump discovery_epoch under startup_state so concurrent
+                // getAgentStatuses calls cannot race and abort each other.
+                let epoch = if start_native {
+                    self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1
+                } else {
+                    self.discovery_epoch.load(Ordering::Acquire)
+                };
+                let sweep_wsl =
+                    if start_native && new_wsl_distros.is_empty() && wsl_distros.is_none() {
+                        None
+                    } else {
+                        Some(new_wsl_distros)
+                    };
+                Some((start_native, sweep_wsl, epoch))
+            } else {
+                None
+            }
         };
 
         if let Some((start_native, sweep_wsl, epoch)) = pending_sweep {
@@ -1588,6 +1639,7 @@ impl DetectionUsageService {
             let discovery_cancelled = Arc::clone(&self.discovery_cancelled);
             let discovery_epoch = Arc::clone(&self.discovery_epoch);
             let accepted_statuses = Arc::clone(&self.accepted_statuses);
+            let status_cache_complete = Arc::clone(&self.status_cache_complete);
             let sweep_commit_lock = Arc::clone(&self.sweep_commit_lock);
             let probe_slots = Arc::clone(&self.probe_slots);
             let search_path_override = self.search_path_override.clone();
@@ -1602,8 +1654,10 @@ impl DetectionUsageService {
                         &discovery_cancelled,
                         &discovery_epoch,
                         &accepted_statuses,
+                        &status_cache_complete,
                         &sweep_commit_lock,
                         &probe_slots,
+                        None,
                         start_native,
                         true,
                         true,
@@ -1617,6 +1671,32 @@ impl DetectionUsageService {
         }
 
         Ok(result)
+    }
+
+    /// One agent's status, keeping the last version of an unchanged executable.
+    fn probe_remembering(
+        &self,
+        spec: &AgentDetectionSpec,
+        instance: Option<&ConfiguredAgentInstance>,
+        shared_settings: &Value,
+    ) -> Value {
+        let mut status = probe_spec_instance_mode(
+            spec,
+            instance,
+            self.search_path_override.as_deref(),
+            Some(&self.base_dir),
+            false,
+            Some(&StartupVersions::remembered(&self.base_dir)),
+        );
+        if Self::is_mock_agents_mode() {
+            let accepted = self
+                .accepted_statuses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            status_seed::restore_mock_agent(&mut status, &accepted.0);
+        }
+        apply_agent_settings(spec.kind, &mut status, shared_settings);
+        status
     }
 
     fn probe_selected_agent(&self, params: &Value) -> Result<Value, String> {
@@ -1634,7 +1714,7 @@ impl DetectionUsageService {
             self.settings.as_deref(),
             Some(&self.db),
         )?;
-        let configured_instances = parse_configured_agent_instances(&shared_settings);
+        let configured_instances = configured_agent_instances(&self.base_dir, &shared_settings);
         let disabled = shared_settings["disabledAgents"]
             .as_array()
             .is_some_and(|agents| {
@@ -1654,7 +1734,6 @@ impl DetectionUsageService {
                     find_detection_spec(agent_kind)
                 }
             });
-        let search = self.search_path_override.as_deref();
         let status = if disabled {
             if let Some(inst) = instance {
                 Some(disabled_stub_status(agent_kind, &inst.label, spec))
@@ -1669,12 +1748,10 @@ impl DetectionUsageService {
                     Some(probe_acp_generic(instance))
                 }
             } else {
-                spec.map(|spec| {
-                    probe_spec_instance(spec, Some(instance), search, Some(&self.base_dir))
-                })
+                spec.map(|spec| self.probe_remembering(spec, Some(instance), &shared_settings))
             }
         } else {
-            spec.map(|spec| probe_spec_native(spec, search))
+            spec.map(|spec| self.probe_remembering(spec, None, &shared_settings))
         };
 
         Ok(json!({
@@ -1712,11 +1789,20 @@ impl DetectionUsageService {
     fn refresh_agent_statuses(&self, params: &Value) -> Result<Value, String> {
         invalidate_binary_caches();
         let (scope, param_wsl) = Self::parse_refresh_scope(params);
-        self.discovery_cancelled.store(false, Ordering::Release);
+        // Cancel stops full discovery only; a scoped refresh follows an install
+        // or sign-in the user is waiting on.
+        static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+        let (cancelled, current_epoch): (&AtomicBool, &AtomicU64) = if scope.is_scoped {
+            (&NEVER_CANCELLED, &self.refresh_epoch)
+        } else {
+            (&self.discovery_cancelled, &self.discovery_epoch)
+        };
         let epoch = if scope.is_scoped {
             // Keep in-flight startup discovery sweeps alive across targeted single-card refreshes.
-            self.discovery_epoch.load(Ordering::Acquire)
+            self.refresh_epoch.load(Ordering::Acquire)
         } else {
+            self.discovery_cancelled.store(false, Ordering::Release);
+            self.refresh_epoch.fetch_add(1, Ordering::SeqCst);
             let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
             if scope.include_native {
                 startup.native_started = true;
@@ -1755,11 +1841,13 @@ impl DetectionUsageService {
             &self.db,
             self.settings.as_deref(),
             &self.events,
-            &self.discovery_cancelled,
-            &self.discovery_epoch,
+            cancelled,
+            current_epoch,
             &self.accepted_statuses,
+            &self.status_cache_complete,
             &self.sweep_commit_lock,
             &self.probe_slots,
+            self.sidecar_config.as_ref(),
             scope.include_native,
             publish_wsl_bulk,
             false,
@@ -1779,17 +1867,72 @@ impl DetectionUsageService {
         }))
     }
 
-    // Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ Usage Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
+    // --- Usage ---
 
     fn get_provider_usage(&self, params: &Value) -> Result<Value, String> {
         self.usage.get_provider_usage(params)
     }
 
     fn refresh_provider_usage(&self, params: &Value) -> Result<Value, String> {
-        self.usage.refresh_provider_usage(params)
+        let start = now_ms();
+        let epoch = self.discovery_epoch.load(Ordering::Acquire);
+        let response = self.usage.refresh_provider_usage(params)?;
+        if params["force"] == true
+            && response["fromCache"] == false
+            && let Some(snapshots) = response["snapshots"].as_array()
+        {
+            let _commit = self
+                .sweep_commit_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if epoch == self.discovery_epoch.load(Ordering::Acquire) {
+                let mut guard = self
+                    .accepted_statuses
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                for snap in snapshots {
+                    if !snap["fetchedAt"]
+                        .as_u64()
+                        .is_some_and(|ts| u128::from(ts) >= start)
+                    {
+                        continue;
+                    }
+                    let Some(id) = snap["providerId"].as_str() else {
+                        continue;
+                    };
+                    let Some(status) = guard.0.iter_mut().find(|row| row["kind"] == id) else {
+                        continue;
+                    };
+                    let mut sources = self
+                        .usage_auth_sources
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    // Revert only the exact projection made by a previous
+                    // report. A new discovery result always takes precedence.
+                    let previous = sources
+                        .remove(id)
+                        .filter(|(_, projected)| projected == status);
+                    if previous.is_none() && status["authState"] != "unknown" {
+                        continue;
+                    }
+                    let original =
+                        previous.map_or_else(|| status.clone(), |(original, _)| original);
+                    let mut updated = original.clone();
+                    if super::detection::providers::confirm_usage_auth(&mut updated, snap) {
+                        sources.insert(id.to_owned(), (original, updated.clone()));
+                    }
+                    if updated != *status {
+                        *status = updated;
+                        self.events
+                            .publish(json!({"type":"agent-status-updated","status":status}));
+                    }
+                }
+            }
+        }
+        Ok(response)
     }
 
-    // Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ ACP Registry & Agent Lifecycle Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
+    // --- ACP Registry & Agent Lifecycle ---
 
     fn acp_registry_ctx(&self) -> super::acp_registry::AcpRegistryContext<'_> {
         super::acp_registry::AcpRegistryContext {
@@ -1801,11 +1944,36 @@ impl DetectionUsageService {
             registry_url: &self.acp_registry_url,
             search_path_override: self.search_path_override.as_deref(),
             skip_warm_probe: self.acp_skip_warm_probe,
+            launch_guard: if Self::is_mock_agents_mode() {
+                super::launch_guard::LaunchGuard::REFUSE
+            } else {
+                super::launch_guard::LaunchGuard::default()
+            },
+            close_sessions: self
+                .session_closer
+                .as_deref()
+                .map(|close| close as &dyn Fn(&str)),
         }
     }
 
     fn list_acp_registry(&self) -> Result<Value, String> {
-        super::acp_registry::list_registry(&self.acp_registry_ctx())
+        let (manifest, updated) = super::acp_registry::auto_update::list_and_update(
+            &self.acp_registry_ctx(),
+            &self.wsl_project_distros(),
+        )?;
+        for install in updated {
+            let env = if install.distro.is_some() {
+                "wsl"
+            } else {
+                "windows"
+            };
+            self.reprobe_installation(&install.kind, env, install.distro.as_deref());
+        }
+        Ok(manifest)
+    }
+
+    fn wsl_project_distros(&self) -> Vec<String> {
+        self.db.enabled_wsl_distros().unwrap_or_default()
     }
 
     fn install_acp_registry_agent(&self, params: &Value) -> Result<Value, String> {
@@ -1850,9 +2018,12 @@ impl DetectionUsageService {
         let agent_kind = params["agentKind"]
             .as_str()
             .ok_or_else(|| "agentKind is required".to_owned())?;
-        let Some(spec) = find_detection_spec(agent_kind) else {
+        let Some(spec) = base_detection_spec(agent_kind) else {
             return Ok(build_unsupported_update_result());
         };
+        if Self::is_mock_agents_mode() {
+            return Err("Agent updates are unavailable while mock agents are enabled.".to_owned());
+        }
         let env_kind =
             params["envKind"]
                 .as_str()
@@ -1897,7 +2068,16 @@ impl DetectionUsageService {
             });
 
         let install_path = if env_kind == "wsl" {
-            None
+            #[cfg(windows)]
+            let resolved = match (wsl_distro.as_deref(), executable_path.as_deref()) {
+                (Some(distro), Some(path)) => resolve_wsl_install_path(path, &|script| {
+                    wsl_detection::run_wsl_script(distro, script)
+                }),
+                _ => None,
+            };
+            #[cfg(not(windows))]
+            let resolved = None;
+            resolved
         } else {
             executable_path
                 .as_deref()
@@ -1911,11 +2091,14 @@ impl DetectionUsageService {
             executable_path.as_deref(),
             install_path.as_deref(),
             env_kind,
-            false,
+            super::detection::providers::requires_channel_install(
+                spec.kind,
+                pre_version.as_deref(),
+            ),
         );
         let mut fallback = command
             .as_ref()
-            .filter(|c| c.strategy == "built-in")
+            .filter(|c| c.strategy == "built-in" && !spec.self_update_only)
             .and_then(|_| {
                 resolve_update_command_with_install_path(
                     spec,
@@ -1961,7 +2144,13 @@ impl DetectionUsageService {
             if env_kind == "wsl" {
                 #[cfg(windows)]
                 if let Some(distro) = wsl_distro.as_deref() {
-                    let batch = probe_wsl_distro_batch(distro, &[spec], &BTreeSet::new());
+                    let batch = wsl_detection::probe_wsl_distro_batch(
+                        distro,
+                        &[wsl_detection::WslAgent::builtin(spec)],
+                        &BTreeSet::new(),
+                        &wsl_detection::read_login_env(distro),
+                        &wsl_detection::run_wsl_script,
+                    );
                     return batch
                         .first()
                         .and_then(|s| s["version"].as_str())
@@ -1977,77 +2166,174 @@ impl DetectionUsageService {
             }
         };
 
-        let result = run_update_with_executor(
+        let target = UpdateTarget {
+            env_kind,
+            wsl_distro: wsl_distro.as_deref(),
+        };
+        // A self-updater may write through the manager that installed the CLI.
+        let installed_manager = [install_path.as_deref(), executable_path.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|path| resolve_shared_update_command(spec, Some(path), env_kind, true, true))
+            .map(|plan| plan.strategy);
+        let deadline = update_run::queue_deadline();
+        let installation = executable_path.as_deref().unwrap_or(spec.kind);
+        let _installation = match target.lock_installation(
+            &[
+                installation,
+                install_path.as_deref().unwrap_or(installation),
+            ],
+            deadline,
+        ) {
+            Ok(lock) => lock,
+            Err(message) => {
+                return Ok(json!({
+                    "ok": false,
+                    "strategy": primary_cmd.strategy,
+                    "output": message,
+                }));
+            }
+        };
+        let mut check_starts = || {
+            executable_path
+                .as_deref()
+                .map_or(Ok(()), |path| target.check_starts(spec, path))
+        };
+        let result = update_run::run_update(
             spec,
             primary_cmd,
             fallback.as_ref(),
             pre_version.as_deref(),
-            |plan| execute_update_command(plan, env_kind, wsl_distro.as_deref()),
+            |plan| {
+                let manager = match plan.strategy {
+                    "built-in" => installed_manager,
+                    "installer" => None,
+                    strategy => Some(strategy),
+                };
+                target.run(plan, manager, deadline)
+            },
             probe_version,
+            spec.verify_install_after_update
+                .then_some(&mut check_starts),
         );
 
-        if result["ok"].as_bool() == Some(true) {
-            self.reprobe_and_publish_single(spec, env_kind, wsl_distro.as_deref());
+        // A CLI that no longer starts was changed too.
+        if result["ok"].as_bool() == Some(true) || spec.verify_install_after_update {
+            invalidate_binary_caches();
+            self.reprobe_installation(agent_kind, env_kind, wsl_distro.as_deref());
         }
 
         Ok(result)
     }
 
-    fn reprobe_and_publish_single(
-        &self,
-        spec: &'static AgentDetectionSpec,
-        env_kind: &str,
-        wsl_distro: Option<&str>,
-    ) {
-        let updated_status = if env_kind == "wsl" {
-            #[cfg(windows)]
-            if let Some(distro) = wsl_distro {
-                probe_wsl_distro_batch(distro, &[spec], &BTreeSet::new())
-                    .into_iter()
-                    .next()
-            } else {
-                None
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = wsl_distro;
-                None
-            }
-        } else {
-            Some(probe_spec_native(spec, None))
+    /// Detect again every agent the updated executable runs: a provider and its
+    /// profiles share one install.
+    fn reprobe_installation(&self, agent_kind: &str, env_kind: &str, wsl_distro: Option<&str>) {
+        let in_wsl = env_kind == "wsl";
+        let same_distro =
+            |row: &Value| wsl_distro.is_none() || status_wsl_distro(row) == wsl_distro;
+        let kinds = {
+            let guard = self
+                .accepted_statuses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let rows = if in_wsl { &guard.1 } else { &guard.0 };
+            kinds_sharing_install(rows.iter().filter(|row| same_distro(row)), agent_kind)
         };
-
-        let Some(status) = updated_status else {
+        let Ok((shared_settings, _)) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        ) else {
             return;
         };
+        let updated = if in_wsl {
+            self.reprobe_in_distro(&shared_settings, &kinds, wsl_distro)
+        } else {
+            let instances = configured_agent_instances(&self.base_dir, &shared_settings);
+            kinds
+                .iter()
+                .filter_map(|kind| {
+                    let instance = instances.iter().find(|instance| &instance.kind == kind);
+                    let spec = instance.map_or_else(
+                        || base_detection_spec(kind),
+                        |instance| find_detection_spec(&instance.driver),
+                    )?;
+                    Some(self.probe_remembering(spec, instance, &shared_settings))
+                })
+                .collect()
+        };
+        if updated.is_empty() {
+            return;
+        }
 
+        let _commit = self
+            .sweep_commit_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let (windows_out, wsl_out) = {
             let mut guard = self
                 .accepted_statuses
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            if env_kind == "wsl" {
-                guard.1.retain(|s| {
-                    !(s["kind"].as_str() == Some(spec.kind)
-                        && (wsl_distro.is_none() || status_wsl_distro(s) == wsl_distro))
-                });
-                guard.1.push(status.clone());
-            } else {
-                guard.0.retain(|s| s["kind"].as_str() != Some(spec.kind));
-                guard.0.push(status.clone());
+            let rows = if in_wsl { &mut guard.1 } else { &mut guard.0 };
+            for status in &updated {
+                rows.retain(|row| !(row["kind"] == status["kind"] && same_distro(row)));
+                rows.push(status.clone());
             }
             (guard.0.clone(), guard.1.clone())
         };
 
-        write_status_cache_atomic(&self.base_dir, &windows_out, &wsl_out);
+        if self.status_cache_complete.load(Ordering::Acquire) {
+            write_status_cache_with_versions(&self.base_dir, &windows_out, &wsl_out, None);
+        }
+        for status in updated {
+            self.events.publish(json!({
+                "type": "agent-status-updated",
+                "status": status,
+            }));
+        }
         self.events.publish(json!({
-            "type": "agent-status-updated",
-            "status": status,
+            "type": if in_wsl { "wsl-agent-statuses" } else { "windows-agent-statuses" },
+            "statuses": if in_wsl { &wsl_out } else { &windows_out },
         }));
-        self.events.publish(json!({
-            "type": if env_kind == "wsl" { "wsl-agent-statuses" } else { "windows-agent-statuses" },
-            "statuses": if env_kind == "wsl" { &wsl_out } else { &windows_out },
-        }));
+    }
+
+    #[cfg(windows)]
+    fn reprobe_in_distro(
+        &self,
+        shared_settings: &Value,
+        kinds: &BTreeSet<String>,
+        wsl_distro: Option<&str>,
+    ) -> Vec<Value> {
+        // Mock agents are never probed, and this probe runs the installed CLI.
+        let Some(distro) = wsl_distro.filter(|_| !Self::is_mock_agents_mode()) else {
+            return Vec::new();
+        };
+        let specs: Vec<&AgentDetectionSpec> = AGENT_DETECTION_SPECS
+            .iter()
+            .filter(|spec| kinds.contains(spec.kind))
+            .collect();
+        let instances =
+            configured_agent_instances_in(&self.base_dir, shared_settings, Some(distro));
+        let agents = wsl_detection::wsl_agents(&specs, instances, Some(kinds));
+        let mut rows = wsl_detection::reprobe(distro, &agents, &self.base_dir);
+        for (agent, row) in agents.iter().zip(&mut rows) {
+            if let Some(spec) = agent.spec {
+                apply_agent_settings(spec.kind, row, shared_settings);
+            }
+        }
+        rows
+    }
+
+    #[cfg(not(windows))]
+    #[allow(clippy::unused_self)]
+    fn reprobe_in_distro(
+        &self,
+        _shared_settings: &Value,
+        _kinds: &BTreeSet<String>,
+        _wsl_distro: Option<&str>,
+    ) -> Vec<Value> {
+        Vec::new()
     }
 
     fn fetch_text_with_limit(&self, url: &str, accept: &str, max_bytes: usize) -> Option<String> {
@@ -2130,7 +2416,7 @@ impl DetectionUsageService {
             return Ok(result);
         }
 
-        let Some(spec) = find_detection_spec(agent_kind) else {
+        let Some(spec) = base_detection_spec(agent_kind) else {
             return Ok(json!({ "source": "unknown" }));
         };
 
@@ -2168,23 +2454,54 @@ impl DetectionUsageService {
                 }
             });
 
+        let install_path = executable_path
+            .as_deref()
+            .filter(|_| {
+                env_kind != "wsl"
+                    && (spec.self_update_only
+                        || (env_kind != "windows"
+                            && spec.brew_formula.is_some()
+                            && spec.built_in_update.is_none()))
+            })
+            .and_then(|path| fs::canonicalize(path).ok())
+            .map(|path| path.to_string_lossy().into_owned());
+        let manager = resolve_update_command_with_install_path(
+            spec,
+            executable_path.as_deref(),
+            install_path.as_deref(),
+            env_kind,
+            false,
+        );
+        // A release check may run before discovery. Only execute the provider's
+        // locally resolved command, never an executable path supplied by a client.
+        let release_status = cached_status.or_else(|| {
+            if !spec.self_update_only || env_kind == "wsl" || params["executablePath"].is_string() {
+                return None;
+            }
+            let version = executable_path.as_deref().and_then(|path| {
+                read_binary_version_bounded(
+                    Path::new(path),
+                    spec.version_args,
+                    &BTreeMap::new(),
+                    Duration::from_secs(3),
+                )
+            });
+            Some(
+                json!({"envKind":env_kind,"installed":executable_path.is_some(),"version":version}),
+            )
+        });
+        let Some(spec) = release_spec(*spec, release_status.as_ref(), manager.as_ref()) else {
+            return Ok(json!({ "source": "unknown" }));
+        };
         let use_brew_formula = if let Some(formula) = spec.brew_formula
             && spec.built_in_update.is_none()
             && env_kind != "windows"
-            && let Some(exec_path) = executable_path.as_deref()
+            && executable_path.is_some()
         {
-            let install_path = fs::canonicalize(exec_path)
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned());
-            resolve_update_command_with_install_path(
-                spec,
-                Some(exec_path),
-                install_path.as_deref(),
-                env_kind,
-                false,
-            )
-            .is_some_and(|cmd| cmd.strategy == "brew")
-            .then_some(formula)
+            manager
+                .as_ref()
+                .is_some_and(|cmd| cmd.strategy == "brew")
+                .then_some(formula)
         } else {
             None
         };
@@ -2284,86 +2601,54 @@ impl DetectionUsageService {
         {
             return Ok(val.clone());
         }
-        let account = read_account_from_spec(spec);
-        let result = match account {
-            Some(acc) => json!({ "account": acc }),
-            None => json!({}),
+        let Some(account) =
+            read_account_from_spec(spec).or_else(|| self.detected_account(agent_kind, params))
+        else {
+            // Not remembered: detection may still be running.
+            return Ok(json!({}));
         };
+        let result = json!({ "account": account });
         if let Ok(mut cache) = self.account_cache.lock() {
             insert_account_cache_entry(&mut cache, agent_kind.to_owned(), now, result.clone());
         }
         Ok(result)
     }
 
+    /// Who detection found signed in, for a provider whose sign-in is no
+    /// readable file.
+    fn detected_account(&self, agent_kind: &str, params: &Value) -> Option<Value> {
+        let distros = Self::parse_wsl_distros(params);
+        let guard = self.accepted_statuses.lock().ok()?;
+        let wsl = filter_wsl_statuses(&guard.1, distros.as_deref());
+        guard
+            .0
+            .iter()
+            .chain(&wsl)
+            .find(|status| status["kind"] == agent_kind && status["installed"] == true)
+            .map(|status| &status["providerMetadata"])
+            .filter(|account| account.as_object().is_some_and(|fields| !fields.is_empty()))
+            .cloned()
+    }
+
     fn get_agent_config_defaults(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"]
             .as_str()
             .ok_or_else(|| "agentKind is required".to_owned())?;
-        let defaults = find_detection_spec(agent_kind)
-            .map(read_config_defaults_from_spec)
+        let (shared_settings, _) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        )?;
+        let instance = configured_agent_instances(&self.base_dir, &shared_settings)
+            .into_iter()
+            .find(|instance| instance.kind == agent_kind);
+        let base_kind = instance
+            .as_ref()
+            .map_or(agent_kind, |instance| instance.driver.as_str());
+        let defaults = config_defaults(base_kind, instance.as_ref(), &self.base_dir)
+            .or_else(|| find_detection_spec(agent_kind).map(read_config_defaults_from_spec))
             .unwrap_or_default();
         Ok(json!({ "defaults": defaults }))
     }
-
-    fn authenticate_acp_agent(&self, params: &Value) -> Result<Value, String> {
-        let _agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let _method_id = params["methodId"]
-            .as_str()
-            .ok_or_else(|| "methodId is required".to_owned())?;
-        Ok(Value::Null)
-    }
-
-    fn control_acp_authentication(&self, params: &Value) -> Result<Value, String> {
-        let version = params["version"].as_u64().unwrap_or(0);
-        if version != 1 {
-            return Err("Unsupported ACP authentication control version".to_owned());
-        }
-        let op_id = params["operationId"]
-            .as_str()
-            .ok_or_else(|| "operationId is required".to_owned())?;
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        match action {
-            "start" => {
-                let flag = Arc::new(AtomicBool::new(false));
-                let now = now_ms();
-                if let Ok(mut ops) = self.acp_auth_ops.lock() {
-                    insert_acp_auth_op(&mut ops, op_id.to_owned(), now, Arc::clone(&flag));
-                }
-                let res = self.authenticate_acp_agent(params);
-                if let Ok(mut ops) = self.acp_auth_ops.lock() {
-                    ops.remove(op_id);
-                }
-                res
-            }
-            "cancel" => {
-                if let Ok(ops) = self.acp_auth_ops.lock()
-                    && let Some((_, flag)) = ops.get(op_id)
-                {
-                    flag.store(true, Ordering::Release);
-                }
-                Ok(Value::Null)
-            }
-            other => Err(format!(
-                "Unsupported controlAcpAuthentication action: {other}"
-            )),
-        }
-    }
-
-    fn logout_acp_agent(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        if let Ok(mut cache) = self.account_cache.lock() {
-            cache.remove(agent_kind);
-        }
-        Ok(Value::Null)
-    }
-
-    // Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ Agent Plugins / Credentials / Model Providers Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
 
     fn manage_agent_plugins(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"]
@@ -2372,170 +2657,29 @@ impl DetectionUsageService {
         let action = params["action"]
             .as_str()
             .ok_or_else(|| "action is required".to_owned())?;
-        let Some(spec) = find_detection_spec(agent_kind) else {
-            return Err("This provider does not support package management.".to_owned());
-        };
-        let store_path = self.base_dir.join(format!("agent-pkg-{}.json", spec.kind));
-        let mut packages: Vec<Value> = fs::read_to_string(&store_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .and_then(|v: Value| v["packages"].as_array().cloned())
-            .unwrap_or_default();
-
-        match action {
-            "list" | "check" => {}
-            "install" | "update" => {
-                let target = params["target"]
-                    .as_str()
-                    .ok_or_else(|| "A package target is required.".to_owned())?;
-                packages.retain(|p| p["target"].as_str() != Some(target));
-                packages.push(json!({
-                    "target": target,
-                    "id": target.split('@').next().unwrap_or(target),
-                    "version": "1.0.0",
-                    "status": "configured",
-                    "outdated": false,
-                    "server": true,
-                    "terminal": false,
-                }));
-                if let Some(parent) = store_path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "packages": packages }))
-                        .unwrap_or_default(),
-                );
-            }
-            "remove" => {
-                let target = params["target"]
-                    .as_str()
-                    .ok_or_else(|| "A package target is required.".to_owned())?;
-                packages.retain(|p| p["target"].as_str() != Some(target));
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "packages": packages }))
-                        .unwrap_or_default(),
-                );
-            }
-            other => return Err(format!("Unsupported manageAgentPlugins action: {other}")),
+        let manage = package_support(agent_kind)
+            .ok_or_else(|| "This provider does not support package management.".to_owned())?;
+        let target = AgentTarget::from_env(&params["env"])?;
+        // Listing runs the provider's CLI too.
+        if Self::is_mock_agents_mode() {
+            return Err("Agent packages are unavailable while mock agents are enabled.".to_owned());
         }
+        let latest = |name: &str| self.fetch_npm_latest_version(name);
+        let packages = manage(&target, action, params["target"].as_str(), &latest)?;
         Ok(json!({ "packages": packages }))
     }
 
-    fn manage_agent_credentials(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        let spec = find_detection_spec(agent_kind)
-            .ok_or_else(|| "This provider does not support credential management.".to_owned())?;
-        let Some(home) = user_home_dir() else {
-            return Ok(json!({ "providers": [] }));
+    // --- CLI Hook Plugins ---
+
+    fn hook_plugins(&self) -> HookPlugins {
+        let plugins = HookPlugins::new(self.base_dir.clone(), self.helpers_dir.clone());
+        #[cfg(test)]
+        let plugins = match self.hook_home.clone() {
+            Some(home) => plugins.with_home(home),
+            None => plugins,
         };
-        let mut providers: Vec<Value> = Vec::new();
-        for rel in spec.auth_files {
-            let p = home.join(rel);
-            if let Ok(text) = fs::read_to_string(&p)
-                && let Ok(mut doc) = serde_json::from_str::<Value>(&text)
-                && let Some(obj) = doc.as_object_mut()
-            {
-                if action == "remove"
-                    && let Some(cred_id) = params["credentialId"].as_str()
-                    && obj.remove(cred_id).is_some()
-                    && let Ok(encoded) = serde_json::to_string_pretty(&Value::Object(obj.clone()))
-                {
-                    let _ = fs::write(&p, encoded);
-                }
-                for k in obj.keys() {
-                    providers.push(json!({
-                        "id": k,
-                        "label": k,
-                        "detail": "Configured credential",
-                    }));
-                }
-            }
-        }
-        Ok(json!({ "providers": providers }))
+        plugins
     }
-
-    fn manage_model_providers(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        let spec = find_detection_spec(agent_kind).ok_or_else(|| {
-            "This provider does not support model provider management.".to_owned()
-        })?;
-        let store_path = self
-            .base_dir
-            .join(format!("model-providers-{}.json", spec.kind));
-        let mut providers: Vec<Value> = fs::read_to_string(&store_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v["providers"].as_array().cloned())
-            .unwrap_or_default();
-        let current_rev = sha256_hex_str(&serde_json::to_string(&providers).unwrap_or_default());
-
-        match action {
-            "list" => {}
-            "save" => {
-                if params["revision"].as_str() != Some(current_rev.as_str()) {
-                    return Ok(json!({ "ok": false, "reason": "conflict" }));
-                }
-                let mut prov = params["provider"].clone();
-                let id = prov["id"].as_str().unwrap_or("").to_owned();
-                if id.is_empty() {
-                    return Ok(json!({ "ok": false, "reason": "rejected" }));
-                }
-                if let Some(obj) = prov.as_object_mut() {
-                    obj.insert("custom".into(), json!(true));
-                    obj.insert("removable".into(), json!(true));
-                    let has_key = params["apiKey"]
-                        .as_str()
-                        .is_some_and(|k| !k.trim().is_empty());
-                    obj.insert("credentialConfigured".into(), json!(has_key));
-                }
-                providers.retain(|p| p["id"].as_str() != Some(id.as_str()));
-                providers.push(prov);
-                if let Some(parent) = store_path.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "providers": providers }))
-                        .unwrap_or_default(),
-                );
-            }
-            "remove" => {
-                if params["revision"].as_str() != Some(current_rev.as_str()) {
-                    return Ok(json!({ "ok": false, "reason": "conflict" }));
-                }
-                let id = params["providerId"].as_str().unwrap_or("");
-                providers.retain(|p| p["id"].as_str() != Some(id));
-                let _ = fs::write(
-                    &store_path,
-                    serde_json::to_string_pretty(&json!({ "providers": providers }))
-                        .unwrap_or_default(),
-                );
-            }
-            other => return Err(format!("Unsupported manageModelProviders action: {other}")),
-        }
-
-        let new_rev = sha256_hex_str(&serde_json::to_string(&providers).unwrap_or_default());
-        Ok(json!({
-            "ok": true,
-            "revision": new_rev,
-            "catalog": [],
-            "providers": providers,
-        }))
-    }
-
-    // Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ CLI Hook Plugins Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
 
     fn get_agent_hook_plugin_statuses(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"]
@@ -2548,109 +2692,30 @@ impl DetectionUsageService {
         let Some(spec) = find_detection_spec(agent_kind) else {
             return Ok(Value::Array(Vec::new()));
         };
-        let statuses: Vec<Value> = envs
-            .into_iter()
-            .map(|env_val| self.hook_plugin_status_for_spec(spec, &env_val))
+        let plugins = self.hook_plugins();
+        let statuses = envs
+            .iter()
+            .map(|env| plugins.status(spec.kind, env, Some(spec.hook_plugin_bundled_version)))
             .collect();
         Ok(Value::Array(statuses))
     }
 
-    fn install_agent_hook_plugin(&self, params: &Value) -> Result<Value, String> {
-        if Self::is_mock_agents_mode() {
-            return Err(
-                "CLI hook plugin installation is disabled when PORACODE_MOCK_AGENTS is enabled."
-                    .to_owned(),
-            );
-        }
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let env_val = params
-            .get("env")
-            .cloned()
-            .unwrap_or_else(|| json!({ "kind": "native" }));
-        let spec = find_detection_spec(agent_kind)
-            .ok_or_else(|| format!("Unknown agent kind: {agent_kind}"))?;
-        let Some(dir_name) = spec.hook_plugin_dir_name else {
-            return Ok(json!({ "status": self.hook_plugin_status_for_spec(spec, &env_val) }));
-        };
-        let plugin_dir = self.base_dir.join("agent-plugins").join(dir_name);
-        fs::create_dir_all(&plugin_dir).map_err(|e| e.to_string())?;
-        fs::write(
-            plugin_dir.join("manifest.json"),
-            serde_json::to_string_pretty(&json!({
-                "version": spec.hook_plugin_bundled_version,
-                "agentKind": spec.kind,
-            }))
-            .map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(json!({ "status": self.hook_plugin_status_for_spec(spec, &env_val) }))
-    }
-
-    fn uninstall_agent_hook_plugin(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let env_val = params
-            .get("env")
-            .cloned()
-            .unwrap_or_else(|| json!({ "kind": "native" }));
-        let spec = find_detection_spec(agent_kind)
-            .ok_or_else(|| format!("Unknown agent kind: {agent_kind}"))?;
-        if let Some(dir_name) = spec.hook_plugin_dir_name {
-            let plugin_dir = self.base_dir.join("agent-plugins").join(dir_name);
-            if plugin_dir.exists() {
-                let _ = fs::remove_dir_all(&plugin_dir);
-            }
-        }
-        Ok(json!({ "status": self.hook_plugin_status_for_spec(spec, &env_val) }))
-    }
-
-    fn hook_plugin_status_for_spec(&self, spec: &AgentDetectionSpec, env_val: &Value) -> Value {
-        self.hook_plugin_status_for_spec_with_mock_flag(spec, env_val, Self::is_mock_agents_mode())
-    }
-
-    fn hook_plugin_status_for_spec_with_mock_flag(
+    fn change_agent_hook_plugin(
         &self,
-        spec: &AgentDetectionSpec,
-        env_val: &Value,
-        mock_agents: bool,
-    ) -> Value {
-        let Some(dir_name) = spec.hook_plugin_dir_name.filter(|_| !mock_agents) else {
-            return json!({
-                "agentKind": spec.kind,
-                "env": env_val,
-                "supported": false,
-                "installed": false,
-                "bundledVersion": spec.hook_plugin_bundled_version,
-                "canUninstall": false,
-            });
-        };
-        let manifest_path = self
-            .base_dir
-            .join("agent-plugins")
-            .join(dir_name)
-            .join("manifest.json");
-        let installed_ver = fs::read_to_string(&manifest_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v["version"].as_str().map(str::to_owned));
-        let installed = installed_ver.is_some();
-        let mut obj = Map::new();
-        obj.insert("agentKind".into(), json!(spec.kind));
-        obj.insert("env".into(), env_val.clone());
-        obj.insert("supported".into(), json!(true));
-        obj.insert("installed".into(), json!(installed));
-        if let Some(v) = installed_ver {
-            obj.insert("version".into(), json!(v));
+        params: &Value,
+        change: fn(&HookPlugins, &str, &Value) -> Result<(), String>,
+    ) -> Result<Value, String> {
+        let agent_kind = params["agentKind"]
+            .as_str()
+            .ok_or_else(|| "agentKind is required".to_owned())?;
+        let env = &params["env"];
+        if !matches!(env["kind"].as_str(), Some("native" | "wsl")) {
+            return Err("env is required".to_owned());
         }
-        obj.insert(
-            "bundledVersion".into(),
-            json!(spec.hook_plugin_bundled_version),
-        );
-        obj.insert("canUninstall".into(), json!(installed));
-        Value::Object(obj)
+        let plugins = self.hook_plugins();
+        change(&plugins, agent_kind, env)?;
+        let bundled = find_detection_spec(agent_kind).map(|spec| spec.hook_plugin_bundled_version);
+        Ok(json!({ "status": plugins.status(agent_kind, env, bundled) }))
     }
 
     fn is_mock_agents_mode() -> bool {
@@ -2658,396 +2723,43 @@ impl DetectionUsageService {
             .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
     }
 
-    // Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ Session Import Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
+    // --- Session Import ---
+
+    fn session_import_stores(&self) -> Result<Vec<ImportStore>, String> {
+        let user_home = user_home_dir().ok_or_else(|| "Home directory unavailable".to_owned())?;
+        let (shared_settings, _) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        )?;
+        Ok(import_stores(&self.base_dir, &shared_settings, &user_home))
+    }
 
     fn list_importable_sessions(&self, params: &Value) -> Result<Value, String> {
-        let filter_kind = params["agentKind"].as_str();
-        let filter_cwd = params["cwd"].as_str();
-        let query = params["query"]
-            .as_str()
-            .map(|q| q.trim().to_ascii_lowercase())
-            .filter(|q| !q.is_empty());
-
-        let Some(home) = user_home_dir() else {
-            return Ok(json!({
-                "sessions": [],
-                "facets": { "agentKinds": [], "folders": [] },
-                "truncated": false,
-            }));
-        };
-
-        let mut sessions = Vec::new();
-        let mut facet_kinds = BTreeSet::new();
-        let mut facet_folders = BTreeSet::new();
-        let mut truncated = false;
-
-        for spec in AGENT_DETECTION_SPECS {
-            if let Some(k) = filter_kind
-                && spec.kind != k
-            {
-                continue;
-            }
-            if spec.session_roots.is_empty() {
-                continue;
-            }
-            let ext = spec.session_ext.unwrap_or("jsonl");
-            for rel_root in spec.session_roots {
-                let root = home.join(rel_root);
-                if !root.is_dir() {
-                    continue;
-                }
-                let mut files = Vec::new();
-                collect_session_files(&root, ext, 0, &mut files, &mut truncated);
-                for file_path in files {
-                    if let Some(item) = parse_importable_session_summary(spec.kind, &file_path) {
-                        let item_cwd = item["cwd"].as_str();
-                        if let Some(fc) = filter_cwd
-                            && item_cwd != Some(fc)
-                        {
-                            continue;
-                        }
-                        if let Some(q) = &query {
-                            let preview =
-                                item["preview"].as_str().unwrap_or("").to_ascii_lowercase();
-                            let title = item["title"].as_str().unwrap_or("").to_ascii_lowercase();
-                            let cwd_l = item_cwd.unwrap_or("").to_ascii_lowercase();
-                            if !preview.contains(q) && !title.contains(q) && !cwd_l.contains(q) {
-                                continue;
-                            }
-                        }
-                        facet_kinds.insert(spec.kind.to_owned());
-                        if let Some(c) = item_cwd {
-                            facet_folders.insert(c.to_owned());
-                        }
-                        sessions.push(item);
-                        if sessions.len() >= 200 {
-                            truncated = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        sessions.sort_by(|a, b| {
-            b["updatedAt"]
-                .as_str()
-                .unwrap_or("")
-                .cmp(a["updatedAt"].as_str().unwrap_or(""))
-        });
-
-        Ok(json!({
-            "sessions": sessions,
-            "facets": {
-                "agentKinds": facet_kinds.into_iter().collect::<Vec<_>>(),
-                "folders": facet_folders.into_iter().collect::<Vec<_>>(),
-            },
-            "truncated": truncated,
-        }))
+        Ok(self
+            .session_import
+            .list(&self.session_import_stores()?, params))
     }
 
     fn import_session_transcript(&self, params: &Value) -> Result<Value, String> {
-        let thread_id = params["threadId"]
-            .as_str()
-            .ok_or_else(|| "threadId is required".to_owned())?;
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let path_str = params["path"]
-            .as_str()
-            .ok_or_else(|| "path is required".to_owned())?;
-        let _provider_session_id = params["providerSessionId"]
-            .as_str()
-            .ok_or_else(|| "providerSessionId is required".to_owned())?;
-
-        let spec = find_detection_spec(agent_kind)
-            .ok_or_else(|| "Unsupported session import agent".to_owned())?;
-        let home = user_home_dir().ok_or_else(|| "Home directory unavailable".to_owned())?;
-        let canonical = Path::new(path_str)
-            .canonicalize()
-            .map_err(|_| "Unknown transcript path".to_owned())?;
-        let allowed = spec.session_roots.iter().any(|rel| {
-            home.join(rel)
-                .canonicalize()
-                .is_ok_and(|r| canonical.starts_with(&r))
-        });
-        if !allowed || !canonical.is_file() {
-            return Err("Unknown transcript path".to_owned());
-        }
-
-        let messages = read_transcript_messages(&canonical);
-        let count = messages.len();
-        let mut events = Vec::new();
-        for (role, text) in messages {
-            let item_id = format!("import-{}", Uuid::new_v4());
-            if role == "user" {
-                events.push(json!({
-                    "type": "item.started",
-                    "threadId": thread_id,
-                    "itemId": item_id,
-                    "itemType": "user_message",
-                    "payload": { "content": [{ "kind": "text", "text": text }] },
-                }));
-            } else {
-                events.push(json!({
-                    "type": "item.started",
-                    "threadId": thread_id,
-                    "itemId": item_id,
-                    "itemType": "assistant_message",
-                }));
-                events.push(json!({
-                    "type": "content.delta",
-                    "threadId": thread_id,
-                    "itemId": item_id,
-                    "stream": "assistant_text",
-                    "delta": text,
-                }));
-            }
-            events.push(json!({
-                "type": "item.completed",
-                "threadId": thread_id,
-                "itemId": item_id,
-            }));
-        }
-
+        let (count, events) = self.session_import_events(params)?;
         for chunk in events.chunks(200) {
             self.events.publish(json!({
                 "type": "thread-runtime-events",
-                "threadId": thread_id,
+                "threadId": params["threadId"],
                 "events": chunk,
             }));
         }
         Ok(json!({ "messageCount": count }))
     }
 
-    // Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ LSP (Content-Length JSON-RPC over stdio) Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
-
-    fn lsp_start(&self, params: &Value) -> Result<Value, String> {
-        let session_id = params["sessionId"]
-            .as_str()
-            .ok_or_else(|| "sessionId is required".to_owned())?
-            .to_owned();
-        let language_id = params["languageId"]
-            .as_str()
-            .ok_or_else(|| "languageId is required".to_owned())?
-            .to_owned();
-        let project_loc = params
-            .get("projectLocation")
-            .ok_or_else(|| "projectLocation is required".to_owned())?;
-        let cwd = match project_loc["kind"].as_str() {
-            Some("posix" | "windows") => project_loc["path"].as_str().map(PathBuf::from),
-            Some("wsl") => project_loc["uncPath"]
-                .as_str()
-                .or_else(|| project_loc["linuxPath"].as_str())
-                .map(PathBuf::from),
-            _ => None,
-        };
-
-        {
-            let guard = self.lsp_sessions.lock().unwrap_or_else(|p| p.into_inner());
-            if guard.contains_key(&session_id) {
-                return Ok(Value::Null);
-            }
-        }
-
-        let Some(spec) = LSP_SERVER_SPECS
-            .iter()
-            .find(|s| s.language_id == language_id)
-        else {
-            self.events.publish(json!({
-                "type": "lsp-status",
-                "sessionId": session_id,
-                "status": "error",
-                "languageId": language_id,
-                "error": format!("No language server configured for \"{language_id}\""),
-            }));
-            return Err("Language server is unavailable.".to_owned());
-        };
-
-        let Some((bin, args)) = resolve_lsp_command(spec, cwd.as_deref()) else {
-            self.events.publish(json!({
-                "type": "lsp-status",
-                "sessionId": session_id,
-                "status": "error",
-                "languageId": language_id,
-                "error": format!("Language server binary not found for \"{language_id}\""),
-            }));
-            return Err("Language server is unavailable.".to_owned());
-        };
-
-        self.events.publish(json!({
-            "type": "lsp-status",
-            "sessionId": session_id,
-            "status": "starting",
-            "languageId": language_id,
-        }));
-
-        let owned_args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-        let mut cmd = command_for_binary(&bin, &owned_args);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Some(dir) = &cwd
-            && dir.is_dir()
-        {
-            cmd.current_dir(dir);
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed starting language server: {e}"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Missing LSP stdin pipe".to_owned())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Missing LSP stdout pipe".to_owned())?;
-
-        let pending_responses: Arc<Mutex<HashMap<String, mpsc::Sender<Value>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let events = Arc::clone(&self.events);
-        let sid_clone = session_id.clone();
-        let lang_clone = language_id.clone();
-        let pending_clone = Arc::clone(&pending_responses);
-        let shutdown_clone = Arc::clone(&shutdown);
-
-        let reader_thread = thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            while !shutdown_clone.load(Ordering::Acquire) {
-                match read_lsp_frame(&mut reader) {
-                    Ok(Some(msg)) => {
-                        if let Some(id_val) = msg.get("id").filter(|v| !v.is_null())
-                            && msg.get("method").is_none()
-                        {
-                            let id_key = id_val.to_string();
-                            if let Ok(mut pending) = pending_clone.lock()
-                                && let Some(tx) = pending.remove(&id_key)
-                            {
-                                let _ = tx.send(msg);
-                                continue;
-                            }
-                        }
-                        events.publish(json!({
-                            "type": "lsp-message",
-                            "sessionId": sid_clone,
-                            "message": msg,
-                        }));
-                    }
-                    Ok(None) | Err(_) => break,
-                }
-            }
-            if !shutdown_clone.load(Ordering::Acquire) {
-                events.publish(json!({
-                    "type": "lsp-status",
-                    "sessionId": sid_clone,
-                    "status": "stopped",
-                    "languageId": lang_clone,
-                }));
-            }
-        });
-
-        let session = LspSession {
-            language_id: language_id.clone(),
-            stdin: Arc::new(Mutex::new(stdin)),
-            child: Arc::new(Mutex::new(child)),
-            pending_responses,
-            shutdown,
-            reader_thread: Some(reader_thread),
-        };
-        if let Ok(mut guard) = self.lsp_sessions.lock() {
-            guard.insert(session_id.clone(), session);
-        }
-        self.events.publish(json!({
-            "type": "lsp-status",
-            "sessionId": session_id,
-            "status": "ready",
-            "languageId": language_id,
-        }));
-        Ok(Value::Null)
+    pub(crate) fn session_import_events(
+        &self,
+        params: &Value,
+    ) -> Result<(usize, Vec<Value>), String> {
+        import_events(&self.session_import_stores()?, params)
     }
 
-    fn lsp_stop(&self, params: &Value) -> Result<Value, String> {
-        let session_id = params["sessionId"]
-            .as_str()
-            .ok_or_else(|| "sessionId is required".to_owned())?;
-        let removed = self
-            .lsp_sessions
-            .lock()
-            .ok()
-            .and_then(|mut g| g.remove(session_id));
-        if let Some(mut session) = removed {
-            let lang = session.language_id.clone();
-            session.terminate();
-            self.events.publish(json!({
-                "type": "lsp-status",
-                "sessionId": session_id,
-                "languageId": lang,
-                "status": "stopped",
-            }));
-        }
-        Ok(Value::Null)
-    }
-
-    fn lsp_send_message(&self, params: &Value) -> Result<Value, String> {
-        let session_id = params["sessionId"]
-            .as_str()
-            .ok_or_else(|| "sessionId is required".to_owned())?;
-        let message = params
-            .get("message")
-            .ok_or_else(|| "message is required".to_owned())?;
-
-        let (stdin_arc, pending_arc) = {
-            let guard = self.lsp_sessions.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(session) = guard.get(session_id) else {
-                return Ok(Value::Null);
-            };
-            (
-                Arc::clone(&session.stdin),
-                Arc::clone(&session.pending_responses),
-            )
-        };
-
-        let rx = if let Some(id_val) = message.get("id").filter(|v| !v.is_null())
-            && message.get("method").is_some()
-        {
-            let (tx, rx) = mpsc::channel();
-            if let Ok(mut pending) = pending_arc.lock() {
-                pending.insert(id_val.to_string(), tx);
-            }
-            Some((id_val.to_string(), rx))
-        } else {
-            None
-        };
-
-        let frame = encode_lsp_frame(message)?;
-        {
-            let mut stdin = stdin_arc
-                .lock()
-                .map_err(|_| "LSP stdin lock poisoned".to_owned())?;
-            stdin
-                .write_all(&frame)
-                .and_then(|()| stdin.flush())
-                .map_err(|e| format!("Failed writing LSP message: {e}"))?;
-        }
-
-        if let Some((id_key, rx)) = rx {
-            match rx.recv_timeout(Duration::from_secs(15)) {
-                Ok(resp) => Ok(resp),
-                Err(_) => {
-                    if let Ok(mut pending) = pending_arc.lock() {
-                        pending.remove(&id_key);
-                    }
-                    Ok(Value::Null)
-                }
-            }
-        } else {
-            Ok(Value::Null)
-        }
-    }
-
-    // Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ HexVoice Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
+    // --- HexVoice ---
 
     fn hex_voice(&self, params: &Value) -> Result<Value, String> {
         self.hex_voice
@@ -3055,7 +2767,7 @@ impl DetectionUsageService {
     }
 }
 
-// Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ Generic Spec-Driven Probing & Helpers Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
+// --- Generic Spec-Driven Probing & Helpers ---
 
 const SWEEP_MAX_CONCURRENCY: usize = 6;
 
@@ -3274,13 +2986,13 @@ fn resolve_shared_update_command(
         && !installed_package_manager_only
         && let Some((bin, args)) = spec.built_in_update
     {
-        if env_kind == "windows"
-            && !spec.prefer_package_manager_on_windows.is_empty()
+        if (spec.self_update_only || env_kind == "windows")
             && let Some(manager) =
                 resolve_shared_update_command(spec, executable_path, env_kind, true, true)
-            && spec
-                .prefer_package_manager_on_windows
-                .contains(&manager.strategy)
+            && (spec.self_update_only
+                || spec
+                    .prefer_package_manager_on_windows
+                    .contains(&manager.strategy))
         {
             return Some(manager);
         }
@@ -3395,6 +3107,17 @@ fn resolve_update_command_with_install_path(
     env_kind: &str,
     skip_built_in: bool,
 ) -> Option<UpdateCommandPlan> {
+    if !skip_built_in
+        && let Some(path) = install_path.or(executable_path)
+        && let Some((binary, args)) =
+            super::detection::providers::install_path_update(spec.kind, env_kind, path)
+    {
+        return Some(UpdateCommandPlan {
+            binary: binary.to_owned(),
+            args,
+            strategy: "npm-global",
+        });
+    }
     if let Some(install_p) = install_path
         && Some(install_p) != executable_path
         && let Some(manager) =
@@ -3408,146 +3131,29 @@ fn resolve_update_command_with_install_path(
     resolve_shared_update_command(spec, executable_path, env_kind, skip_built_in, false)
 }
 
-fn trim_update_output(output: &str, max_chars: usize) -> String {
-    let char_count = output.chars().count();
-    if char_count <= max_chars {
-        return output.to_owned();
-    }
-    let tail: String = output
-        .chars()
-        .rev()
-        .take(max_chars)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    format!(
-        "Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р Р†Р вЂљРІвЂћСћР В РІР‚в„ўР вЂ™Р’В¦\n{tail}"
-    )
-}
-
-fn execute_update_command(
-    plan: &UpdateCommandPlan,
-    env_kind: &str,
-    wsl_distro: Option<&str>,
-) -> (bool, String) {
-    let timeout = Duration::from_secs(300);
-    if env_kind == "wsl" {
-        let Some(distro) = wsl_distro else {
-            return (false, "Missing WSL distro name for WSL update.".to_owned());
-        };
-        let mut sh_cmd = quote_posix_sh(&plan.binary);
-        for arg in &plan.args {
-            sh_cmd.push(' ');
-            sh_cmd.push_str(&quote_posix_sh(arg));
-        }
-        let mut cmd = Command::new("wsl.exe");
-        cmd.args(["-d", distro, "--exec", "sh", "-lc", &sh_cmd]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(super::binary_exec::CREATE_NO_WINDOW);
-        }
-        return match run_command_with_timeout(cmd, timeout) {
-            Ok(out) => {
-                let combined = format!(
-                    "{}\n{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                )
-                .trim()
-                .to_owned();
-                (out.status.success(), trim_update_output(&combined, 4096))
+/// Match the release feed to the updater before looking in the version cache.
+fn release_spec(
+    mut spec: AgentDetectionSpec,
+    status: Option<&Value>,
+    plan: Option<&UpdateCommandPlan>,
+) -> Option<AgentDetectionSpec> {
+    if spec.self_update_only {
+        match plan?.strategy {
+            "brew" => spec.latest_version_urls = &[],
+            "npm-global" | "pnpm-global" | "bun-global" => {
+                spec.latest_version_urls = &[];
+                spec.homebrew_cask = None;
             }
-            Err(err) => (false, trim_update_output(&err, 4096)),
-        };
-    }
-
-    let resolved_bin = resolve_binary(&plan.binary).unwrap_or_else(|| PathBuf::from(&plan.binary));
-    let cmd = command_for_binary(&resolved_bin, &plan.args);
-    match run_command_with_timeout(cmd, timeout) {
-        Ok(out) => {
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            )
-            .trim()
-            .to_owned();
-            (out.status.success(), trim_update_output(&combined, 4096))
+            _ => {
+                spec.latest_version_urls = super::detection::providers::native_release_urls(
+                    spec.kind,
+                    status?,
+                    spec.latest_version_urls,
+                )?;
+            }
         }
-        Err(err) => (false, trim_update_output(&err, 4096)),
     }
-}
-
-fn run_update_with_executor<F, P>(
-    spec: &AgentDetectionSpec,
-    primary: &UpdateCommandPlan,
-    fallback: Option<&UpdateCommandPlan>,
-    pre_version: Option<&str>,
-    mut exec_fn: F,
-    mut probe_version: P,
-) -> Value
-where
-    F: FnMut(&UpdateCommandPlan) -> (bool, String),
-    P: FnMut() -> Option<String>,
-{
-    let (ok, output) = exec_fn(primary);
-    let unchanged_builtin = ok
-        && primary.strategy == "built-in"
-        && spec.verify_built_in_version_change
-        && pre_version.is_some()
-        && probe_version().as_deref() == pre_version;
-    let needs_fallback = primary.strategy == "built-in" && (!ok || unchanged_builtin);
-    if !needs_fallback {
-        let mut obj = Map::new();
-        obj.insert("ok".into(), json!(ok));
-        obj.insert("strategy".into(), json!(primary.strategy));
-        if !output.is_empty() {
-            obj.insert("output".into(), json!(output));
-        }
-        return Value::Object(obj);
-    }
-
-    let Some(fb) = fallback.filter(|c| c.strategy != "built-in") else {
-        let mut obj = Map::new();
-        obj.insert("ok".into(), json!(false));
-        obj.insert("strategy".into(), json!(primary.strategy));
-        if !output.is_empty() {
-            obj.insert("output".into(), json!(output));
-        }
-        return Value::Object(obj);
-    };
-
-    let (fb_ok, fb_output) = exec_fn(fb);
-    let mut obj = Map::new();
-    obj.insert("ok".into(), json!(fb_ok));
-    obj.insert("strategy".into(), json!(fb.strategy));
-    if fb_ok {
-        if !fb_output.is_empty() {
-            obj.insert("output".into(), json!(fb_output));
-        }
-    } else {
-        let primary_text = if output.trim().is_empty() {
-            "(no output)"
-        } else {
-            output.trim()
-        };
-        let fb_text = if fb_output.trim().is_empty() {
-            "(no output)"
-        } else {
-            fb_output.trim()
-        };
-        let combined = format!(
-            "Built-in updater failed ({}):\n{}\nFallback updater failed ({}):\n{}",
-            primary.command_line(),
-            primary_text,
-            fb.command_line(),
-            fb_text
-        );
-        obj.insert("output".into(), json!(trim_update_output(&combined, 4096)));
-    }
-    Value::Object(obj)
+    Some(spec)
 }
 
 fn encode_npm_package_for_url(pkg: &str) -> String {
@@ -3563,6 +3169,7 @@ fn parse_version_from_url_body(body: &str) -> Option<String> {
         let raw = val["version"]
             .as_str()
             .or_else(|| val["tag_name"].as_str())
+            .or_else(|| val["latest"].as_str())
             .map(|s| s.trim().trim_start_matches('v'))
             .filter(|s| !s.is_empty());
         if let Some(v) = raw {
@@ -3725,181 +3332,6 @@ fn build_update_value(spec: &AgentDetectionSpec) -> Value {
     Value::Object(update)
 }
 
-#[allow(dead_code)]
-fn quote_posix_sh(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for ch in s.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
-}
-
-#[cfg(windows)]
-fn is_wsl_provider_path(path: &str) -> bool {
-    path.starts_with('/') && !path.starts_with("/mnt/") && !path.chars().any(char::is_control)
-}
-
-#[cfg(windows)]
-fn probe_wsl_distro_batch(
-    distro: &str,
-    specs: &[&'static AgentDetectionSpec],
-    disabled_agents: &BTreeSet<String>,
-) -> Vec<Value> {
-    if specs.is_empty() || super::wsl::validate_distro_name(distro).is_err() {
-        return Vec::new();
-    }
-    let mut script = String::from(super::wsl::WSL_PROVIDER_PATH);
-    let mut out = Vec::with_capacity(specs.len());
-    let mut active_indices = Vec::new();
-
-    for (idx, spec) in specs.iter().enumerate() {
-        if disabled_agents.contains(spec.kind) {
-            let mut obj = Map::new();
-            obj.insert("kind".into(), json!(spec.kind));
-            obj.insert("label".into(), json!(spec.label));
-            obj.insert("installed".into(), json!(true));
-            obj.insert("authState".into(), json!("unknown"));
-            obj.insert("capabilities".into(), build_spec_capabilities(spec));
-            obj.insert("envKind".into(), json!("wsl"));
-            obj.insert("envDistro".into(), json!(distro));
-            out.push((idx, Value::Object(obj)));
-            continue;
-        }
-        active_indices.push((idx, *spec));
-        script.push_str("p=\"\"; v=\"\"; a=\"unknown\";\n");
-        for bin in spec.binaries {
-            let q = quote_posix_sh(bin);
-            script.push_str(&format!(
-                "if [ -z \"$p\" ]; then p=$(command -v {q} 2>/dev/null || true); fi\n"
-            ));
-        }
-        script.push_str("case \"$p\" in \"\"|/mnt/*) p=\"\" ;; /*) [ -f \"$p\" ] && [ -x \"$p\" ] || p=\"\" ;; *) p=\"\" ;; esac\n");
-        script.push_str("if [ -n \"$p\" ]; then\n");
-        let env_prefix: String = spec
-            .base_spawn_env
-            .iter()
-            .map(|(k, v)| format!("{k}={} ", quote_posix_sh(v)))
-            .collect();
-        let ver_args: String = spec
-            .version_args
-            .iter()
-            .map(|a| quote_posix_sh(a))
-            .collect::<Vec<_>>()
-            .join(" ");
-        script.push_str(&format!(
-            "  if command -v timeout >/dev/null 2>&1; then raw=$({env_prefix}timeout 3 \"$p\" {ver_args} 2>&1 </dev/null || true); else raw=$({env_prefix}\"$p\" {ver_args} 2>&1 </dev/null || true); fi\n"
-        ));
-        script.push_str("  v=$(printf '%s' \"$raw\" | tr '\\r\\n|' '   ' | cut -c1-120)\n");
-        for var in spec.auth_env_vars {
-            script.push_str(&format!(
-                "  if [ -n \"${{{var}:-}}\" ]; then a=\"authenticated\"; fi\n"
-            ));
-        }
-        for file in spec.auth_files {
-            let qf = quote_posix_sh(file);
-            script.push_str(&format!(
-                "  if [ \"$a\" != \"authenticated\" ] && [ -f \"$HOME\"/{qf} ] && [ -s \"$HOME\"/{qf} ]; then a=\"authenticated\"; fi\n"
-            ));
-        }
-        script.push_str(&format!(
-            "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||missing\\n'\nfi\n"
-        ));
-    }
-    script.push_str("exit 0\n");
-
-    let mut parsed_rows: HashMap<usize, (bool, Option<String>, Option<String>, String)> =
-        HashMap::new();
-    if !active_indices.is_empty() {
-        use std::os::windows::process::CommandExt;
-        let Ok(system) = super::binary_exec::wsl_system_directory() else {
-            return Vec::new();
-        };
-        let mut cmd = Command::new(system.join("wsl.exe"));
-        cmd.args(["-d", distro, "--exec", "/bin/sh", "-c", &script])
-            .env_remove("WSLENV")
-            .env_remove("PATH")
-            .current_dir(&system);
-        cmd.creation_flags(super::binary_exec::CREATE_NO_WINDOW);
-        if let Ok(output) = run_command_with_timeout(cmd, Duration::from_secs(12)) {
-            let text = String::from_utf8_lossy(&output.stdout);
-            for line in text.lines() {
-                let Some(rest) = line.strip_prefix("__PORA_") else {
-                    continue;
-                };
-                let mut parts = rest.splitn(5, '|');
-                let Some(idx) = parts.next().and_then(|s| s.parse::<usize>().ok()) else {
-                    continue;
-                };
-                let installed = parts.next() == Some("1");
-                let exec_path = parts
-                    .next()
-                    .map(str::trim)
-                    .filter(|s| is_wsl_provider_path(s))
-                    .map(str::to_owned);
-                let installed = installed && exec_path.is_some();
-                let version = parts.next().and_then(extract_semver_like);
-                let auth_state = parts
-                    .next()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("unknown")
-                    .to_owned();
-                parsed_rows.insert(idx, (installed, exec_path, version, auth_state));
-            }
-        }
-    }
-
-    for (idx, spec) in active_indices {
-        let (installed, exec_path, version, auth_state) =
-            parsed_rows
-                .remove(&idx)
-                .unwrap_or((false, None, None, "missing".to_owned()));
-        let mut caps = build_spec_capabilities(spec);
-        if let Some(wsl_modes) = spec.wsl_presentation_modes
-            && let Some(cap_obj) = caps.as_object_mut()
-        {
-            cap_obj.insert(
-                "presentationModes".into(),
-                Value::Array(wsl_modes.iter().map(|m| json!(m)).collect()),
-            );
-        }
-        let update_val = build_update_value(spec);
-        let mut obj = Map::new();
-        obj.insert("kind".into(), json!(spec.kind));
-        obj.insert("label".into(), json!(spec.label));
-        obj.insert("installed".into(), json!(installed));
-        if let Some(bin) = exec_path {
-            obj.insert("executablePath".into(), json!(bin));
-        }
-        if let Some(ver) = version {
-            obj.insert("version".into(), json!(ver));
-        }
-        obj.insert("authState".into(), json!(auth_state));
-        if spec.auth_logout_supported {
-            obj.insert("authLogoutSupported".into(), json!(true));
-        }
-        if let Some(login) = spec.login_command {
-            obj.insert("loginCommand".into(), json!(login));
-        }
-        if update_val.as_object().is_some_and(|m| !m.is_empty()) {
-            obj.insert("update".into(), update_val);
-        }
-        obj.insert("capabilities".into(), caps);
-        obj.insert("envKind".into(), json!("wsl"));
-        obj.insert("envDistro".into(), json!(distro));
-        out.push((idx, Value::Object(obj)));
-    }
-
-    out.sort_by_key(|(idx, _)| *idx);
-    out.into_iter().map(|(_, v)| v).collect()
-}
-
 #[allow(clippy::too_many_arguments)]
 fn run_native_discovery_sweep(
     base_dir: &Path,
@@ -3909,8 +3341,10 @@ fn run_native_discovery_sweep(
     discovery_cancelled: &AtomicBool,
     discovery_epoch: &AtomicU64,
     accepted_statuses: &Mutex<(Vec<Value>, Vec<Value>)>,
+    status_cache_complete: &AtomicBool,
     sweep_commit_lock: &Mutex<()>,
     probe_slots: &DiscoveryProbeSlots,
+    sidecar_config: Option<&super::sidecar_host::SidecarHostConfig>,
     include_native: bool,
     publish_wsl_bulk: bool,
     passive_startup: bool,
@@ -3935,7 +3369,7 @@ fn run_native_discovery_sweep(
         })
         .unwrap_or_default();
 
-    let configured_instances = parse_configured_agent_instances(&shared_settings);
+    let configured_instances = configured_agent_instances(base_dir, &shared_settings);
     let is_mock = DetectionUsageService::is_mock_agents_mode();
 
     let filtered_specs: Vec<&'static AgentDetectionSpec> = AGENT_DETECTION_SPECS
@@ -3948,6 +3382,11 @@ fn run_native_discovery_sweep(
         .collect();
 
     let mut windows_probed: Vec<Value> = Vec::new();
+    let versions = match (include_native && !is_mock, passive_startup) {
+        (true, true) => StartupVersions::load(base_dir),
+        (true, false) => StartupVersions::remembered(base_dir),
+        (false, _) => StartupVersions::default(),
+    };
     if include_native {
         let mut targets: Vec<SweepTarget> = Vec::new();
         for &spec in &filtered_specs {
@@ -3996,13 +3435,14 @@ fn run_native_discovery_sweep(
                                 ) else {
                                     break;
                                 };
-                                match target {
+                                let mut status = match target {
                                     SweepTarget::Builtin(spec) => probe_spec_instance_mode(
                                         spec,
                                         None,
                                         path_override,
                                         None,
                                         passive_startup,
+                                        (!is_mock).then_some(&versions),
                                     ),
                                     SweepTarget::Profile(spec, inst) => probe_spec_instance_mode(
                                         spec,
@@ -4010,9 +3450,29 @@ fn run_native_discovery_sweep(
                                         path_override,
                                         Some(base_dir),
                                         passive_startup,
+                                        (!is_mock).then_some(&versions),
                                     ),
                                     SweepTarget::AcpGeneric(inst) => probe_acp_generic(inst),
+                                };
+                                if !is_mock
+                                    && path_override.is_none()
+                                    && let Some(sidecar) = sidecar_config
+                                    && let Some(spec) = target.spec()
+                                {
+                                    let env = match target {
+                                        SweepTarget::Profile(_, inst) => Some(&inst.env),
+                                        _ => None,
+                                    };
+                                    super::providers::probe_sdk_variant(
+                                        spec.kind,
+                                        &mut status,
+                                        sidecar,
+                                        base_dir,
+                                        &shared_settings,
+                                        env,
+                                    );
                                 }
+                                status
                             };
                             if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
                                 break;
@@ -4023,7 +3483,24 @@ fn run_native_discovery_sweep(
                                 break;
                             }
                             let mut status = status;
-                            if passive_startup && target.spec().is_some_and(|s| s.kind == "gemini")
+                            // A mock sweep finds no CLI, so it keeps the agents it started with.
+                            if is_mock && !disabled_agents.contains(target.kind()) {
+                                status_seed::restore_mock_agent(&mut status, &publication_guard.0);
+                            }
+                            if let Some(spec) = target.spec() {
+                                apply_agent_settings(spec.kind, &mut status, &shared_settings);
+                            }
+                            if passive_startup && let Some(spec) = target.spec() {
+                                super::providers::restore_sdk_variant(
+                                    spec.kind,
+                                    &mut status,
+                                    &publication_guard.0,
+                                );
+                            }
+                            if passive_startup
+                                && target
+                                    .spec()
+                                    .is_some_and(|s| reuses_startup_inventory(s.kind))
                             {
                                 reuse_gemini_startup_inventory(&mut status, &publication_guard.0);
                             }
@@ -4064,22 +3541,89 @@ fn run_native_discovery_sweep(
             if super::wsl::validate_distro_name(distro).is_err() {
                 continue;
             }
-            let Some(_permit) = probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)
+            let Some(permit) = probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)
             else {
                 break;
             };
             probed_distros.insert(distro.clone());
-            let batch = probe_wsl_distro_batch(distro, &filtered_specs, &disabled_agents);
-            for status in batch {
+            let agents = wsl_detection::wsl_agents(
+                &filtered_specs,
+                configured_agent_instances_in(base_dir, &shared_settings, Some(distro)),
+                scope_kinds.as_ref(),
+            );
+            let login_env = wsl_detection::read_login_env(distro);
+            let batch = wsl_detection::probe_wsl_distro_batch(
+                distro,
+                &agents,
+                &disabled_agents,
+                &login_env,
+                &wsl_detection::run_wsl_script,
+            );
+            // Each agent probe below takes its own slot.
+            drop(permit);
+            let in_distro = wsl_detection::probe_distro(distro, login_env);
+            let finished = wsl_detection::finish_rows(batch, &agents, |agent, mut row| {
+                if let Some(in_distro) = in_distro
+                    .as_ref()
+                    .filter(|_| wsl_detection::needs_probe(agent, &row, &disabled_agents))
+                {
+                    let _permit =
+                        probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)?;
+                    wsl_detection::probe_installed(
+                        agent,
+                        &mut row,
+                        in_distro,
+                        base_dir,
+                        passive_startup,
+                    );
+                }
+                if let Some(in_distro) = in_distro.as_ref()
+                    && let Some(sidecar) = sidecar_config
+                    && !disabled_agents.contains(agent.kind())
+                {
+                    let _permit =
+                        probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)?;
+                    wsl_detection::probe_sdk(agent, &mut row, in_distro, |kind, row, profile| {
+                        super::providers::probe_sdk_variant(
+                            kind,
+                            row,
+                            sidecar,
+                            base_dir,
+                            &shared_settings,
+                            profile,
+                        );
+                    });
+                }
+                if let Some(spec) = agent.spec {
+                    apply_agent_settings(spec.kind, &mut row, &shared_settings);
+                }
+                let publication_guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
                 if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
-                    break;
+                    return None;
+                }
+                if passive_startup && let Some(spec) = agent.spec {
+                    super::providers::restore_sdk_variant(
+                        spec.kind,
+                        &mut row,
+                        &publication_guard.1,
+                    );
+                }
+                if passive_startup && row["kind"].as_str().is_some_and(reuses_startup_inventory) {
+                    let previous: Vec<Value> = publication_guard
+                        .1
+                        .iter()
+                        .filter(|cached| cached["envDistro"] == row["envDistro"])
+                        .cloned()
+                        .collect();
+                    reuse_gemini_startup_inventory(&mut row, &previous);
                 }
                 events.publish(json!({
                     "type": incremental_event_type,
-                    "status": status,
+                    "status": row,
                 }));
-                wsl_probed.push(status);
-            }
+                Some(row)
+            });
+            wsl_probed.extend(finished);
         }
     }
     #[cfg(not(windows))]
@@ -4091,7 +3635,6 @@ fn run_native_discovery_sweep(
     let (windows_out, wsl_out) = {
         let mut guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
         if !aborted {
-            let had_windows_before = !guard.0.is_empty();
             if include_native {
                 if let Some(filter) = &scope_kinds {
                     guard
@@ -4115,11 +3658,16 @@ fn run_native_discovery_sweep(
                 guard.1.extend(wsl_probed);
             }
 
-            let should_persist_cache = (include_native
-                && (scope_kinds.is_none() || had_windows_before))
-                || (!include_native && had_windows_before);
-            if should_persist_cache {
-                write_status_cache_atomic(base_dir, &guard.0, &guard.1);
+            if (include_native && scope_kinds.is_none()
+                || status_cache_complete.load(Ordering::Acquire))
+                && write_status_cache_with_versions(
+                    base_dir,
+                    &guard.0,
+                    &guard.1,
+                    include_native.then_some(&versions),
+                )
+            {
+                status_cache_complete.store(true, Ordering::Release);
             }
         }
         (guard.0.clone(), guard.1.clone())
@@ -4145,6 +3693,61 @@ fn run_native_discovery_sweep(
 
 pub fn find_detection_spec(kind: &str) -> Option<&'static AgentDetectionSpec> {
     AGENT_DETECTION_SPECS.iter().find(|s| s.kind == kind)
+}
+
+/// `kind` and every other agent in `rows` that runs the same executable.
+fn kinds_sharing_install<'a>(
+    rows: impl Iterator<Item = &'a Value> + Clone,
+    kind: &str,
+) -> BTreeSet<String> {
+    let path = rows
+        .clone()
+        .find(|row| row["kind"] == kind)
+        .and_then(|row| row["executablePath"].as_str());
+    rows.filter(|row| {
+        path.is_some() && row["installed"] == true && row["executablePath"].as_str() == path
+    })
+    .filter_map(|row| row["kind"].as_str())
+    .chain(std::iter::once(kind))
+    .map(str::to_owned)
+    .collect()
+}
+
+/// The spec an agent runs on: a profile's (`driver:id`) is its provider's.
+fn base_detection_spec(kind: &str) -> Option<&'static AgentDetectionSpec> {
+    find_detection_spec(kind.split_once(':').map_or(kind, |(base, _)| base))
+}
+
+fn base_spawn_env(kind: &str) -> &'static [(&'static str, &'static str)] {
+    base_detection_spec(kind).map_or(&[], |spec| spec.base_spawn_env)
+}
+
+// Detached self-updaters can escape even a hidden Windows console. Explicit
+// updates use UpdateTarget::run and must not inherit these switches.
+pub(super) fn apply_base_spawn_env(kind: &str, env: &mut BTreeMap<String, String>) {
+    for &(key, value) in base_spawn_env(kind) {
+        env.retain(|name, _| !name.eq_ignore_ascii_case(key));
+        env.insert(key.to_owned(), value.to_owned());
+    }
+}
+
+fn apply_terminal_login_env(status: &mut Value) {
+    let env = base_spawn_env(status["kind"].as_str().unwrap_or_default());
+    if env.is_empty() {
+        return;
+    }
+    if let Some(methods) = status.get_mut("authMethods").and_then(Value::as_array_mut) {
+        for method in methods.iter_mut().filter(|m| m["type"] == "terminal") {
+            if method["env"].is_null() {
+                method["env"] = json!({});
+            }
+            if let Some(vars) = method["env"].as_object_mut() {
+                for &(key, value) in env {
+                    vars.insert(key.to_owned(), json!(value));
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn is_first_class_acp_registry_id(id: &str) -> bool {
@@ -4186,6 +3789,9 @@ pub fn build_spec_capabilities(spec: &AgentDetectionSpec) -> Value {
     cap.insert("supportsResume".into(), json!(spec.supports_resume));
     cap.insert("supportsDirectInput".into(), json!(true));
     cap.insert("supportsOneShot".into(), json!(spec.supports_one_shot));
+    if super::providers::one_shot::reads_workspace_only(spec.kind) {
+        cap.insert("supportsReadOnlyOneShotWorkspace".into(), json!(true));
+    }
     cap.insert("liveInputMode".into(), json!("terminal"));
     cap.insert("presentationMode".into(), json!(spec.presentation_mode));
     cap.insert("presentationModes".into(), json!(spec.presentation_modes));
@@ -4234,6 +3840,10 @@ fn reuse_gemini_startup_inventory(status: &mut Value, previous: &[Value]) {
     {
         status["authState"] = json!("unknown");
     }
+    // Only the account session this startup skips reports it.
+    if cached["authLogoutSupported"] == true {
+        status["authLogoutSupported"] = json!(true);
+    }
     let Some(caps) = status["capabilities"].as_object_mut() else {
         return;
     };
@@ -4268,7 +3878,104 @@ fn probe_spec_instance(
     path_override: Option<&[PathBuf]>,
     base_dir: Option<&Path>,
 ) -> Value {
-    probe_spec_instance_mode(spec, instance, path_override, base_dir, false)
+    probe_spec_instance_mode(spec, instance, path_override, base_dir, false, None)
+}
+
+/// What the provider itself says about an installed CLI. Startup sweeps skip
+/// the probes that would open an account session.
+fn provider_overlay(
+    spec: &AgentDetectionSpec,
+    bin: Option<&Path>,
+    version: Option<&str>,
+    probe_env: &BTreeMap<String, String>,
+    instance_env: Option<&BTreeMap<String, String>>,
+    passive_startup: bool,
+) -> Option<ProviderStatusOverlay> {
+    if passive_startup && spec.kind == "gemini" {
+        Some(super::detection::providers::acp_providers::probe_gemini(
+            None,
+            version,
+            Some(probe_env),
+        ))
+    } else if passive_startup && spec.kind == "grok" {
+        Some(super::detection::providers::acp_providers::probe_grok(
+            bin,
+            true,
+            version,
+            Some(probe_env),
+        ))
+    } else {
+        probe_provider_runtime(spec.kind, bin, version, instance_env)
+    }
+}
+
+/// Merge a probe's findings, keeping the profile's own identity.
+fn apply_probe_overlay(
+    status: &mut Value,
+    overlay: ProviderStatusOverlay,
+    instance: Option<&ConfiguredAgentInstance>,
+) {
+    apply_status_overlay(status, overlay);
+    apply_terminal_login_env(status);
+    if let Some(inst) = instance {
+        super::detection::providers::apply_profile_capabilities(status, inst);
+    }
+    if let Some(inst) = instance
+        && let Some(status_obj) = status.as_object_mut()
+    {
+        status_obj.insert("kind".into(), json!(inst.kind));
+        status_obj.insert("label".into(), json!(inst.label));
+    }
+}
+
+/// A profile pointed at a local model needs no account and offers that model.
+fn apply_local_profile(
+    status: &mut Value,
+    instance: Option<&ConfiguredAgentInstance>,
+    local_model: Option<&str>,
+) {
+    if instance.is_some_and(|inst| {
+        (inst.driver == "codex" && inst.codex_local)
+            || (inst.driver == "claude" && local_model.is_some())
+    }) {
+        status["authState"] = json!("authenticated");
+        if let Some(obj) = status.as_object_mut() {
+            for key in [
+                "providerMetadata",
+                "loginCommand",
+                "loginCommandDisplay",
+                "authMethods",
+                "authLogoutSupported",
+            ] {
+                obj.remove(key);
+            }
+        }
+        if let Some(model) = local_model
+            && let Some(caps) = status["capabilities"].as_object_mut()
+        {
+            caps.insert("models".into(), json!([{ "id": model, "label": model }]));
+            caps.insert("efforts".into(), json!([]));
+            caps.insert("modelEfforts".into(), json!({}));
+            for key in [
+                "defaultEffort",
+                "defaultHiddenModels",
+                "modelDefaultEfforts",
+                "subProviders",
+                "modelSubProvider",
+                "modelFamilies",
+                "contextSizes",
+                "modelContextSizes",
+                "defaultContextSize",
+                "fastModels",
+                "fastDisabledReason",
+                "thinkingModels",
+                "workflowModels",
+                "workflowLabel",
+            ] {
+                caps.remove(key);
+            }
+        }
+    }
 }
 
 fn probe_spec_instance_mode(
@@ -4277,15 +3984,20 @@ fn probe_spec_instance_mode(
     path_override: Option<&[PathBuf]>,
     base_dir: Option<&Path>,
     passive_startup: bool,
+    versions: Option<&StartupVersions>,
 ) -> Value {
     let is_mock = path_override.is_none() && DetectionUsageService::is_mock_agents_mode();
     let mut local_model = None;
-    let profile_env = if let Some(inst) =
-        instance.filter(|inst| matches!(inst.driver.as_str(), "codex" | "claude"))
+    let own_account = super::providers::profile_probe_env(spec.kind);
+    let profile_env = if let Some(inst) = instance
+        .filter(|inst| own_account.is_some() || matches!(inst.driver.as_str(), "codex" | "claude"))
     {
         let env = base_dir
             .ok_or_else(|| "Profile data root unavailable".to_owned())
             .and_then(|root| {
+                if let Some(profile) = own_account {
+                    return profile(root, &inst.id);
+                }
                 if inst.driver == "claude" {
                     let launch = super::claude_profile::claude_profile_launch(
                         root,
@@ -4316,36 +4028,27 @@ fn probe_spec_instance_mode(
     let resolved_bin = if is_mock {
         None
     } else if let Some(bin_override) = custom_bin {
-        resolve_binary_with_search(bin_override, path_override).or_else(|| {
-            spec.binaries
-                .iter()
-                .find_map(|b| resolve_binary_with_search(b, path_override))
-        })
+        resolve_binary_with_search(bin_override, path_override)
+            .or_else(|| detected_executable(spec, path_override))
     } else {
-        spec.binaries
-            .iter()
-            .find_map(|b| resolve_binary_with_search(b, path_override))
+        detected_executable(spec, path_override)
     };
     let installed = resolved_bin.is_some();
-    let mut probe_env = BTreeMap::new();
-    for (k, v) in spec.base_spawn_env {
-        probe_env.insert((*k).to_owned(), (*v).to_owned());
-    }
-    if let Some(env) = profile_env
+    let mut probe_env = profile_env
         .as_ref()
         .or_else(|| instance.map(|inst| &inst.env))
-    {
-        for (k, v) in env {
-            probe_env.insert(k.clone(), v.clone());
-        }
-    }
-    let version_timeout = if path_override.is_none() {
-        Duration::from_secs(3)
-    } else {
-        Duration::from_secs(2)
-    };
+        .cloned()
+        .unwrap_or_default();
+    apply_base_spawn_env(spec.kind, &mut probe_env);
     let version = resolved_bin.as_ref().and_then(|bin| {
-        read_binary_version_bounded(bin, spec.version_args, &probe_env, version_timeout)
+        let run = || {
+            read_binary_version_bounded(bin, spec.version_args, &probe_env, VERSION_PROBE_TIMEOUT)
+        };
+        let kind = instance.map_or(spec.kind, |inst| inst.kind.as_str());
+        match versions {
+            Some(cache) => cache.probe(kind, bin, now_ms(), run),
+            None => run(),
+        }
     });
     let auth_state = if is_mock || profile_env.is_some() {
         "unknown"
@@ -4391,77 +4094,23 @@ fn probe_spec_instance_mode(
     let mut status = Value::Object(obj);
 
     let overlay = if !is_mock && path_override.is_none() {
-        if passive_startup && spec.kind == "gemini" {
-            Some(super::detection::providers::acp_providers::probe_gemini(
-                None,
-                version.as_deref(),
-                Some(&probe_env),
-            ))
-        } else {
-            probe_provider_runtime(
-                spec.kind,
-                resolved_bin.as_deref(),
-                version.as_deref(),
-                profile_env
-                    .as_ref()
-                    .or_else(|| instance.map(|inst| &inst.env)),
-            )
-        }
+        provider_overlay(
+            spec,
+            resolved_bin.as_deref(),
+            version.as_deref(),
+            &probe_env,
+            profile_env
+                .as_ref()
+                .or_else(|| instance.map(|inst| &inst.env)),
+            passive_startup,
+        )
     } else {
         None
     };
     if let Some(overlay) = overlay {
-        apply_status_overlay(&mut status, overlay);
-        if let Some(inst) = instance
-            && let Some(status_obj) = status.as_object_mut()
-        {
-            status_obj.insert("kind".into(), json!(inst.kind));
-            status_obj.insert("label".into(), json!(inst.label));
-        }
+        apply_probe_overlay(&mut status, overlay, instance);
     }
-
-    if instance.is_some_and(|inst| {
-        (inst.driver == "codex" && inst.codex_local)
-            || (inst.driver == "claude" && local_model.is_some())
-    }) {
-        status["authState"] = json!("authenticated");
-        if let Some(obj) = status.as_object_mut() {
-            for key in [
-                "providerMetadata",
-                "loginCommand",
-                "loginCommandDisplay",
-                "authMethods",
-                "authLogoutSupported",
-            ] {
-                obj.remove(key);
-            }
-        }
-        if let Some(model) = local_model.as_deref()
-            && let Some(caps) = status["capabilities"].as_object_mut()
-        {
-            caps.insert("models".into(), json!([{ "id": model, "label": model }]));
-            caps.insert("efforts".into(), json!([]));
-            caps.insert("modelEfforts".into(), json!({}));
-            for key in [
-                "defaultEffort",
-                "defaultHiddenModels",
-                "modelDefaultEfforts",
-                "subProviders",
-                "modelSubProvider",
-                "modelFamilies",
-                "contextSizes",
-                "modelContextSizes",
-                "defaultContextSize",
-                "fastModels",
-                "fastDisabledReason",
-                "thinkingModels",
-                "workflowModels",
-                "workflowLabel",
-            ] {
-                caps.remove(key);
-            }
-        }
-    }
+    apply_local_profile(&mut status, instance, local_model.as_deref());
     status
 }
 
@@ -4469,13 +4118,27 @@ fn codex_probe_env(
     instance: &ConfiguredAgentInstance,
     base_dir: &Path,
 ) -> Result<BTreeMap<String, String>, String> {
+    codex_probe_env_in(instance, base_dir, None)
+}
+
+/// The profile's environment as a probe on the host or in `distro` needs it.
+fn codex_probe_env_in(
+    instance: &ConfiguredAgentInstance,
+    base_dir: &Path,
+    distro: Option<&str>,
+) -> Result<BTreeMap<String, String>, String> {
     let home = super::sessions::codex_profile_home(
         base_dir,
         &instance.id,
         instance.codex_local,
         instance.codex_home.as_deref(),
     )?;
-    let home = super::sessions::native_profile_home(&home)?;
+    let home = match distro {
+        Some(distro) => super::sessions::resolve_profile_home(&home, Some(distro))?,
+        None => super::sessions::native_profile_home(&home)?
+            .to_string_lossy()
+            .into_owned(),
+    };
     let mut env = instance.env.clone();
     let keys = [
         "CODEX_HOME",
@@ -4484,7 +4147,7 @@ fn codex_probe_env(
         "CODEX_ACCESS_TOKEN",
     ];
     env.retain(|key, _| !keys.iter().any(|k| key.eq_ignore_ascii_case(k)));
-    env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
+    env.insert("CODEX_HOME".into(), home);
     for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"] {
         env.insert(key.into(), String::new());
     }
@@ -4522,53 +4185,13 @@ fn read_binary_version(
     for (k, v) in base_spawn_env {
         cmd.env(k, v);
     }
-    let out = run_command_with_timeout(cmd, Duration::from_secs(6)).ok()?;
+    let out = run_command_with_timeout(cmd, VERSION_PROBE_TIMEOUT).ok()?;
     let text = format!(
         "{} {}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
     extract_semver_like(&text)
-}
-
-fn is_numeric_part(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
-}
-
-fn parse_semver_token(raw: &str) -> Option<(String, bool)> {
-    let cleaned = raw
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
-        .trim_start_matches(['v', 'V'])
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    if cleaned.is_empty() {
-        return None;
-    }
-    let core = cleaned.split('-').next().unwrap_or(cleaned);
-    let parts: Vec<&str> = core.split('.').collect();
-    if parts.len() >= 3 && parts.iter().take(3).all(|p| is_numeric_part(p)) {
-        return Some((cleaned.to_owned(), true));
-    }
-    if parts.len() == 2 && is_numeric_part(parts[0]) && is_numeric_part(parts[1]) {
-        return Some((cleaned.to_owned(), false));
-    }
-    None
-}
-
-fn extract_semver_like(text: &str) -> Option<String> {
-    let mut fallback_two_part: Option<String> = None;
-    for token in
-        text.split(|c: char| c.is_whitespace() || matches!(c, '/' | ',' | '=' | ':' | '(' | ')'))
-    {
-        if let Some((ver, is_three_part)) = parse_semver_token(token) {
-            if is_three_part {
-                return Some(ver);
-            }
-            if fallback_two_part.is_none() {
-                fallback_two_part = Some(ver);
-            }
-        }
-    }
-    fallback_two_part
 }
 
 fn read_account_from_spec(spec: &AgentDetectionSpec) -> Option<Value> {
@@ -4625,207 +4248,6 @@ fn read_config_defaults_from_spec(spec: &AgentDetectionSpec) -> Map<String, Valu
     defaults
 }
 
-// Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ LSP Framing & Resolution Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
-
-pub fn encode_lsp_frame(message: &Value) -> Result<Vec<u8>, String> {
-    let body = serde_json::to_vec(message).map_err(|e| e.to_string())?;
-    let header = format!("Content-Length: {}\r\n\r\n", body.len());
-    let mut frame = Vec::with_capacity(header.len() + body.len());
-    frame.extend_from_slice(header.as_bytes());
-    frame.extend_from_slice(&body);
-    Ok(frame)
-}
-
-pub fn read_lsp_frame<R: BufRead>(reader: &mut R) -> Result<Option<Value>, String> {
-    let mut content_length: Option<usize> = None;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line).map_err(|e| e.to_string())?;
-        if bytes == 0 {
-            return Ok(None);
-        }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = trimmed.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
-            && let Ok(len) = value.trim().parse::<usize>()
-        {
-            content_length = Some(len);
-        }
-    }
-    let len =
-        content_length.ok_or_else(|| "Missing Content-Length header in LSP frame".to_owned())?;
-    if len > MAX_LSP_FRAME_BYTES {
-        return Err("LSP frame exceeds maximum size".to_owned());
-    }
-    let mut body = vec![0u8; len];
-    reader.read_exact(&mut body).map_err(|e| e.to_string())?;
-    let val: Value =
-        serde_json::from_slice(&body).map_err(|e| format!("Invalid LSP JSON body: {e}"))?;
-    Ok(Some(val))
-}
-
-fn resolve_lsp_command(
-    spec: &LspServerSpec,
-    project_cwd: Option<&Path>,
-) -> Option<(PathBuf, &'static [&'static str])> {
-    for (cmd, args) in spec.commands {
-        if cmd.starts_with("node_modules/")
-            && let Some(cwd) = project_cwd
-        {
-            let local = cwd.join(cmd);
-            #[cfg(windows)]
-            for ext in ["cmd", "exe", "bat", ""] {
-                let candidate = if ext.is_empty() {
-                    local.clone()
-                } else {
-                    local.with_extension(ext)
-                };
-                if candidate.is_file() {
-                    return Some((candidate, *args));
-                }
-            }
-            #[cfg(not(windows))]
-            if local.is_file() {
-                return Some((local, *args));
-            }
-        }
-        if let Some(bin) = resolve_binary(cmd) {
-            return Some((bin, *args));
-        }
-    }
-    None
-}
-
-// Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ Session Import Helpers Р В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћР В Р’В Р вЂ™Р’В Р В Р’В Р Р†Р вЂљР’В Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р Р‹Р РЋРЎв„ўР В Р’В Р вЂ™Р’В Р В Р вЂ Р В РІР‚С™Р РЋРІвЂћСћ
-
-fn collect_session_files(
-    dir: &Path,
-    ext: &str,
-    depth: usize,
-    out: &mut Vec<PathBuf>,
-    truncated: &mut bool,
-) {
-    if depth > 4 || out.len() >= 250 {
-        if out.len() >= 250 {
-            *truncated = true;
-        }
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if ft.is_dir() {
-            collect_session_files(&path, ext, depth + 1, out, truncated);
-        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
-            out.push(path);
-        }
-    }
-}
-
-fn parse_importable_session_summary(agent_kind: &str, path: &Path) -> Option<Value> {
-    let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    let mut preview = String::new();
-    let mut cwd: Option<String> = None;
-    let mut session_id = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("session")
-        .to_owned();
-    let mut lines_read = 0usize;
-    while lines_read < 30 {
-        line.clear();
-        if reader.read_line(&mut line).ok()? == 0 {
-            break;
-        }
-        lines_read += 1;
-        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-            if let Some(id) = val["sessionId"].as_str().or_else(|| val["id"].as_str())
-                && !id.is_empty()
-            {
-                session_id = id.to_owned();
-            }
-            if cwd.is_none()
-                && let Some(c) = val["cwd"].as_str()
-            {
-                cwd = Some(c.to_owned());
-            }
-            if preview.is_empty()
-                && let Some(txt) = val["message"]["content"]
-                    .as_str()
-                    .or_else(|| val["text"].as_str())
-                    .filter(|s| !s.trim().is_empty())
-            {
-                preview = txt.lines().next().unwrap_or("").chars().take(160).collect();
-            }
-        }
-    }
-    let mtime_ms = fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis());
-    let cwd_exists = cwd.as_deref().is_some_and(|c| Path::new(c).exists());
-    let mut obj = Map::new();
-    obj.insert("id".into(), json!(format!("{agent_kind}:{session_id}")));
-    obj.insert("agentKind".into(), json!(agent_kind));
-    obj.insert("providerSessionId".into(), json!(session_id));
-    obj.insert("path".into(), json!(path.to_string_lossy()));
-    if let Some(c) = cwd {
-        obj.insert("cwd".into(), json!(c));
-    }
-    obj.insert("updatedAt".into(), json!(iso_from_ms(mtime_ms)));
-    obj.insert("preview".into(), json!(preview));
-    obj.insert("cwdExists".into(), json!(cwd_exists));
-    Some(Value::Object(obj))
-}
-
-fn read_transcript_messages(path: &Path) -> Vec<(String, String)> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let mut messages = Vec::new();
-    for line in text.lines() {
-        let Ok(val) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        let role = val["type"]
-            .as_str()
-            .or_else(|| val["role"].as_str())
-            .or_else(|| val["message"]["role"].as_str())
-            .unwrap_or("");
-        let norm_role = if role == "user" || role == "human" {
-            "user"
-        } else if role == "assistant" || role == "model" {
-            "assistant"
-        } else {
-            continue;
-        };
-        if let Some(content) = val["message"]["content"]
-            .as_str()
-            .or_else(|| val["content"].as_str())
-            .or_else(|| val["text"].as_str())
-            .filter(|s| !s.is_empty())
-        {
-            messages.push((norm_role.to_owned(), content.to_owned()));
-        }
-    }
-    messages
-}
-
 pub(super) fn is_valid_wav_16khz(audio: &[u8]) -> bool {
     if audio.len() < 44 {
         return false;
@@ -4849,18 +4271,6 @@ pub(super) fn is_valid_wav_16khz(audio: &[u8]) -> bool {
         && data_size as usize == audio.len() - 44
 }
 
-fn sha256_hex_str(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(text.as_bytes());
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    hex
-}
-
 pub(super) fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4871,7 +4281,7 @@ pub(super) fn iso_now() -> String {
     iso_from_ms(now_ms())
 }
 
-fn iso_from_ms(ms: u128) -> String {
+pub(super) fn iso_from_ms(ms: u128) -> String {
     let secs = (ms / 1000) as i64;
     let millis = ms % 1000;
     let days = secs.div_euclid(86_400);
@@ -4892,1452 +4302,24 @@ fn iso_from_ms(ms: u128) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
 }
 
+/// `command -v` often yields an npm or brew symlink; lock the installation it
+/// targets. The script runs through `wsl.exe --exec`, never `--`, which would
+/// re-parse the path through the distro's shell. Like Node, a failed lookup
+/// keeps the path as given.
+#[cfg(any(windows, test))]
+pub(super) fn resolve_wsl_install_path(
+    executable_path: &str,
+    run: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let script = format!(
+        "readlink -f -- {}",
+        wsl_detection::quote_posix_sh(executable_path)
+    );
+    run(&script)
+        .map(|out| out.trim().to_owned())
+        .filter(|out| !out.is_empty() && out != executable_path)
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gemini_startup_reuses_only_compatible_dynamic_inventory() {
-        let cached = json!({
-            "kind": "gemini", "installed": true, "version": "1.2.3",
-            "executablePath": "fixture",
-            "capabilities": { "models": [{ "id": "dynamic", "label": "Dynamic" }],
-                "supportsResume": true }
-        });
-        let current = json!({
-            "kind": "gemini", "installed": true, "version": "1.2.3",
-            "executablePath": "fixture",
-            "capabilities": { "models": [], "supportsResume": false }
-        });
-        let mut status = current.clone();
-        reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
-        assert_eq!(status["capabilities"]["models"][0]["id"], "dynamic");
-        assert_eq!(status["capabilities"]["supportsResume"], false);
-        for (field, value) in [
-            ("version", json!("2.0.0")),
-            ("executablePath", json!("other")),
-            ("installed", json!(false)),
-        ] {
-            let mut status = current.clone();
-            status[field] = value;
-            let original = status.clone();
-            reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
-            assert_eq!(status, original);
-        }
-        let mut status = current.clone();
-        status.as_object_mut().expect("status").remove("version");
-        reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
-        assert_eq!(status["version"], "1.2.3");
-        assert_eq!(status["capabilities"]["models"][0]["id"], "dynamic");
-        let mut status = current;
-        let mut cached = cached;
-        cached["providerMetadata"] = json!({"authenticatedAs":"old@example.test"});
-        cached["authState"] = json!("missing");
-        status["authState"] = json!("authenticated");
-        status["providerMetadata"] = json!({"authenticatedAs":"new@example.test"});
-        reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
-        assert_eq!(status["capabilities"]["models"], json!([]));
-        assert_eq!(status["authState"], "authenticated");
-        status["providerMetadata"] = cached["providerMetadata"].clone();
-        reuse_gemini_startup_inventory(&mut status, &[cached]);
-        assert_eq!(status["authState"], "unknown");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn gemini_startup_does_not_launch_acp_but_refresh_can() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let bin = dir.path().join("gemini-fixture");
-        let invoked = dir.path().join("gemini-fixture.invoked");
-        std::fs::write(
-            &bin,
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else echo invoked > \"$0.invoked\"; fi\n",
-        )
-        .expect("fixture");
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700))
-            .expect("permissions");
-        let spec = find_detection_spec("gemini").expect("gemini spec");
-        let instance = ConfiguredAgentInstance {
-            kind: "gemini:fixture".to_owned(),
-            driver: "gemini".to_owned(),
-            binary: Some(bin.to_string_lossy().into_owned()),
-            env: BTreeMap::from([
-                (
-                    "GEMINI_CLI_HOME".to_owned(),
-                    dir.path().to_string_lossy().into_owned(),
-                ),
-                (
-                    "CLOUDSDK_CONFIG".to_owned(),
-                    dir.path().to_string_lossy().into_owned(),
-                ),
-            ]),
-            ..ConfiguredAgentInstance::default()
-        };
-        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true);
-        assert!(!invoked.exists());
-        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), false);
-        assert!(invoked.exists());
-    }
-
-    #[test]
-    fn claude_profile_probe_isolates_home_and_rejects_invalid_profiles() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let home = dir.path().join("claude-work");
-        let settings = json!({
-            "agentInstances": {
-                "work": {
-                    "driver": "claude",
-                    "config": { "configDir": home, "env": { "claude_config_dir": "wrong" } }
-                },
-                "local": {
-                    "driver": "claude",
-                    "config": { "local": { "endpoint": "http://127.0.0.1:11434", "model": "fixture" } }
-                },
-                "invalid": { "driver": "claude", "config": {} }
-            }
-        });
-        let instances = parse_configured_agent_instances(&settings);
-        let work = instances
-            .iter()
-            .find(|i| i.kind == "claude:work")
-            .expect("work");
-        let launch = super::super::claude_profile::claude_profile_launch(
-            dir.path(),
-            &work.id,
-            &work.claude_profile_config,
-            &work.env,
-            false,
-        )
-        .expect("profile");
-        assert_eq!(launch.env["CLAUDE_CONFIG_DIR"], home.to_string_lossy());
-        assert!(!launch.env.contains_key("claude_config_dir"));
-        let spec = find_detection_spec("claude").expect("claude");
-        let no_search_dirs = [];
-        let status = probe_spec_instance(spec, Some(work), Some(&no_search_dirs), Some(dir.path()));
-        assert_eq!(status["authState"], "unknown");
-        assert!(!home.exists());
-        let local = instances
-            .iter()
-            .find(|i| i.kind == "claude:local")
-            .expect("local");
-        let status =
-            probe_spec_instance(spec, Some(local), Some(&no_search_dirs), Some(dir.path()));
-        assert_eq!(status["authState"], "authenticated");
-        assert_eq!(
-            status["capabilities"]["models"],
-            json!([{ "id": "fixture", "label": "fixture" }])
-        );
-        assert!(status.get("providerMetadata").is_none());
-        assert!(status.get("loginCommand").is_none());
-        let invalid = instances
-            .iter()
-            .find(|i| i.kind == "claude:invalid")
-            .expect("invalid");
-        let status =
-            probe_spec_instance(spec, Some(invalid), Some(&no_search_dirs), Some(dir.path()));
-        assert_eq!(status["installed"], false);
-        assert_eq!(status["authState"], "unknown");
-        assert!(status.get("executablePath").is_none());
-    }
-
-    #[test]
-    fn selected_probe_does_not_resolve_deleted_or_disabled_profiles() {
-        let (_dir, svc) = test_service();
-        svc.db
-            .update_shared_settings(
-                &json!({
-                    "agentInstances": {
-                        "disabled": { "driver": "codex", "enabled": false },
-                        "work": { "driver": "codex", "config": { "homeDir": "/fixture" } }
-                    },
-                    "disabledAgents": ["codex:work", "codex"]
-                }),
-                None,
-                &svc.events,
-            )
-            .expect("settings");
-        for kind in ["codex:disabled", "codex:deleted"] {
-            let result = svc
-                .probe_selected_agent(&json!({ "version": 1, "agentKind": kind }))
-                .expect("probe");
-            assert!(result["status"].is_null());
-        }
-        for kind in ["codex:work", "codex"] {
-            let result = svc
-                .probe_selected_agent(&json!({ "version": 1, "agentKind": kind }))
-                .expect("probe");
-            assert_eq!(result["status"]["authState"], "unknown");
-            assert!(result["status"].get("executablePath").is_none());
-        }
-    }
-
-    #[test]
-    fn codex_profile_probe_uses_its_own_home_and_no_host_credentials() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let home = dir.path().join("work");
-        let settings = json!({
-            "agentInstances": {
-                "work": {
-                    "driver": "codex",
-                    "config": {
-                        "homeDir": home,
-                        "env": { "codex_home": "wrong", "openai_api_key": "wrong", "OTHER": "kept" }
-                    }
-                },
-                "local": {
-                    "driver": "codex",
-                    "config": { "local": { "model": "local-model" } }
-                },
-                "disabled": { "driver": "codex", "enabled": false }
-            }
-        });
-        let instances = parse_configured_agent_instances(&settings);
-        assert_eq!(instances.len(), 2);
-        let work = instances
-            .iter()
-            .find(|i| i.kind == "codex:work")
-            .expect("work");
-        let env = codex_probe_env(work, dir.path()).expect("profile env");
-        assert_eq!(env["CODEX_HOME"], home.to_string_lossy());
-        assert_eq!(env["OPENAI_API_KEY"], "");
-        assert_eq!(env["CODEX_API_KEY"], "");
-        assert_eq!(env["CODEX_ACCESS_TOKEN"], "");
-        assert_eq!(env["OTHER"], "kept");
-        assert!(!env.contains_key("codex_home"));
-        assert!(!env.contains_key("openai_api_key"));
-        assert!(!home.exists());
-        let local = instances
-            .iter()
-            .find(|i| i.kind == "codex:local")
-            .expect("local");
-        let local_env = codex_probe_env(local, dir.path()).expect("local env");
-        assert_ne!(local_env["CODEX_HOME"], env["CODEX_HOME"]);
-        assert_eq!(local_env["CODEX_OAUTH_TOKEN"], "");
-        assert_eq!(local.codex_local_model.as_deref(), Some("local-model"));
-        assert!(!instances.iter().any(|i| i.kind == "codex:disabled"));
-    }
-
-    #[test]
-    fn disabled_status_uses_static_model_catalogs() {
-        for (kind, count) in [
-            ("claude", 8),
-            ("codex", 0),
-            ("gemini", 0),
-            ("copilot", 0),
-            ("qwen", 1),
-            ("qoder", 1),
-            ("grok", 0),
-            ("kimi", 0),
-            ("muse", 7),
-            ("antigravity", 0),
-            ("commandcode", 0),
-            ("opencode", 0),
-            ("pi", 0),
-            ("factory", 0),
-            ("devin", 0),
-            ("deepseek", 1),
-            ("fx", 0),
-        ] {
-            let spec = find_detection_spec(kind).expect("known provider");
-            let status = disabled_stub_status(kind, spec.label, Some(spec));
-            assert_eq!(
-                status["capabilities"]["models"]
-                    .as_array()
-                    .expect("models")
-                    .len(),
-                count,
-                "{kind}"
-            );
-            if kind == "claude" {
-                assert_eq!(
-                    status["capabilities"]["defaultHiddenModels"],
-                    json!([
-                        "claude-fable-5",
-                        "claude-opus-4-8",
-                        "claude-opus-4-7",
-                        "claude-opus-4-6"
-                    ])
-                );
-            }
-        }
-    }
-    use crate::native_supervisor::usage::USAGE_CACHE_VERSION;
-    use base64::Engine as _;
-    use std::io::Cursor;
-
-    fn test_service() -> (tempfile::TempDir, DetectionUsageService) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db"));
-        let events = Arc::new(EventBus::new());
-        let svc = DetectionUsageService::new(dir.path().to_path_buf(), db, events)
-            .with_search_path_override(Vec::new());
-        (dir, svc)
-    }
-
-    #[test]
-    fn latest_version_cache_expires_and_evicts_oldest_entries() {
-        let now = Instant::now();
-        let mut cache = HashMap::new();
-        for i in 0..=LATEST_VERSION_MAX_ENTRIES {
-            insert_latest_version_cache_entry(
-                &mut cache,
-                format!("package-{i}"),
-                now + Duration::from_millis(i as u64),
-                json!({}),
-            );
-        }
-        assert_eq!(cache.len(), LATEST_VERSION_MAX_ENTRIES);
-        assert!(!cache.contains_key("package-0"));
-        insert_latest_version_cache_entry(
-            &mut cache,
-            "fresh".to_owned(),
-            now + LATEST_VERSION_TTL + Duration::from_secs(1),
-            json!({}),
-        );
-        assert_eq!(cache.len(), 1);
-        assert!(cache.contains_key("fresh"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn probes_declarative_agent_detection_spec() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let bin_dir = dir.path().join("bin");
-        fs::create_dir_all(&bin_dir).unwrap();
-        let fake_bin = bin_dir.join("claude");
-        fs::write(&fake_bin, "#!/bin/sh\necho \"claude 2.1.42\"\n").unwrap();
-        let mut perms = fs::metadata(&fake_bin).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&fake_bin, perms).unwrap();
-
-        let spec = find_detection_spec("claude").expect("claude spec exists");
-        let status = probe_spec_native(spec, Some(&[bin_dir]));
-        assert_eq!(status["kind"], "claude");
-        assert_eq!(status["installed"], true);
-        assert_eq!(status["version"], "2.1.42");
-
-        let missing_dir = dir.path().join("empty-bin");
-        fs::create_dir_all(&missing_dir).unwrap();
-        let missing = probe_spec_native(spec, Some(&[missing_dir]));
-        assert_eq!(missing["installed"], false);
-        assert!(missing.get("version").is_none());
-    }
-
-    #[test]
-    fn usage_scanner_reads_cached_snapshots() {
-        let (dir, svc) = test_service();
-        let cache_path = dir.path().join("cache/usage-cache.json");
-        fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
-        fs::write(
-            &cache_path,
-            serde_json::to_string(&json!({
-                "version": USAGE_CACHE_VERSION,
-                "snapshots": [
-                    {
-                        "providerId": "claude",
-                        "status": "ok",
-                        "windows": [],
-                        "fetchedAt": 1_700_000_000_000u64,
-                    },
-                    {
-                        "providerId": "codex",
-                        "status": "ok",
-                        "windows": [],
-                        "fetchedAt": 1_700_000_000_000u64,
-                    }
-                ]
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        let all = svc
-            .dispatch("getProviderUsage", &json!({}))
-            .expect("getProviderUsage");
-        assert_eq!(all["fromCache"], true);
-        assert_eq!(all["snapshots"].as_array().unwrap().len(), 2);
-
-        let filtered = svc
-            .dispatch("getProviderUsage", &json!({ "providerIds": ["claude"] }))
-            .expect("filtered usage");
-        assert_eq!(filtered["snapshots"].as_array().unwrap().len(), 1);
-        assert_eq!(filtered["snapshots"][0]["providerId"], "claude");
-    }
-
-    #[test]
-    fn lsp_content_length_json_rpc_framing_roundtrip() {
-        let msg1 = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
-        let msg2 = json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "uri": "file:///a.rs" } });
-
-        let mut wire = encode_lsp_frame(&msg1).expect("encode 1");
-        wire.extend_from_slice(&encode_lsp_frame(&msg2).expect("encode 2"));
-
-        let mut reader = BufReader::new(Cursor::new(wire));
-        let decoded1 = read_lsp_frame(&mut reader)
-            .expect("read 1")
-            .expect("some 1");
-        let decoded2 = read_lsp_frame(&mut reader)
-            .expect("read 2")
-            .expect("some 2");
-        let eof = read_lsp_frame(&mut reader).expect("read eof");
-
-        assert_eq!(decoded1, msg1);
-        assert_eq!(decoded2, msg2);
-        assert!(eof.is_none());
-    }
-
-    #[test]
-    fn acp_registry_reads_cached_manifest_when_offline() {
-        let (dir, mut svc) = test_service();
-        svc.acp_registry_url = "http://127.0.0.1:1/offline-registry.json".to_owned();
-        svc.acp_skip_warm_probe = true;
-        let cache = dir.path().join("cache/acp-registry.json");
-        fs::create_dir_all(cache.parent().unwrap()).unwrap();
-        fs::write(
-            &cache,
-            serde_json::to_string(&json!({
-                "version": "1.0.0",
-                "agents": [{
-                    "id": "demo-acp",
-                    "name": "Demo ACP",
-                    "version": "0.5.0",
-                    "description": "Demo agent",
-                    "distribution": {
-                        "npx": { "package": "@demo/acp" }
-                    }
-                }]
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        let listed = svc
-            .dispatch("listAcpRegistry", &json!({}))
-            .expect("listAcpRegistry");
-        assert_eq!(listed["agents"][0]["id"], "demo-acp");
-
-        let installed = svc
-            .dispatch("installAcpRegistryAgent", &json!({ "agentId": "demo-acp" }))
-            .expect("installAcpRegistryAgent");
-        let arr = installed["installed"].as_array().unwrap();
-        assert_eq!(arr.len(), 1);
-        assert_eq!(arr[0]["id"], "demo-acp");
-        assert_eq!(arr[0]["adapterKind"], "acp-generic:demo-acp");
-
-        let removed = svc
-            .dispatch("removeAcpRegistryAgent", &json!({ "agentId": "demo-acp" }))
-            .expect("removeAcpRegistryAgent");
-        assert_eq!(removed["installed"].as_array().unwrap().len(), 0);
-    }
-
-    #[test]
-    fn hook_plugin_status_marks_unsupported_when_mock_agents_enabled() {
-        let (_dir, svc) = test_service();
-        let spec = find_detection_spec("codex").expect("codex spec");
-        let env_val = json!({ "kind": "native" });
-
-        let real_status = svc.hook_plugin_status_for_spec_with_mock_flag(spec, &env_val, false);
-        assert_eq!(real_status["supported"], json!(true));
-
-        let mock_status = svc.hook_plugin_status_for_spec_with_mock_flag(spec, &env_val, true);
-        assert_eq!(mock_status["supported"], json!(false));
-        assert_eq!(mock_status["installed"], json!(false));
-        assert_eq!(mock_status["canUninstall"], json!(false));
-    }
-
-    #[test]
-    fn probe_spec_native_emits_structured_mcp_scope_object() {
-        for spec in AGENT_DETECTION_SPECS {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let status = probe_spec_native(spec, Some(&[dir.path().to_path_buf()]));
-            let mcp_scope = &status["capabilities"]["mcpScope"];
-            assert!(
-                mcp_scope.is_object(),
-                "mcpScope must be an object for {}",
-                spec.kind
-            );
-            let term = mcp_scope["terminal"]
-                .as_str()
-                .expect("mcpScope.terminal string");
-            let gui = mcp_scope["gui"].as_str().expect("mcpScope.gui string");
-            assert!(
-                matches!(term, "none" | "launch" | "always"),
-                "invalid mcpScope.terminal={term} for {}",
-                spec.kind
-            );
-            assert!(
-                matches!(gui, "none" | "launch" | "always"),
-                "invalid mcpScope.gui={gui} for {}",
-                spec.kind
-            );
-            assert!(
-                status["capabilities"].get("supportsAcp").is_none(),
-                "must not emit unknown supportsAcp key"
-            );
-            let modes = status["capabilities"]["presentationModes"]
-                .as_array()
-                .expect("presentationModes array");
-            assert!(modes.iter().any(|v| v == "gui"));
-        }
-    }
-
-    #[test]
-    fn superseded_discovery_waits_for_a_shared_probe_slot_without_launching() {
-        let slots = Arc::new(DiscoveryProbeSlots::default());
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let epoch = Arc::new(AtomicU64::new(1));
-        let permits: Vec<_> = (0..SWEEP_MAX_CONCURRENCY)
-            .map(|_| slots.acquire(&cancelled, &epoch, 1).expect("slot"))
-            .collect();
-        let (started_tx, started_rx) = mpsc::channel();
-        let (result_tx, result_rx) = mpsc::channel();
-        let worker_slots = Arc::clone(&slots);
-        let worker_cancelled = Arc::clone(&cancelled);
-        let worker_epoch = Arc::clone(&epoch);
-        let worker = thread::spawn(move || {
-            started_tx.send(()).expect("started");
-            let admitted = worker_slots
-                .acquire(&worker_cancelled, &worker_epoch, 1)
-                .is_some();
-            result_tx.send(admitted).expect("result");
-        });
-        started_rx.recv().expect("worker started");
-        assert!(result_rx.recv_timeout(Duration::from_millis(50)).is_err());
-        epoch.store(2, Ordering::Release);
-        slots.wake_waiters();
-        assert!(
-            !result_rx
-                .recv_timeout(Duration::from_secs(2))
-                .expect("worker returned")
-        );
-        worker.join().expect("worker joined");
-        drop(permits);
-        assert!(slots.acquire(&cancelled, &epoch, 2).is_some());
-    }
-
-    #[test]
-    fn get_agent_statuses_triggers_background_discovery_and_publishes_events() {
-        let (_dir, svc) = test_service();
-        let (_sub_id, rx) = svc.events.subscribe_v3(true);
-        let initial = svc
-            .dispatch("getAgentStatuses", &json!({ "wslDistros": [] }))
-            .expect("getAgentStatuses");
-        assert!(initial["windows"].is_array());
-        assert!(initial["wsl"].is_array());
-
-        let mut saw_windows = false;
-        let mut saw_wsl = false;
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        while !(saw_windows && saw_wsl) {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            assert!(
-                !remaining.is_zero(),
-                "timed out waiting for background discovery events"
-            );
-            if let Ok(msg) = rx.recv_timeout(remaining) {
-                let val = match msg {
-                    crate::events::BusMessage::Shared(_, v)
-                    | crate::events::BusMessage::Desktop(_, v) => v,
-                    crate::events::BusMessage::TerminalOutput(_) => continue,
-                };
-                match val["type"].as_str() {
-                    Some("windows-agent-statuses") => {
-                        let statuses = val["statuses"].as_array().expect("windows statuses array");
-                        assert_eq!(statuses.len(), AGENT_DETECTION_SPECS.len());
-                        saw_windows = true;
-                    }
-                    Some("wsl-agent-statuses") => {
-                        assert!(val["statuses"].is_array());
-                        saw_wsl = true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn every_spec_emits_non_empty_models_with_id_and_label() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        for spec in AGENT_DETECTION_SPECS {
-            let status = probe_spec_native(spec, Some(&[dir.path().to_path_buf()]));
-            let models = status["capabilities"]["models"]
-                .as_array()
-                .expect("models array");
-            if spec.default_models.is_empty() {
-                assert!(
-                    models.is_empty(),
-                    "expected dynamic-only uninstalled spec {} to omit placeholder models",
-                    spec.kind
-                );
-            } else {
-                assert!(
-                    !models.is_empty(),
-                    "expected non-empty models for {}",
-                    spec.kind
-                );
-            }
-            for model in models {
-                assert!(
-                    model["id"].as_str().is_some_and(|s| !s.is_empty()),
-                    "model id missing for {}",
-                    spec.kind
-                );
-                assert!(
-                    model["label"].as_str().is_some_and(|s| !s.is_empty()),
-                    "model label missing for {}",
-                    spec.kind
-                );
-            }
-            if spec.auth_logout_supported {
-                assert_eq!(status["authLogoutSupported"], json!(true));
-                assert!(status["capabilities"].get("authLogoutSupported").is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn parse_codex_model_list_response_filters_humanizes_and_sorts_efforts() {
-        let parsed = super::super::detection::providers::codex::parse_codex_model_list_response(&[
-            json!({
-                "id": "gpt-hidden",
-                "displayName": "Hidden Model",
-                "hidden": true,
-                "isDefault": false,
-                "defaultReasoningEffort": "low",
-                "supportedReasoningEfforts": [{ "reasoningEffort": "low" }],
-            }),
-            json!({
-                "id": "gpt-5.4-mini",
-                "displayName": "GPT-5.4 Mini",
-                "hidden": false,
-                "isDefault": false,
-                "defaultReasoningEffort": "medium",
-                "supportedReasoningEfforts": [
-                    { "reasoningEffort": "high" },
-                    { "reasoningEffort": "low" }
-                ],
-            }),
-            json!({
-                "id": "gpt-5.5",
-                "displayName": "Codex Next",
-                "hidden": false,
-                "isDefault": false,
-                "defaultReasoningEffort": "medium",
-                "supportedReasoningEfforts": [
-                    { "reasoningEffort": "xhigh" },
-                    { "reasoningEffort": "high" },
-                    { "reasoningEffort": "medium" },
-                    { "reasoningEffort": "low" }
-                ],
-            }),
-        ]);
-
-        let models = parsed.models;
-        assert_eq!(models.len(), 2);
-        assert_eq!(models[0]["id"], json!("gpt-5.5"));
-        assert_eq!(models[0]["label"], json!("Codex Next"));
-        assert_eq!(models[1]["id"], json!("gpt-5.4-mini"));
-        assert_eq!(models[1]["label"], json!("5.4 Mini"));
-        assert_eq!(
-            parsed.efforts.as_deref(),
-            Some(
-                ["low", "medium", "high", "xhigh"]
-                    .map(str::to_owned)
-                    .as_slice()
-            )
-        );
-        assert_eq!(parsed.default_effort.as_deref(), Some("high"));
-        let model_efforts = parsed.model_efforts.as_ref().expect("modelEfforts");
-        assert_eq!(
-            model_efforts.get("gpt-5.4-mini"),
-            Some(&json!(["low", "high"]))
-        );
-        assert!(!model_efforts.contains_key("gpt-5.5"));
-    }
-
-    #[test]
-    fn cancelled_discovery_sweep_does_not_overwrite_cache_or_accepted_statuses() {
-        let (_dir, svc) = test_service();
-        let sentinel = vec![json!({
-            "kind": "claude",
-            "label": "Claude Code",
-            "installed": true,
-            "capabilities": { "models": [] },
-        })];
-        {
-            let mut guard = svc.accepted_statuses.lock().expect("lock");
-            *guard = (sentinel.clone(), Vec::new());
-        }
-        svc.discovery_cancelled.store(true, Ordering::Release);
-        let (win, _wsl) = run_native_discovery_sweep(
-            &svc.base_dir,
-            &svc.db,
-            svc.settings.as_deref(),
-            &svc.events,
-            &svc.discovery_cancelled,
-            &svc.discovery_epoch,
-            &svc.accepted_statuses,
-            &svc.sweep_commit_lock,
-            &svc.probe_slots,
-            true,
-            true,
-            false,
-            None,
-            None,
-            1,
-            "agent-detected",
-            None,
-        );
-        assert_eq!(win, sentinel);
-        assert!(
-            !super::super::detection::status_cache::status_cache_path_for(&svc.base_dir).exists()
-        );
-    }
-
-    #[test]
-    fn commandcode_and_deepseek_specs_do_not_match_generic_system_binaries() {
-        let cc = find_detection_spec("commandcode").expect("commandcode spec");
-        assert_eq!(cc.binaries, &["command-code"]);
-        let dsh = find_detection_spec("deepseek").expect("deepseek spec");
-        assert_eq!(dsh.binaries, &["dsh"]);
-
-        #[cfg(windows)]
-        {
-            let sys_dir = PathBuf::from(r"C:\Windows\System32");
-            let status = probe_spec_native(cc, Some(&[sys_dir]));
-            assert_eq!(status["installed"], json!(false));
-        }
-    }
-
-    #[test]
-    fn probe_spec_native_emits_full_update_metadata() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let empty = [dir.path().to_path_buf()];
-
-        let claude = find_detection_spec("claude").expect("claude");
-        let claude_status = probe_spec_native(claude, Some(&empty));
-        assert_eq!(
-            claude_status["update"]["builtIn"],
-            json!({ "binary": "claude", "args": ["update"] })
-        );
-        assert_eq!(
-            claude_status["update"]["winget"],
-            json!("Anthropic.ClaudeCode")
-        );
-
-        let grok = find_detection_spec("grok").expect("grok");
-        let grok_status = probe_spec_native(grok, Some(&empty));
-        assert_eq!(grok_status["update"]["npm"], json!("@xai-official/grok"));
-        assert_eq!(
-            grok_status["update"]["preferPackageManagerOnWindows"],
-            json!(["npm-global"])
-        );
-        assert_eq!(
-            grok_status["update"]["windowsNpmInstallArgs"],
-            json!(["--allow-scripts=@xai-official/grok"])
-        );
-
-        let kimi = find_detection_spec("kimi").expect("kimi");
-        let kimi_status = probe_spec_native(kimi, Some(&empty));
-        assert!(kimi_status["update"]["installer"]["windows"]["binary"].is_string());
-        assert!(kimi_status["update"]["installer"]["posix"]["binary"].is_string());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn probes_windows_cmd_shim_and_extracts_version() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let bin_dir = dir.path().join("npm");
-        fs::create_dir_all(&bin_dir).unwrap();
-        let shim = bin_dir.join("codex.cmd");
-        fs::write(&shim, "@echo off\r\necho codex-cli 0.99.4\r\n").unwrap();
-
-        let spec = find_detection_spec("codex").expect("codex");
-        let status = probe_spec_native(spec, Some(&[bin_dir]));
-        assert_eq!(status["installed"], json!(true));
-        assert_eq!(status["version"], json!("0.99.4"));
-        assert!(
-            status["executablePath"]
-                .as_str()
-                .is_some_and(|p| p.ends_with("codex.cmd"))
-        );
-    }
-
-    #[test]
-    fn extract_semver_like_handles_various_cli_version_formats() {
-        assert_eq!(
-            extract_semver_like("2.1.348 (Claude Code)").as_deref(),
-            Some("2.1.348")
-        );
-        assert_eq!(extract_semver_like("agy/1.5.32").as_deref(), Some("1.5.32"));
-        assert_eq!(
-            extract_semver_like("kimi, version 2.10.1").as_deref(),
-            Some("2.10.1")
-        );
-        assert_eq!(
-            extract_semver_like("v1.0.112-beta.1").as_deref(),
-            Some("1.0.112-beta.1")
-        );
-        assert_eq!(
-            extract_semver_like(
-                "GitHub Copilot CLI 1.0.128.\nRun 'copilot update' to check for updates."
-            )
-            .as_deref(),
-            Some("1.0.128")
-        );
-        assert_eq!(extract_semver_like("(v1.2.3).").as_deref(), Some("1.2.3"));
-    }
-
-    #[test]
-    fn resolve_update_command_respects_windows_pm_precedence_winget_pnpm_bun_and_installers() {
-        let grok = find_detection_spec("grok").expect("grok");
-        let grok_npm_win = resolve_update_command_with_install_path(
-            grok,
-            Some(r"C:\Users\me\AppData\Roaming\npm\grok.cmd"),
-            None,
-            "windows",
-            false,
-        )
-        .expect("grok npm windows");
-        assert_eq!(grok_npm_win.strategy, "npm-global");
-        assert_eq!(
-            grok_npm_win.args,
-            vec![
-                "install",
-                "-g",
-                "@xai-official/grok@latest",
-                "--allow-scripts=@xai-official/grok"
-            ]
-        );
-
-        let grok_native_win = resolve_update_command_with_install_path(
-            grok,
-            Some(r"C:\Users\me\.grok\bin\grok.exe"),
-            None,
-            "windows",
-            false,
-        )
-        .expect("grok built-in");
-        assert_eq!(grok_native_win.strategy, "built-in");
-
-        let claude = find_detection_spec("claude").expect("claude");
-        let claude_winget = resolve_update_command_with_install_path(
-            claude,
-            Some(r"C:\Users\me\AppData\Local\Microsoft\WinGet\Links\claude.exe"),
-            Some(r"C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode\claude.exe"),
-            "windows",
-            true,
-        )
-        .expect("claude winget");
-        assert_eq!(claude_winget.strategy, "winget");
-        assert_eq!(claude_winget.binary, "winget");
-
-        let kimi = find_detection_spec("kimi").expect("kimi");
-        let kimi_inst = resolve_update_command_with_install_path(
-            kimi,
-            Some(r"C:\Users\me\.kimi-code\bin\kimi.exe"),
-            None,
-            "windows",
-            false,
-        )
-        .expect("kimi installer");
-        assert_eq!(kimi_inst.strategy, "installer");
-        assert_eq!(kimi_inst.binary, "powershell.exe");
-
-        let gemini = find_detection_spec("gemini").expect("gemini");
-        let gemini_pnpm = resolve_update_command_with_install_path(
-            gemini,
-            Some(r"C:\Users\me\AppData\Local\pnpm\gemini.cmd"),
-            None,
-            "windows",
-            false,
-        )
-        .expect("gemini pnpm");
-        assert_eq!(gemini_pnpm.strategy, "pnpm-global");
-
-        let cc = find_detection_spec("commandcode").expect("commandcode");
-        let cc_builtin = resolve_update_command_with_install_path(
-            cc,
-            Some(r"C:\Users\me\.bun\bin\command-code.exe"),
-            None,
-            "windows",
-            false,
-        )
-        .expect("cc built-in");
-        assert_eq!(cc_builtin.strategy, "built-in");
-        let cc_bun = resolve_update_command_with_install_path(
-            cc,
-            Some(r"C:\Users\me\.bun\bin\command-code.exe"),
-            None,
-            "windows",
-            true,
-        )
-        .expect("cc bun fallback");
-        assert_eq!(cc_bun.strategy, "bun-global");
-    }
-
-    #[test]
-    fn run_update_with_executor_falls_back_on_builtin_failure_or_unchanged_version() {
-        let qwen = find_detection_spec("qwen").expect("qwen");
-        let primary = UpdateCommandPlan {
-            binary: "qwen".to_owned(),
-            args: vec!["update".to_owned()],
-            strategy: "built-in",
-        };
-        let fallback = UpdateCommandPlan {
-            binary: "npm".to_owned(),
-            args: vec![
-                "install".to_owned(),
-                "-g".to_owned(),
-                "@qwen-code/qwen-code@latest".to_owned(),
-            ],
-            strategy: "npm-global",
-        };
-
-        // Built-in exits 0 without changing version when verify_built_in_version_change = true.
-        let mut called = Vec::new();
-        let res = run_update_with_executor(
-            qwen,
-            &primary,
-            Some(&fallback),
-            Some("1.0.0"),
-            |plan| {
-                called.push(plan.strategy);
-                (true, format!("ran {}", plan.strategy))
-            },
-            || Some("1.0.0".to_owned()),
-        );
-        assert_eq!(called, vec!["built-in", "npm-global"]);
-        assert_eq!(res["ok"], json!(true));
-        assert_eq!(res["strategy"], json!("npm-global"));
-
-        // Both primary and fallback fail -> combined error tail.
-        let res_fail = run_update_with_executor(
-            qwen,
-            &primary,
-            Some(&fallback),
-            Some("1.0.0"),
-            |plan| (false, format!("{} err", plan.strategy)),
-            || Some("1.0.0".to_owned()),
-        );
-        assert_eq!(res_fail["ok"], json!(false));
-        assert_eq!(res_fail["strategy"], json!("npm-global"));
-        let err_out = res_fail["output"].as_str().unwrap();
-        assert!(err_out.contains("Built-in updater failed (qwen update):"));
-        assert!(
-            err_out
-                .contains("Fallback updater failed (npm install -g @qwen-code/qwen-code@latest):")
-        );
-    }
-
-    #[test]
-    fn version_window_and_url_body_parsing_match_update_resolver() {
-        let picked = pick_latest_version_in_window(
-            ["1.0.0", "2.1.3-beta.1", "2.0.5", "3.0.0", "invalid"],
-            Some("2.0.0"),
-            Some(3),
-        );
-        assert_eq!(picked.as_deref(), Some("2.0.5"));
-
-        assert_eq!(
-            parse_version_from_url_body(r#"{"version":"v1.2.3"}"#).as_deref(),
-            Some("1.2.3")
-        );
-        assert_eq!(
-            parse_version_from_url_body(r#"{"tag_name":"v2.4.0"}"#).as_deref(),
-            Some("2.4.0")
-        );
-        assert_eq!(
-            parse_version_from_url_body("v0.5.1\n").as_deref(),
-            Some("0.5.1")
-        );
-        assert_eq!(parse_version_from_url_body("<html>login</html>"), None);
-        assert_eq!(parse_version_from_url_body("404 Not Found"), None);
-        assert_eq!(
-            parse_version_from_url_body(r#"{"name":"not a version"}"#),
-            None
-        );
-    }
-
-    #[test]
-    fn get_latest_agent_version_uses_wsl_cache_when_wsl_distro_is_provided() {
-        let (_dir, svc) = test_service();
-        {
-            let mut guard = svc.accepted_statuses.lock().unwrap();
-            guard.0.push(json!({
-                "kind": "claude",
-                "envKind": "windows",
-                "installed": true,
-                "version": "1.0.0",
-            }));
-            guard.1.push(json!({
-                "kind": "claude",
-                "envKind": "wsl",
-                "wslDistro": "Ubuntu",
-                "installed": true,
-                "version": "9.9.9",
-                "executablePath": "/home/user/.local/bin/claude",
-            }));
-        }
-        let found = svc
-            .find_cached_status("claude", "wsl", Some("Ubuntu"))
-            .expect("cached wsl status");
-        assert_eq!(found["version"], json!("9.9.9"));
-        let latest = svc
-            .get_latest_agent_version(&json!({ "agentKind": "nonexistent", "wslDistro": "Ubuntu" }))
-            .unwrap();
-        assert_eq!(latest["source"], json!("unknown"));
-    }
-
-    #[test]
-    fn get_latest_agent_version_supports_url_and_npm_window_over_local_http() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let handle = thread::spawn(move || {
-            for _ in 0..1 {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let mut req_buf = [0u8; 1024];
-                let _ = stream.read(&mut req_buf);
-                let body = r#"{"versions":{"1.0.0":{},"1.2.0":{},"2.0.0":{},"1.5.0-rc.1":{}}}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            }
-        });
-        let (_dir, svc) = test_service();
-        let body = svc
-            .fetch_text_with_limit(
-                &format!("http://{addr}/pkg"),
-                "application/json",
-                256 * 1024,
-            )
-            .expect("local fetch");
-        let parsed: Value = serde_json::from_str(&body).unwrap();
-        let picked = pick_latest_version_in_window(
-            parsed["versions"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .map(String::as_str),
-            Some("1.0.0"),
-            Some(2),
-        );
-        assert_eq!(picked.as_deref(), Some("1.2.0"));
-        handle.join().unwrap();
-    }
-
-    #[test]
-    fn hex_voice_releases_audio_bytes_on_completion_failure_and_cancellation() {
-        let (_dir, svc) = test_service();
-        let mut wav = Vec::with_capacity(44 + 4096);
-        wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&((36 + 4096) as u32).to_le_bytes());
-        wav.extend_from_slice(b"WAVE");
-        wav.extend_from_slice(b"fmt ");
-        wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&16_000u32.to_le_bytes());
-        wav.extend_from_slice(&32_000u32.to_le_bytes());
-        wav.extend_from_slice(&2u16.to_le_bytes());
-        wav.extend_from_slice(&16u16.to_le_bytes());
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&4096u32.to_le_bytes());
-        wav.resize(44 + 4096, 0x2Au8);
-        let wav_b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
-
-        // 1. Finish (either "done" if hex exists or "unavailable" error if not) releases buffer
-        svc.dispatch("hexVoice", &json!({ "action": "begin", "id": "job-fin" }))
-            .unwrap();
-        svc.dispatch(
-            "hexVoice",
-            &json!({ "action": "append", "id": "job-fin", "offset": 0, "audioBase64": wav_b64 }),
-        )
-        .unwrap();
-        assert!(
-            svc.hex_jobs.lock().unwrap()["job-fin"]
-                .audio_bytes
-                .capacity()
-                > 0
-        );
-        svc.dispatch("hexVoice", &json!({ "action": "finish", "id": "job-fin" }))
-            .unwrap();
-        {
-            let jobs = svc.hex_jobs.lock().unwrap();
-            let job = &jobs["job-fin"];
-            assert!(job.audio_bytes.is_empty());
-            assert_eq!(job.audio_bytes.capacity(), 0);
-            assert!(job.is_terminal());
-        }
-
-        // 2. Invalid WAV on finish also transitions to error and releases buffer
-        let bad_b64 = base64::engine::general_purpose::STANDARD.encode(vec![0x11u8; 1024]);
-        svc.dispatch("hexVoice", &json!({ "action": "begin", "id": "job-bad" }))
-            .unwrap();
-        svc.dispatch(
-            "hexVoice",
-            &json!({ "action": "append", "id": "job-bad", "offset": 0, "audioBase64": bad_b64 }),
-        )
-        .unwrap();
-        let bad_res = svc
-            .dispatch("hexVoice", &json!({ "action": "finish", "id": "job-bad" }))
-            .unwrap();
-        assert_eq!(bad_res["kind"], "error");
-        {
-            let jobs = svc.hex_jobs.lock().unwrap();
-            let job = &jobs["job-bad"];
-            assert_eq!(job.phase, "error");
-            assert!(job.audio_bytes.is_empty());
-            assert_eq!(job.audio_bytes.capacity(), 0);
-        }
-
-        // 3. Cancel releases buffer immediately
-        svc.dispatch("hexVoice", &json!({ "action": "begin", "id": "job-can" }))
-            .unwrap();
-        svc.dispatch(
-            "hexVoice",
-            &json!({ "action": "append", "id": "job-can", "offset": 0, "audioBase64": wav_b64 }),
-        )
-        .unwrap();
-        svc.dispatch("hexVoice", &json!({ "action": "cancel", "id": "job-can" }))
-            .unwrap();
-        {
-            let jobs = svc.hex_jobs.lock().unwrap();
-            let job = &jobs["job-can"];
-            assert!(job.cancelled);
-            assert!(job.audio_bytes.is_empty());
-            assert_eq!(job.audio_bytes.capacity(), 0);
-        }
-    }
-
-    #[test]
-    fn hex_jobs_account_cache_and_acp_auth_ops_are_bounded() {
-        let (_dir, svc) = test_service();
-
-        // Bound hex_jobs via dispatch and verify TTL pruning
-        for i in 0..(HEX_JOBS_MAX_ENTRIES + 8) {
-            let id = format!("job-{i}");
-            svc.dispatch("hexVoice", &json!({ "action": "begin", "id": id }))
-                .unwrap();
-            svc.dispatch("hexVoice", &json!({ "action": "cancel", "id": id }))
-                .unwrap();
-        }
-        {
-            let mut jobs = svc.hex_jobs.lock().unwrap();
-            assert!(
-                jobs.len() <= HEX_JOBS_MAX_ENTRIES,
-                "hex_jobs exceeded cap: {}",
-                jobs.len()
-            );
-            if let Some(first) = jobs.values_mut().next() {
-                first.updated_at_ms = 1;
-            }
-            let now = HEX_JOB_TERMINAL_TTL_MS + 1000;
-            prune_hex_jobs(&mut jobs, now);
-            assert!(jobs.values().all(|j| j.updated_at_ms != 1));
-        }
-
-        // Bound account_cache by max entries and TTL
-        {
-            let mut cache = svc.account_cache.lock().unwrap();
-            for i in 0..(ACCOUNT_CACHE_MAX_ENTRIES + 10) {
-                insert_account_cache_entry(
-                    &mut cache,
-                    format!("agent-{i}"),
-                    1000 + i as u128,
-                    json!({ "account": format!("user-{i}") }),
-                );
-            }
-            assert_eq!(cache.len(), ACCOUNT_CACHE_MAX_ENTRIES);
-            assert!(!cache.contains_key("agent-0"));
-            insert_account_cache_entry(
-                &mut cache,
-                "fresh".to_owned(),
-                1000 + ACCOUNT_CACHE_TTL_MS + 500,
-                json!({}),
-            );
-            assert_eq!(cache.len(), 1);
-            assert!(cache.contains_key("fresh"));
-        }
-
-        // Bound acp_auth_ops by max entries and TTL, setting cancel flag on eviction
-        {
-            let mut ops = svc.acp_auth_ops.lock().unwrap();
-            let first_flag = Arc::new(AtomicBool::new(false));
-            insert_acp_auth_op(&mut ops, "op-0".to_owned(), 1000, Arc::clone(&first_flag));
-            for i in 1..(ACP_AUTH_OPS_MAX_ENTRIES + 5) {
-                insert_acp_auth_op(
-                    &mut ops,
-                    format!("op-{i}"),
-                    1000 + i as u128,
-                    Arc::new(AtomicBool::new(false)),
-                );
-            }
-            assert_eq!(ops.len(), ACP_AUTH_OPS_MAX_ENTRIES);
-            assert!(first_flag.load(Ordering::Acquire));
-
-            let stale_flag = Arc::new(AtomicBool::new(false));
-            insert_acp_auth_op(
-                &mut ops,
-                "op-fresh".to_owned(),
-                1000 + ACP_AUTH_OP_TTL_MS + 500,
-                stale_flag,
-            );
-            assert_eq!(ops.len(), 1);
-            assert!(ops.contains_key("op-fresh"));
-        }
-    }
-
-    #[test]
-    fn get_agent_statuses_filters_cached_wsl_distros_and_normalizes_legacy_field() {
-        let (dir, svc) = test_service();
-        let ubuntu_status = json!({
-            "kind": "claude",
-            "label": "Claude Code",
-            "installed": true,
-            "authState": "unknown",
-            "capabilities": { "models": [{ "id": "default", "label": "Default" }] },
-            "envKind": "wsl",
-            "envDistro": "Ubuntu",
-        });
-        let legacy_debian_status = json!({
-            "kind": "codex",
-            "label": "Codex",
-            "installed": true,
-            "authState": "unknown",
-            "capabilities": { "models": [{ "id": "default", "label": "Default" }] },
-            "envKind": "wsl",
-            "wslDistro": "Debian",
-        });
-        write_status_cache_atomic(dir.path(), &[], &[ubuntu_status, legacy_debian_status]);
-
-        let ubuntu_only = svc
-            .dispatch("getAgentStatuses", &json!({ "wslDistros": ["Ubuntu"] }))
-            .expect("getAgentStatuses Ubuntu");
-        let wsl_ubuntu = ubuntu_only["wsl"].as_array().expect("wsl array");
-        assert_eq!(wsl_ubuntu.len(), 1);
-        assert_eq!(wsl_ubuntu[0]["envDistro"], json!("Ubuntu"));
-
-        let empty_wsl = svc
-            .dispatch("getAgentStatuses", &json!({ "wslDistros": [] }))
-            .expect("getAgentStatuses empty");
-        assert_eq!(empty_wsl["wsl"].as_array().expect("wsl array").len(), 0);
-
-        let cached_debian = svc
-            .find_cached_status("codex", "wsl", Some("Debian"))
-            .expect("legacy normalized debian entry");
-        assert_eq!(cached_debian["envDistro"], json!("Debian"));
-    }
-
-    #[test]
-    fn refresh_agent_statuses_emits_agent_detected_for_full_and_updated_for_scoped() {
-        let (_dir, svc) = test_service();
-        {
-            let mut guard = svc.accepted_statuses.lock().unwrap();
-            guard.1.push(json!({
-                "kind": "claude",
-                "label": "Claude Code",
-                "installed": true,
-                "authState": "unknown",
-                "capabilities": { "models": [{ "id": "default", "label": "Default" }] },
-                "envKind": "wsl",
-                "envDistro": "Ubuntu",
-            }));
-        }
-
-        let (_sub_id, rx) = svc.events.subscribe_v3(true);
-
-        // Full (unscoped) refresh must emit "agent-detected" and preserve cached WSL statuses
-        // when wslDistros is empty.
-        let full_resp = svc
-            .dispatch("refreshAgentStatuses", &json!({ "wslDistros": [] }))
-            .expect("unscoped refreshAgentStatuses");
-        assert_eq!(full_resp["wsl"].as_array().expect("wsl").len(), 0);
-        let native = full_resp["windows"].as_array().expect("native discovery");
-        assert!(!native.is_empty());
-        assert!(native.iter().all(|status| status["installed"] == false));
-        assert_eq!(
-            svc.accepted_statuses.lock().unwrap().1.len(),
-            1,
-            "unscoped windows-only refresh must not wipe cached WSL distros"
-        );
-
-        let mut saw_detected = false;
-        let mut saw_unexpected_updated = false;
-        let mut saw_windows_bulk = false;
-        let mut saw_wsl_bulk = false;
-        while let Ok(msg) = rx.try_recv() {
-            let val = match msg {
-                crate::events::BusMessage::Shared(_, v)
-                | crate::events::BusMessage::Desktop(_, v) => v,
-                crate::events::BusMessage::TerminalOutput(_) => continue,
-            };
-            match val["type"].as_str() {
-                Some("agent-detected") => saw_detected = true,
-                Some("agent-status-updated") => saw_unexpected_updated = true,
-                Some("windows-agent-statuses") => saw_windows_bulk = true,
-                Some("wsl-agent-statuses") => saw_wsl_bulk = true,
-                _ => {}
-            }
-        }
-        assert!(saw_detected, "expected agent-detected events");
-        assert!(
-            !saw_unexpected_updated,
-            "unscoped refreshAgentStatuses must not emit agent-status-updated"
-        );
-        assert!(saw_windows_bulk, "expected windows-agent-statuses");
-        assert!(saw_wsl_bulk, "expected wsl-agent-statuses");
-
-        // Scoped native-only refresh must emit "agent-status-updated" and omit "wsl-agent-statuses".
-        let scoped_resp = svc
-            .dispatch(
-                "refreshAgentStatuses",
-                &json!({
-                    "wslDistros": [],
-                    "scope": {
-                        "agentKinds": ["claude"],
-                        "envs": [{ "kind": "native" }],
-                    },
-                }),
-            )
-            .expect("scoped refreshAgentStatuses");
-        assert!(scoped_resp["windows"].is_array());
-
-        let mut saw_updated = false;
-        let mut saw_unexpected_detected = false;
-        let mut saw_scoped_windows = false;
-        let mut saw_unexpected_wsl = false;
-        while let Ok(msg) = rx.try_recv() {
-            let val = match msg {
-                crate::events::BusMessage::Shared(_, v)
-                | crate::events::BusMessage::Desktop(_, v) => v,
-                crate::events::BusMessage::TerminalOutput(_) => continue,
-            };
-            match val["type"].as_str() {
-                Some("agent-status-updated") => {
-                    assert_eq!(val["status"]["kind"], json!("claude"));
-                    saw_updated = true;
-                }
-                Some("agent-detected") => saw_unexpected_detected = true,
-                Some("windows-agent-statuses") => saw_scoped_windows = true,
-                Some("wsl-agent-statuses") => saw_unexpected_wsl = true,
-                _ => {}
-            }
-        }
-        assert!(saw_updated, "expected agent-status-updated event");
-        assert!(
-            !saw_unexpected_detected,
-            "scoped refreshAgentStatuses must not emit agent-detected"
-        );
-        assert!(saw_scoped_windows, "expected windows-agent-statuses");
-        assert!(
-            !saw_unexpected_wsl,
-            "native-only scoped refresh must not emit wsl-agent-statuses"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn wsl_provider_paths_reject_interop_and_shell_results() {
-        assert!(is_wsl_provider_path("/home/user/.local/bin/codex"));
-        assert!(is_wsl_provider_path("/usr/local/bin/codex"));
-        assert!(!is_wsl_provider_path("/mnt/c/Users/user/codex.exe"));
-        assert!(!is_wsl_provider_path("codex"));
-        assert!(!is_wsl_provider_path("codex\nmalformed"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn probe_wsl_distro_batch_emits_env_distro_and_rejects_invalid_distro() {
-        let claude = find_detection_spec("claude").expect("claude spec");
-        let disabled: BTreeSet<String> = ["claude".to_owned()].into_iter().collect();
-
-        let invalid = probe_wsl_distro_batch("-invalid", &[claude], &disabled);
-        assert!(invalid.is_empty());
-
-        let valid = probe_wsl_distro_batch("Ubuntu", &[claude], &disabled);
-        assert_eq!(valid.len(), 1);
-        assert_eq!(valid[0]["envKind"], json!("wsl"));
-        assert_eq!(valid[0]["envDistro"], json!("Ubuntu"));
-        assert!(valid[0].get("wslDistro").is_none());
-    }
-
-    #[test]
-    fn scoped_refresh_does_not_bump_epoch_or_poison_startup_wsl_state() {
-        let (_dir, svc) = test_service();
-        let initial_epoch = svc.discovery_epoch.load(Ordering::Acquire);
-        let _ = svc
-            .dispatch(
-                "refreshAgentStatuses",
-                &json!({
-                    "wslDistros": [],
-                    "scope": {
-                        "agentKinds": ["claude"],
-                        "envs": [{ "kind": "native" }, { "kind": "wsl", "distro": "Ubuntu" }],
-                    },
-                }),
-            )
-            .expect("scoped refreshAgentStatuses");
-
-        assert_eq!(svc.discovery_epoch.load(Ordering::Acquire), initial_epoch);
-        let startup = svc.startup_state.lock().unwrap();
-        assert!(!startup.native_started);
-        assert!(!startup.wsl_distros.contains("Ubuntu"));
-    }
-
-    #[test]
-    fn wsl_only_sweep_skips_writing_empty_windows_disk_cache() {
-        let (dir, svc) = test_service();
-        let cache_path = dir.path().join("cache").join("agent-status-cache.json");
-        assert!(!cache_path.exists());
-
-        let (windows_out, wsl_out) = run_native_discovery_sweep(
-            &svc.base_dir,
-            &svc.db,
-            svc.settings.as_deref(),
-            &svc.events,
-            &svc.discovery_cancelled,
-            &svc.discovery_epoch,
-            &svc.accepted_statuses,
-            &svc.sweep_commit_lock,
-            &svc.probe_slots,
-            false,
-            true,
-            false,
-            None,
-            Some(Vec::new()),
-            0,
-            "agent-detected",
-            None,
-        );
-        assert!(windows_out.is_empty());
-        assert!(wsl_out.is_empty());
-        assert!(!cache_path.exists());
-    }
-
-    #[test]
-    fn normalize_cached_wsl_status_migrates_legacy_key_and_removes_it() {
-        let legacy = json!({ "kind": "claude", "envKind": "wsl", "wslDistro": "Ubuntu" });
-        let norm = normalize_cached_wsl_status(legacy);
-        assert_eq!(norm["envDistro"], json!("Ubuntu"));
-        assert!(norm.get("wslDistro").is_none());
-
-        let null_env = json!({
-            "kind": "codex",
-            "envKind": "wsl",
-            "envDistro": null,
-            "wslDistro": "Debian",
-        });
-        let norm_null = normalize_cached_wsl_status(null_env);
-        assert_eq!(norm_null["envDistro"], json!("Debian"));
-        assert!(norm_null.get("wslDistro").is_none());
-    }
-}
+mod tests;

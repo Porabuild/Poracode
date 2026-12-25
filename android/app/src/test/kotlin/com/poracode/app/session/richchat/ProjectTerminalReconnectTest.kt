@@ -6,12 +6,15 @@ import com.poracode.app.model.terminal.TerminalServerFrame
 import com.poracode.app.model.terminal.TerminalWatchError
 import com.poracode.app.model.terminal.TerminalWatchErrorCode
 import com.poracode.remote.v3.generated.TerminalCursorColumnChange
+import com.poracode.remote.v3.generated.TerminalCursorFrame
+import com.poracode.remote.v3.generated.TerminalCursorFrameKind
 import com.poracode.remote.v3.generated.TerminalCursorState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -104,6 +107,41 @@ class ProjectTerminalReconnectTest {
         assertEquals(session.value!!.key, runtime.terminal.state.value.lease?.host?.key)
         assertEquals(2, gateway.calls.count { it == "terminal-watch" })
         assertEquals(0, gateway.calls.count { it == "terminal-start" })
+    }
+
+    @Test
+    fun outputMissingBeforeTheBaselineRewatchesWithoutWaitingForMoreOutput() = runTest {
+        val host = richLease()
+        val session = MutableStateFlow<RichChatHostLease?>(host)
+        val gateway = FakeRichChatSessionGateway()
+        val watchIds = ArrayDeque(listOf("watch-1", "watch-2"))
+        val runtime = RichChatSessionRuntime(session, gateway, { watchIds.removeFirst() }, this)
+        runtime.presentProjectTerminalSurface()
+        runtime.presentTerminal("owned-shell")
+        advanceUntilIdle()
+
+        fun deliver(kind: TerminalCursorFrameKind, from: Long, to: Long, data: String) =
+            runtime.terminalObserver.onFrame(
+                host.key,
+                TerminalServerFrame.Cursor(
+                    TerminalCursorFrame(
+                        kind = kind, terminalId = "owned-shell", watchId = "watch-1",
+                        generation = "generation-1", fromCursor = from, toCursor = to, data = data,
+                    ),
+                ),
+            )
+        // [5, 6) never arrives, and the baseline is the last frame delivered.
+        deliver(TerminalCursorFrameKind.OUTPUT, 3L, 5L, "de")
+        deliver(TerminalCursorFrameKind.OUTPUT, 6L, 7L, "g")
+        advanceUntilIdle()
+        assertEquals("buffering needs no rewatch", 1, gateway.watchRequests.size)
+        deliver(TerminalCursorFrameKind.BASELINE, 0L, 3L, "abc")
+        advanceUntilIdle()
+
+        assertEquals(listOf("watch-1", "watch-2"), gateway.watchRequests.map { it.watchId })
+        assertEquals(RichTerminalWatchResume("generation-1", 5L), gateway.watchRequests.last().resume)
+        assertEquals("abcde", runtime.terminal.state.value.cursor?.transcript)
+        assertFalse(runtime.terminal.state.value.needsAuthoritativeRefresh)
     }
 
     @Test

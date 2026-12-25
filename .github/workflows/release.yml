@@ -179,7 +179,7 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
-          registry-cache: bun
+          registry-cache: none
 
       - name: Install upgrade qualification dependencies
         run: |

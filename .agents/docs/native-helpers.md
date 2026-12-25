@@ -4,7 +4,7 @@ Read this before writing a new standalone process or optimizing a module's
 memory, CPU, startup, or latency. `AGENTS.md` states the rule; this doc holds
 the decision guide and the procedure.
 
-For the longer-term ownership and migration contract, see
+The history of the migration contract is in
 [Rust migration](rust-migration.md). This guide remains the procedure for
 individual helpers.
 
@@ -63,7 +63,7 @@ workload and again after an idle minute, because V8 heaps shrink late.
 - `native/poracode-hook` (`poracode-hook`, `resources/wsl-helpers/hook/<target>/`): provider-neutral hook envelope forwarder (stdin JSONL to HTTP intent); required for command-based provider hooks.
 - `native/usage-scanner` (`poracode-usage-scanner`, `resources/wsl-helpers/usage-scanner/<target>/`): provider-neutral streaming JSONL usage and cost scanner (`--scan`, `USAGE_SCANNER_PROTOCOL_VERSION = 2`); without a binary, cost estimate throws/is unavailable (no JS scan fallback), though provider API usage remains available.
 - `native/wslfs` (`poracode-wslfs`, `resources/wsl-helpers/wslfs/linux-<arch>/`): WSL distro filesystem service (`--serve-v2`, `WSLFS_PROTOCOL_VERSION = 2`); without a binary, the distro is pinned unsupported and filesystem verbs fall back to `poracode-wslexec`.
-- `native/wslexec` (`poracode-wslexec`, `resources/wsl-helpers/wslexec/linux-<arch>/`): WSL command execution custody and bridge (`--serve-v1`, `--serve-v2`); without a binary, the distro is pinned unsupported and controlled WSL terminal execution refuses cleanly.
+- `native/wslexec` (`poracode-wslexec`, `resources/wsl-helpers/wslexec/linux-<arch>/`): WSL command execution custody and bridge (`--serve-v1`, `--serve-v2`); without a binary, the distro is pinned unsupported and controlled WSL terminal execution refuses cleanly. The Rust host starts it for file watching (`--watch-v1`) and for short Git commands (`--commands-v1`, one connection per distro, closed after a minute without use); without a binary, Git starts `wsl.exe` per command. Gap: the host has no client for the other `wslexec` bridge operations or for `wslfs`.
 - `native/crates/poracode-forge-http` (`poracode-forge-http`, `resources/wsl-helpers/forge-http/linux-<arch>/`): bounded no-redirect HTTPS transport for WSL forge calls (`--forge-http-stdio`) and shared TLS/HTTP crate linked by `poracode-hostd`; without a binary, WSL forge HTTP requests fail closed.
 - `native/hostdb-writer` (`poracode-hostdb-writer`, `resources/hostdb-writer/<target>/`): SQLite migration engine, live runtime-event writer, Chromium import (`--chromium-import-stdio`), session export, and transfer import; embedded in `poracode-hostd` for managed host DB, while Chromium import, native transfer, and export require the helper.
 - `native/hostd` (`poracode-hostd`, `resources/hostd/<target>/`): sole host/supervisor daemon (`--own-desktop-v2`, `--own-headless-v1`, `--desktop-ipc`, `--managed-stdio-v2`, `--tls-probe-stdio`, `--shell-listeners-v1`, `--remote-http-bridge-v1`, `--wsl-staging-v1`, `--ssh-environment-v1`, `--serve`) embedding `poracode-supervisor` and `poracode-hostdb-writer`; without a binary, desktop and server startup fail.
@@ -93,13 +93,50 @@ release profile uses unwinding for computer-use's per-job panic recovery, so
 the Git and MCP helpers unwind too. Computer-use shares the workspace's full
 LTO setting.
 
+`native/.cargo/config.toml` applies to every Cargo command run from `native/` or
+below it. Its `build-dir` keeps intermediates and incremental state in the
+checkout's own `native/target`, even with a machine-wide `CARGO_TARGET_DIR`.
+Never point two checkouts at one build directory: Cargo identifies workspace
+crates by relative path and file time, so it can link the other checkout's code.
+The first gated build in a new worktree copies compiled third-party crates from
+a sibling checkout (`scripts/lib/native-build-seed.mjs`), never workspace crates.
+Final binaries still follow `CARGO_TARGET_DIR`; leave it unset when several
+worktrees build at once. The same file holds the 7-day dependency cooldown.
+
+Local `dev` and `ci-release` helper builds are incremental and skip the
+per-helper clean.
+Set `PORACODE_NATIVE_SKIP_CLEAN=0` to force one, for example after restoring
+sources with old file times. Dev builds carry line tables only; set
+`CARGO_PROFILE_DEV_DEBUG=full` to inspect variables in a debugger.
+
 Run a helper's Cargo commands from its crate directory, or pass its
 `.cargo/config.toml` to Cargo explicitly, to retain the MSVC static-CRT flags.
-The shared preparation driver fingerprints the native workspace, prepare
-scripts, and staged binary under the Cargo target directory; a missing or changed
-fingerprint rebuilds the helper. Packaging cache keys include workspace sources
-and root configuration, and each helper lane runs the crate-specific Cargo checks plus
-the TypeScript parity tests that need its freshly built binary.
+The shared preparation driver fingerprints the helper's crate, the local crates
+it links, the workspace settings and its prepare scripts, and records the staged
+binary under the Cargo target directory; a missing or changed fingerprint
+rebuilds the helper. A crate that compiles in a file from outside `native/` must
+list it in the driver (see `hostdScriptInputs`).
+
+Local builds are shared. A helper that another worktree or smoke session already
+built from the same fingerprint, toolchain, profile and compiler settings is
+copied from `<git common dir>/poracode-native-artifacts` instead of compiled
+(`scripts/lib/native-artifact-cache.mjs`). The driver compares Cargo's dependency
+file with the fingerprint and does not share a build that read an unlisted file.
+Builds from a target directory that several source trees write to, such as a
+shared `CARGO_TARGET_DIR` or a smoke session's, are never shared either.
+The cache keeps at most 2 GB, drops entries unused for 14 days, and is never used
+by CI, the `release` profile or `--force`. Set `PORACODE_NATIVE_ARTIFACT_CACHE=0`
+to turn it off, or to an absolute path to move it.
+
+`bun run dev` prepares the helpers in one process (`scripts/prepare-dev-helpers.mjs`)
+while the runtime bundles build, and starts Electron when both are done. Add a
+helper that the app needs at startup to its `DEV_HELPERS` list. Local `--host-only` helper builds serialize
+through `scripts/heavy-run-gate.mjs` with capped `CARGO_BUILD_JOBS` and default
+to `[profile.ci-release]` (`lto = false`) for fast turnaround; CI, desktop/server
+packaging (`bun run dist`), and explicit `PORACODE_NATIVE_CARGO_PROFILE=release`
+retain ThinLTO `[profile.release]`. Packaging cache keys include workspace
+sources and root configuration, and each helper lane runs the crate-specific
+Cargo checks plus the TypeScript parity tests that need its freshly built binary.
 
 ## Adding a helper
 
@@ -126,7 +163,7 @@ the TypeScript parity tests that need its freshly built binary.
    Include the native workspace inputs and `scripts/lib/native-helper-prepare.mjs`
    in every artifact-cache `hashFiles` key that names the prepare script.
 4. **Shipping.** Stage into a directory that every layout already ships
-   (desktop extraResources, server tarball, SSH runtime bundles);
+   (desktop extraResources and the server tarball, which SSH machines download);
    `resources/wsl-helpers/` covers MCP launch helpers. Wire the prepare step
    into `package.json` (`prepare:desktop-package-assets`),
    `scripts/dev-launch.mjs`, `.github/workflows/_build.yml`, and

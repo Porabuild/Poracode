@@ -3,6 +3,7 @@ import { readFileSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { classifyChanges } from "./ci-change-scope.mjs";
+import { withHeavyGate } from "./heavy-run-gate.mjs";
 import { collectChanges } from "./test-local.mjs";
 
 export function foundationOptions(full) {
@@ -45,7 +46,7 @@ export function requireHostEvidence(xml) {
   }
 }
 
-function main() {
+async function main() {
   if (process.argv.includes("--affected")) {
     const paths = collectChanges({ since: "origin/master" }).map(({ path }) => path);
     if (!classifyChanges(paths).nativeShared) {
@@ -53,41 +54,54 @@ function main() {
       return;
     }
   }
-  const out = process.env.RUNNER_TEMP || "tmp";
-  mkdirSync(out, { recursive: true });
-  const report = resolve(out, "native-e2e-junit.xml");
-  for (const task of [
-    "codex-protocol:gen",
-    "build:electron",
-    "prepare:server-native",
-    "prepare:package-assets",
-  ]) {
-    execFileSync("bun", ["run", task], { stdio: "inherit" });
-  }
-  for (const file of ["dist/main/server.cjs", "dist/server-native/overlay.json"]) {
-    if (!statSync(file).isFile()) throw new Error(`Missing server file: ${file}`);
-  }
-  if (!statSync("resources/wsl-helpers").isDirectory()) throw new Error("Missing WSL helpers");
-  const { args, env } = foundationOptions(process.env.FULL_QUALIFICATION === "true");
-  const options = { stdio: "inherit", env: { ...process.env, ...env } };
-  execFileSync(process.execPath, ["--test", "scripts/native-e2e.test.mjs"], options);
-  rmSync(report, { force: true });
-  execFileSync(
-    "bun",
-    [
-      "run",
-      "vitest",
-      "run",
-      "--config",
-      "tests/native-e2e/vitest.config.ts",
-      ...args,
-      "--reporter=default",
-      "--reporter=junit",
-      `--outputFile.junit=${report}`,
-    ],
-    options,
+  await withHeavyGate(
+    (gateEnv) => {
+      const out = process.env.RUNNER_TEMP || "tmp";
+      mkdirSync(out, { recursive: true });
+      const report = resolve(out, "native-e2e-junit.xml");
+      const full = process.env.FULL_QUALIFICATION === "true";
+      const baseEnv = {
+        ...process.env,
+        ...gateEnv,
+        ...(!process.env.PORACODE_NATIVE_CARGO_PROFILE && !process.env.CI && !full
+          ? { PORACODE_NATIVE_CARGO_PROFILE: "ci-release" }
+          : {}),
+      };
+      for (const task of [
+        "codex-protocol:gen",
+        "build:electron",
+        "prepare:server-native",
+        "prepare:package-assets",
+      ]) {
+        execFileSync("bun", ["run", task], { stdio: "inherit", env: baseEnv });
+      }
+      for (const file of ["dist/main/server.cjs", "dist/server-native/overlay.json"]) {
+        if (!statSync(file).isFile()) throw new Error(`Missing server file: ${file}`);
+      }
+      if (!statSync("resources/wsl-helpers").isDirectory()) throw new Error("Missing WSL helpers");
+      const { args, env } = foundationOptions(full);
+      const options = { stdio: "inherit", env: { ...baseEnv, ...env } };
+      execFileSync(process.execPath, ["--test", "scripts/native-e2e.test.mjs"], options);
+      rmSync(report, { force: true });
+      execFileSync(
+        "bun",
+        [
+          "run",
+          "vitest",
+          "run",
+          "--config",
+          "tests/native-e2e/vitest.config.ts",
+          ...args,
+          "--reporter=default",
+          "--reporter=junit",
+          `--outputFile.junit=${report}`,
+        ],
+        options,
+      );
+      requireHostEvidence(readFileSync(report, "utf8"));
+    },
+    { command: "native-foundation.mjs" },
   );
-  requireHostEvidence(readFileSync(report, "utf8"));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

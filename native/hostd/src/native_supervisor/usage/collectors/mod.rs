@@ -4,8 +4,23 @@
 //! under [`oauth_providers`] or [`cloud_and_cli`]; shared dispatchers only look
 //! up entries by `CollectorSpec::id`.
 
+mod claude_token;
 pub mod cloud_and_cli;
+mod factory_credentials;
+mod grok_sdk;
+mod grok_token;
+mod grok_web;
+mod kimi_token;
+pub(super) mod local_activity;
+mod muse_dashboard;
 pub mod oauth_providers;
+mod opencode_web;
+mod qwen;
+#[cfg(test)]
+pub(in crate::native_supervisor) mod test_server;
+mod token_file;
+mod wsl_signins;
+pub use wsl_signins::WslSignIns;
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
@@ -18,6 +33,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::binary_exec::user_home_dir;
+use crate::native_supervisor::providers::{SidecarAccount, sidecar_account};
 
 use super::secrets::UsageSecretStore;
 
@@ -32,25 +48,80 @@ pub struct CollectorContext {
     pub env_overrides: BTreeMap<String, String>,
     pub now_ms: u64,
     pub isolated_home: bool,
+    /// Stands in for the whole machine: with a folder here, no process
+    /// environment, OS credential store or installed CLI is consulted.
+    pub home: Option<PathBuf>,
+    /// Distributions that may hold a sign-in Windows does not.
+    pub wsl: Option<Arc<WslSignIns>>,
+}
+
+/// Test builds never reach the user's home, environment or credential stores,
+/// so no test can read a real sign-in or renew it in place.
+const REAL_MACHINE: bool = !cfg!(test);
+
+fn real_home() -> Option<PathBuf> {
+    REAL_MACHINE.then(user_home_dir).flatten()
+}
+
+fn real_env(key: &str) -> Option<std::ffi::OsString> {
+    REAL_MACHINE.then(|| env::var_os(key)).flatten()
 }
 
 impl CollectorContext {
+    fn real_machine(&self) -> bool {
+        REAL_MACHINE && self.home.is_none()
+    }
+
     pub fn env_var(&self, key: &str) -> Option<String> {
         if let Some(val) = self.env_overrides.get(key) {
             let trimmed = val.trim();
             return (!trimmed.is_empty()).then(|| trimmed.to_owned());
         }
-        if self.isolated_home {
-            return None;
-        }
-        env::var(key)
-            .ok()
+        self.process_env(key)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
     }
 
+    /// The host process's own variable, which a profile never inherits.
+    fn process_env(&self, key: &str) -> Option<String> {
+        (!self.isolated_home && self.real_machine())
+            .then(|| env::var(key).ok())
+            .flatten()
+    }
+
+    /// A profile names its own account, so it never borrows a distribution's.
+    fn wsl(&self) -> Option<&WslSignIns> {
+        self.wsl.as_deref().filter(|_| !self.isolated_home)
+    }
+
     pub fn home_dir(&self) -> Option<PathBuf> {
-        user_home_dir()
+        self.home.clone().or_else(real_home)
+    }
+
+    fn windows_credential(&self, target: &str) -> Option<String> {
+        self.real_machine()
+            .then(|| super::secrets::read_windows_credential_target(target))
+            .flatten()
+    }
+
+    fn find_windows_credential(&self, matches: impl Fn(&str, &str) -> bool) -> Option<String> {
+        self.real_machine()
+            .then(|| super::secrets::find_windows_credential_matching(matches))
+            .flatten()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mac_keychain(&self, service: &str, account: Option<&str>) -> Option<String> {
+        self.real_machine()
+            .then(|| super::secrets::read_mac_keychain_password(service, account))
+            .flatten()
+    }
+
+    /// A provider CLI answers for the signed-in user.
+    fn resolve_cli(&self, name: &str) -> Option<PathBuf> {
+        self.real_machine()
+            .then(|| crate::native_supervisor::binary_exec::resolve_binary(name))
+            .flatten()
     }
 
     pub fn secret(&self, key: &str) -> Option<String> {
@@ -83,6 +154,8 @@ pub struct HttpReply {
     pub status: u16,
     pub headers: HashMap<String, String>,
     pub body: String,
+    /// The body as received, for answers that are not text.
+    pub bytes: Vec<u8>,
 }
 
 pub type CollectorFn = fn(&CollectorContext) -> Value;
@@ -93,6 +166,9 @@ pub struct CollectorSpec {
     pub default_interval_minutes: u64,
     pub backoff_ms: &'static [u64],
     pub home_env_key: Option<&'static str>,
+    /// Names the default account, from the shared settings. A cached reading is
+    /// reused only while the answer stays the same. Only its hash is stored.
+    pub account: Option<fn(&Value) -> Option<String>>,
     pub collect: CollectorFn,
 }
 
@@ -104,6 +180,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: Some("CLAUDE_CONFIG_DIR"),
+        account: Some(claude_account),
         collect: oauth_providers::collect_claude,
     },
     CollectorSpec {
@@ -111,6 +188,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: Some("CODEX_HOME"),
+        account: None,
         collect: oauth_providers::collect_codex,
     },
     CollectorSpec {
@@ -118,6 +196,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: oauth_providers::collect_copilot,
     },
     CollectorSpec {
@@ -125,13 +204,15 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: Some("GROK_HOME"),
+        account: Some(grok_account),
         collect: cloud_and_cli::collect_grok,
     },
     CollectorSpec {
         id: "gemini",
-        default_interval_minutes: 0,
+        default_interval_minutes: 30,
         backoff_ms: &[],
         home_env_key: Some("GEMINI_CLI_HOME"),
+        account: Some(gemini_account),
         collect: oauth_providers::collect_gemini,
     },
     CollectorSpec {
@@ -139,6 +220,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: oauth_providers::collect_commandcode,
     },
     CollectorSpec {
@@ -146,6 +228,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 15,
         backoff_ms: SLOW_BACKOFF_MS,
         home_env_key: None,
+        account: Some(default_muse_account),
         collect: cloud_and_cli::collect_muse,
     },
     CollectorSpec {
@@ -153,6 +236,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_factory,
     },
     CollectorSpec {
@@ -160,6 +244,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_zai,
     },
     CollectorSpec {
@@ -167,6 +252,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: Some("DEVIN_CONFIG_DIR"),
+        account: None,
         collect: oauth_providers::collect_devin,
     },
     CollectorSpec {
@@ -174,6 +260,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_kimi,
     },
     CollectorSpec {
@@ -181,6 +268,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_qwen,
     },
     CollectorSpec {
@@ -188,6 +276,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_qoder,
     },
     CollectorSpec {
@@ -195,6 +284,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 15,
         backoff_ms: SLOW_BACKOFF_MS,
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_antigravity,
     },
     CollectorSpec {
@@ -202,6 +292,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_opencode,
     },
     CollectorSpec {
@@ -209,9 +300,44 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_fx,
     },
 ];
+
+/// Only user-requested refreshes may run a provider's active quota command.
+pub(super) fn explicit_collector(id: &str) -> Option<CollectorFn> {
+    match id {
+        "antigravity" => Some(cloud_and_cli::refresh_antigravity),
+        _ => None,
+    }
+}
+
+/// The SDK whose API key can also read a provider's quota.
+fn sdk_account(id: &str) -> Option<&'static SidecarAccount> {
+    match id {
+        "grok" => sidecar_account("cursor"),
+        _ => None,
+    }
+}
+
+/// What the default account's collector reads besides the host's environment:
+/// the SDK key saved in Settings, opened. A profile never gets it.
+pub(super) fn default_env_overrides(
+    spec_id: &str,
+    settings_doc: &Value,
+    secrets: &UsageSecretStore,
+) -> BTreeMap<String, String> {
+    sdk_account(spec_id)
+        .and_then(|account| {
+            let key = secrets
+                .decrypt_value(account.saved_key(settings_doc)?)
+                .ok()?;
+            Some((account.key_env.to_owned(), key))
+        })
+        .into_iter()
+        .collect()
+}
 
 pub fn find_collector_spec(id: &str) -> Option<&'static CollectorSpec> {
     let base = id.split(':').next().unwrap_or(id);
@@ -229,7 +355,7 @@ pub struct ProfileUsageTarget {
 pub fn expand_tilde_path(raw: &str) -> String {
     let trimmed = raw.trim();
     if (trimmed.starts_with("~/") || trimmed.starts_with("~\\"))
-        && let Some(home) = user_home_dir()
+        && let Some(home) = real_home()
     {
         return home.join(&trimmed[2..]).to_string_lossy().into_owned();
     }
@@ -262,21 +388,70 @@ pub(super) fn gemini_credential_generation(home: &Path) -> String {
         home.join(".gemini")
     };
     let path = dir.join("oauth_creds.json");
-    format!("{path:?}:{}", credential_file_generation(&path))
+    format!("billing-v1:{path:?}:{}", credential_file_generation(&path))
 }
 
-pub(super) fn default_gemini_credential_generation() -> Option<String> {
+fn default_gemini_credential_generation() -> Option<String> {
     let home = ["GEMINI_CLI_HOME", "GEMINI_HOME"]
         .iter()
         .find_map(|key| {
-            env::var(key)
-                .ok()
+            real_env(key)
+                .and_then(|value| value.into_string().ok())
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty())
         })
         .map(PathBuf::from)
-        .or_else(|| user_home_dir().map(|home| home.join(".gemini")))?;
+        .or_else(|| real_home().map(|home| home.join(".gemini")))?;
     Some(gemini_credential_generation(&home))
+}
+
+fn gemini_account(_settings: &Value) -> Option<String> {
+    default_gemini_credential_generation().or_else(|| Some("unavailable".into()))
+}
+
+fn claude_account(_settings: &Value) -> Option<String> {
+    env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .map(|dir| dir.trim().to_owned())
+        .filter(|dir| !dir.is_empty())
+}
+
+/// A saved or inherited SDK key decides which account is read.
+fn grok_account(settings: &Value) -> Option<String> {
+    let account = sdk_account("grok")?;
+    let saved = account.saved_key(settings).map(str::to_owned);
+    saved.or_else(|| {
+        std::iter::once(account.key_env)
+            .chain(account.aliases.iter().copied())
+            .find_map(|name| real_env(name)?.into_string().ok())
+            .filter(|key| !key.trim().is_empty())
+    })
+}
+
+/// Who the Muse CLI is signed in as, from the parts of its sign-in file that
+/// are not secrets. A cached quota belongs to that account.
+fn default_muse_account(_settings: &Value) -> Option<String> {
+    let set = |key| {
+        real_env(key)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let path = set("MUSE_AUTH_PATH").or_else(|| {
+        set("XDG_CONFIG_HOME")
+            .or_else(|| real_home().map(|home| home.join(".config")))
+            .map(|config| config.join("muse/auth.json"))
+    })?;
+    Some(muse_account(
+        &std::fs::read_to_string(path).unwrap_or_default(),
+    ))
+}
+
+fn muse_account(sign_in: &str) -> String {
+    let parsed: Value = serde_json::from_str(sign_in).unwrap_or_default();
+    let meta = &parsed["providers"]["meta"];
+    ["user_email", "mechanism", "storage", "obtained_via"]
+        .map(|key| meta[key].as_str().unwrap_or_default().trim().to_lowercase())
+        .join("\n")
 }
 
 fn credential_file_generation(path: &Path) -> String {
@@ -380,14 +555,14 @@ fn devin_account_dir(base: &Path, owner: &str) -> Option<PathBuf> {
 }
 
 fn devin_profile_dir(owner: &str) -> Option<PathBuf> {
-    let home = user_home_dir()?;
+    let home = real_home()?;
     let base = if cfg!(windows) {
-        env::var_os("APPDATA")
+        real_env("APPDATA")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("AppData/Roaming"))
     } else {
-        env::var_os("XDG_DATA_HOME")
+        real_env("XDG_DATA_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local/share"))
@@ -410,6 +585,8 @@ pub(super) fn profile_identity(
         .or_else(|| instance.get("kind"))?
         .as_str()?
         .trim();
+    // A profile saved under a former name is still its provider's.
+    let driver = crate::agent_profiles::profile_driver(driver).map_or(driver, |known| known.driver);
     let spec = find_collector_spec(driver)?;
     let home_field = match spec.id {
         "claude" => Some("/config/configDir"),
@@ -453,6 +630,7 @@ pub(super) fn profile_identity(
 pub fn extract_profile_targets(
     settings_doc: &Value,
     secrets: &UsageSecretStore,
+    data_root: &Path,
 ) -> Vec<ProfileUsageTarget> {
     let Some(instances) = settings_doc
         .get("agentInstances")
@@ -523,6 +701,23 @@ pub fn extract_profile_targets(
             env_overrides.insert("DEVIN_API_KEY".into(), String::new());
             isolated_home = true;
         }
+        // The profile's own SDK key, before its account folder blanks the
+        // variables it could be inherited through.
+        let sdk_key = sdk_account(spec.id).and_then(|account| {
+            let key = account.profile_key(&env_overrides)?.to_owned();
+            Some((account.key_env.to_owned(), key))
+        });
+        // An agent that keeps each profile's account in a folder of its own
+        // launches there, whatever the saved environment says.
+        if let Some(account) = crate::native_supervisor::providers::profile_probe_env(spec.id) {
+            let id = provider_id.split_once(':').map_or("", |(_, id)| id);
+            let Ok(env) = account(data_root, id) else {
+                continue;
+            };
+            env_overrides.extend(env);
+            isolated_home = true;
+        }
+        env_overrides.extend(sdk_key);
         targets.push(ProfileUsageTarget {
             provider_id,
             spec,
@@ -565,11 +760,14 @@ pub fn http_request(
             status,
             headers: hdrs,
             body: text,
+            bytes: raw,
         })
     };
 
     if method.eq_ignore_ascii_case("POST") {
-        let mut req = agent.post(url);
+        // Usage requests can carry credentials in their JSON bodies. Never
+        // forward a POST body to a redirect destination.
+        let mut req = agent.post(url).config().max_redirects(0).build();
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -578,12 +776,92 @@ pub fn http_request(
             .map_err(|e| format!("HTTP POST failed: {e}"))?;
         read_reply(resp)
     } else {
-        let mut req = agent.get(url);
-        for (k, v) in headers {
-            req = req.header(*k, *v);
+        let send = || {
+            let mut req = agent.get(url);
+            for (k, v) in headers {
+                req = req.header(*k, *v);
+            }
+            req.call()
+        };
+        // A dropped connection, as right after wake, gets one more try.
+        let resp = match send() {
+            Err(ureq::Error::Io(_) | ureq::Error::ConnectionFailed) => send(),
+            other => other,
         }
-        let resp = req.call().map_err(|e| format!("HTTP GET failed: {e}"))?;
+        .map_err(|e| format!("HTTP GET failed: {e}"))?;
         read_reply(resp)
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::http_request;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    #[test]
+    fn a_dropped_get_is_tried_once_more() -> Result<(), Box<dyn std::error::Error>> {
+        let socket = TcpListener::bind("127.0.0.1:0")?;
+        let addr = socket.local_addr()?;
+        std::thread::spawn(move || -> std::io::Result<()> {
+            drop(socket.accept()?);
+            let (mut stream, _) = socket.accept()?;
+            let mut buf = [0; 1024];
+            let _ = stream.read(&mut buf)?;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok"
+            )
+        });
+        let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(3)))
+            .build()
+            .new_agent();
+        let reply = http_request(&agent, "GET", &format!("http://{addr}/usage"), &[], None)?;
+        assert_eq!(reply.body, "ok");
+        Ok(())
+    }
+
+    #[test]
+    fn usage_posts_do_not_follow_redirects() -> Result<(), Box<dyn std::error::Error>> {
+        for status in [307, 308] {
+            let socket = TcpListener::bind("127.0.0.1:0")?;
+            let addr = socket.local_addr()?;
+            let server = std::thread::spawn(move || -> std::io::Result<()> {
+                let (mut stream, _) = socket.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let mut buf = [0; 1024];
+                let mut data = Vec::new();
+                while !data.ends_with(b"probe") {
+                    let n = stream.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Redirect\r\nLocation: http://{addr}/redirected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                )
+            });
+            let agent = ureq::Agent::config_builder()
+                .proxy(None)
+                .timeout_global(Some(Duration::from_secs(3)))
+                .build()
+                .new_agent();
+            let result = http_request(
+                &agent,
+                "POST",
+                &format!("http://{addr}/usage"),
+                &[],
+                Some("probe"),
+            );
+            server.join().map_err(|_| "server failed")??;
+            assert_eq!(result?.status, status);
+        }
+        Ok(())
     }
 }
 
@@ -778,5 +1056,80 @@ mod devin_account_tests {
                 json!({"driver": "devin", "id": "work", "config": {"auth": {"kind": kind}}});
             assert!(profile_identity("work", &instance).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod sealed_context_tests {
+    use super::test_server::{context, server};
+    use super::*;
+
+    #[test]
+    fn an_empty_test_home_holds_no_sign_in_for_any_collector() {
+        let home = tempfile::tempdir().expect("home");
+        let (proxy, seen) = server(|_| (500, "{}"));
+        let mut ctx = context("", home.path());
+        // Any request at all would arrive here instead of leaving.
+        ctx.http = ureq::Agent::config_builder()
+            .proxy(Some(ureq::Proxy::new(&proxy).expect("proxy")))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        assert_eq!(ctx.home_dir().as_deref(), Some(home.path()));
+        assert_eq!(ctx.env_var("PATH"), None);
+        assert_eq!(ctx.resolve_cli("cargo"), None);
+
+        for isolated_home in [false, true] {
+            ctx.isolated_home = isolated_home;
+            for spec in BUILTIN_COLLECTORS {
+                ctx.provider_id = spec.id.to_owned();
+                for collect in [Some(spec.collect), explicit_collector(spec.id)]
+                    .into_iter()
+                    .flatten()
+                {
+                    let status = collect(&ctx)["status"].clone();
+                    assert!(
+                        ["auth-missing", "unsupported", "error", "app-not-running"]
+                            .iter()
+                            .any(|expected| status == *expected),
+                        "{}: {status}",
+                        spec.id
+                    );
+                }
+            }
+        }
+        assert_eq!(seen.lock().unwrap().len(), 0, "a collector made a request");
+
+        ctx.home = None;
+        assert_eq!(
+            ctx.home_dir(),
+            None,
+            "tests have no real home to fall back to"
+        );
+    }
+}
+
+#[cfg(test)]
+mod muse_account_tests {
+    use super::*;
+
+    #[test]
+    fn the_account_changes_with_the_signed_in_user_and_holds_no_secret() {
+        let sign_in = |email: &str, secret: &str| {
+            json!({"providers":{"meta":{"user_email":email, "mechanism":"oauth",
+                "access_token":secret}}})
+            .to_string()
+        };
+        let first = muse_account(&sign_in("One@example.invalid", "secret-a"));
+        assert_eq!(
+            first,
+            muse_account(&sign_in("one@example.invalid", "secret-b"))
+        );
+        assert_ne!(
+            first,
+            muse_account(&sign_in("two@example.invalid", "secret-a"))
+        );
+        assert!(!first.contains("secret"), "{first}");
     }
 }

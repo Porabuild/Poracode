@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { nativeSourceFingerprint } from "./native-helper-prepare.mjs";
 
 export const WSLEXEC_REQUIRED_CAPABILITIES = Object.freeze([
   "commands-v1",
@@ -12,6 +14,31 @@ export const WSLEXEC_REQUIRED_CAPABILITIES = Object.freeze([
 const helperName = "poracode-wslexec";
 const targetIds = ["linux-x64", "linux-arm64"];
 const binaryName = "poracode-wslexec";
+
+// Keep --check scoped to wslexec's local dependencies after a WSL cache restore.
+export function wslexecSourceFingerprint(crateRoot, targetDirectory) {
+  const config = join(crateRoot, ".cargo");
+  return nativeSourceFingerprint(
+    crateRoot,
+    [
+      fileURLToPath(import.meta.url),
+      fileURLToPath(new URL("../prepare-wslexec.mjs", import.meta.url)),
+      fileURLToPath(new URL("./native-helper-prepare.mjs", import.meta.url)),
+      join(crateRoot, "Cargo.toml"),
+      join(crateRoot, "Cargo.lock"),
+      join(crateRoot, "rust-toolchain.toml"),
+    ],
+    targetDirectory,
+    process.env,
+    [
+      join(crateRoot, "wslexec"),
+      join(crateRoot, "crates/poracode-paths"),
+      join(crateRoot, "crates/poracode-watch"),
+      join(crateRoot, "crates/poracode-hook-contract"),
+      ...(existsSync(config) ? [config] : []),
+    ],
+  );
+}
 
 function binaryPath(resourcesRoot, id) {
   return join(resourcesRoot, id, binaryName);

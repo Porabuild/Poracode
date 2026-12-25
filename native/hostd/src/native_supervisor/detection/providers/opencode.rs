@@ -4,10 +4,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,31 +15,91 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::detection::binary::{
-    build_probe_command, kill_and_wait, parse_semver_triplet, read_binary_version_bounded,
-    resolve_binary_with_search, run_command_with_timeout, user_home_dir,
+    InteractiveProbe, build_probe_command, parse_semver_triplet, read_binary_version_bounded,
+    resolve_binary_with_search, run_command_with_timeout, spawn_interactive_probe, user_home_dir,
 };
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, build_context_size_capabilities, capitalize_segment,
     make_model_option, sort_efforts_canonical,
 };
+use crate::native_supervisor::detection::providers::{InstalledExecutable, ManagedInstall};
+use crate::native_supervisor::providers::opencode_commands::slash_commands;
+
+pub(crate) mod legacy;
 
 const OPENCODE_PREFERRED_DEFAULT_EFFORT: &str = "max";
 const OPENCODE_MIN_VERSION: (u32, u32, u32) = (2, 4, 1);
+/// The app's shared `provider.versionUnsupported` message.
+const UNSUPPORTED_VERSION: &str =
+    "The installed provider version is unsupported. Update it in provider settings.";
 
-fn managed_opencode_binary() -> Option<PathBuf> {
-    let home = user_home_dir()?;
-    let candidate = home
-        .join(".opencode2")
-        .join("node_modules")
-        .join("@opencode")
-        .join("cli")
-        .join("bin")
-        .join(if cfg!(windows) {
-            "opencode.exe"
-        } else {
-            "opencode"
+/// Where the host's installer puts the CLI, under the user's home. The package
+/// names its binary `opencode.exe` on every platform.
+const MANAGED_BINARY: &str = ".opencode2/node_modules/@opencode/cli/bin/opencode.exe";
+
+pub(crate) const INSTALL: ManagedInstall = ManagedInstall {
+    resolve: install,
+    wsl_home: &[MANAGED_BINARY],
+};
+
+/// A stable release of the protocol major the host speaks.
+fn supported_version(version: &str) -> bool {
+    version.split('.').count() == 3
+        && version.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        && parse_semver_triplet(version)
+            .is_some_and(|v| v.0 == OPENCODE_MIN_VERSION.0 && v >= OPENCODE_MIN_VERSION)
+}
+
+fn install(custom_dirs: Option<&[PathBuf]>) -> Option<InstalledExecutable> {
+    let (path, version) = resolve_opencode_binary(custom_dirs)?;
+    let refusal = version
+        .as_deref()
+        .filter(|version| !supported_version(version))
+        .map(|_| UNSUPPORTED_VERSION);
+    Some(InstalledExecutable { path, refusal })
+}
+
+fn managed_opencode_binary(home: &Path) -> Option<PathBuf> {
+    let candidate = MANAGED_BINARY
+        .split('/')
+        .fold(home.to_path_buf(), |path, part| path.join(part));
+    if candidate.is_file() {
+        return Some(candidate);
+    }
+    let previous = candidate.with_file_name("opencode");
+    (!cfg!(windows) && previous.is_file()).then_some(previous)
+}
+
+/// The executable `path` stands for. OpenCode 2.0 left `opencode2` behind as a
+/// stub that prints a rename notice and exits; the real executable sits beside
+/// it or inside its package.
+fn usable_binary(path: PathBuf) -> Option<PathBuf> {
+    let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    if is_opencode_1_package_path(&path) || is_opencode_1_package_path(&target) {
+        return None;
+    }
+    let is_stub = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            ["opencode2.cjs", "opencode2.cmd", "opencode2.ps1"]
+                .iter()
+                .any(|stub| name.eq_ignore_ascii_case(stub))
         });
-    candidate.is_file().then_some(candidate)
+    if !is_stub {
+        return Some(path);
+    }
+    let directory = path.parent()?;
+    let beside = directory.join("opencode.exe");
+    if beside.is_file() {
+        return Some(beside);
+    }
+    // A link names the stub inside its package, a Windows shim sits beside it.
+    [directory, target.parent()?].iter().find_map(|root| {
+        let packaged = root.join("node_modules/@opencode/cli/bin/opencode.exe");
+        let sibling = root.join("opencode.exe");
+        [sibling, packaged].into_iter().find(|path| path.is_file())
+    })
 }
 
 fn is_opencode_1_package_path(path: &Path) -> bool {
@@ -64,36 +123,28 @@ fn is_loopback_base_url(url_str: &str) -> bool {
 pub fn resolve_opencode_binary(
     custom_dirs: Option<&[PathBuf]>,
 ) -> Option<(PathBuf, Option<String>)> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if custom_dirs.is_none()
-        && let Some(managed) = managed_opencode_binary()
-    {
-        candidates.push(managed);
-    }
-    if let Some(bin) = resolve_binary_with_search("opencode", custom_dirs) {
-        candidates.push(bin);
-    }
-    if let Some(bin2) = resolve_binary_with_search("opencode2", custom_dirs) {
-        candidates.push(bin2);
-    }
+    let managed = user_home_dir()
+        .filter(|_| custom_dirs.is_none())
+        .and_then(|home| managed_opencode_binary(&home));
+    let candidates = [
+        managed,
+        resolve_binary_with_search("opencode", custom_dirs),
+        resolve_binary_with_search("opencode2", custom_dirs),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(usable_binary);
 
     let empty_env = BTreeMap::new();
     let mut fallback: Option<(PathBuf, Option<String>)> = None;
     for candidate in candidates {
-        if is_opencode_1_package_path(&candidate) {
-            continue;
-        }
         let ver = read_binary_version_bounded(
             &candidate,
             &["--version"],
             &empty_env,
             Duration::from_secs(5),
         );
-        let supported = ver
-            .as_deref()
-            .and_then(parse_semver_triplet)
-            .is_some_and(|t| t >= OPENCODE_MIN_VERSION);
-        if supported {
+        if ver.as_deref().is_some_and(supported_version) {
             return Some((candidate, ver));
         }
         if fallback.is_none() {
@@ -123,19 +174,43 @@ fn has_configured_auth(val: &Value) -> bool {
     false
 }
 
+/// The built-in Ollama provider on a loopback endpoint.
 fn is_loopback_ollama_provider(provider: &Value) -> bool {
-    let pkg = provider["package"].as_str().unwrap_or("");
-    if pkg != "@opencode/ai/providers/openai-compatible" {
+    if provider["id"] != "ollama"
+        || provider["package"] != "@opencode/ai/providers/openai-compatible"
+    {
         return false;
     }
-    let id = provider["id"].as_str().unwrap_or("");
     let base_url = provider["settings"]["baseURL"]
         .as_str()
         .or_else(|| provider["settings"]["baseUrl"].as_str())
-        .unwrap_or("");
-    id.to_ascii_lowercase().contains("ollama")
-        || base_url.contains("127.0.0.1:11434")
-        || base_url.contains("localhost:11434")
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .unwrap_or("http://127.0.0.1:11434");
+    url::Url::parse(base_url).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && match url.host() {
+                Some(url::Host::Domain(host)) => host == "localhost",
+                Some(url::Host::Ipv4(host)) => host.is_loopback(),
+                Some(url::Host::Ipv6(host)) => host.is_loopback(),
+                None => false,
+            }
+    })
+}
+
+/// A model Ollama runs on its own servers, which needs an account.
+fn is_cloud_tag(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    model == "cloud" || model.ends_with(":cloud") || model.ends_with("-cloud")
+}
+
+/// A sign-in command a terminal runs as typed, spaces in the path included.
+fn auth_login_command(path: &str) -> String {
+    if cfg!(windows) {
+        format!("& '{}' auth login", path.replace('\'', "''"))
+    } else {
+        format!("'{}' auth login", path.replace('\'', "'\\''"))
+    }
 }
 
 pub fn available_opencode_catalog(
@@ -226,7 +301,8 @@ pub fn available_opencode_catalog(
             continue;
         }
         available_provider_ids.insert(pid.to_owned());
-        if pid.to_ascii_lowercase().contains("ollama") {
+        if pid == "ollama" && !is_cloud_tag(mid) && !m["modelID"].as_str().is_some_and(is_cloud_tag)
+        {
             has_ollama_model = true;
         }
         let full_id = format!("{pid}/{mid}");
@@ -310,21 +386,13 @@ pub fn available_opencode_catalog(
         None => (None, None),
     };
 
-    let mut connected = Vec::new();
-    for integ in integrations_raw {
-        let has_conn = integ["connections"]
+    // An environment key signs a provider in without being an account.
+    let signed_in = integrations_raw.iter().any(|integration| {
+        integration["connections"]
             .as_array()
-            .is_some_and(|c| !c.is_empty());
-        if has_conn && let Some(name) = integ["name"].as_str().or_else(|| integ["id"].as_str()) {
-            let mut item = Map::new();
-            item.insert("label".into(), Value::String(name.to_owned()));
-            if let Some(id) = integ["id"].as_str() {
-                item.insert("id".into(), Value::String(id.to_owned()));
-            }
-            connected.push(Value::Object(item));
-        }
-    }
-    let authenticated = !connected.is_empty() || (credential_free_ollama && has_ollama_model);
+            .is_some_and(|connections| !connections.is_empty())
+    });
+    let authenticated = signed_in || (credential_free_ollama && has_ollama_model);
     let auth_state = if !integrations_raw.is_empty() {
         Some(if authenticated {
             "authenticated".to_owned()
@@ -334,8 +402,7 @@ pub fn available_opencode_catalog(
     } else {
         None
     };
-    let provider_metadata =
-        (!connected.is_empty()).then(|| json!({ "connectedProviders": connected }));
+    let provider_metadata = accounts_metadata(integrations_raw, &[]);
 
     let caps = ProbedCapabilities {
         models: models_out,
@@ -351,10 +418,184 @@ pub fn available_opencode_catalog(
     (caps, auth_state, provider_metadata)
 }
 
-fn spawn_opencode_v2_probe(
+/// The V2 HTTP API of a running `opencode serve`.
+pub(crate) struct OpenCodeApi {
+    base: String,
+    authorization: String,
+    location: String,
+    /// The directory `location` names, as the server sees it.
+    directory: String,
+    agent: ureq::Agent,
+}
+
+impl OpenCodeApi {
+    /// `base` must be a loopback address: the password travels with every call.
+    pub(crate) fn new(base: &str, password: &str) -> Option<Self> {
+        if !is_loopback_base_url(base) {
+            return None;
+        }
+        // The directory is named to the server, which may run in a distribution.
+        let home = match crate::native_supervisor::detection::probe_scope::current() {
+            Some(distro) => distro
+                .env
+                .get("HOME")
+                .cloned()
+                .unwrap_or_else(|| "/".to_owned()),
+            None => user_home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .to_string_lossy()
+                .into_owned(),
+        };
+        Some(Self {
+            base: base.to_owned(),
+            authorization: format!("Basic {}", STANDARD.encode(format!("opencode:{password}"))),
+            location: form_urlencoded::Serializer::new(String::new())
+                .append_pair("location[directory]", &home)
+                .finish(),
+            directory: home,
+            agent: ureq::Agent::config_builder()
+                .proxy(None)
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_secs(10)))
+                .build()
+                .into(),
+        })
+    }
+
+    pub(crate) fn get(&self, path: &str) -> Result<Value, String> {
+        self.read(&format!("{}{path}?{}", self.base, self.location))
+    }
+
+    /// [`Self::get`] with parameters of the request's own.
+    pub(crate) fn get_query(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
+        self.read(&format!(
+            "{}{path}?{}&{}",
+            self.base,
+            self.location,
+            form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(query)
+                .finish()
+        ))
+    }
+
+    /// [`Self::get_query`] for another directory than the server's.
+    pub(crate) fn get_in(
+        &self,
+        directory: &str,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Value, String> {
+        self.read(&format!(
+            "{}{path}?{}",
+            self.base,
+            form_urlencoded::Serializer::new(String::new())
+                .append_pair("location[directory]", directory)
+                .extend_pairs(query)
+                .finish()
+        ))
+    }
+
+    /// A `POST` without a body.
+    pub(crate) fn post_empty(&self, path: &str) -> Result<(), String> {
+        let response = self
+            .agent
+            .post(format!("{}{path}", self.base))
+            .header("Authorization", &self.authorization)
+            .send_empty()
+            .map_err(|_| "OpenCode did not answer.".to_owned())?;
+        match response.status().as_u16() {
+            200 | 204 => Ok(()),
+            status => Err(format!("OpenCode answered with status {status}.")),
+        }
+    }
+
+    fn read(&self, url: &str) -> Result<Value, String> {
+        let response = self
+            .agent
+            .get(url)
+            .header("Authorization", &self.authorization)
+            .header("Accept", "application/json")
+            .call()
+            .map_err(|_| "OpenCode did not answer.".to_owned())?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(format!("OpenCode answered with status {status}."));
+        }
+        let mut raw = Vec::new();
+        response
+            .into_body()
+            .as_reader()
+            .take(8 * 1024 * 1024)
+            .read_to_end(&mut raw)
+            .map_err(|_| "OpenCode did not answer.".to_owned())?;
+        serde_json::from_slice(&raw).map_err(|_| "OpenCode sent an unreadable answer.".to_owned())
+    }
+
+    /// Ask the server to do something. The answer is `null` for 204.
+    pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let url = format!("{}{path}?{}", self.base, self.location);
+        let response = self
+            .agent
+            .post(&url)
+            .header("Authorization", &self.authorization)
+            .header("Content-Type", "application/json")
+            .send(body.to_string().as_str())
+            .map_err(|_| "OpenCode did not answer.".to_owned())?;
+        match response.status().as_u16() {
+            204 => Ok(Value::Null),
+            200 => {
+                let mut raw = Vec::new();
+                response
+                    .into_body()
+                    .as_reader()
+                    .take(8 * 1024 * 1024)
+                    .read_to_end(&mut raw)
+                    .map_err(|_| "OpenCode did not answer.".to_owned())?;
+                serde_json::from_slice(&raw)
+                    .map_err(|_| "OpenCode sent an unreadable answer.".to_owned())
+            }
+            status => Err(format!("OpenCode answered with status {status}.")),
+        }
+    }
+
+    pub(crate) fn delete(&self, path: &str) -> Result<(), String> {
+        let response = self
+            .agent
+            .delete(format!("{}{path}", self.base))
+            .header("Authorization", &self.authorization)
+            .call()
+            .map_err(|_| "OpenCode did not answer.".to_owned())?;
+        match response.status().as_u16() {
+            200 | 204 => Ok(()),
+            status => Err(format!("OpenCode answered with status {status}.")),
+        }
+    }
+
+    /// Models and integrations come from plugins, which load after the server
+    /// starts listening.
+    pub(crate) fn await_activation(&self) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !self
+            .get("/api/plugin")
+            .is_ok_and(|plugins| plugins["data"].as_array().is_some_and(|a| !a.is_empty()))
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// An `opencode serve` of this host's own, stopped when dropped.
+pub(crate) struct OpenCodeServer {
+    pub(crate) api: OpenCodeApi,
+    _process: InteractiveProbe<String>,
+}
+
+pub(crate) fn start_opencode_server(
     bin: &Path,
     env: &BTreeMap<String, String>,
-) -> Option<(ProbedCapabilities, Option<String>, Option<Value>)> {
+) -> Option<OpenCodeServer> {
     let mut cmd = build_probe_command(
         bin,
         &["serve", "--hostname=127.0.0.1", "--port=0", "--print-logs"],
@@ -365,20 +606,9 @@ fn spawn_opencode_v2_probe(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().ok()?;
-    let stdout = child.stdout.take()?;
-
-    let (tx, rx) = mpsc::channel::<String>();
-    let _reader = thread::Builder::new()
-        .name("opencode-probe-stdout".to_owned())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                let _ = tx.send(line.trim().to_owned());
-                line.clear();
-            }
-        });
+    let probe =
+        spawn_interactive_probe(cmd, "opencode-probe-stdout", |line| Some(line.to_owned()))?;
+    let rx = &probe.rx;
 
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut base_url: Option<String> = None;
@@ -416,72 +646,40 @@ fn spawn_opencode_v2_probe(
     }
 
     let (Some(base), Some(pw)) = (base_url, password) else {
-        kill_and_wait(&mut child);
         return None;
     };
-    if !is_loopback_base_url(&base) {
-        kill_and_wait(&mut child);
-        return None;
-    }
+    Some(OpenCodeServer {
+        api: OpenCodeApi::new(&base, &pw)?,
+        _process: probe,
+    })
+}
 
-    let auth_header = format!("Basic {}", STANDARD.encode(format!("opencode:{pw}")));
-    let home = user_home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .to_string_lossy()
-        .into_owned();
-    let encoded_loc: String = form_urlencoded::Serializer::new(String::new())
-        .append_pair("location[directory]", &home)
-        .finish();
-
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(10)))
-        .build()
-        .into();
-
-    let get_json = |path: &str| -> Option<Value> {
-        let url = format!("{base}{path}?{encoded_loc}");
-        let resp = agent
-            .get(&url)
-            .header("Authorization", &auth_header)
-            .header("Accept", "application/json")
-            .call()
-            .ok()?;
-        if resp.status().as_u16() != 200 {
-            return None;
-        }
-        let mut raw = Vec::new();
-        resp.into_body()
-            .as_reader()
-            .take(8 * 1024 * 1024)
-            .read_to_end(&mut raw)
-            .ok()?;
-        serde_json::from_slice(&raw).ok()
-    };
-
-    let activation_deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(plugins_val) = get_json("/api/plugin")
-            && plugins_val["data"]
-                .as_array()
-                .is_some_and(|a| !a.is_empty())
-        {
-            break;
-        }
-        if Instant::now() >= activation_deadline {
-            break;
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
+fn spawn_opencode_v2_probe(
+    bin: &Path,
+    env: &BTreeMap<String, String>,
+) -> Option<(ProbedCapabilities, Option<String>, Option<Value>)> {
+    let server = start_opencode_server(bin, env)?;
+    server.api.await_activation();
+    // Before the integrations are read, so they count the earlier keys.
+    let earlier = legacy::sync(bin, env, &server.api);
+    let get_json = |path: &str| server.api.get(path).ok();
 
     let models_val = get_json("/api/model");
     let providers_val = get_json("/api/provider");
     let integrations_val = get_json("/api/integration");
     let default_model_val = get_json("/api/model/default");
     let agents_val = get_json("/api/agent");
+    let commands_val = get_json("/api/command");
+    let skills_val = get_json("/api/skill");
+    let commands_listed = commands_val.is_some() || skills_val.is_some() || agents_val.is_some();
+    let commands = slash_commands(
+        commands_val.as_ref(),
+        skills_val.as_ref(),
+        agents_val.as_ref(),
+        &server.api.directory,
+    );
 
-    kill_and_wait(&mut child);
+    drop(server);
 
     let models_raw = models_val
         .as_ref()
@@ -510,13 +708,72 @@ fn spawn_opencode_v2_probe(
         .as_ref()
         .and_then(|v| v.get("data").or(Some(v)));
 
-    Some(available_opencode_catalog(
+    let (mut capabilities, auth_state, _) = available_opencode_catalog(
         &models_raw,
         &providers_raw,
         &integrations_raw,
         default_model_unwrapped,
         &agents_raw,
-    ))
+    );
+    capabilities.slash_commands = commands_listed.then_some(commands);
+    let metadata = accounts_metadata(&integrations_raw, &earlier);
+    Some((capabilities, auth_state, metadata))
+}
+
+/// The accounts Settings can sign out: one row per stored credential, since a
+/// provider can hold several and each is removed by its own id, then the grants
+/// only an earlier database holds. Environment keys are not stored credentials.
+pub(crate) fn account_rows(
+    integrations: &[Value],
+    earlier: &[legacy::EarlierAccount],
+) -> Vec<Value> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
+    let mut rows = Vec::new();
+    for integration in integrations {
+        let name = text(&integration["name"]);
+        let label = if name.is_empty() {
+            text(&integration["id"])
+        } else {
+            name.clone()
+        };
+        for connection in integration["connections"].as_array().into_iter().flatten() {
+            let Some(id) = connection["id"].as_str() else {
+                continue;
+            };
+            if connection["type"] != "credential" {
+                continue;
+            }
+            let mut row = json!({"id": id, "label": label});
+            let detail = text(&connection["label"]);
+            if !detail.is_empty() && detail != name {
+                row["detail"] = Value::from(detail);
+            }
+            rows.push(row);
+        }
+    }
+    for account in earlier {
+        if rows.iter().any(|row| row["id"] == account.id.as_str()) {
+            continue;
+        }
+        let name = integrations
+            .iter()
+            .find(|integration| integration["id"] == account.integration.as_str())
+            .map(|integration| text(&integration["name"]))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| account.integration.clone());
+        let label = match account.label.trim() {
+            "" => name,
+            label => format!("{name} \u{b7} {label}"),
+        };
+        rows.push(json!({"id": account.id, "label": label,
+            "detail": "Previous sessions; sign in again for new threads."}));
+    }
+    rows
+}
+
+fn accounts_metadata(integrations: &[Value], earlier: &[legacy::EarlierAccount]) -> Option<Value> {
+    let rows = account_rows(integrations, earlier);
+    (!rows.is_empty()).then(|| json!({ "connectedProviders": rows }))
 }
 
 fn humanize_opencode_segment(s: &str) -> String {
@@ -617,28 +874,10 @@ pub fn probe_opencode(
 
     let mut auth_state = None;
     let mut provider_metadata = None;
-    let mut resolved_bin_str = None;
-    let mut resolved_ver = None;
+    let usable = bin.and_then(|path| usable_binary(path.to_owned()));
+    let effective_bin = usable.as_deref();
 
-    let preferred = if instance_env.is_none() {
-        resolve_opencode_binary(None)
-    } else {
-        None
-    };
-    let fallback_bin = bin.filter(|p| !is_opencode_1_package_path(p));
-    let effective_bin = preferred
-        .as_ref()
-        .map(|(p, _)| p.as_path())
-        .or(fallback_bin);
-    if let Some((p, v)) = preferred.as_ref() {
-        resolved_bin_str = Some(p.to_string_lossy().into_owned());
-        resolved_ver = v.clone();
-    }
-
-    let version_for_check = resolved_ver.as_deref().or(version);
-    let can_probe_v2 = version_for_check
-        .and_then(parse_semver_triplet)
-        .is_none_or(|t| t >= OPENCODE_MIN_VERSION);
+    let can_probe_v2 = version.is_none_or(supported_version);
 
     if let Some(exe) = effective_bin {
         if can_probe_v2
@@ -668,6 +907,7 @@ pub fn probe_opencode(
             if v2_caps.modes.is_some() {
                 caps.modes = v2_caps.modes;
             }
+            caps.slash_commands = v2_caps.slash_commands;
             auth_state = v2_auth;
             provider_metadata = v2_meta;
         } else if let Some(cli_caps) = probe_opencode_models_cli_humanized(exe, &env) {
@@ -681,12 +921,10 @@ pub fn probe_opencode(
     }
 
     let login_cmd = effective_bin
-        .map(|p| format!("{} auth login", p.display()))
+        .map(|p| auth_login_command(&p.display().to_string()))
         .or_else(|| Some("opencode auth login".to_owned()));
 
     ProviderStatusOverlay {
-        executable_path: resolved_bin_str,
-        version: resolved_ver,
         auth_state,
         login_command: login_cmd,
         provider_metadata,
@@ -698,10 +936,166 @@ pub fn probe_opencode(
     }
 }
 
+/// The private provider a local profile registers, so upstream model ids that
+/// contain slashes reach the endpoint unchanged.
+pub(crate) const LOCAL_PROVIDER_ID: &str = "poracode-profile";
+
+/// A profile pointed at a local model offers that model alone and needs no
+/// account. Nothing of the base agent's catalog or identity belongs to it.
+pub(super) fn apply_local_profile(status: &mut Value, config: &Value, label: &str) {
+    let model = config["model"].as_str().map(str::trim);
+    let Some(model) = model.filter(|model| !model.is_empty() && config["connection"] == "local")
+    else {
+        return;
+    };
+    let Some(status) = status.as_object_mut() else {
+        return;
+    };
+    status.insert("authState".into(), json!("authenticated"));
+    for key in [
+        "providerMetadata",
+        "loginCommand",
+        "loginCommandDisplay",
+        "authMethods",
+        "authLogoutSupported",
+    ] {
+        status.remove(key);
+    }
+    let Some(capabilities) = status
+        .get_mut("capabilities")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    for key in [
+        "defaultEffort",
+        "defaultHiddenModels",
+        "modelDefaultEfforts",
+        "modelSubProvider",
+        "modelFamilies",
+        "contextSizes",
+        "modelContextSizes",
+        "defaultContextSize",
+        "fastModels",
+        "thinkingModels",
+        "slashCommands",
+    ] {
+        capabilities.remove(key);
+    }
+    let route = format!("{LOCAL_PROVIDER_ID}/{model}");
+    capabilities.insert("models".into(), json!([{"id": route, "label": model}]));
+    capabilities.insert("efforts".into(), json!([]));
+    capabilities.insert("modelEfforts".into(), json!({}));
+    capabilities.insert(
+        "subProviders".into(),
+        json!([{"id": LOCAL_PROVIDER_ID, "label": label}]),
+    );
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// The status of the profile `config` after a probe of the base account.
+    fn profile_status(config: Value) -> Value {
+        use super::super::{apply_profile_capabilities, parse_configured_agent_instances};
+        let settings = json!({"agentInstances":{"work":{
+            "driver":"opencode", "displayName":"Work", "config":config}}});
+        let instance = parse_configured_agent_instances(&settings).remove(0);
+        let mut status = json!({"authState":"unauthenticated", "loginCommand":"opencode auth login",
+            "capabilities":{"models":[{"id":"openai/gpt","label":"GPT"}], "defaultEffort":"high",
+                "efforts":["high"], "slashCommands":[{"name":"base"}]}});
+        apply_profile_capabilities(&mut status, &instance);
+        status
+    }
+
+    #[test]
+    fn only_a_local_ollama_model_needs_no_account() {
+        let provider = |id: &str, url: &str| {
+            json!({"id":id, "package":"@opencode/ai/providers/openai-compatible",
+                "settings":{"baseURL":url}})
+        };
+        assert!(is_loopback_ollama_provider(&provider("ollama", "")));
+        assert!(is_loopback_ollama_provider(&provider(
+            "ollama",
+            "http://[::1]:11434/v1"
+        )));
+        assert!(!is_loopback_ollama_provider(&provider(
+            "ollama",
+            "https://ollama.example.test/v1"
+        )));
+        assert!(!is_loopback_ollama_provider(&provider("my-ollama", "")));
+        assert!(is_cloud_tag("gpt-oss:120b-cloud") && is_cloud_tag("qwen3:cloud"));
+        assert!(!is_cloud_tag("gpt-oss:20b"));
+    }
+
+    #[test]
+    fn the_login_command_keeps_a_spaced_path_whole() {
+        let command = auth_login_command("C:/Users/Some One/it's/opencode.cmd");
+        if cfg!(windows) {
+            assert_eq!(
+                command,
+                "& 'C:/Users/Some One/it''s/opencode.cmd' auth login"
+            );
+        } else {
+            assert_eq!(
+                command,
+                "'C:/Users/Some One/it'\\''s/opencode.cmd' auth login"
+            );
+        }
+    }
+
+    #[test]
+    fn a_local_profile_offers_only_its_model_and_needs_no_account() {
+        let status = profile_status(json!({"connection":"local",
+            "endpoint":"http://127.0.0.1:11434/v1", "model":"openai/gpt-oss:20b"}));
+        assert_eq!(status["authState"], "authenticated");
+        assert!(status.get("loginCommand").is_none());
+        let capabilities = &status["capabilities"];
+        assert_eq!(
+            capabilities["models"],
+            json!([{"id":"poracode-profile/openai/gpt-oss:20b", "label":"openai/gpt-oss:20b"}])
+        );
+        assert_eq!(capabilities["efforts"], json!([]));
+        assert!(capabilities.get("defaultEffort").is_none());
+        assert!(capabilities.get("slashCommands").is_none());
+        assert_eq!(capabilities["subProviders"][0]["id"], "poracode-profile");
+    }
+
+    #[test]
+    fn an_account_profile_keeps_the_base_catalog() {
+        let status = profile_status(json!({"connection":"agent"}));
+        assert_eq!(status["authState"], "unauthenticated");
+        assert_eq!(status["capabilities"]["models"][0]["id"], "openai/gpt");
+    }
+
+    #[test]
+    fn only_stable_supported_protocol_versions_are_preferred() {
+        assert!(supported_version("2.4.1"));
+        assert!(supported_version("2.6.7"));
+        for other in ["2.0.28", "2.6.7-beta.1", "3.0.0", "2.6.7.1"] {
+            assert!(!supported_version(other));
+        }
+    }
+
+    #[test]
+    fn migration_notice_is_never_used_as_a_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = dir.path().join("opencode2.cmd");
+        fs::write(&stub, "migration notice").unwrap();
+        assert!(usable_binary(stub.clone()).is_none());
+        let bin = dir.path().join("node_modules/@opencode/cli/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let cli = bin.join("opencode.exe");
+        fs::write(&cli, []).unwrap();
+        let found = |path: PathBuf| usable_binary(path).map(|p| fs::canonicalize(p).unwrap());
+        let cli = fs::canonicalize(cli).unwrap();
+        assert_eq!(found(stub), Some(cli.clone()));
+        let alias = bin.join("opencode2.cjs");
+        fs::write(&alias, []).unwrap();
+        assert_eq!(found(alias), Some(cli));
+    }
 
     #[test]
     fn filters_and_labels_opencode_v2_catalog() {
@@ -771,5 +1165,75 @@ mod tests {
         let agents = vec![json!({ "id": "build", "mode": "primary", "hidden": false })];
         let (caps, _, _) = available_opencode_catalog(&[], &[], &[], None, &agents);
         assert_eq!(caps.modes, Some(vec!["agent".to_owned()]));
+    }
+
+    /// A CLI that answers `--version`, where one is needed.
+    fn fake_cli(path: &Path, version: &str) {
+        #[cfg(windows)]
+        fs::write(path, format!("@echo off\r\necho {version}\r\n")).expect("fake CLI");
+        #[cfg(unix)]
+        crate::test_script::write_executable(path, &format!("#!/bin/sh\necho {version}\n"));
+    }
+
+    const SHIM: &str = if cfg!(windows) { ".cmd" } else { "" };
+
+    #[test]
+    fn the_managed_install_has_the_packages_binary_name_everywhere() {
+        let home = tempfile::tempdir().expect("home");
+        let bin = home
+            .path()
+            .join(".opencode2/node_modules/@opencode/cli/bin");
+        fs::create_dir_all(&bin).expect("package");
+        fs::write(bin.join("opencode.exe"), "binary").expect("binary");
+        assert_eq!(
+            managed_opencode_binary(home.path()),
+            Some(
+                home.path()
+                    .join(".opencode2")
+                    .join("node_modules")
+                    .join("@opencode")
+                    .join("cli")
+                    .join("bin")
+                    .join("opencode.exe")
+            )
+        );
+    }
+
+    #[test]
+    fn the_rename_stub_resolves_to_the_packaged_executable() {
+        let dir = tempfile::tempdir().expect("dir");
+        let bin = dir.path().join("node_modules/@opencode/cli/bin");
+        fs::create_dir_all(&bin).expect("package");
+        fs::write(bin.join("opencode.exe"), "binary").expect("binary");
+        #[cfg(windows)]
+        fs::write(dir.path().join("opencode2.cmd"), "@exit /b 1\r\n").expect("stub");
+        #[cfg(unix)]
+        {
+            let stub = dir.path().join("opencode2.cjs");
+            crate::test_script::write_executable(&stub, "#!/bin/sh\nexit 1\n");
+            std::os::unix::fs::symlink(&stub, dir.path().join("opencode2")).expect("alias");
+        }
+        let (found, _) =
+            resolve_opencode_binary(Some(&[dir.path().to_path_buf()])).expect("resolved");
+        assert_eq!(
+            found,
+            dir.path()
+                .join("node_modules/@opencode/cli/bin/opencode.exe")
+        );
+    }
+
+    #[test]
+    fn an_old_cli_is_reported_but_never_launched() {
+        let old = tempfile::tempdir().expect("old");
+        fake_cli(&old.path().join(format!("opencode{SHIM}")), "1.14.30");
+        let found = (INSTALL.resolve)(Some(&[old.path().to_path_buf()])).expect("detected");
+        assert_eq!(found.refusal, Some(UNSUPPORTED_VERSION));
+
+        // Not `opencode2.cmd`, which is the rename stub's name.
+        let newer = format!("opencode2{}", if cfg!(windows) { ".bat" } else { "" });
+        fake_cli(&old.path().join(&newer), "2.6.7");
+        let found = (INSTALL.resolve)(Some(&[old.path().to_path_buf()])).expect("detected");
+        assert_eq!(found.path, old.path().join(newer));
+        assert_eq!(found.refusal, None);
     }
 }

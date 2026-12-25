@@ -7,7 +7,8 @@ import { test } from "node:test";
 import { copyRuntimeDependencies, linkBuildDependencies } from "./smoke-runtime-files.mjs";
 
 void test("links declared workspaces to the current snapshot when installed links point elsewhere", async () => {
-  const root = await mkdtemp(join(tmpdir(), "poracode-workspace-links-"));
+  // macOS reaches its temp directory through a symlink; the assertion compares real paths.
+  const root = await realpath(await mkdtemp(join(tmpdir(), "poracode-workspace-links-")));
   const repo = join(root, "repo");
   const app = join(root, "app");
   const other = join(root, "other");
@@ -29,7 +30,7 @@ void test("links declared workspaces to the current snapshot when installed link
     await linkBuildDependencies(repo, app);
     assert.equal(
       await realpath(join(app, "node_modules", "@fixture", "pkg")),
-      join(app, "packages", "fixture"),
+      await realpath(join(app, "packages", "fixture")),
     );
   } finally {
     await rm(root, { recursive: true, force: true });

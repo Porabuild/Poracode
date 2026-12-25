@@ -98,9 +98,10 @@ to touch every platform.
 All clients render the transcript the same way (same items, grouping, and
 information per tool call) in their own widgets.
 
-1. **Normalization is single-source.** Provider adapters
-   (`src/supervisor/agents/*/canonicalMapping*`) translate provider payloads into
-   the canonical vocabulary of `src/shared/contracts/runtimeEvent.ts`, host-side.
+1. **Normalization is single-source.** The protocol clients
+   (`native/crates/poracode-supervisor`, or the Node sidecar for Claude and
+   Cursor) translate provider payloads into the canonical vocabulary of
+   `src/shared/contracts/runtimeEvent.ts`, host-side.
    Never move provider- or tool-specific interpretation into a client.
 2. **Reducers are per-platform but fixture-pinned.**
    `src/renderer/state/slices/runtimeEventReducer.ts`,
@@ -118,7 +119,7 @@ information per tool call) in their own widgets.
    activity card. To close that gap, compute presentation on the host: a small,
    closed vocabulary of generic blocks (title, icon token, category, and
    sections such as diff, terminal output, key-value args, markdown, table,
-   image) derived once in shared TS and sent over the wire, so each client
+   image) derived once on the host and sent over the wire, so each client
    implements only the block vocabulary. The TUI transcript
    (`tui/src/plugin/transcript`) already runs those renderer modules directly
    through `tui/src/desktop/presentation.ts`, so keep them free of React and
@@ -164,7 +165,7 @@ information per tool call) in their own widgets.
 - Capacitor is fully removed; never reintroduce `@capacitor/*` packages or
   shell-era workflows, and do not resurrect Android WebView workarounds. The one
   intentional legacy reference is the `capacitor://` / `ionic://` origin
-  allowlist in `src/host/remote/server/security.ts`, kept so already-installed
+  allowlist in `native/hostd/src/http.rs`, kept so already-installed
   shell builds keep pairing — leave it alone.
 
 ## Verification
@@ -192,8 +193,9 @@ information per tool call) in their own widgets.
 - Native apps: `.github/workflows/release-mobile.yml`, triggered by a
   `mobile-vX.Y.Z` tag or manual dispatch; builds and signs both apps with no web
   build. Process and evidence: `docs/RELEASE_MOBILE.md`.
-- Hosted PWA: separate `release-pwa.yml` / `deploy-nightly-pwa.yml` workflows;
-  not an input to native store builds.
+- Hosted PWA: `release-pwa.yml` for stable; the `deploy_pwa` job in
+  `release-nightly.yml` for nightly, from the same commit as the installers.
+  Neither is an input to native store builds.
 - Do not claim push, Live Activities, or universal links work from
   configuration alone; `docs/RELEASE_MOBILE.md` requires device-tested
   evidence.
@@ -207,6 +209,6 @@ information per tool call) in their own widgets.
   math, `data-mobile-standalone` gating); extend those blocks rather than
   fighting them.
 - **Push and Live Activities** are per-platform surfaces: host side in
-  `src/host/remote/push/`, web side in `src/renderer/pwa/push/`, plus native
+  `native/hostd/src/{managed_push,web_push,push_gateway}.rs`, web side in `src/renderer/pwa/push/`, plus native
   registrations. A push/notification change is a three-surface parity change
   plus the host.

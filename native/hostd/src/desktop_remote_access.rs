@@ -1,13 +1,14 @@
 //! Desktop Remote Access controller for `poracode-hostd --desktop-ipc`.
 //!
 //! Owns the desktop HTTP/WebSocket listener lifecycle, settings hydration and
-//! persistence (`remoteAccessEnabled`, `remoteAccessLanEnabled`,
+//! persistence (`remoteAccessEnabled`, `remoteAccessLanAllowed`,
 //! `remoteAccessTailscaleHttps`, `remoteAccessAdvertisedUrl`), port memory
 //! (`remote-access-port.json`), optional TLS termination (`managed_tls`),
 //! Tailscale Serve HTTPS (`managed_supervisor::tailscale`), mDNS discovery
 //! (`mdns::MdnsAdvertiser`), and `remote-access-pairing-changed` broadcasts.
 
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::io;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -20,7 +21,6 @@ use url::Url;
 
 use crate::app_controls::AppControlsMcpServer;
 use crate::auth::AuthStore;
-use crate::child_media::ChildMedia;
 use crate::db::EmbeddedDb;
 use crate::desktop_ipc::protocol::NativeRequestManager;
 use crate::desktop_ipc::service_rpc::{EmbeddedServiceSupport, ServiceRpcError};
@@ -37,6 +37,11 @@ use crate::settings_authority::{SettingsAuthority, SettingsWriteOptions};
 use crate::shutdown::ShutdownSignal;
 use crate::static_web::StaticWeb;
 
+/// Hosted web clients a production desktop accepts.
+const HOSTED_APP_URLS: [&str; 2] = [
+    "https://app.poracode.com",
+    "https://app-nightly.poracode.com",
+];
 const DEFAULT_REMOTE_ACCESS_PORT: u16 = 49152;
 const REMOTE_ACCESS_PORT_RANGE_END: u16 = 49252;
 const PREFERRED_PORT_RETRY_ATTEMPTS: usize = 6;
@@ -58,7 +63,6 @@ pub struct DesktopHttpRuntimeDeps {
     pub uploads: Arc<Mutex<Uploads>>,
     pub local_images: Arc<Mutex<LocalImages>>,
     pub image_store: Arc<Mutex<ImageStore>>,
-    pub child_media: Arc<Mutex<ChildMedia>>,
     pub web: Option<Arc<StaticWeb>>,
     pub app_controls: Option<Arc<AppControlsMcpServer>>,
     pub hook_secret: Option<String>,
@@ -89,6 +93,8 @@ impl ActiveDesktopListener {
         }
     }
 }
+
+const LAN_ALLOWED_KEY: &str = "remoteAccessLanAllowed";
 
 struct ControllerState {
     remote_enabled: bool,
@@ -142,8 +148,18 @@ impl DesktopRemoteAccessController {
     /// Start the initial HTTP/WS listener based on persisted settings.
     pub fn start_initial(&self) -> Result<SocketAddr, String> {
         let _rebind = lock_unpoisoned(&self.rebind_lock);
-        self.rebind_locked(false)
-            .map_err(|err| format!("desktop remote access start failed: {err}"))
+        let addr = self
+            .rebind_locked(false)
+            .map_err(|err| format!("desktop remote access start failed: {err}"))?;
+        self.warm_up_for_remote_clients();
+        Ok(addr)
+    }
+
+    /// Read the recent checkouts before the first remote client asks for them.
+    fn warm_up_for_remote_clients(&self) {
+        if lock_unpoisoned(&self.state).remote_enabled {
+            self.deps.durable.prewarm_git_read();
+        }
     }
 
     /// Apply desktop initialization metadata (`channel`, `devServerUrl`, `appVersion`).
@@ -196,6 +212,10 @@ impl DesktopRemoteAccessController {
     /// Intentionally leaves `tailscale serve` configured across app restarts.
     pub fn shutdown(&self) {
         let _rebind = lock_unpoisoned(&self.rebind_lock);
+        self.stop_listener_locked();
+    }
+
+    fn stop_listener_locked(&self) {
         let previous = {
             let mut guard = lock_unpoisoned(&self.state);
             guard.active_listener.take()
@@ -217,7 +237,7 @@ impl DesktopRemoteAccessController {
                 return Ok(json!({ "status": "starting" }));
             };
             let local_http_base_url = local_http_url_for(listener.addr, listener.tls);
-            let lan_http_base_url = if guard.lan_enabled || is_wildcard_host(&listener.bind_host) {
+            let lan_http_base_url = if !listener.addr.ip().is_loopback() {
                 advertised_lan_ip(&listener.bind_host)
                     .map(|ip| origin_url(listener.tls, &ip, listener.addr.port()))
             } else {
@@ -275,9 +295,12 @@ impl DesktopRemoteAccessController {
             return Ok(json!({ "status": "disabled" }));
         }
         let minted = self.mint_pairing_internal(preset)?;
-        {
-            let mut guard = lock_unpoisoned(&self.state);
-            guard.pairing = Some(minted);
+        let shown = lock_unpoisoned(&self.state).pairing.replace(minted);
+        if let Some((credential, ..)) = shown {
+            self.deps
+                .auth
+                .revoke_pairing_credential(&credential)
+                .map_err(|e| ServiceRpcError::Failed(e.message))?;
         }
         let info = self.pairing_info_json()?;
         self.publish_pairing_changed(&info);
@@ -327,6 +350,7 @@ impl DesktopRemoteAccessController {
     /// Enable or disable discoverable Remote Access, persisting to settings and rebinding.
     pub fn set_enabled(&self, enabled: bool) -> Result<Value, ServiceRpcError> {
         let _rebind = lock_unpoisoned(&self.rebind_lock);
+        self.persist_setting("remoteAccessEnabled", json!(enabled))?;
         let had_tailscale = {
             let mut guard = lock_unpoisoned(&self.state);
             guard.remote_enabled = enabled;
@@ -335,7 +359,6 @@ impl DesktopRemoteAccessController {
             }
             guard.tailscale_serve_url.is_some()
         };
-        self.persist_setting("remoteAccessEnabled", json!(enabled))?;
         if !enabled && had_tailscale {
             disable_tailscale_serve();
             let mut guard = lock_unpoisoned(&self.state);
@@ -343,6 +366,7 @@ impl DesktopRemoteAccessController {
             guard.tailscale_last_error = None;
         }
         self.rebind_locked(!enabled)?;
+        self.warm_up_for_remote_clients();
         let info = self.pairing_info_json()?;
         self.publish_pairing_changed(&info);
         Ok(info)
@@ -351,12 +375,12 @@ impl DesktopRemoteAccessController {
     /// Enable or disable LAN (`0.0.0.0`) binding, persisting to settings and rebinding.
     pub fn set_lan_enabled(&self, enabled: bool) -> Result<Value, ServiceRpcError> {
         let _rebind = lock_unpoisoned(&self.rebind_lock);
+        self.persist_setting(LAN_ALLOWED_KEY, json!(enabled))?;
         let remote_enabled = {
             let mut guard = lock_unpoisoned(&self.state);
             guard.lan_enabled = enabled;
             guard.remote_enabled
         };
-        self.persist_setting("remoteAccessLanEnabled", json!(enabled))?;
         if remote_enabled {
             self.rebind_locked(false)?;
         }
@@ -470,9 +494,6 @@ impl DesktopRemoteAccessController {
             .revoke_session(session_id)
             .map_err(|e| ServiceRpcError::Failed(e.message))?;
         if revoked {
-            if let Some(listener) = &lock_unpoisoned(&self.state).active_listener {
-                crate::ws::revoke_ws_session(listener.server_state.ws_revocations(), session_id);
-            }
             self.deps.events.publish(json!({
                 "type": "auth-session-revoked",
                 "kind": "auth-session-revoked",
@@ -497,6 +518,34 @@ impl DesktopRemoteAccessController {
         Ok(())
     }
 
+    /// Replace the displayed code as soon as a device has used it.
+    pub fn watch_pairing(self: &Arc<Self>) {
+        let controller = Arc::downgrade(self);
+        self.deps.auth.on_pairing_consumed(move |credential| {
+            if let Some(controller) = controller.upgrade() {
+                controller.replace_consumed_pairing(credential);
+            }
+        });
+    }
+
+    fn replace_consumed_pairing(&self, credential: &str) {
+        {
+            let mut guard = lock_unpoisoned(&self.state);
+            // Managed and extension grants leave the displayed code alone.
+            if guard
+                .pairing
+                .as_ref()
+                .is_none_or(|(shown, ..)| shown != credential)
+            {
+                return;
+            }
+            guard.pairing = None;
+        }
+        if let Ok(info) = self.pairing_info_json() {
+            self.publish_pairing_changed(&info);
+        }
+    }
+
     fn publish_pairing_changed(&self, info: &Value) {
         self.deps.events.publish(json!({
             "type": "remote-access-pairing-changed",
@@ -509,7 +558,7 @@ impl DesktopRemoteAccessController {
         preset: Option<&str>,
     ) -> Result<(String, String, u64), ServiceRpcError> {
         let scopes = if preset == Some("viewer") {
-            vec!["session:read".to_owned()]
+            crate::auth::VIEWER_SCOPES.map(str::to_owned).to_vec()
         } else {
             crate::auth::OPERATOR_SCOPES
                 .iter()
@@ -572,7 +621,7 @@ impl DesktopRemoteAccessController {
         let guard = lock_unpoisoned(&self.state);
         if let Some(listener) = &guard.active_listener {
             let local_http = local_http_url_for(listener.addr, listener.tls);
-            let lan_http = if guard.lan_enabled || is_wildcard_host(&listener.bind_host) {
+            let lan_http = if !listener.addr.ip().is_loopback() {
                 advertised_lan_ip(&listener.bind_host)
                     .map(|ip| origin_url(listener.tls, &ip, listener.addr.port()))
             } else {
@@ -587,6 +636,17 @@ impl DesktopRemoteAccessController {
                 lan_http.as_deref(),
                 &local_http,
             );
+            self.deps
+                .durable
+                .set_pairing_endpoints(primary.clone(), local_http);
+            let published = [
+                Some(primary.clone()),
+                guard.tailscale_serve_url.clone(),
+                guard.advertised_url.clone(),
+            ];
+            listener.server_state.update_trust(|trust| {
+                trust.set_published(published.into_iter().flatten().collect())
+            });
             listener
                 .server_state
                 .set_advertised_http_base_url(Some(primary));
@@ -651,21 +711,19 @@ impl DesktopRemoteAccessController {
 
         // Load optional TLS material before tearing down the existing listener so
         // an invalid TLS configuration fails cleanly without dropping service.
-        let tls_loaded = load_env_tls(&self.deps.base_dir).map_err(ServiceRpcError::Failed)?;
+        let tls_loaded = load_env_tls(&self.deps.base_dir).map_err(|err| {
+            // A removed certificate must never leave a revoked LAN listener alive.
+            if !remote_enabled || !lan_enabled {
+                self.stop_listener_locked();
+            }
+            ServiceRpcError::Failed(err)
+        })?;
         let (tls_config, tls_fingerprint) = match tls_loaded {
             Some((cfg, fp)) => (Some(cfg), Some(fp)),
             None => (None, None),
         };
 
-        // Stop the previous listener and mDNS before binding the replacement port.
-        let previous = {
-            let mut guard = lock_unpoisoned(&self.state);
-            guard.active_listener.take()
-        };
-        if let Some(mut old) = previous {
-            old.stop();
-        }
-        lock_unpoisoned(&self.mdns).stop();
+        self.stop_listener_locked();
 
         let (bind_host, server) = if !remote_enabled {
             let state = self.build_server_state(tls_config.is_some(), None, &app_version);
@@ -673,18 +731,29 @@ impl DesktopRemoteAccessController {
                 .map_err(|e| ServiceRpcError::Failed(format!("desktop http bind failed: {e}")))?;
             ("127.0.0.1".to_owned(), server)
         } else {
-            let bind_host = env_trimmed("PORACODE_REMOTE_ACCESS_HOST").unwrap_or_else(|| {
-                if lan_enabled {
-                    "0.0.0.0".to_owned()
-                } else {
-                    "127.0.0.1".to_owned()
-                }
-            });
+            let bind_host = if lan_enabled {
+                enabled_desktop_host()
+            } else {
+                "127.0.0.1".to_owned()
+            };
             let explicit_port = env_trimmed("PORACODE_REMOTE_ACCESS_PORT")
                 .and_then(|raw| raw.parse::<u16>().ok())
                 .filter(|p| *p > 0);
-            let server =
-                self.bind_remote_access_port(&bind_host, explicit_port, tls_config, &app_version)?;
+            let server = Self::bind_remote_access_port(
+                &self.deps.base_dir,
+                &bind_host,
+                explicit_port,
+                |port| remote_profile::port_held_elsewhere(&bind_host, port),
+                |port| {
+                    let state = self.build_server_state(tls_config.is_some(), None, &app_version);
+                    HttpServer::bind_desktop_remote_access(
+                        &bind_host,
+                        port,
+                        state,
+                        tls_config.clone(),
+                    )
+                },
+            )?;
             (bind_host, server)
         };
 
@@ -703,6 +772,10 @@ impl DesktopRemoteAccessController {
             })
             .map_err(|e| ServiceRpcError::Failed(format!("desktop http thread failed: {e}")))?;
 
+        let local_http = local_http_url_for(addr, tls_enabled);
+        self.deps
+            .durable
+            .set_pairing_endpoints(local_http.clone(), local_http.clone());
         {
             let mut guard = lock_unpoisoned(&self.state);
             guard.active_listener = Some(ActiveDesktopListener {
@@ -723,7 +796,9 @@ impl DesktopRemoteAccessController {
         if remote_enabled {
             let _ = remote_profile::remember_port(&self.deps.base_dir, &bind_host, addr.port());
             if tailscale_https {
+                server_state.update_trust(|trust| trust.set_endpoint_pending(true));
                 self.configure_tailscale_serve(addr.port());
+                server_state.update_trust(|trust| trust.set_endpoint_pending(false));
             } else {
                 let mut guard = lock_unpoisoned(&self.state);
                 guard.tailscale_serve_url = None;
@@ -731,22 +806,35 @@ impl DesktopRemoteAccessController {
                 drop(guard);
             }
             self.update_listener_advertised_url();
-            if lan_enabled && let Some(fp) = tls_fingerprint {
+            if let Some(fingerprint) = tls_fingerprint {
                 let (desktop_id, label) = desktop_identity(&self.deps.base_dir);
-                let host = advertised_lan_ip(&bind_host).unwrap_or_else(|| "127.0.0.1".to_owned());
-                let _ = lock_unpoisoned(&self.mdns).dispatch(
-                    "host.mdns.start",
-                    &json!({
-                        "desktopId": desktop_id,
-                        "label": label,
-                        "host": host,
-                        "port": addr.port(),
-                        "tlsFingerprint": fp,
-                    }),
+                lock_unpoisoned(&self.mdns).advertise(
+                    (&desktop_id, &label),
+                    advertised_lan_ip(&bind_host),
+                    addr,
+                    &fingerprint,
                 );
             }
         } else if let Some(url) = advertised_url {
+            self.deps
+                .durable
+                .set_pairing_endpoints(url.clone(), local_http);
             server_state.set_advertised_http_base_url(Some(url));
+        }
+
+        {
+            let guard = lock_unpoisoned(&self.state);
+            let origins = desktop_app_origins(
+                guard.channel.as_deref(),
+                guard.dev_server_url.as_deref(),
+                advertised_lan_ip(&bind_host).as_deref(),
+            );
+            server_state.update_trust(|trust| trust.set_app_origins(origins));
+        }
+
+        // With Remote Access off the listener answers loopback names only.
+        if !remote_enabled {
+            server_state.update_trust(|trust| trust.restrict_to_loopback());
         }
 
         // Desktop owners intentionally keep host-control's attach endpoint as `null`
@@ -755,55 +843,54 @@ impl DesktopRemoteAccessController {
         Ok(addr)
     }
 
-    fn bind_remote_access_port(
-        &self,
+    fn bind_remote_access_port<T>(
+        base_dir: &Path,
         bind_host: &str,
         explicit_port: Option<u16>,
-        tls_config: Option<Arc<rustls::ServerConfig>>,
-        app_version: &str,
-    ) -> Result<HttpServer, ServiceRpcError> {
+        held_elsewhere: impl Fn(u16) -> bool,
+        mut bind: impl FnMut(u16) -> io::Result<T>,
+    ) -> Result<T, ServiceRpcError> {
         if let Some(port) = explicit_port {
-            let state = self.build_server_state(tls_config.is_some(), None, app_version);
-            return HttpServer::bind_with_tls(bind_host, port, state, tls_config).map_err(|err| {
+            return bind(port).map_err(|err| {
                 ServiceRpcError::Failed(format!("listen {err} {bind_host}:{port}"))
             });
         }
-        let preferred = remote_profile::preferred_port(&self.deps.base_dir, bind_host)
+        let preferred = remote_profile::preferred_port(base_dir, bind_host)
             .unwrap_or(DEFAULT_REMOTE_ACCESS_PORT);
+        let failed = |err| ServiceRpcError::Failed(format!("desktop http bind failed: {err}"));
         for attempt in 0..PREFERRED_PORT_RETRY_ATTEMPTS {
-            let state = self.build_server_state(tls_config.is_some(), None, app_version);
-            match HttpServer::bind_with_tls(bind_host, preferred, state, tls_config.clone()) {
+            // A port another process answers on is as taken as one the bind
+            // refuses: clients on that address would reach that process.
+            let bound = if held_elsewhere(preferred) {
+                Err(io::ErrorKind::AddrInUse.into())
+            } else {
+                bind(preferred)
+            };
+            match bound {
                 Ok(server) => return Ok(server),
-                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
                     if attempt + 1 < PREFERRED_PORT_RETRY_ATTEMPTS {
                         thread::sleep(PREFERRED_PORT_RETRY_DELAY);
                     }
                 }
-                Err(err) => {
-                    return Err(ServiceRpcError::Failed(format!(
-                        "desktop http bind failed: {err}"
-                    )));
-                }
+                Err(err) if is_reserved_port(&err) => break,
+                Err(err) => return Err(failed(err)),
             }
         }
         for port in DEFAULT_REMOTE_ACCESS_PORT..=REMOTE_ACCESS_PORT_RANGE_END {
-            if port == preferred {
+            if port == preferred || held_elsewhere(port) {
                 continue;
             }
-            let state = self.build_server_state(tls_config.is_some(), None, app_version);
-            match HttpServer::bind_with_tls(bind_host, port, state, tls_config.clone()) {
+            match bind(port) {
                 Ok(server) => return Ok(server),
-                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => continue,
-                Err(err) => {
-                    return Err(ServiceRpcError::Failed(format!(
-                        "desktop http bind failed: {err}"
-                    )));
+                Err(err) if err.kind() == io::ErrorKind::AddrInUse || is_reserved_port(&err) => {
+                    continue;
                 }
+                Err(err) => return Err(failed(err)),
             }
         }
-        Err(ServiceRpcError::Failed(format!(
-            "listen EADDRINUSE: address already in use {bind_host}:{REMOTE_ACCESS_PORT_RANGE_END}"
-        )))
+        // Windows can exclude the entire scan range. Let the OS choose as in standalone mode.
+        bind(0).map_err(failed)
     }
 
     fn build_server_state(
@@ -827,7 +914,6 @@ impl DesktopRemoteAccessController {
                 Arc::clone(&self.deps.uploads),
                 Arc::clone(&self.deps.local_images),
                 Arc::clone(&self.deps.image_store),
-                Arc::clone(&self.deps.child_media),
             )
             .with_durable(Arc::clone(&self.deps.durable))
             .with_native_supervisor(Arc::clone(&self.deps.native_supervisor))
@@ -862,6 +948,12 @@ impl DesktopRemoteAccessController {
     }
 }
 
+// A reserved TCP port returns WSAEACCES on Windows. Keep application-level
+// PermissionDenied errors (for example, missing desktop auth) fatal.
+fn is_reserved_port(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::PermissionDenied && err.raw_os_error().is_some()
+}
+
 struct HydratedRemoteSettings {
     remote_enabled: bool,
     lan_enabled: bool,
@@ -873,16 +965,43 @@ fn read_hydrated_remote_settings(
     settings: &SettingsAuthority,
     db: &EmbeddedDb,
 ) -> HydratedRemoteSettings {
-    let (map, _) = crate::settings_authority::read_compat_shared_object(Some(settings), Some(db))
-        .unwrap_or_else(|_| (Value::Null, 0));
+    let keys = [
+        crate::db::SETTINGS_KEY,
+        "remoteAccessEnabled",
+        LAN_ALLOWED_KEY,
+        "remoteAccessTailscaleHttps",
+        "remoteAccessAdvertisedUrl",
+    ];
+    let map = settings
+        .persisted_settings_for_keys(&keys[1..])
+        .unwrap_or_else(|| {
+            let raw = db
+                .execute_op("read_state_keys", &json!({ "keys": keys }))
+                .unwrap_or(Value::Null);
+            let decode = |value: &Value| {
+                value.as_str().map(|text| {
+                    serde_json::from_str::<Value>(text)
+                        .unwrap_or_else(|_| Value::String(text.to_owned()))
+                })
+            };
+            if let Some(legacy) = decode(&raw[crate::db::SETTINGS_KEY]) {
+                return legacy;
+            }
+            let mut map = serde_json::Map::new();
+            for key in &keys[1..] {
+                if let Some(value) = decode(&raw[*key]) {
+                    map.insert((*key).to_owned(), value);
+                }
+            }
+            Value::Object(map)
+        });
     let remote_enabled = map
         .get("remoteAccessEnabled")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let lan_enabled = map
-        .get("remoteAccessLanEnabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // Node ignored the retired remoteAccessLanEnabled field, including false.
+    // A missing preference inherits its LAN behavior. Invalid input fails closed.
+    let lan_enabled = map.get(LAN_ALLOWED_KEY).is_none_or(|v| v == true);
     let tailscale_https_enabled = map
         .get("remoteAccessTailscaleHttps")
         .and_then(Value::as_bool)
@@ -1182,6 +1301,29 @@ fn resolve_pairing_app_url(channel: Option<&str>, dev_server_url: Option<&str>) 
     }
 }
 
+/// Web apps the desktop's own pairing links open, which then call this host.
+fn desktop_app_origins(
+    channel: Option<&str>,
+    dev_server_url: Option<&str>,
+    advertised_host: Option<&str>,
+) -> Vec<String> {
+    let mut origins: Vec<String> = resolve_pairing_app_url(channel, dev_server_url)
+        .into_iter()
+        .collect();
+    if env_trimmed("PORACODE_REMOTE_ACCESS_PAIRING_APP_URL").is_none() && dev_server_url.is_none() {
+        origins.extend(HOSTED_APP_URLS.map(str::to_owned));
+    }
+    // In dev, other devices load the web client from the Vite server.
+    if let Some(mut url) = dev_server_url.and_then(|raw| Url::parse(raw).ok())
+        && url
+            .set_host(Some(advertised_host.unwrap_or("127.0.0.1")))
+            .is_ok()
+    {
+        origins.push(url.origin().ascii_serialization());
+    }
+    origins
+}
+
 fn build_pairing_url(
     http_base_url: &str,
     encoded_token: &str,
@@ -1202,6 +1344,57 @@ fn build_pairing_url(
     }
 }
 
+/// How a standalone listener words the pairing links it hands out.
+#[derive(Clone, Debug)]
+pub struct PairingLinks {
+    advertised: String,
+    local: String,
+    app_url: Option<String>,
+    tls_fingerprint: Option<String>,
+}
+
+impl PairingLinks {
+    /// Other devices get the advertised host, or the LAN address of a wildcard
+    /// bind, through the configured pairing app and with the certificate pin.
+    pub fn for_listener(
+        bind_host: &str,
+        address: SocketAddr,
+        tls_fingerprint: Option<&str>,
+    ) -> Self {
+        let tls = tls_fingerprint.is_some();
+        let local = local_http_url_for(address, tls);
+        let advertised = advertised_lan_ip(bind_host).map_or_else(
+            || local.clone(),
+            |host| origin_url(tls, &host, address.port()),
+        );
+        PairingLinks {
+            advertised,
+            local,
+            app_url: env_trimmed("PORACODE_REMOTE_ACCESS_PAIRING_APP_URL"),
+            tls_fingerprint: tls_fingerprint.map(str::to_owned),
+        }
+    }
+
+    pub(crate) fn pairing_url(&self, encoded_token: &str) -> String {
+        build_pairing_url(
+            &self.advertised,
+            encoded_token,
+            self.app_url.as_deref(),
+            self.tls_fingerprint.as_deref(),
+        )
+    }
+
+    /// The same credential on this machine, for a client that runs on it.
+    pub(crate) fn local_pairing_url(&self, encoded_token: &str) -> String {
+        build_pairing_url(
+            &self.local,
+            encoded_token,
+            None,
+            self.tls_fingerprint.as_deref(),
+        )
+    }
+}
+
 fn to_ws_url(http_url: &str) -> String {
     let trimmed = http_url.trim_end_matches('/');
     if let Some(rest) = trimmed.strip_prefix("https://") {
@@ -1215,7 +1408,7 @@ fn to_ws_url(http_url: &str) -> String {
 
 fn local_http_url_for(addr: SocketAddr, tls: bool) -> String {
     let host = if addr.ip().is_unspecified() {
-        "127.0.0.1".to_owned()
+        if addr.is_ipv6() { "::1" } else { "127.0.0.1" }.to_owned()
     } else {
         addr.ip().to_string()
     };
@@ -1232,11 +1425,38 @@ fn origin_url(tls: bool, host: &str, port: u16) -> String {
     format!("{scheme}://{host_hdr}:{port}")
 }
 
+fn enabled_desktop_host() -> String {
+    if let Some(host) = env_trimmed("PORACODE_REMOTE_ACCESS_HOST") {
+        return host;
+    }
+    match env_trimmed("PORACODE_REMOTE_BIND_MODE").as_deref() {
+        None | Some("lan") => "0.0.0.0".to_owned(),
+        Some("tailnet") => tailnet_ipv4().unwrap_or_else(|| "127.0.0.1".to_owned()),
+        _ => "127.0.0.1".to_owned(),
+    }
+}
+
+fn tailnet_ipv4() -> Option<String> {
+    let reply =
+        crate::managed_supervisor::tailscale::dispatch(&json!({ "action": "status" })).ok()?;
+    let raw = unwrap_tailscale_reply(reply).ok()?;
+    let status: Value = serde_json::from_str(raw.get("stdout")?.as_str()?).ok()?;
+    status
+        .get("TailscaleIPs")?
+        .as_array()?
+        .iter()
+        .find_map(|value| {
+            let ip = value.as_str()?.parse::<std::net::Ipv4Addr>().ok()?;
+            matches!(ip.octets(), [100, 64..=127, _, _]).then(|| ip.to_string())
+        })
+}
+
 fn is_wildcard_host(host: &str) -> bool {
     matches!(host.trim(), "0.0.0.0" | "::" | "[::]")
 }
 
-fn advertised_lan_ip(bind_host: &str) -> Option<String> {
+/// The address other devices reach a listener bound to `bind_host` at.
+pub fn advertised_lan_ip(bind_host: &str) -> Option<String> {
     if let Some(explicit) = env_trimmed("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST") {
         return Some(explicit);
     }
@@ -1246,25 +1466,7 @@ fn advertised_lan_ip(bind_host: &str) -> Option<String> {
         }
         return Some(bind_host.to_owned());
     }
-    detect_primary_lan_ipv4()
-}
-
-fn detect_primary_lan_ipv4() -> Option<String> {
-    for target in ["192.0.2.1:80", "10.255.255.254:1"] {
-        let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
-            continue;
-        };
-        if sock.connect(target).is_ok()
-            && let Ok(local) = sock.local_addr()
-            && let IpAddr::V4(v4) = local.ip()
-            && !v4.is_loopback()
-            && !v4.is_unspecified()
-            && !v4.is_link_local()
-        {
-            return Some(v4.to_string());
-        }
-    }
-    None
+    crate::lan_address::detect_lan_ipv4().map(|ip| ip.to_string())
 }
 
 fn desktop_identity(base_dir: &Path) -> (String, String) {
@@ -1304,4 +1506,201 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_links_pin_the_certificate_and_never_name_a_wildcard() {
+        let address = SocketAddr::from(([0, 0, 0, 0], 49200));
+        let links = PairingLinks::for_listener("0.0.0.0", address, Some("ab12"));
+        let remote = links.pairing_url("t");
+        assert!(remote.starts_with("https://"), "scheme");
+        assert!(!remote.contains("0.0.0.0"), "wildcard");
+        assert!(remote.ends_with("/#token=t&fp=sha256:ab12"), "fragment");
+        assert_eq!(
+            links.local_pairing_url("t"),
+            "https://127.0.0.1:49200/#token=t&fp=sha256:ab12"
+        );
+    }
+
+    #[cfg(windows)]
+    const ACCESS_DENIED: i32 = windows_sys::Win32::Networking::WinSock::WSAEACCES;
+    #[cfg(unix)]
+    const ACCESS_DENIED: i32 = libc::EACCES;
+
+    #[test]
+    fn desktop_skips_reserved_remembered_and_scanned_ports()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("remote-access-port.json"),
+            r#"{"version":1,"ports":{"0.0.0.0":49252}}"#,
+        )?;
+        let mut attempts = Vec::new();
+        let port = DesktopRemoteAccessController::bind_remote_access_port(
+            dir.path(),
+            "0.0.0.0",
+            None,
+            |_| false,
+            |port| {
+                attempts.push(port);
+                match port {
+                    49252 | 49152 => Err(io::Error::from_raw_os_error(ACCESS_DENIED)),
+                    49153 => Err(io::ErrorKind::AddrInUse.into()),
+                    _ => Ok(port),
+                }
+            },
+        )?;
+        assert_eq!(port, 49154);
+        assert_eq!(attempts, [49252, 49152, 49153, 49154]);
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_asks_os_for_a_port_when_the_range_is_reserved()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let port = DesktopRemoteAccessController::bind_remote_access_port(
+            dir.path(),
+            "127.0.0.1",
+            None,
+            |_| false,
+            |port| match port {
+                0 => Ok(53000),
+                _ => Err(io::Error::from_raw_os_error(ACCESS_DENIED)),
+            },
+        )?;
+        assert_eq!(port, 53000);
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_keeps_explicit_ports_and_auth_failures_strict() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        for explicit in [Some(49252), None] {
+            let mut attempts = Vec::new();
+            let result = DesktopRemoteAccessController::bind_remote_access_port(
+                dir.path(),
+                "0.0.0.0",
+                explicit,
+                |_| false,
+                |port| {
+                    attempts.push(port);
+                    Err::<(), _>(if explicit.is_some() {
+                        io::Error::from_raw_os_error(ACCESS_DENIED)
+                    } else {
+                        io::Error::new(io::ErrorKind::PermissionDenied, "desktop auth required")
+                    })
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(attempts, [explicit.unwrap_or(DEFAULT_REMOTE_ACCESS_PORT)]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_leaves_ports_another_process_answers_on() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut attempts = Vec::new();
+        let port = DesktopRemoteAccessController::bind_remote_access_port(
+            dir.path(),
+            "0.0.0.0",
+            None,
+            |port| port == 49152 || port == 49153,
+            |port| {
+                attempts.push(port);
+                Ok::<_, io::Error>(port)
+            },
+        )?;
+        assert_eq!(port, 49154);
+        assert_eq!(attempts, [49154]);
+        // An explicit port is the user's choice and is bound as asked.
+        let port = DesktopRemoteAccessController::bind_remote_access_port(
+            dir.path(),
+            "0.0.0.0",
+            Some(49152),
+            |_| true,
+            Ok::<_, io::Error>,
+        )?;
+        assert_eq!(port, 49152);
+        Ok(())
+    }
+
+    #[test]
+    fn remote_settings_hydration_preserves_compatibility() -> Result<(), String> {
+        for (legacy, flat, persisted, expected) in [
+            (None, false, false, false),
+            (None, true, false, true),
+            (Some(r#"{"remoteAccessEnabled":false}"#), true, false, false),
+            (None, false, true, true),
+            (Some(r#"{"remoteAccessEnabled":false}"#), true, true, true),
+        ] {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let path = dir.path().join("state.sqlite");
+            let db = EmbeddedDb::open(&path)?;
+            let conn = rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
+            if flat {
+                conn.execute(
+                    "INSERT INTO app_state(key,value) VALUES ('remoteAccessEnabled','true')",
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            if let Some(legacy) = legacy {
+                conn.execute(
+                    "INSERT INTO app_state(key,value) VALUES ('shared-settings',?1)",
+                    [legacy],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            drop(conn);
+            if persisted {
+                std::fs::write(
+                    dir.path().join("settings.json"),
+                    r#"{"remoteAccessEnabled":true,"remoteAccessLanAllowed":false}"#,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            let settings = SettingsAuthority::open_with_legacy_db(dir.path(), Some(&db))
+                .map_err(|e| e.to_string())?;
+            let hydrated = read_hydrated_remote_settings(&settings, &db);
+            let (compat, _) =
+                crate::settings_authority::read_compat_shared_object(Some(&settings), Some(&db))?;
+            assert_eq!(hydrated.remote_enabled, expected);
+            assert_eq!(hydrated.lan_enabled, !persisted);
+            assert_eq!(
+                hydrated.remote_enabled,
+                compat["remoteAccessEnabled"].as_bool().unwrap_or(false)
+            );
+            db.clean_shutdown();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn production_desktops_accept_the_hosted_apps_and_dev_desktops_their_dev_server() {
+        if env_trimmed("PORACODE_REMOTE_ACCESS_PAIRING_APP_URL").is_some() {
+            return;
+        }
+        assert_eq!(
+            desktop_app_origins(Some("stable"), None, Some("192.168.1.5")),
+            [
+                "https://poracode.com",
+                "https://app.poracode.com",
+                "https://app-nightly.poracode.com",
+            ]
+        );
+        assert_eq!(
+            desktop_app_origins(
+                Some("nightly"),
+                Some("http://localhost:5173/"),
+                Some("192.168.1.5")
+            ),
+            ["http://192.168.1.5:5173"]
+        );
+    }
 }

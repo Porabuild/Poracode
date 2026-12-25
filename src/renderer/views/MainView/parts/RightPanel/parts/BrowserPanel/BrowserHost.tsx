@@ -210,7 +210,7 @@ export function BrowserHost() {
             onKeyDown={handleResizeKeyDown}
           />
         ) : null}
-        <MemoBrowserPanel visible={browserVisible} />
+        <MemoBrowserPanel visible={browserVisible} offscreen={mode === "background"} />
       </div>
       {isResizing ? (
         <div className="fixed inset-0 z-[100]" style={{ cursor: "ew-resize" }} aria-hidden />

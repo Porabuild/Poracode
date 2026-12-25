@@ -53,7 +53,12 @@ function premiumWindow(
   quota: CopilotQuota | undefined,
   resetsAt: number | undefined,
 ): UsageWindow | undefined {
-  if (!quota || quota.unlimited) return undefined;
+  if (
+    !quota ||
+    quota.unlimited ||
+    (typeof quota.entitlement === "number" && quota.entitlement <= 0)
+  )
+    return undefined;
   let usedPercent: number | undefined;
   if (typeof quota.percent_remaining === "number" && Number.isFinite(quota.percent_remaining)) {
     usedPercent = 100 - quota.percent_remaining;

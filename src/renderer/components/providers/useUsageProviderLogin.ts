@@ -12,6 +12,7 @@ import {
   browserSessionAddsDetails,
   supportsApiKeyLogin,
   supportsBrowserLogin,
+  supportsBrowserBalance,
 } from "./usageProviders";
 
 /**
@@ -33,7 +34,11 @@ export function useUsageProviderLogin(id: string) {
   const isRemote = isRemoteSession();
 
   const isApiKeyLogin = supportsApiKeyLogin(id);
-  const isBrowserLogin = supportsBrowserLogin(id);
+  const isBalance = supportsBrowserBalance(id);
+  const needsBalance =
+    isBalance && (snapshot?.status === "auth-missing" || snapshot?.status === "unsupported");
+  const isBrowserLogin =
+    supportsBrowserLogin(id) && (!isBalance || needsBalance || hasStoredSession);
   const supportsLogin = !isRemote && (isBrowserLogin || isApiKeyLogin);
   const optionalBrowserSession = browserSessionAddsDetails(id);
   // For an optional-details provider the snapshot's status describes its primary
@@ -42,7 +47,7 @@ export function useUsageProviderLogin(id: string) {
   const sessionRejected = snapshot?.status === "auth-missing" && !optionalBrowserSession;
   // Some providers offer an optional browser source for billing or for meters
   // their primary credential does not expose. Keep that action available.
-  const needsDetailsSession = optionalBrowserSession && !snapshot?.cost;
+  const needsDetailsSession = isBalance ? needsBalance : optionalBrowserSession && !snapshot?.cost;
   const needsUsageSession =
     !hasStoredSession &&
     needsBrowserSessionForUsage(id) &&
@@ -120,6 +125,8 @@ export function useUsageProviderLogin(id: string) {
 
   return {
     supportsLogin,
+    refreshBrowserBalance:
+      isBalance && !isRemote && hasStoredSession && snapshot?.credits?.capturedAt !== undefined,
     canSignIn,
     canBrowserSignIn,
     canApiKeySignIn,

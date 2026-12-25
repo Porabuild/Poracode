@@ -63,6 +63,7 @@ export const readProjectFileResultSchema = z.object({
   status: projectFileReadStatusSchema,
   modifiedAtMs: fileMtimeMsSchema,
   content: z.string().optional(),
+  sizeBytes: safeNonNegInt.optional(),
   contentBase64: z.string().optional(),
   lineEnding: lineEndingSchema.optional(),
   hasBom: z.boolean().optional(),
@@ -72,6 +73,7 @@ export const readAbsoluteFileResultSchema = z.object({
   status: absoluteFileReadStatusSchema,
   modifiedAtMs: fileMtimeMsSchema.optional(),
   content: z.string().optional(),
+  sizeBytes: safeNonNegInt.optional(),
 });
 
 export const readExternalFileResultSchema = z.object({
@@ -79,6 +81,7 @@ export const readExternalFileResultSchema = z.object({
   status: z.enum(["ready", "binary", "too_large", "unsupported", "missing"]),
   modifiedAtMs: fileMtimeMsSchema,
   content: z.string().optional(),
+  sizeBytes: safeNonNegInt.optional(),
   contentBase64: z.string().optional(),
   lineEnding: lineEndingSchema.optional(),
   hasBom: z.boolean().optional(),

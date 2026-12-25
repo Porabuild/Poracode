@@ -1,6 +1,8 @@
+import { Activity } from "react";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DownsampledThumb } from "./DownsampledThumb";
+import { clearImageThumbs, storeImageThumb } from "./imageThumbCache";
 
 const downsampleLoadedImage = vi.hoisted(() =>
   vi.fn<(img: HTMLImageElement, options?: unknown) => Promise<string | null>>(),
@@ -14,6 +16,7 @@ const originalDpr = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
 
 afterEach(() => {
   cleanup();
+  clearImageThumbs();
   downsampleLoadedImage.mockReset();
   vi.restoreAllMocks();
   if (originalDpr) {
@@ -98,10 +101,10 @@ describe("DownsampledThumb", () => {
     const img = container.querySelector("img")!;
     fireEvent.load(img);
     await waitFor(() => {
-      expect(downsampleLoadedImage).toHaveBeenCalledWith(img, {
-        fit: "contain",
-        resolutionScale: 2,
-      });
+      expect(downsampleLoadedImage).toHaveBeenCalledWith(
+        img,
+        expect.objectContaining({ fit: "contain", resolutionScale: 2 }),
+      );
     });
     await waitFor(() => expect(img).toHaveAttribute("src", "blob:thumb"));
   });
@@ -171,20 +174,85 @@ describe("DownsampledThumb", () => {
     expect(img).toHaveAttribute("src", "blob:current");
   });
 
-  it("revokes a late thumbnail when the tile unmounts before downsample finishes", async () => {
+  it("reuses a finished thumbnail on remount without downsampling again", async () => {
+    downsampleLoadedImage.mockResolvedValue("blob:thumb");
+    const tile = <DownsampledThumb src="https://x.test/shot.png" alt="shot" cssPx={96} />;
+    const first = render(tile);
+    fireEvent.load(first.container.querySelector("img")!);
+    await waitFor(() =>
+      expect(first.container.querySelector("img")).toHaveAttribute("src", "blob:thumb"),
+    );
+    first.unmount();
+
+    const second = render(tile);
+    const img = second.container.querySelector("img")!;
+    expect(img).toHaveAttribute("src", "blob:thumb");
+    fireEvent.load(img);
+    expect(downsampleLoadedImage).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an evicted thumbnail alive until its tile unmounts", () => {
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    storeImageThumb("https://x.test/shot.png", "96|cover|center|1|1", "blob:thumb");
+    const { unmount } = render(
+      <DownsampledThumb src="https://x.test/shot.png" alt="shot" cssPx={96} />,
+    );
+    clearImageThumbs();
+    expect(revoke).not.toHaveBeenCalled();
+    unmount();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:thumb");
+  });
+
+  it("falls back to the original when a cached thumbnail no longer loads", () => {
+    storeImageThumb("https://x.test/shot.png", "96|cover|center|1|1", "blob:gone");
+    const { container } = render(
+      <DownsampledThumb src="https://x.test/shot.png" alt="shot" cssPx={96} />,
+    );
+    const img = container.querySelector("img")!;
+    expect(img).toHaveAttribute("src", "blob:gone");
+    fireEvent.error(img);
+    expect(img).toHaveAttribute("src", "https://x.test/shot.png");
+  });
+
+  it("still builds the thumbnail when its panel is hidden while the work is queued", async () => {
     let finish!: (url: string | null) => void;
     downsampleLoadedImage.mockReturnValue(
       new Promise<string | null>((resolve) => {
         finish = resolve;
       }),
     );
-    const revoke = vi.spyOn(URL, "revokeObjectURL");
-    const { container, unmount } = render(
-      <DownsampledThumb src="https://x.test/shot.png" alt="shot" cssPx={96} />,
+    const panel = (mode: "visible" | "hidden") => (
+      <Activity mode={mode}>
+        <DownsampledThumb src="https://x.test/shot.png" alt="shot" cssPx={96} />
+      </Activity>
     );
+    const { container, rerender } = render(panel("visible"));
+    fireEvent.load(container.querySelector("img")!);
+    rerender(panel("hidden"));
+    const options = downsampleLoadedImage.mock.calls[0]![1] as { isWanted: () => boolean };
+    expect(options.isWanted()).toBe(true);
+    finish("blob:hidden");
+    rerender(panel("visible"));
+    await waitFor(() =>
+      expect(container.querySelector("img")).toHaveAttribute("src", "blob:hidden"),
+    );
+  });
+
+  it("keeps a thumbnail that finishes after unmount for the next visit", async () => {
+    let finish!: (url: string | null) => void;
+    downsampleLoadedImage.mockReturnValue(
+      new Promise<string | null>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const tile = <DownsampledThumb src="https://x.test/shot.png" alt="shot" cssPx={96} />;
+    const { container, unmount } = render(tile);
     fireEvent.load(container.querySelector("img")!);
     unmount();
+    const options = downsampleLoadedImage.mock.calls[0]![1] as { isWanted: () => boolean };
+    expect(options.isWanted()).toBe(false);
     finish("blob:late");
-    await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:late"));
+    await Promise.resolve();
+    expect(render(tile).container.querySelector("img")).toHaveAttribute("src", "blob:late");
   });
 });

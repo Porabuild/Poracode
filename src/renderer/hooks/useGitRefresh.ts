@@ -1,17 +1,13 @@
 import { useEffect } from "react";
 import type { Project, ProjectLocation } from "@/shared/contracts";
 import { parseDraftProjectId } from "@/shared/paneId";
+import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
 import { readBridge } from "@/renderer/bridge";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
-import {
-  buildActiveProjectsKey,
-  buildBranchPrPrefetchThreadKeys,
-  buildWorktreeWatchThreadKeys,
-  diffProjectKeys,
-} from "@/renderer/state/projectKeys";
+import { buildActiveProjectsKey, diffGitThreadInputs } from "@/renderer/state/projectKeys";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
-import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
+import { refreshWatchedFiles } from "@/renderer/state/fileEditorStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
@@ -32,10 +28,6 @@ import {
   syncPendingPrRefreshProjects,
   syncWatchedWorktreeProjects,
 } from "@/renderer/state/gitRefresh";
-import {
-  GIT_FETCH_PRIORITY_INTERVAL_MS,
-  GIT_FETCH_BACKGROUND_INTERVAL_MS,
-} from "@/renderer/utils/gitHelpers";
 
 const WSL_STATUS_POLL_INTERVAL_MS = 3_000;
 
@@ -61,11 +53,7 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
   // Subscribe only to the active-project identity/location key so draft config
   // writes do not invalidate the whole shell.
   const activeProjectsKey = useAppStore((state) =>
-    buildActiveProjectsKey(
-      scopeProjectId
-        ? state.projects.filter((project) => project.id === scopeProjectId)
-        : state.projects,
-    ),
+    buildActiveProjectsKey(state.projects, scopeProjectId),
   );
   useEffect(() => {
     // `activeProjectsKey` is this run's request identity: the project set
@@ -88,14 +76,17 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
     // Projects whose watch settled in this run. A project watch replaces every
     // watcher of that project's worktrees, so worktree sets register after it.
     const watchedProjectIds = new Set<string>();
+    // Remote hosts publish status over the socket. Only a confirmed local
+    // watch can replace the status scan after a background fetch.
+    const localStatusWatches = new Set<string>();
     const nativeWslWatches = new Map<string, Set<string | undefined>>();
     const wslFallbackProjects = new Set<string>();
     let wslStatusPollIntervalId: ReturnType<typeof setInterval> | undefined;
 
     let isActive = true;
-    const lastFetchTimes = new Map<string, number>();
-    const pendingFetchProjectIds = new Set<string>();
-    let previousPriorityProjectIds = new Set<string>();
+    const startupFetches = new Set<string>();
+    const initializedProjects = new Set<string>();
+    let startupSettled = false;
     const projectActiveCheck = (projectId: string) => {
       const run = projectRuns.get(projectId);
       return () => isActive && run !== undefined && projectRuns.get(projectId) === run;
@@ -137,12 +128,12 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
 
     function scheduleWatcherRefresh(
       project: { id: string; location: ProjectLocation },
-      worktreePath?: string,
+      worktreePath: string | undefined,
+      sharedMetadata: boolean,
     ) {
       if (!isActive) return;
       const existing = watcherDebounceTimers.get(project.id);
       if (existing) clearTimeout(existing.timer);
-      const scopedToWorktree = Boolean(worktreePath);
       const scope: QueuedWatcherScope = existing ?? {
         timer: 0 as unknown as ReturnType<typeof setTimeout>,
         includeMainStatus: false,
@@ -157,10 +148,10 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
         worktreePaths: new Set<string>(),
       };
       for (const pending of [scope, details]) {
-        if (!scopedToWorktree) {
+        if (!worktreePath) {
           pending.includeMainStatus = true;
-          pending.allWorktrees = true;
-        } else if (!pending.allWorktrees && worktreePath) {
+          pending.allWorktrees ||= sharedMetadata;
+        } else if (!pending.allWorktrees) {
           pending.worktreePaths.add(worktreePath);
         }
       }
@@ -221,12 +212,19 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
         `git:initial:${project.remoteServerId ?? "local"}`,
         async () => {
           if (!isProjectActive()) return;
-          if (ownsGitProjectWatches())
-            await readBridge()
+          const registered =
+            ownsGitProjectWatches() &&
+            (await readBridge()
               .gitWatchProject({ projectId: project.id, projectLocation: project.location })
-              .catch(() => undefined);
+              .then(
+                () => true,
+                () => false,
+              ));
           if (!isProjectActive()) return;
           watchedProjectIds.add(project.id);
+          if (registered && !project.remoteServerId && !isBrowserClientRuntime()) {
+            localStatusWatches.add(project.id);
+          }
           // The watch dropped this project's worktree watchers, so anything this
           // renderer registered or cached for it before now is stale: reset the
           // project's cache, then register its current worktree set.
@@ -239,7 +237,15 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
           );
           syncWatchedWorktreeProjects([project]);
           prefetchVisibleBranchPrData(new Set([project.id]));
-          await refreshGitProject(project, "initial", "full", { isActive: isProjectActive });
+          // Refresh the baseline on each connection, including after an offline edit.
+          try {
+            await refreshGitProject(project, "initial", "full", { isActive: isProjectActive });
+          } finally {
+            if (isProjectActive()) {
+              initializedProjects.add(project.id);
+              if (startupSettled) fetchAtStartup(project);
+            }
+          }
         },
         { queue: true },
       ).catch(() => undefined);
@@ -299,18 +305,13 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
           `[git-refresh] watcher-event ${event.type} project=${event.projectId}${event.worktreePath ? ` worktree=${event.worktreePath}` : ""}`,
         );
         const project = activeProjects.find((p) => p.id === event.projectId);
-        if (project) scheduleWatcherRefresh(project, event.worktreePath);
+        // An ordinary checkout edit cannot change sibling worktrees. Shared
+        // refs, config and overflow recovery still invalidate every checkout.
+        if (project)
+          scheduleWatcherRefresh(project, event.worktreePath, event.type === "git-changed");
       }
       if (event.type === "project-tree-changed") {
-        const editorRoot = useFileEditorStore.getState().rootContext;
-        if (
-          editorRoot &&
-          editorRoot.projectId === event.projectId &&
-          (!event.worktreePath || editorRoot.worktreePath === event.worktreePath)
-        ) {
-          useFileEditorStore.getState().bumpRefreshToken();
-          void useFileEditorStore.getState().refreshOpenBuffers();
-        }
+        refreshWatchedFiles(event.projectId, event.worktreePath);
       }
     });
 
@@ -330,6 +331,7 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
       for (const project of removed) {
         projectRuns.delete(project.id);
         watchedProjectIds.delete(project.id);
+        localStatusWatches.delete(project.id);
         nativeWslWatches.delete(project.id);
         const entry = watcherDebounceTimers.get(project.id);
         if (entry) clearTimeout(entry.timer);
@@ -337,7 +339,7 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
         const details = watcherDetailTimers.get(project.id);
         if (details) clearTimeout(details.timer);
         watcherDetailTimers.delete(project.id);
-        lastFetchTimes.delete(project.id);
+        initializedProjects.delete(project.id);
         releaseProjectWatch(project);
       }
       cleanupGitRefreshProjects(nextIds);
@@ -356,31 +358,18 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
         syncPendingPrRefreshProjects(activeProjects);
       }
     });
-    const unsubActiveWorktreeApp = useAppStore.subscribe((state, prev) => {
-      if (state.view !== prev.view || state.projects !== prev.projects) {
-        syncActiveWorktrees();
-        return;
-      }
-      if (state.threads === prev.threads) return;
-      const changedProjects = diffProjectKeys(
-        buildWorktreeWatchThreadKeys(prev.threads),
-        buildWorktreeWatchThreadKeys(state.threads),
-      );
-      if (changedProjects.size > 0) syncActiveWorktrees();
-    });
-    const unsubBranchPrPrefetchApp = useAppStore.subscribe((state, prev) => {
+    const unsubGitInputs = useAppStore.subscribe((state, prev) => {
       if (state.projects !== prev.projects) {
+        syncActiveWorktrees();
         prefetchVisibleBranchPrData();
         return;
       }
-      if (state.threads === prev.threads) return;
+      const changes =
+        state.threads === prev.threads ? null : diffGitThreadInputs(prev.threads, state.threads);
+      if (state.view !== prev.view || changes?.watchesChanged) syncActiveWorktrees();
       // Only projects whose PR-relevant thread fields changed: a turn ending in
       // one project must not spawn `gh pr list` for every other project.
-      const changedProjectIds = diffProjectKeys(
-        buildBranchPrPrefetchThreadKeys(prev.threads),
-        buildBranchPrPrefetchThreadKeys(state.threads),
-      );
-      if (changedProjectIds.size > 0) prefetchVisibleBranchPrData(changedProjectIds);
+      if (changes?.prefetch.size) prefetchVisibleBranchPrData(changes.prefetch);
     });
     const unsubThreadWindows = subscribeToFieldChanges(
       useAuxiliaryThreadWindows.subscribe,
@@ -429,72 +418,57 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
       syncActiveWorktrees,
     );
 
-    async function fetchRemotes() {
-      if (!isActive) return;
-      if (typeof document !== "undefined" && !document.hasFocus()) {
-        console.log("[git-refresh] fetch-skip windowFocused=false");
+    // Only the local main window performs the existing one-off startup sync.
+    // Attached clients subscribe to the host's checkout and never fetch origin.
+    function fetchAtStartup(project: Project) {
+      if (
+        project.remoteServerId ||
+        isBrowserClientRuntime() ||
+        !ownsGitProjectWatches() ||
+        !startupSettled ||
+        !initializedProjects.has(project.id) ||
+        startupFetches.has(project.id) ||
+        !document.hasFocus()
+      )
         return;
-      }
-      const now = Date.now();
-      const priorityProjectIds = getPriorityProjectIds();
-      const promotedProjectIds = new Set(
-        [...priorityProjectIds].filter((projectId) => !previousPriorityProjectIds.has(projectId)),
-      );
-      const projectsToFetch = activeProjects.filter((project) => {
-        if (pendingFetchProjectIds.has(project.id)) return false;
-        if (lastFetchTimes.has(project.id) && !shouldPollProject(project)) return false;
-        const isPriority = priorityProjectIds.has(project.id);
-        const interval = isPriority
-          ? GIT_FETCH_PRIORITY_INTERVAL_MS
-          : GIT_FETCH_BACKGROUND_INTERVAL_MS;
-        const lastFetchedAt = lastFetchTimes.get(project.id) ?? 0;
-        const becamePriority = promotedProjectIds.has(project.id);
-        return becamePriority || now - lastFetchedAt >= interval;
-      });
-      previousPriorityProjectIds = priorityProjectIds;
-      if (projectsToFetch.length === 0) return;
-
-      await Promise.all(
-        projectsToFetch.map(async (project) => {
-          const isProjectActive = projectActiveCheck(project.id);
-          pendingFetchProjectIds.add(project.id);
+      const isProjectActive = projectActiveCheck(project.id);
+      startupFetches.add(project.id);
+      // Serialize network work across effect replacements.
+      void runRendererAction(
+        "git:background-fetch:local",
+        async () => {
+          if (!isProjectActive()) return;
+          let fetched = false;
           try {
-            // Network fetches can wait for minutes. Keep background work from
-            // filling the HTTP pool, including across effect replacements; one
-            // queue per host so a slow host never delays another host's fetch.
-            await runRendererAction(
-              `git:background-fetch:${project.remoteServerId ?? "local"}`,
-              async () => {
-                if (!isProjectActive()) return;
-                const isPriority = priorityProjectIds.has(project.id);
-                const promoted = promotedProjectIds.has(project.id);
-                console.log(
-                  `[git-refresh] fetch-start project=${project.id} priority=${isPriority} promoted=${promoted}`,
-                );
-                lastFetchTimes.set(project.id, Date.now());
-                try {
-                  await readBridge().gitFetch({
-                    projectLocation: project.location,
-                    remote: "origin",
-                    prune: true,
-                  });
-                } catch {
-                  // ignore — remote may be unreachable
-                }
-                if (isProjectActive()) {
-                  void refreshGitProject(project, "fetch", "full", {
-                    isActive: isProjectActive,
-                  });
-                }
-              },
-              { queue: true },
-            );
-          } finally {
-            pendingFetchProjectIds.delete(project.id);
+            await readBridge().gitFetch({
+              projectLocation: project.location,
+              remote: "origin",
+              prune: true,
+            });
+            fetched = true;
+          } catch {
+            // Read the host's fetch problem in the recovery snapshot.
           }
-        }),
-      );
+          if (isProjectActive()) {
+            void refreshGitProject(project, "fetch", "full", {
+              isActive: isProjectActive,
+              statusWatched:
+                fetched &&
+                localStatusWatches.has(project.id) &&
+                !wslFallbackProjects.has(project.id),
+            });
+          }
+        },
+        { queue: true },
+      ).catch(() => undefined);
     }
+
+    // Keep the one-off startup grace period so network work doesn't compete
+    // with first paint. Slow local snapshots fetch on completion.
+    const startupTimer = setTimeout(() => {
+      startupSettled = true;
+      for (const project of activeProjects) fetchAtStartup(project);
+    }, 5_000);
 
     function pollPriorityWslStatus() {
       if (!isActive) return;
@@ -510,16 +484,6 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
       }
     }
 
-    // Defer the first remote fetch until after the initial refresh batch has
-    // had a chance to paint UI. Running them concurrently means git fetch's
-    // ref updates (legitimate `.git/refs/...` writes) trigger watcher events
-    // mid-init, which queue a redundant refresh-after-init. Letting init
-    // finish first cleanly separates "local snapshot" from "remote sync".
-    const initialFetchTimer = setTimeout(() => void fetchRemotes(), 5000);
-    const fetchIntervalId = setInterval(
-      () => void fetchRemotes(),
-      Math.min(GIT_FETCH_PRIORITY_INTERVAL_MS, GIT_FETCH_BACKGROUND_INTERVAL_MS),
-    );
     function syncWslStatusPolling() {
       wslFallbackProjects.clear();
       for (const project of activeProjects) {
@@ -545,8 +509,7 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
 
     return () => {
       isActive = false;
-      clearTimeout(initialFetchTimer);
-      clearInterval(fetchIntervalId);
+      clearTimeout(startupTimer);
       if (wslStatusPollIntervalId !== undefined) clearInterval(wslStatusPollIntervalId);
       for (const entry of watcherDebounceTimers.values()) clearTimeout(entry.timer);
       watcherDebounceTimers.clear();
@@ -554,8 +517,7 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
       watcherDetailTimers.clear();
       unsubRemoteReachability();
       unsubPendingPrRefresh();
-      unsubActiveWorktreeApp();
-      unsubBranchPrPrefetchApp();
+      unsubGitInputs();
       unsubThreadWindows();
       unsubActiveWorktreeExperiments();
       unsubActiveWorktreePanel();

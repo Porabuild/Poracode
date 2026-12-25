@@ -138,7 +138,7 @@ internal fun RichChatCrewInspectorCard(
 
 /**
  * Desktop-parity `ThreadFilesDock` card listing deliverable/attached chat files
- * (default collapsed, 5-item cap + `Show N more`).
+ * (default expanded, 5-item cap + `Show N more`).
  */
 @Composable
 internal fun RichChatFilesDockCard(
@@ -149,7 +149,7 @@ internal fun RichChatFilesDockCard(
     val files = remember(items) { extractThreadDeliverableFiles(items) }
     if (files.isEmpty()) return
     val colors = PoracodeTheme.colors
-    var expanded by rememberSaveable(threadId) { mutableStateOf(false) }
+    var expanded by rememberSaveable(threadId) { mutableStateOf(true) }
     var showAll by rememberSaveable(threadId) { mutableStateOf(false) }
     val visible = if (showAll || files.size <= DOCK_LIST_PREVIEW_LIMIT) files else files.take(DOCK_LIST_PREVIEW_LIMIT)
 

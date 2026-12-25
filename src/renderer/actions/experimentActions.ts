@@ -21,6 +21,7 @@ import { captureProductEvent } from "@/renderer/analytics/productAnalytics";
 import { readBridge } from "@/renderer/bridge";
 import { formatModelConfigLabel } from "@/renderer/components/providers/modelDisplay";
 import { i18n } from "@/renderer/i18n/i18n";
+import { titlePromptFromSegments } from "@/shared/threadTitle";
 import { makeThreadTitle, useAppStore } from "@/renderer/state/appStore";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
@@ -271,7 +272,8 @@ export async function launchExperiment(input: LaunchExperimentInput): Promise<st
     projectAgentStatuses.find((agent) => agent.kind === agentKind);
 
   const experimentId = input.experimentId ?? crypto.randomUUID();
-  const title = makeThreadTitle(prompt) || i18n._(msg`Experiment`);
+  const title =
+    makeThreadTitle(titlePromptFromSegments(prompt, input.segments)) || i18n._(msg`Experiment`);
   const promptSlug = sanitizeWorktreeBranchName(title).slice(0, 24);
   const shortId = experimentId.slice(0, 6);
   const plans = input.candidates.map((spec, index) => {

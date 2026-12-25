@@ -1,3 +1,5 @@
+import { refreshWatchedFiles, useFileEditorStore } from "../fileEditorStore";
+import { notifyScheduleChanges } from "./scheduleChanges";
 import { readBridge } from "@/renderer/bridge";
 import { hasAnyClientBridge } from "@/renderer/clientRuntime";
 import { rememberHistoryContentOmissions } from "../historyDelivery";
@@ -25,6 +27,7 @@ import {
 } from "@/renderer/state/remoteTerminalFeed";
 import { noteShellExited } from "@/renderer/utils/shellStartRegistry";
 import { getDesktopBrowserMirrorSocket } from "./browserBridge";
+import { noteConnectionHeard } from "./lastConnected";
 import { markRemoteServerRowResyncPending } from "./connectionRefresh";
 import {
   noteBoundedCatalogMembershipEvent,
@@ -69,6 +72,7 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
   const connectionKey = remoteConnectionKey(server);
   let socketSequenceFloor = ctx.resumeCursor;
   let readyReplayCeiling = -1;
+  let pendingReadyReconcile = false;
   /** Epoch this socket's `ready` reported; undefined from hosts without one. */
   let socketEpoch: string | undefined;
   /** This socket's `ready` proved a restart under a bound cursor. */
@@ -90,7 +94,7 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
     return true;
   };
 
-  ctx.dispatchForwardEvent = (forward, sequence, omittedRuntimeThreadIds): void => {
+  ctx.dispatchForwardEvent = (forward, sequence, omittedRuntimeThreadIds): boolean => {
     for (const threadId of supervisorEventThreadIds(forward)) {
       recordRemoteThreadAppliedSeq(connectionKey, threadId, sequence);
     }
@@ -114,25 +118,27 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
           action: event.action,
         }),
     });
-    syncRuntimeThreadAfterLiveEvent(forward);
+    return syncRuntimeThreadAfterLiveEvent(forward);
   };
 
-  const syncRuntimeThreadAfterLiveEvent = (forward: unknown): void => {
-    if (!forward || typeof forward !== "object") return;
+  const syncRuntimeThreadAfterLiveEvent = (forward: unknown): boolean => {
+    if (!forward || typeof forward !== "object") return false;
     const type = (forward as { type?: unknown }).type;
-    if (type !== "thread-state" && type !== "thread-exited") return;
+    if (type !== "thread-state" && type !== "thread-exited") return false;
     const hostThreadId = (forward as { threadId?: unknown }).threadId;
-    if (typeof hostThreadId !== "string") return;
+    if (typeof hostThreadId !== "string") return false;
     const appState = useAppStore.getState();
     const viewId = remoteThreadId(connectionKey, hostThreadId);
     const viewThread = appState.threads.find((thread) => thread.id === viewId);
-    if (!viewThread) return;
+    if (!viewThread) return false;
+    let applied = false;
     const hasPendingConfig = appState.pendingThreadConfigByThreadId[viewId] !== undefined;
     ctx.set((state) => {
       const current = state.runtime[connectionKey];
       if (!current) return state;
       const index = current.threads.findIndex((thread) => thread.id === hostThreadId);
       if (index === -1) return state;
+      applied = true;
       const existing = current.threads[index]!;
       const nextThread = {
         ...existing,
@@ -183,6 +189,7 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
         runtime: { ...state.runtime, [connectionKey]: { ...current, threads } },
       };
     });
+    return applied;
   };
 
   /**
@@ -251,6 +258,14 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
     else setRemoteServerSnapshotSeq(connectionKey, 0, epoch);
   };
 
+  function reconcileOpenViews() {
+    notifyScheduleChanges(connectionKey);
+    // An offline edit may leave the same Git status, including for ignored files.
+    const root = useFileEditorStore.getState().rootContext;
+    if (root?.remoteServerId === connectionKey)
+      refreshWatchedFiles(root.projectId, root.worktreePath);
+  }
+
   const dispatchParsed = (message: ReturnType<RemoteDesktopClient["parseSocketMessage"]>) => {
     try {
       if (message.type === "cross-host-read-request" || message.type === "cross-host-read-cancel") {
@@ -262,8 +277,11 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
         return;
       }
       if (message.type === "ready") {
+        ctx.onReady();
         readyReplayCeiling = message.seq;
+        pendingReadyReconcile = true;
         noteReady(message.seq, message.epoch);
+        reconcileOpenViews();
         return;
       }
       if (handleAgentVisionServerMessage(connectionKey, message)) return;
@@ -274,6 +292,7 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
         return;
       }
       if (message.type === "event") {
+        pendingReadyReconcile = false;
         if (message.omittedRuntimeThreadIds && message.event && typeof message.event === "object")
           rememberHistoryContentOmissions(
             message.event,
@@ -288,6 +307,9 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
           noteClientDetectedLoss();
           return;
         }
+        // A valid in-sequence event also proves a live stream on older hosts.
+        if (readyReplayCeiling < 0) ctx.onReady();
+        notifyScheduleChanges(connectionKey, message.event);
         const open = get().openThread;
         const appState = useAppStore.getState();
         const runtimeThreadIds = cachedThreadIds(get().runtime[connectionKey]?.threads ?? []);
@@ -372,8 +394,9 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
         ) {
           forward = null;
         }
+        let applied = false;
         if (forward !== null) {
-          ctx.dispatchForwardEvent(forward, message.seq, message.omittedRuntimeThreadIds);
+          applied = ctx.dispatchForwardEvent(forward, message.seq, message.omittedRuntimeThreadIds);
         } else if (
           message.event &&
           typeof message.event === "object" &&
@@ -409,10 +432,16 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
               noteBoundedCatalogMembershipEvent(connectionKey, "remote-threads-changed");
             }
           }
-          // Debounced so a burst of events yields one snapshot GET.
-          get().scheduleServerRefresh(connectionKey, {
-            includeAgentStatuses: shouldRefreshRemoteAgentStatusesAfterEvent(message.event),
-          });
+          // Known live rows have already been applied to both stores. Unknown
+          // rows and catalog mutations still require authoritative reads.
+          if (!applied) {
+            get().scheduleServerRefresh(
+              connectionKey,
+              shouldRefreshRemoteAgentStatusesAfterEvent(message.event)
+                ? { agentStatusesOnly: true }
+                : { includeAgentStatuses: false },
+            );
+          }
         }
         // Applied-cursor rule (V5 2.1): the resume watermark advances only
         // after a frame is consumed — dispatched or filtered out — never on
@@ -424,6 +453,9 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
         socketSequenceFloor = Math.max(socketSequenceFloor, message.seq);
       }
       if (message.type === "resync-required") {
+        // The initial replay refusal follows ready at the same sequence.
+        if (!pendingReadyReconcile || message.seq !== readyReplayCeiling) reconcileOpenViews();
+        pendingReadyReconcile = false;
         // HTTP snapshots may already describe a later point on a live
         // host. Only this socket's cursor/frame history, or the epoch its
         // `ready` reported, proves a restart.
@@ -457,6 +489,7 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
   socket.onmessage = (event) => {
     if (!isCurrent() || entry.socket !== socket) return;
     entry.health?.noteActivity();
+    noteConnectionHeard(connectionKey);
     const raw = String(event.data);
     if (ctx.decodeInline) {
       // Platform capability: there is no Worker global at all, so the frame is

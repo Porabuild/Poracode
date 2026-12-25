@@ -563,6 +563,41 @@ pub fn apply_pure_sql(conn: &Connection, version: i64) -> Result<bool, String> {
            ON thread_terminal_stream_ledger (scope_key);
        ",
         )?,
+        85 => exec(
+            conn,
+            "
+         CREATE TABLE IF NOT EXISTS thread_pull_requests (
+           thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+           project_id TEXT NOT NULL,
+           repository TEXT NOT NULL,
+           pr_number INTEGER NOT NULL CHECK(pr_number > 0),
+           url TEXT NOT NULL,
+           source TEXT NOT NULL,
+           head_branch TEXT,
+           base_branch TEXT,
+           title TEXT,
+           state TEXT,
+           is_draft INTEGER NOT NULL DEFAULT 0,
+           is_in_merge_queue INTEGER NOT NULL DEFAULT 0,
+           merge_queue_json TEXT,
+           additions INTEGER,
+           deletions INTEGER,
+           checks_status TEXT,
+           review_decision TEXT,
+           mergeable TEXT,
+           merge_state_status TEXT,
+           stack_json TEXT,
+           dismissed INTEGER NOT NULL DEFAULT 0,
+           linked_at TEXT NOT NULL,
+           updated_at TEXT NOT NULL,
+           PRIMARY KEY (thread_id, project_id, repository, pr_number)
+         );
+         CREATE INDEX IF NOT EXISTS idx_thread_pull_requests_thread
+           ON thread_pull_requests (thread_id, dismissed);
+         CREATE INDEX IF NOT EXISTS idx_thread_pull_requests_project_pr
+           ON thread_pull_requests (project_id, pr_number);
+       ",
+        )?,
         _ => return Ok(false),
     }
     Ok(true)
@@ -1306,7 +1341,7 @@ pub fn ensure_conversation_search_generation(conn: &Connection) -> Result<(), St
     if generation == CONVERSATION_SEARCH_GENERATION {
         return assert_conversation_search_ready(conn);
     }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let tx = super::write_transaction(conn)?;
     let current = conversation_search_generation(&tx)?;
     let Some(current) = current else {
         return Err("Conversation search index metadata is missing.".to_string());

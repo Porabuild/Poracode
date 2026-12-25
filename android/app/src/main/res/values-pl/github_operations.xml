@@ -43,4 +43,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">Uruchomienie #%1$d · próba %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">W kolejce</string>
+    <string name="github_pr_queued_position">W kolejce #%1$d</string>
+    <string name="github_merge_queue_add">Dodaj do kolejki scalania</string>
+    <string name="github_merge_queue_remove">Usuń z kolejki scalania</string>
+    <string name="github_merge_queue_confirm_notice">Dodaje ten pull request do kolejki scalania, aby testy uruchomiły się na najnowszej gałęzi bazowej przed scaleniem.</string>
+    <string name="github_merge_queue_removed">Usunięto z kolejki scalania</string>
+    <string name="github_merge_queue_removed_checks_failed">Usunięto z kolejki scalania: sprawdzanie nie powiodło się</string>
+    <string name="github_merge_queue_removed_conflict">Usunięto z kolejki scalania: konflikt scalania</string>
+    <string name="github_stack_pill">Stos %1$d/%2$d</string>
+    <string name="github_stack_title">Spakowane pull requesty</string>
+    <string name="github_stack_number">Stos #%1$d</string>
+    <string name="github_stack_link">Połącz na GitHub</string>
+    <string name="github_stack_restack">Przebuduj stos</string>
+    <string name="github_stack_restack_confirm_title">Przebudować stos %1$d pull requestów?</string>
+    <string name="github_stack_restack_confirm_message">Wykonuje rebase każdej otwartej warstwy na zaktualizowaną gałąź nadrzędną w izolowanym środowisku i wypycha z lease.</string>
+    <string name="github_stack_merge">Scal stos</string>
+    <string name="github_stack_draft_blocker">Niższe warstwy zawierają szkic PR.</string>
+    <string name="github_stack_closed_blocker">Niższe warstwy zawierają zamknięty PR.</string>
+    <string name="github_stack_missing_sha_blocker">Odśwież, aby wczytać commity head przed scaleniem stosu.</string>
+    <string name="github_linked_pull_requests">Połączone pull requesty</string>
+    <string name="github_unlink_from_thread">Odłącz od wątku</string>
 </resources>

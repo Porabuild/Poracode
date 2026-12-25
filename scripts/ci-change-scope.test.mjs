@@ -109,6 +109,31 @@ void test("uncertain and classifier changes run every qualification lane", () =>
   assert.deepEqual(classifyChanges([]), fullScope());
 });
 
+void test("classifier edits keep the fast tier on PRs and leave the full matrix to master", () => {
+  for (const path of ["scripts/ci-change-scope.mjs", "scripts/ci-pr-evidence.mjs"]) {
+    assert.partialDeepStrictEqual(pullRequestScope([path], true), {
+      preflight: true,
+      core: true,
+      testProjects: "node",
+      hostServices: false,
+      nativeAndroid: false,
+      nativeIos: false,
+      nativeShared: false,
+      nativeServerInstall: false,
+    });
+    // Other files in the same PR still select their own lanes.
+    assert.partialDeepStrictEqual(pullRequestScope([path, "native/hostd/src/http.rs"], true), {
+      hostServices: true,
+      hostServicesRunners: ["ubuntu-latest"],
+      gitHelper: false,
+    });
+  }
+  assert.equal(
+    pullRequestScope(["scripts/ci-change-scope.mjs", "unrecognized-root/file.txt"], true).preflight,
+    false,
+  );
+});
+
 void test("renderer-fast manifest changes use the Vitest configuration's CI scope", () => {
   const configScope = classifyChanges(["vitest.config.ts"]);
   assert.equal(configScope.testProjects, "all");
@@ -270,6 +295,7 @@ void test("workspace inputs trigger every Rust helper lane", () => {
     "native/mcp-relay/.cargo/config.toml",
     "native/crates/poracode-terminal/Cargo.toml",
     "native/crates/poracode-terminal/src/lib.rs",
+    "scripts/lib/native-artifact-cache.mjs",
     "scripts/lib/native-helper-prepare.mjs",
   ]) {
     const scope = classifyChanges([path]);
@@ -328,6 +354,8 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
     nativeIos: false,
     nativeShared: true,
   });
+  // The host links the relay library, so a library change runs the host tests.
+  assert.equal(classifyChanges(["native/mcp-relay/src/framing.rs"]).hostServices, true);
   assert.deepEqual(classifyChanges(["src/supervisor/mcp/mcpHttpRelay.ts"]), {
     core: true,
     tui: true,
@@ -381,8 +409,134 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
   }
 });
 
+void test("isolated Rust quality dependencies do not rebuild shipping helpers", () => {
+  const scope = classifyChanges(["native/quality/Cargo.toml"]);
+  for (const key of ["hostServices", "rustHelper", "mcpRelay", "gitHelper"]) {
+    assert.equal(scope[key], false, key);
+  }
+});
+
+void test("quality checks cover the models, their production code and the compiler", () => {
+  for (const path of [
+    "native/quality/Cargo.lock",
+    "native/quality/fuzz/fuzz_targets/decode.rs",
+    "native/crates/poracode-framing/src/lib.rs",
+    "native/hostd/src/native_supervisor/execd_client.rs",
+    "native/hostd/src/native_supervisor/execd_client/transport.rs",
+    "native/rust-toolchain.toml",
+  ]) {
+    assert.equal(pullRequestScope([path], true).rustQuality, true, path);
+    assert.equal(pullRequestScope([path]).rustQuality, true, path);
+  }
+  assert.equal(pullRequestScope(["src/renderer/app.tsx"]).rustQuality, false);
+});
+
+void test("PR preflight keeps checks fast and Linux-only while integration runs keep full coverage", () => {
+  // Rust crate edits run Linux-only on preflight PRs and full 3-OS on integration runs.
+  const execdPreflight = pullRequestScope(["native/execd/src/windows_runtime.rs"], true);
+  assert.equal(execdPreflight.preflight, true);
+  assert.equal(execdPreflight.rustHelper, true);
+  assert.deepEqual(execdPreflight.rustHelperRunners, ["ubuntu-latest"]);
+  assert.equal(execdPreflight.browserLayout, false);
+  assert.equal(execdPreflight.nativeShared, false);
+  assert.equal(execdPreflight.testProjects, "node");
+  assert.equal(execdPreflight.tui, false);
+
+  const execdFull = pullRequestScope(["native/execd/src/windows_runtime.rs"], false);
+  assert.deepEqual(execdFull.rustHelperRunners, [
+    "ubuntu-latest",
+    "windows-latest",
+    "macos-latest",
+  ]);
+  assert.equal(execdFull.browserLayout, true);
+  assert.equal(execdFull.nativeShared, true);
+  assert.equal(execdFull.testProjects, "all");
+
+  // hostd changes still run all unit-test projects so renderer loopback tests run,
+  // while keeping Rust matrix Linux-only and deferring browser layout + foundation to master.
+  const hostdPreflight = pullRequestScope(["native/hostd/src/http.rs"], true);
+  assert.equal(hostdPreflight.hostServices, true);
+  assert.deepEqual(hostdPreflight.hostServicesRunners, ["ubuntu-latest"]);
+  assert.equal(hostdPreflight.testProjects, "all");
+  assert.equal(hostdPreflight.browserLayout, false);
+  assert.equal(hostdPreflight.nativeShared, false);
+
+  // Renderer edits keep browser layout and renderer unit tests, skipping host/native lanes.
+  const rendererPreflight = pullRequestScope(["src/renderer/App.tsx"], true);
+  assert.equal(rendererPreflight.browserLayout, true);
+  assert.equal(rendererPreflight.testProjects, "renderer");
+  assert.equal(rendererPreflight.tui, false);
+
+  // Direct native-e2e / protocol edits still run nativeShared on preflight PRs.
+  assert.equal(
+    pullRequestScope(["tests/native-e2e/realHost.smoke.test.ts"], true).nativeShared,
+    true,
+  );
+  assert.equal(pullRequestScope(["protocol/remote/v3/schema.json"], true).nativeShared, true);
+  assert.equal(pullRequestScope(["protocol/remote/v3/schema.json"], true).nativeAndroid, true);
+  assert.equal(pullRequestScope(["protocol/remote/v3/schema.json"], true).nativeIos, false);
+
+  // package.json-only edits defer Android Compose and nativeShared to master on preflight PRs,
+  // while android/ edits still run Android Compose immediately on PRs.
+  const pkgPreflight = pullRequestScope(["package.json"], true);
+  assert.equal(pkgPreflight.nativeAndroid, false);
+  assert.equal(pkgPreflight.nativeShared, false);
+  assert.equal(pkgPreflight.browserLayout, true);
+  assert.equal(pullRequestScope(["android/app/build.gradle.kts"], true).nativeAndroid, true);
+
+  // Non-vite scripts and workflow edits scope Vitest to node-only on preflight PRs.
+  const scriptPreflight = pullRequestScope(["scripts/check-changed.mjs"], true);
+  assert.equal(scriptPreflight.testProjects, "node");
+  assert.equal(scriptPreflight.tui, false);
+  assert.equal(scriptPreflight.browserLayout, false);
+  assert.equal(scriptPreflight.nativeShared, false);
+});
+
+void test("CI test shards cache Vitest module transforms on master and restore read-only on PRs", async () => {
+  const core = parse(
+    await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
+  );
+  const steps = core.jobs.test_shard.steps;
+  const installIdx = steps.findIndex((step) => step.name === "Install dependencies");
+  const saveIdx = steps.findIndex(
+    (step) => step.name === "Cache Vitest module transforms (master)",
+  );
+  const restoreIdx = steps.findIndex((step) => step.name === "Restore Vitest module transforms");
+  const shardIdx = steps.findIndex((step) => step.name === "Test shard");
+  assert.ok(
+    installIdx >= 0 && saveIdx > installIdx && restoreIdx > saveIdx && shardIdx > restoreIdx,
+  );
+  assert.equal(steps[saveIdx].if, "github.ref == 'refs/heads/master'");
+  assert.match(steps[saveIdx].uses, /^actions\/cache@/u);
+  assert.equal(steps[saveIdx].with.path, "node_modules/.vitest-cache");
+  assert.equal(steps[restoreIdx].if, "github.ref != 'refs/heads/master'");
+  assert.match(steps[restoreIdx].uses, /^actions\/cache\/restore@/u);
+  assert.deepEqual(steps[restoreIdx].with, steps[saveIdx].with);
+});
+
+void test("Rust development guidance and stable CI track the native toolchain", async () => {
+  const read = (file) => readFile(new URL(`../${file}`, import.meta.url), "utf8");
+  const pin = parseToml(await read("native/rust-toolchain.toml")).toolchain.channel;
+  const baseline = parseToml(await read("native/Cargo.toml")).workspace.package;
+  const skill = await read(".agents/skills/rust-development/SKILL.md");
+  assert.ok(skill.includes(`Rust ${pin}, Edition ${baseline.edition}`));
+  assert.ok(skill.includes(`Rust ${baseline["rust-version"]} minimum`));
+  for (const file of ["ci.yml", "native-ci.yml", "rust-quality.yml"]) {
+    const workflow = parse(await read(`.github/workflows/${file}`));
+    for (const job of Object.values(workflow.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith("dtolnay/rust-toolchain@")) continue;
+        const channel = step.with.toolchain;
+        if (!channel.startsWith("nightly-")) assert.equal(channel, pin, file);
+      }
+    }
+  }
+});
+
 void test("host service source and preparation changes run only the host services lane", () => {
   for (const path of [
+    "scripts/rust-idle-qualify.mjs",
+    "native/quality/src/bin/macos-counters.rs",
     "native/hostdb-writer/src/main.rs",
     "native/hostdb-writer/src/writer/cluster2.rs",
     "native/hostd/src/http.rs",
@@ -397,6 +551,8 @@ void test("host service source and preparation changes run only the host service
     "src/shared/sshRemoteShell.ts",
     "src/shared/sshRemoteScripts.ts",
     "src/shared/remote/protocol/core.ts",
+    "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json",
+    "protocol/remote/v3/generated/ir.json",
   ]) {
     const scope = classifyChanges([path]);
     assert.equal(scope.hostServices, true, path);
@@ -596,7 +752,7 @@ void test("CI prepares pinned Bun before typechecking, linting and formatting", 
     );
     const check = steps.findIndex((step) => step.run === command);
     assert.ok(setup >= 0, job);
-    assert.equal(steps[setup].with?.["registry-cache"], "bun", job);
+    assert.equal(steps[setup].with?.["registry-cache"], "none", job);
     assert.ok(install > setup, job);
     assert.ok(check > install, job);
   }
@@ -701,7 +857,6 @@ void test("Bun preserves the workspace install policy and bootstraps the pinned 
     config.install.minimumReleaseAgeExcludes.includes(`bun@${manifest.devDependencies.bun}`),
   );
   assert.deepEqual([...manifest.trustedDependencies].sort(), [
-    "@sentry/cli",
     "bun",
     "electron",
     "electron-winstaller",

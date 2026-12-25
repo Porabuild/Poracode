@@ -20,11 +20,13 @@ members = [
   "crates/poracode-forge-http",
   "crates/poracode-framing",
   "crates/poracode-hello",
+  "crates/poracode-json-fields",
   "crates/poracode-custody",
   "crates/poracode-paths",
   "crates/poracode-supervisor",
   "crates/poracode-hook-contract",
   "crates/poracode-terminal",
+  "crates/poracode-watch",
   "crates/poracode-winres",
 ]
 # The PTY owner links Windows system libraries and is built explicitly on
@@ -48,23 +50,28 @@ default-members = [
   "crates/poracode-forge-http",
   "crates/poracode-framing",
   "crates/poracode-hello",
+  "crates/poracode-json-fields",
   "crates/poracode-custody",
   "crates/poracode-paths",
   "crates/poracode-supervisor",
   "crates/poracode-hook-contract",
   "crates/poracode-terminal",
+  "crates/poracode-watch",
   "crates/poracode-winres",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
 base64 = "0.23"
+# zlib-rs is pure Rust and picks SIMD at run time. Its level 1 output is up to
+# 30% larger than miniz_oxide's, so the fastest level to use is 2.
+flate2 = { version = "1", features = ["zlib-rs"] }
 hex = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }
 sha2 = "0.11"
@@ -81,6 +88,15 @@ unimplemented = "deny"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+
+# Line tables keep file and line numbers in backtraces while shrinking codegen,
+# link time and target size. For a debugger session that needs variables, set
+# CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = "s"
@@ -100,6 +116,15 @@ strip = "debuginfo"
 # JSONL parsing is the hot path; size-optimized code measurably slows it.
 opt-level = 3
 
+[profile.release.package.zlib-rs]
+# Live WebSocket messages are compressed one by one; "s" makes that 12-30% slower.
+opt-level = 3
+
+[profile.release.package.libsqlite3-sys]
+# Bundled SQLite is C, so this sets the C compiler's level. Writing messages and
+# indexing them for search take about 10% less CPU, for 0.6 MB per binary.
+opt-level = 3
+
 # The two previously rustc-built Windows launchers retain their optimization
 # and debug settings while still using the shared unwind panic strategy.
 [profile.launcher]
@@ -109,12 +134,24 @@ lto = false
 codegen-units = 16
 strip = false
 
-# Fast optimized profile for CI merge-queue qualification builds. Skips LTO
-# while keeping release optimizations. Shipped release and nightly artifacts
-# always use `[profile.release]`.
+# Fast qualification keeps release semantics and optimized dependencies.
+# Shipped release and nightly artifacts always use `[profile.release]`.
 [profile.ci-release]
 inherits = "release"
 opt-level = 1
 lto = false
 codegen-units = 16
 strip = false
+
+# These workspace crates dominate code generation even on a dependency cache hit.
+[profile.ci-release.package.poracode-hostd]
+opt-level = 0
+
+[profile.ci-release.package.poracode-hostdb-writer]
+opt-level = 0
+
+[profile.ci-release.package.poracode-supervisor]
+opt-level = 0
+
+[profile.ci-release.package.poracode-computer-use]
+opt-level = 0

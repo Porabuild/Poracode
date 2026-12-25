@@ -1,18 +1,18 @@
 import type { Server } from "node:http";
-import { ManagedListener } from "@/shared/host/remote/managedListener";
-import { NativeShellListeners } from "@/shared/host/nativeShellListeners";
+import { ManagedListener, type ShellListenerControl } from "@/shared/host/remote/managedListener";
 import { HttpServerConnections } from "@/shared/httpServerConnections";
 import { joinRuntimeShutdown } from "@/shared/joinRuntimeShutdown";
 
 export class LocalOwnerListener {
-  private readonly owner = new NativeShellListeners();
-  private readonly listener = new ManagedListener(this.owner);
+  private readonly listener: ManagedListener;
   private readonly channels: HttpServerConnections;
   private closing?: Promise<void>;
   constructor(
     private readonly server: Server,
     private readonly kind: "control" | "adoption",
+    listeners: ShellListenerControl,
   ) {
+    this.listener = new ManagedListener(listeners);
     this.channels = new HttpServerConnections(server);
   }
   async listen(): Promise<number> {
@@ -34,15 +34,9 @@ export class LocalOwnerListener {
     }
   }
   close(graceMs: number): Promise<void> {
-    return (this.closing ??= (async () => {
-      try {
-        await joinRuntimeShutdown([
-          () => this.channels.close(graceMs),
-          () => this.listener.close(),
-        ]);
-      } finally {
-        await this.owner.close();
-      }
-    })());
+    return (this.closing ??= joinRuntimeShutdown([
+      () => this.channels.close(graceMs),
+      () => this.listener.close(),
+    ]));
   }
 }

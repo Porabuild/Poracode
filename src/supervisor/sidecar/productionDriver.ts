@@ -5,10 +5,13 @@ import {
   isSidecarWslRelayPath,
   parseSidecarWslLocation,
   SIDECAR_CANCELLED_STOP_REASON,
+  SIDECAR_FORCE_STOP_ACTION,
+  SIDECAR_STEER_CONTEXT_ACTION,
   type SidecarCancelRequest,
   type SidecarEndSessionRequest,
   type SidecarCreateRevertAnchorRequest,
   type SidecarEvent,
+  type SidecarInvokeSessionActionRequest,
   type SidecarResolveServerRequest,
   type SidecarRestoreRevertAnchorRequest,
   type SidecarRollbackRequest,
@@ -16,32 +19,32 @@ import {
   type SidecarSessionDriver,
   type SidecarStartSessionRequest,
   type SidecarSteerTurnRequest,
-  type SidecarToolCallStatus,
   type SidecarTurnContext,
   type SidecarTurnResult,
 } from "./sidecarEntry";
-import type {
-  ProjectLocation,
-  ProviderRevertAnchor,
-  RuntimeEvent,
-  SessionRef,
-  ThreadConfig,
-  ThreadServerRequestId,
+import {
+  areAgentSlashCommandsEqual,
+  type AgentSlashCommand,
+  type ProjectLocation,
+  type ProviderRevertAnchor,
+  type RuntimeEvent,
+  type SessionRef,
+  type ThreadConfig,
+  type ThreadServerRequestId,
 } from "@/shared/contracts";
+import { attachErrorDetails, msg } from "@/shared/messages";
 import { parseWslUncPath, toWslUncPath } from "@/shared/wsl";
 import type { CreateStructuredSessionInput, StructuredSessionHandle } from "../agents/base";
+import {
+  createHostEventState,
+  redactDiagnosticEvent,
+  toHostEvent,
+  type HostEventState,
+} from "./hostRuntimeEvents";
+import { diagnosticSecrets, redactDiagnosticText } from "./redactDiagnostics";
 
 const CLAUDE_MODULE_SPECIFIER = "@/supervisor/agents/claude/sdkSession";
 const CURSOR_MODULE_SPECIFIER = "@/supervisor/agents/cursor";
-
-const TOOL_ITEM_TYPES = new Set<string>([
-  "tool_call",
-  "mcp_tool_call",
-  "dynamic_tool_call",
-  "command_execution",
-  "file_change",
-  "web_search",
-]);
 
 /** Factory that constructs a Class 3 structured session handle for one request. */
 export interface Class3SessionFactory {
@@ -61,8 +64,7 @@ export interface ProductionSidecarDriverOptions {
 interface ActiveTurnState {
   readonly turnId: string;
   readonly context: SidecarTurnContext;
-  readonly toolNames: Map<string, string>;
-  lastError?: string;
+  errorReported: boolean;
   interrupted: boolean;
   started: boolean;
   settled: boolean;
@@ -72,16 +74,19 @@ interface ActiveTurnState {
 }
 
 interface ManagedSession {
-  readonly hasProfileEnv: boolean;
+  /** Set when the session's diagnostics can repeat launch credentials. */
+  secrets: string[] | undefined;
   readonly isWsl: boolean;
   readonly supportsWslMcp: boolean;
   relayPath?: string;
+  slashCommands?: AgentSlashCommand[] | undefined;
   readonly sessionId: string;
   readonly launchConfig: ThreadConfig;
   config: ThreadConfig;
   handle: StructuredSessionHandle | null;
   disposal: Promise<void> | null;
   activeTurn: ActiveTurnState | null;
+  readonly events: HostEventState;
   interruption: Promise<void> | null;
   finishInterruptedTurn: ((error?: Error) => void) | null;
   disposed: boolean;
@@ -100,56 +105,6 @@ function toProjectLocation(cwd: string): ProjectLocation {
     return { kind: "windows", path: cwd };
   }
   return { kind: "posix", path: cwd };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readToolName(itemType: string, payload: unknown): string {
-  if (isRecord(payload) && typeof payload.name === "string" && payload.name.length > 0) {
-    return payload.name;
-  }
-  return itemType;
-}
-
-function readToolInput(itemType: string, payload: unknown): unknown {
-  if (!isRecord(payload)) return undefined;
-  if ("args" in payload && payload.args !== undefined) {
-    return payload.args;
-  }
-  if (itemType === "command_execution") {
-    return {
-      ...(typeof payload.command === "string" ? { command: payload.command } : {}),
-      ...(typeof payload.cwd === "string" ? { cwd: payload.cwd } : {}),
-    };
-  }
-  if (itemType === "file_change") {
-    return {
-      ...(typeof payload.path === "string" ? { path: payload.path } : {}),
-      ...(typeof payload.changeKind === "string" ? { changeKind: payload.changeKind } : {}),
-    };
-  }
-  if (itemType === "web_search") {
-    return {
-      ...(typeof payload.query === "string" ? { query: payload.query } : {}),
-      ...(typeof payload.url === "string" ? { url: payload.url } : {}),
-    };
-  }
-  return undefined;
-}
-
-function mapToolStatus(
-  payload: unknown,
-  defaultStatus: SidecarToolCallStatus,
-): SidecarToolCallStatus {
-  if (!isRecord(payload) || typeof payload.status !== "string") {
-    return defaultStatus;
-  }
-  if (payload.status === "error") return "failed";
-  if (payload.status === "success") return "completed";
-  if (payload.status === "running") return "running";
-  return defaultStatus;
 }
 
 async function createClaudeSession(
@@ -225,12 +180,13 @@ export function createProductionSidecarDriver(
     return disposal;
   };
 
+  // The turn context stops emitting once the loop settles a cancelled turn, while
+  // the provider still has items to close, so prefer the session-wide emitter.
+  const diagnosticText = (session: ManagedSession | undefined, message: string): string =>
+    session?.secrets ? redactDiagnosticText(message, session.secrets) : message;
+
   const emitSessionEvent = (session: ManagedSession, event: SidecarEvent): void => {
-    if (session.activeTurn && !session.activeTurn.settled) {
-      session.activeTurn.context.emit(event);
-      return;
-    }
-    globalEmit?.(event);
+    (globalEmit ?? session.activeTurn?.context.emit)?.(event);
   };
 
   const settleTurnSuccess = (session: ManagedSession, result: SidecarTurnResult): void => {
@@ -251,19 +207,10 @@ export function createProductionSidecarDriver(
     turn.reject(error);
   };
 
-  const emitTurnEvent = (turn: ActiveTurnState, event: SidecarEvent): void => {
-    if (!turn.settled) {
-      turn.context.emit(event);
-    }
-  };
-
-  const interruptActiveTurnOnce = async (
+  const interruptProvider = async (
     session: ManagedSession,
     handle: StructuredSessionHandle,
-    turn: ActiveTurnState,
   ): Promise<void> => {
-    if (turn.interrupted || !turn.started) return;
-    turn.interrupted = true;
     const request = Promise.resolve().then(() => handle.interruptTurn?.());
     const interruption = handle.waitsForInterruptedTurnCompletion
       ? new Promise<void>((resolve, reject) => {
@@ -291,143 +238,42 @@ export function createProductionSidecarDriver(
     await Promise.race([request, interruption]);
   };
 
+  const interruptActiveTurnOnce = async (
+    session: ManagedSession,
+    handle: StructuredSessionHandle,
+    turn: ActiveTurnState,
+  ): Promise<void> => {
+    if (turn.interrupted || !turn.started) return;
+    turn.interrupted = true;
+    await interruptProvider(session, handle);
+  };
+
+  /** A failure the host already saw as an `error` event must not be sent again. */
+  const settleFailedTurn = (session: ManagedSession, error: Error): void => {
+    if (session.activeTurn?.errorReported) settleTurnSuccess(session, { stopReason: "failed" });
+    else settleTurnFailure(session, error);
+  };
+
   const handleRuntimeEvent = (session: ManagedSession, event: RuntimeEvent): void => {
     if (session.disposed) return;
-    if (event.type === "warning" && event.presentation === "notice") {
-      emitSessionEvent(session, {
-        type: "session_warning",
-        sessionId: session.sessionId,
-        message: session.hasProfileEnv ? "Sidecar provider reported a warning." : event.message,
-        presentation: "notice",
-      });
-      return;
-    }
-    if (event.type === "request.opened") {
-      emitSessionEvent(session, {
-        type: "request_opened",
-        sessionId: session.sessionId,
-        requestId: String(event.requestId),
-        method: event.requestType,
-        params: event.payload,
-      });
-      return;
-    }
-    if (event.type === "request.resolved") {
-      emitSessionEvent(session, {
-        type: "request_resolved",
-        sessionId: session.sessionId,
-        requestId: String(event.requestId),
-      });
-      return;
-    }
-
-    const turn = session.activeTurn;
-    if (!turn || turn.settled || !turn.started) return;
-
-    switch (event.type) {
-      case "content.delta": {
-        if (event.stream === "assistant_text" && event.delta.length > 0) {
-          emitTurnEvent(turn, {
-            type: "text_delta",
-            sessionId: session.sessionId,
-            turnId: turn.turnId,
-            delta: event.delta,
-          });
-        } else if (event.stream === "reasoning_text" && event.delta.length > 0) {
-          emitTurnEvent(turn, {
-            type: "runtime_event",
-            sessionId: session.sessionId,
-            turnId: turn.turnId,
-            event,
-          });
-        }
-        return;
-      }
-      case "usage.spent":
-      case "context.updated": {
-        emitTurnEvent(turn, {
-          type: "runtime_event",
-          sessionId: session.sessionId,
-          turnId: turn.turnId,
-          event,
-        });
-        return;
-      }
-      case "item.started": {
-        if (!TOOL_ITEM_TYPES.has(event.itemType)) return;
-        const name = readToolName(event.itemType, event.payload);
-        turn.toolNames.set(event.itemId, name);
-        const input = readToolInput(event.itemType, event.payload);
-        emitTurnEvent(turn, {
-          type: "tool_call",
-          sessionId: session.sessionId,
-          turnId: turn.turnId,
-          toolCallId: event.itemId,
-          name,
-          status: "running",
-          ...(input !== undefined ? { input } : {}),
-        });
-        return;
-      }
-      case "item.updated": {
-        const trackedName = turn.toolNames.get(event.itemId);
-        if (!trackedName) return;
-        emitTurnEvent(turn, {
-          type: "tool_call",
-          sessionId: session.sessionId,
-          turnId: turn.turnId,
-          toolCallId: event.itemId,
-          name: trackedName,
-          status: mapToolStatus(event.payload, "running"),
-          ...(isRecord(event.payload) && event.payload.result !== undefined
-            ? { result: event.payload.result }
-            : {}),
-        });
-        return;
-      }
-      case "item.completed": {
-        const trackedName = turn.toolNames.get(event.itemId);
-        if (!trackedName) return;
-        turn.toolNames.delete(event.itemId);
-        emitTurnEvent(turn, {
-          type: "tool_call",
-          sessionId: session.sessionId,
-          turnId: turn.turnId,
-          toolCallId: event.itemId,
-          name: trackedName,
-          status: mapToolStatus(event.payload, "completed"),
-          ...(isRecord(event.payload) && event.payload.result !== undefined
-            ? { result: event.payload.result }
-            : {}),
-        });
-        return;
-      }
-      case "error": {
-        const message = session.hasProfileEnv ? "Sidecar provider turn failed." : event.message;
-        turn.lastError = message;
-        emitTurnEvent(turn, {
-          type: "error",
-          sessionId: session.sessionId,
-          code: session.hasProfileEnv ? "provider_error" : (event.reason ?? "provider_error"),
-          message,
-          fatal: false,
-        });
-        return;
-      }
-      case "turn.completed": {
-        if (event.state === "interrupted" || turn.context.signal.aborted) {
-          settleTurnSuccess(session, { stopReason: SIDECAR_CANCELLED_STOP_REASON });
-          return;
-        }
-        if (event.state === "failed") {
-          settleTurnFailure(session, new Error(turn.lastError ?? "Sidecar turn failed."));
-          return;
-        }
-        settleTurnSuccess(session, { stopReason: "end_turn" });
-        return;
-      }
-      default:
-        return;
+    const turn = session.activeTurn?.started ? session.activeTurn : undefined;
+    const forwarded = toHostEvent(session.events, event, turn?.turnId);
+    if (!forwarded.event) return;
+    if (forwarded.event.type === "error" && turn) turn.errorReported = true;
+    emitSessionEvent(session, {
+      type: "runtime_event",
+      sessionId: session.sessionId,
+      event: session.secrets
+        ? redactDiagnosticEvent(forwarded.event, session.secrets)
+        : forwarded.event,
+    });
+    if (!turn || !forwarded.completesHostTurn || event.type !== "turn.completed") return;
+    if (event.state === "interrupted" || turn.context.signal.aborted) {
+      settleTurnSuccess(session, { stopReason: SIDECAR_CANCELLED_STOP_REASON });
+    } else if (event.state === "failed") {
+      settleFailedTurn(session, new Error("Sidecar turn failed."));
+    } else {
+      settleTurnSuccess(session, { stopReason: "end_turn" });
     }
   };
 
@@ -483,8 +329,13 @@ export function createProductionSidecarDriver(
         model: request.model ?? "auto",
         ...(request.contextSize !== undefined ? { contextSize: request.contextSize } : {}),
       };
+      // A WSL session gets a saved SDK key in its settings, not its environment.
+      const savedKey = request.agentSettings?.["sdkApiKey"];
+      const secretEnv =
+        request.profileEnv ?? (typeof savedKey === "string" ? { savedKey } : undefined);
       const session: ManagedSession = {
-        hasProfileEnv: request.profileEnv !== undefined,
+        secrets:
+          secretEnv !== undefined ? diagnosticSecrets(secretEnv, request.mcpServers) : undefined,
         isWsl: wslLocation !== undefined,
         supportsWslMcp: factory?.supportsWslMcp === true,
         ...(wslLocation?.relayPath ? { relayPath: wslLocation.relayPath } : {}),
@@ -494,6 +345,7 @@ export function createProductionSidecarDriver(
         handle: null,
         disposal: null,
         activeTurn: null,
+        events: createHostEventState(),
         interruption: null,
         finishInterruptedTurn: null,
         disposed: false,
@@ -511,6 +363,12 @@ export function createProductionSidecarDriver(
 
       let handle: StructuredSessionHandle | undefined;
       try {
+        // A desktop-started host has the launcher's bare PATH; the SDK adapters
+        // read the user's shell environment from this cache.
+        if (!wslLocation) {
+          const { primeProjectShellEnv } = await import("../agents/base/processRuntime");
+          await primeProjectShellEnv(request.cwd);
+        }
         handle = await factory({
           threadId: request.threadId,
           projectLocation: wslLocation
@@ -525,7 +383,12 @@ export function createProductionSidecarDriver(
           presentationMode: "gui",
           ...(request.profileEnv !== undefined ? { env: { ...request.profileEnv } } : {}),
           ...(request.mcpServers?.length ? { mcpServers: request.mcpServers } : {}),
+          ...(request.agentSettings ? { agentSettings: request.agentSettings } : {}),
           ...(sessionRef ? { sessionRef } : {}),
+          // Only a session that can delegate is ever steered mid-turn.
+          ...(request.mcpServers?.some((server) => server.name === "crossagents")
+            ? { mayReceiveContextSteers: true }
+            : {}),
         });
         session.handle = handle;
         if (shuttingDown || session.disposed) {
@@ -536,6 +399,12 @@ export function createProductionSidecarDriver(
           onUpdate: (update) => {
             if (session.disposed) return;
             const currentRef = activeHandle.getSessionRef?.();
+            const slashCommands =
+              update.slashCommands !== undefined &&
+              !areAgentSlashCommandsEqual(session.slashCommands, update.slashCommands)
+                ? update.slashCommands
+                : undefined;
+            session.slashCommands = slashCommands ?? session.slashCommands;
             if (update.status !== undefined || update.attention !== undefined || currentRef) {
               emitSessionEvent(session, {
                 type: "session_status",
@@ -545,14 +414,18 @@ export function createProductionSidecarDriver(
                 ...(currentRef?.providerSessionId
                   ? { providerSessionId: currentRef.providerSessionId }
                   : {}),
+                ...(slashCommands ? { slashCommands } : {}),
               });
             }
           },
           onError: (errorMessage) => {
-            settleTurnFailure(
-              session,
-              new Error(session.hasProfileEnv ? "Sidecar provider turn failed." : errorMessage),
-            );
+            const failed = session.activeTurn;
+            // Providers report a failure and then emit its `error` event; settle
+            // after that event so the failure reaches the host once.
+            queueMicrotask(() => {
+              if (!failed || session.activeTurn !== failed) return;
+              settleFailedTurn(session, new Error(diagnosticText(session, errorMessage)));
+            });
           },
           onClose: () => {
             session.finishInterruptedTurn?.(
@@ -637,7 +510,7 @@ export function createProductionSidecarDriver(
         const activeTurn: ActiveTurnState = {
           turnId: request.turnId,
           context: turn,
-          toolNames: new Map(),
+          errorReported: false,
           interrupted: false,
           started: false,
           settled: false,
@@ -684,12 +557,17 @@ export function createProductionSidecarDriver(
               }
             }
             if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
-            if (request.mcpServers !== undefined)
+            if (request.mcpServers !== undefined) {
+              session.secrets &&= [
+                ...session.secrets,
+                ...diagnosticSecrets(undefined, request.mcpServers),
+              ];
               await handle.updateMcpServers!(request.mcpServers);
+            }
             if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
             activeTurn.started = true;
             session.config = request.config ?? session.launchConfig;
-            return handle.startTurn?.(request.prompt, session.config);
+            return handle.startTurn?.(request.prompt, session.config, request.segments);
           })
           .then((result) => {
             if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
@@ -699,13 +577,10 @@ export function createProductionSidecarDriver(
           })
           .catch((error: unknown) => {
             if (session.activeTurn !== activeTurn || turn.signal.aborted) return;
-            settleTurnFailure(
+            const message = error instanceof Error ? error.message : String(error);
+            settleFailedTurn(
               session,
-              session.hasProfileEnv
-                ? new Error("Sidecar provider turn failed.")
-                : error instanceof Error
-                  ? error
-                  : new Error(String(error)),
+              new Error(diagnosticText(session, message), { cause: error }),
             );
           });
       });
@@ -729,7 +604,14 @@ export function createProductionSidecarDriver(
       const session = sessions.get(request.sessionId);
       if (!session?.handle || session.disposed) return;
       const activeTurn = session.activeTurn;
-      if (!activeTurn || activeTurn.settled) return;
+      if (!activeTurn || activeTurn.settled) {
+        // A turn the provider started itself has no host request to settle.
+        const { providerTurnId } = session.events;
+        if (providerTurnId === undefined || session.interruption) return;
+        if (request.turnId !== undefined && request.turnId !== providerTurnId) return;
+        await interruptProvider(session, session.handle);
+        return;
+      }
       if (request.turnId !== undefined && activeTurn.turnId !== request.turnId) return;
 
       try {
@@ -762,9 +644,12 @@ export function createProductionSidecarDriver(
       if (!session.handle.steerTurn) {
         throw new Error("Provider session does not support native steerTurn.");
       }
-      await session.handle.steerTurn(request.prompt, request.config ?? session.config, undefined, {
-        userMessageItemId: request.turnId,
-      });
+      await session.handle.steerTurn(
+        request.prompt,
+        request.config ?? session.config,
+        request.segments,
+        { userMessageItemId: request.turnId },
+      );
     },
 
     async rollback(request: SidecarRollbackRequest): Promise<unknown> {
@@ -801,6 +686,39 @@ export function createProductionSidecarDriver(
         request.anchor as ProviderRevertAnchor,
         session.config,
       );
+    },
+
+    async invokeSessionAction(request: SidecarInvokeSessionActionRequest): Promise<unknown> {
+      const session = sessions.get(request.sessionId);
+      const handle = session && !session.disposed ? session.handle : null;
+      if (request.actionId === SIDECAR_FORCE_STOP_ACTION) {
+        // Closes the turn and stops work that can outlive the provider process.
+        handle?.forceCompleteTurn?.();
+        const warning = await handle?.forcedStopWarning?.();
+        return warning && session ? { warning: diagnosticText(session, warning) } : {};
+      }
+      if (request.actionId === SIDECAR_STEER_CONTEXT_ACTION) {
+        const { text } = request.payload as { text?: unknown };
+        if (!handle?.steerContext || typeof text !== "string") {
+          throw new Error(msg("thread.sessionActionUnavailable"));
+        }
+        await handle.steerContext(text);
+        return {};
+      }
+      if (!handle?.invokeSessionAction) {
+        throw new Error(msg("thread.sessionActionUnavailable"));
+      }
+      try {
+        return await handle.invokeSessionAction(request.actionId, request.payload);
+      } catch (error) {
+        throw new Error(
+          attachErrorDetails(
+            msg("thread.sessionActionFailed"),
+            diagnosticText(session, error instanceof Error ? error.message : String(error)),
+          ),
+          { cause: error },
+        );
+      }
     },
 
     async shutdown(): Promise<void> {

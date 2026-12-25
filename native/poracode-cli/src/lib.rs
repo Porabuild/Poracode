@@ -15,6 +15,8 @@ pub mod logs;
 #[cfg(all(unix, any(target_os = "macos", test)))]
 mod macos_service;
 pub mod resolve;
+pub mod server_cli;
+pub mod server_config;
 pub mod service;
 #[cfg(not(windows))]
 mod service_files;
@@ -25,12 +27,13 @@ use macos_service as service_native;
 mod service_native;
 pub mod standalone;
 pub mod status;
+pub mod up_reachability;
 
 use args::Command;
 
 /// Parse `args` and execute one command, returning the process exit code.
 pub fn run(args: Vec<String>) -> i32 {
-    match args::parse(args) {
+    match args::parse(args.clone()) {
         Ok(Command::Hello) => {
             println!("{}", hello::hello_line());
             0
@@ -69,11 +72,11 @@ pub fn run(args: Vec<String>) -> i32 {
         Ok(Command::Update(options)) => standalone::run_update(&options),
         Ok(Command::Uninstall(options)) => standalone::run_uninstall(&options),
         Ok(Command::Upgrade(options)) => standalone::run_upgrade(&options),
-        Err(error) => {
+        Err(error) => server_cli::run(&args).unwrap_or_else(|| {
             eprintln!("poracode-cli: {error}");
             eprint!("{}", args::usage());
             2
-        }
+        }),
     }
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
-import type { Project } from "@/shared/contracts";
+import type { GhListPullRequestsResult, Project } from "@/shared/contracts";
 import { isHomeProject } from "@/shared/homeScope";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
@@ -10,6 +10,7 @@ import { buildBranchNamePrKey } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useReachableProjectFilter } from "@/renderer/state/remoteServers/reachability";
 import { useWorkspaceProjectFilter } from "@/renderer/state/workspaceSelectors";
+import { readTtlCache, writeTtlCache, type TtlCache } from "@/renderer/utils/ttlCache";
 import { repoIdentityKey } from "@/shared/repoIdentity";
 import { dedupePrProjects, dedupePullRequestEntries } from "./prProjectDedupe";
 import { pullRequestAccountKey, type PrListState, type PullRequestEntry } from "./prListModel";
@@ -17,6 +18,37 @@ import { pullRequestAccountKey, type PrListState, type PullRequestEntry } from "
 export interface ProjectFailure {
   project: Project;
   message: string;
+}
+
+// The overlay unmounts on close, so without this every open waited for the host
+// again. Each open still refetches; the rows only change in place.
+const LIST_CACHE_TTL_MS = 10 * 60_000;
+const listCache: TtlCache<{ result: GhListPullRequestsResult; requestedAt: number }> = new Map();
+
+/** The location is part of the key: a moved project is another checkout. */
+function projectKey(project: Project): string {
+  return `${project.id}\0${JSON.stringify(project.location)}`;
+}
+
+function listCacheKey(project: Project, state: PrListState): string {
+  return `${projectKey(project)}\0${state}`;
+}
+
+/** Each project's last answer, by project id. */
+type ListResults = Record<string, GhListPullRequestsResult>;
+
+function readCachedResults(projects: readonly Project[], state: PrListState): ListResults {
+  const results: ListResults = {};
+  for (const project of projects) {
+    const cached = readTtlCache(listCache, listCacheKey(project, state), LIST_CACHE_TTL_MS);
+    if (cached) results[project.id] = cached.result;
+  }
+  return results;
+}
+
+/** The cache outlives the component, so tests need a cold start between cases. */
+export function resetPullRequestListCache(): void {
+  listCache.clear();
 }
 
 /**
@@ -52,17 +84,16 @@ export function usePullRequestListData(options: {
       ),
     ),
   );
+  const hasProjects = useAppStore((state) =>
+    state.projects.some((project) => !project.disabled && !isHomeProject(project)),
+  );
   const prData = useGitStore((state) => state.prData);
-  const [entries, setEntries] = useState<PullRequestEntry[]>([]);
-  const [viewers, setViewers] = useState<Record<string, string>>({});
+  const [results, setResults] = useState<ListResults>({});
   const [failures, setFailures] = useState<ProjectFailure[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshVersion, setRefreshVersion] = useState(0);
 
-  // The location is part of the key so a moved project refetches even when its id is unchanged.
-  const projectsKey = projects
-    .map((project) => `${project.id}\0${JSON.stringify(project.location)}`)
-    .join("\n");
+  const projectsKey = projects.map(projectKey).join("\n");
   const dataKey = JSON.stringify([projectsKey, options.state]);
   const requestKey = JSON.stringify([dataKey, refreshVersion, browserOnline]);
   const activeRequestKey = useRef(requestKey);
@@ -74,8 +105,7 @@ export function usePullRequestListData(options: {
     // replaced when its own response arrives.
     if (previousDataKey !== dataKey) {
       setPreviousDataKey(dataKey);
-      setEntries([]);
-      setViewers({});
+      setResults(readCachedResults(projects, options.state));
     }
     setFailures([]);
     setLoading(projects.length > 0);
@@ -85,6 +115,7 @@ export function usePullRequestListData(options: {
     activeRequestKey.current = requestKey;
     let cancelled = false;
     const fresh = () => !cancelled && activeRequestKey.current === requestKey;
+    const requestedAt = Date.now();
     const requests = projects.map((project) =>
       (options.state === "open"
         ? readBridge().ghListPullRequests({ projectLocation: project.location })
@@ -94,17 +125,13 @@ export function usePullRequestListData(options: {
           })
       ).then(
         (result) => {
+          // Kept even when the page closed meanwhile, unless a later request answered first.
+          const cacheKey = listCacheKey(project, options.state);
+          if ((listCache.get(cacheKey)?.value.requestedAt ?? 0) <= requestedAt) {
+            writeTtlCache(listCache, cacheKey, { result, requestedAt });
+          }
           if (!fresh()) return;
-          setEntries((current) => [
-            ...current.filter((entry) => entry.project.id !== project.id),
-            ...result.pullRequests.map((summary) => ({ project, summary })),
-          ]);
-          setViewers((current) => {
-            const next = { ...current };
-            delete next[project.id];
-            if (result.viewerLogin) next[project.id] = result.viewerLogin;
-            return next;
-          });
+          setResults((current) => ({ ...current, [project.id]: result }));
         },
         (reason: unknown) => {
           if (!fresh()) return;
@@ -120,8 +147,14 @@ export function usePullRequestListData(options: {
     };
   }, [projects, requestKey, options.state]);
 
+  const entries: PullRequestEntry[] = projects.flatMap((project) =>
+    (results[project.id]?.pullRequests ?? []).map((summary) => ({ project, summary })),
+  );
+
   return {
     projects,
+    /** False only when there is no project at all, not when all are offline or elsewhere. */
+    hasProjects,
     // A write updates the selected review before the next list request finishes.
     // Project list data is a snapshot, so let that confirmed local state win.
     entries: dedupePullRequestEntries(entries, projects).filter((entry) => {
@@ -132,8 +165,10 @@ export function usePullRequestListData(options: {
     }),
     failures,
     loading,
+    /** Some project's rows are still unknown, as opposed to being refreshed. */
+    loadingRows: loading && projects.some((project) => !results[project.id]),
     refresh: () => setRefreshVersion((current) => current + 1),
     accountKey: (entry: PullRequestEntry) =>
-      pullRequestAccountKey(entry.summary, viewers[entry.project.id]),
+      pullRequestAccountKey(entry.summary, results[entry.project.id]?.viewerLogin),
   };
 }

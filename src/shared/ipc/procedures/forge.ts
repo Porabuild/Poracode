@@ -275,4 +275,41 @@ export const forgeProcedures = {
     c.forgeSubmitPrReviewDraftPayloadSchema,
     omittedResultSchema,
   ),
+  forgeEnqueuePr: definePayloadProcedure<c.ForgeEnqueuePrPayload, void, "supervisor">(
+    "forgeEnqueuePr",
+    "supervisor",
+    c.forgeEnqueuePrPayloadSchema,
+    omittedResultSchema,
+  ),
+  forgeDequeuePr: definePayloadProcedure<c.ForgeDequeuePrPayload, void, "supervisor">(
+    "forgeDequeuePr",
+    "supervisor",
+    c.forgeDequeuePrPayloadSchema,
+    omittedResultSchema,
+  ),
+  forgeGetPrStack: definePayloadProcedure<
+    c.ForgeGetPrStackPayload,
+    c.ForgePrStackResult,
+    "supervisor"
+  >("forgeGetPrStack", "supervisor", c.forgeGetPrStackPayloadSchema, c.forgePrStackResultSchema),
+  forgeLinkPrStack: definePayloadProcedure<
+    c.ForgeLinkPrStackPayload,
+    c.ForgePrStackResult,
+    "supervisor"
+  >("forgeLinkPrStack", "supervisor", c.forgeLinkPrStackPayloadSchema, c.forgePrStackResultSchema),
+  forgeRestackPr: definePayloadProcedure<
+    c.ForgeRestackPrPayload,
+    c.ForgeRestackPrResult,
+    "supervisor"
+  >("forgeRestackPr", "supervisor", c.forgeRestackPrPayloadSchema, c.forgeRestackPrResultSchema),
+  forgeMergePrStack: definePayloadProcedure<
+    c.ForgeMergePrStackPayload,
+    c.ForgeMergePrStackResult,
+    "supervisor"
+  >(
+    "forgeMergePrStack",
+    "supervisor",
+    c.forgeMergePrStackPayloadSchema,
+    c.forgeMergePrStackResultSchema,
+  ),
 } as const;

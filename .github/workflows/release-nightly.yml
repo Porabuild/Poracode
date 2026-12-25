@@ -308,6 +308,94 @@ jobs:
         run: node scripts/dispatch-npm-publish.mjs --version "$RELEASE_VERSION" --source-ref "$SOURCE_REF" --dist-tag nightly
         shell: bash
 
+  # ── Step 5: Deploy the nightly PWA from the released commit ──────
+  # Runs only after the prerelease is public, so app-nightly.poracode.com and
+  # the nightly installers ship the same master commit. The concurrency group
+  # serializes runs; the first step stops a rerun of an older one from moving the
+  # alias backwards.
+  deploy_pwa:
+    name: Nightly PWA (Vercel)
+    needs: [prepare, release]
+    if: ${{ !inputs.dry_run && needs.prepare.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: mobile-web
+    permissions:
+      contents: read
+    env:
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+      PORACODE_MOBILE_APP_HOST: ${{ vars.PORACODE_MOBILE_APP_HOST }}
+      NIGHTLY_ALIAS: app-nightly.poracode.com
+    steps:
+      - name: Require the newest nightly
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          # Compare build timestamps: the base version can change between nightlies.
+          newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" \
+            --jq '.[].ref | capture("-nightly\\.(?<time>[0-9]+)$").time' | sort -n | tail -n 1)
+          if [ "${newest:-0}" -gt "${RELEASE_TAG##*-nightly.}" ]; then
+            echo "::error::A newer nightly than $RELEASE_TAG is published; refusing to roll back $NIGHTLY_ALIAS."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.source_ref }}
+          persist-credentials: false
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+      - name: Validate Vercel configuration
+        shell: bash
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          for name in VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            if [ -z "${!name}" ]; then
+              echo "Missing mobile-web variable: $name" >&2
+              exit 1
+            fi
+          done
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "Missing mobile-web secret: VERCEL_TOKEN" >&2
+            exit 1
+          fi
+      - name: Install Vercel CLI
+        run: npm install --global vercel@64.5.0
+      - name: Pull Vercel environment
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: vercel pull --yes --environment=preview --token="$VERCEL_TOKEN"
+      - name: Install Linux helper build tools
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.101.0
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          prefix-key: web-build-ci
+          shared-key: typecheck
+      - name: Build
+        env:
+          # The pinned CLI gates Node 26 (package.json engines) behind this flag.
+          VERCEL_ALLOW_NODEJS_26: "1"
+          PORACODE_MOBILE_ANDROID_SHA256_CERT_FINGERPRINTS: ${{ secrets.PORACODE_MOBILE_ANDROID_SHA256_CERT_FINGERPRINTS }}
+          PORACODE_MOBILE_APPLE_TEAM_ID: ${{ secrets.PORACODE_MOBILE_APPLE_TEAM_ID || secrets.APPLE_TEAM_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: vercel build --token="$VERCEL_TOKEN"
+      - name: Deploy and update nightly alias
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          deployment_url="$(vercel deploy --prebuilt --token="$VERCEL_TOKEN")"
+          vercel alias set "$deployment_url" "$NIGHTLY_ALIAS" --token="$VERCEL_TOKEN"
+
   cleanup-failed-release:
     needs: [prepare, build, release]
     if: ${{ always() && !inputs.dry_run && (needs.release.result == 'failure' || needs.release.result == 'cancelled') }}

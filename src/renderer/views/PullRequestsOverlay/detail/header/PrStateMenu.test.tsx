@@ -68,4 +68,27 @@ describe("PrStateMenu", () => {
     renderInPrDetail(<PrStateMenu />, { readOnly: true });
     expect(screen.queryByRole("button", { name: "Change state" })).not.toBeInTheDocument();
   });
+
+  it("shows queue position and offers Remove from merge queue for a queued PR", async () => {
+    const source = makeTestScopedSource({ mergeQueue: true });
+    const { scope } = renderInPrDetail(
+      <PrStateMenu />,
+      { scoped: source },
+      {
+        prData: makeTestPrData({
+          state: "open",
+          isInMergeQueue: true,
+          mergeQueue: { state: "QUEUED", position: 3 },
+        }),
+        details: makeTestDetails({ source, isInMergeQueue: true }),
+      },
+    );
+
+    const trigger = screen.getByRole("button", { name: "Change state" });
+    expect(trigger).toHaveClass("poracode-overlay-header__controls");
+    expect(trigger).toHaveTextContent("Queued #3");
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Remove from merge queue" }));
+    expect(scope.actions.handleDequeuePr).toHaveBeenCalledTimes(1);
+  });
 });

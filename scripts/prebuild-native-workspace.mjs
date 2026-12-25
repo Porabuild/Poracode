@@ -8,16 +8,19 @@ import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  NATIVE_HELPER_TARGETS,
   builtBinary,
   cargoBuildEnv,
-  cargoTargetDirectory,
+  cargoWorkspace,
   copyBuiltBinary,
-  hostdScriptInputs,
+  helperBinaries,
+  helperFingerprint,
   isMain,
-  nativeSourceFingerprint,
+  nativeCargoEnv,
   recordFreshness,
   resolveCargoProfile,
   run,
+  withNativeBuildGateSync,
 } from "./lib/native-helper-prepare.mjs";
 
 const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -255,34 +258,36 @@ export function stagePrebuiltBinaries({
   stageTargetId,
   profile,
   targetDirectory,
+  packages,
+  macHostArchOnly = false,
 }) {
   if (!stageTargetId) {
     throw new Error("--stage-target-id is required with --stage-from");
   }
   const sourceDir = resolve(repoRoot, stageFrom);
-  const nativeRoot = join(repoRoot, "native");
-  const prepareDriverPath = join(repoRoot, "scripts", "lib", "native-helper-prepare.mjs");
   const ext = stageTargetId.startsWith("win32-") ? ".exe" : "";
 
   for (const spec of specs) {
-    const fileName = `${spec.binaryName}${ext}`;
-    const source = join(sourceDir, fileName);
-    if (!existsSync(source) || !statSync(source).isFile() || statSync(source).size === 0) {
-      throw new Error(`Missing or empty prebuilt binary ${source}`);
+    const files = helperBinaries(spec.binaryName, stageTargetId).map((binary) => binary + ext);
+    for (const file of files) {
+      const source = join(sourceDir, file);
+      if (!existsSync(source) || !statSync(source).isFile() || statSync(source).size === 0) {
+        throw new Error(`Missing or empty prebuilt binary ${source}`);
+      }
     }
-    const destination = join(repoRoot, spec.resourcesRelDir, stageTargetId, fileName);
-    copyBuiltBinary(source, destination);
-    const fingerprint = nativeSourceFingerprint(
-      nativeRoot,
-      [
-        prepareDriverPath,
-        join(repoRoot, "scripts", `${spec.scriptName}.mjs`),
-        ...(spec.packageName === "poracode-hostd" ? hostdScriptInputs(repoRoot) : []),
-      ],
+    const fingerprint = helperFingerprint({
+      repoRoot,
+      scriptName: spec.scriptName,
+      binaryName: spec.binaryName,
       targetDirectory,
-    );
-    recordFreshness(destination, fingerprint, targetDirectory, profile);
-    console.log(`[prebuild-native-workspace] staged ${spec.packageName} -> ${destination}`);
+      packages,
+    });
+    for (const fileName of files) {
+      const destination = join(repoRoot, spec.resourcesRelDir, stageTargetId, fileName);
+      copyBuiltBinary(join(sourceDir, fileName), destination);
+      recordFreshness(destination, fingerprint, targetDirectory, profile, { macHostArchOnly });
+      console.log(`[prebuild-native-workspace] staged ${fileName} -> ${destination}`);
+    }
   }
 }
 
@@ -295,7 +300,7 @@ export function runPrebuild(options, { repoRoot = defaultRepoRoot, env = process
     ? resolveCargoProfile(options.profile, { PORACODE_NATIVE_CARGO_PROFILE: options.profile })
     : resolveCargoProfile("release", env);
   const nativeRoot = join(repoRoot, "native");
-  const targetDirectory = cargoTargetDirectory(nativeRoot);
+  const { targetDirectory, packages } = cargoWorkspace(nativeRoot);
 
   if (options.stageFrom) {
     stagePrebuiltBinaries({
@@ -305,6 +310,7 @@ export function runPrebuild(options, { repoRoot = defaultRepoRoot, env = process
       stageTargetId: options.stageTargetId,
       profile,
       targetDirectory,
+      packages,
     });
     return;
   }
@@ -316,41 +322,77 @@ export function runPrebuild(options, { repoRoot = defaultRepoRoot, env = process
     throw new Error("--export-dir requires a single --target");
   }
 
-  for (const triple of options.targets) {
-    const { platform, arch } = triplePlatformAndArch(triple);
-    run(nativeRoot, "rustup", ["target", "add", triple]);
-    const buildEnv = cargoBuildEnv(platform, { arch, triple }, env);
-    const groups = buildCargoGroups(specs, triple);
-    for (const group of groups) {
-      const args = [
-        "build",
-        "--profile",
-        profile,
-        "--locked",
-        "--target",
-        triple,
-        ...(group.configPath ? ["--config", group.configPath] : []),
-        ...group.specs.flatMap((spec) => ["--package", spec.packageName]),
-      ];
-      console.log(
-        `[prebuild-native-workspace] ${triple} (${profile}): building ${group.specs.map((s) => s.packageName).join(", ")}`,
-      );
-      run(nativeRoot, "cargo", args, { env: buildEnv });
-    }
+  withNativeBuildGateSync(
+    (gateEnv) => {
+      const gatedEnv = nativeCargoEnv({ ...env, ...gateEnv });
+      for (const triple of options.targets) {
+        const { platform, arch } = triplePlatformAndArch(triple);
+        run(nativeRoot, "rustup", ["target", "add", triple]);
+        const buildEnv = cargoBuildEnv(platform, { arch, triple }, gatedEnv);
+        const groups = buildCargoGroups(specs, triple);
+        for (const group of groups) {
+          const args = [
+            "build",
+            "--profile",
+            profile,
+            "--locked",
+            "--target",
+            triple,
+            ...(group.configPath ? ["--config", group.configPath] : []),
+            ...(platform === "win" &&
+            group.specs.some((spec) => spec.packageName === "poracode-hostd")
+              ? ["--features", "poracode-hostd/windows-desktop"]
+              : []),
+            ...group.specs.flatMap((spec) => ["--package", spec.packageName]),
+          ];
+          console.log(
+            `[prebuild-native-workspace] ${triple} (${profile}): building ${group.specs.map((s) => s.packageName).join(", ")}`,
+          );
+          run(nativeRoot, "cargo", args, { env: buildEnv });
+        }
 
-    if (options.exportDir) {
-      const exportRoot = resolve(repoRoot, options.exportDir);
-      mkdirSync(exportRoot, { recursive: true });
-      const ext = platform === "win" ? ".exe" : "";
-      for (const spec of specs) {
-        const source = builtBinary(targetDirectory, triple, profile, spec.binaryName, ext);
-        const dest = join(exportRoot, `${spec.binaryName}${ext}`);
-        mkdirSync(dirname(dest), { recursive: true });
-        copyBuiltBinary(source, dest);
+        // Per-crate builds resolve different Cargo features and recompile the batch.
+        // Fast qualification stages this job's binaries before prepare runs --hello.
+        if (
+          options.set === "server-host" &&
+          profile === "ci-release" &&
+          options.targets.length === 1
+        ) {
+          stagePrebuiltBinaries({
+            repoRoot,
+            specs,
+            stageFrom: join(targetDirectory, triple, profile),
+            stageTargetId:
+              platform === "mac"
+                ? "darwin-universal"
+                : NATIVE_HELPER_TARGETS[platform].find((target) => target.triple === triple)?.id,
+            profile,
+            targetDirectory,
+            packages,
+            macHostArchOnly: platform === "mac",
+          });
+        }
+
+        if (options.exportDir) {
+          const exportRoot = resolve(repoRoot, options.exportDir);
+          mkdirSync(exportRoot, { recursive: true });
+          const ext = platform === "win" ? ".exe" : "";
+          const id = platform === "win" ? `win32-${arch}` : platform;
+          const binaries = specs.flatMap((spec) => helperBinaries(spec.binaryName, id));
+          for (const binary of binaries) {
+            const source = builtBinary(targetDirectory, triple, profile, binary, ext);
+            const dest = join(exportRoot, `${binary}${ext}`);
+            mkdirSync(dirname(dest), { recursive: true });
+            copyBuiltBinary(source, dest);
+          }
+          console.log(
+            `[prebuild-native-workspace] exported ${binaries.length} binaries -> ${exportRoot}`,
+          );
+        }
       }
-      console.log(`[prebuild-native-workspace] exported ${specs.length} binaries -> ${exportRoot}`);
-    }
-  }
+    },
+    { command: `prebuild-native-workspace (${options.set})`, cwd: repoRoot, env },
+  );
 }
 
 if (isMain(import.meta.url)) {

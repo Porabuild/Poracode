@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Popover } from "@heroui/react";
-import { AlertTriangle, ArrowLeft, Check, ChevronDown, Search } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, Search } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { baseAgentKind, isAgentProfileKind, type AgentStatus } from "@/shared/contracts";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
@@ -11,6 +11,12 @@ import {
   matchesProviderQuery,
   useMachineOrderedProviders,
 } from "../../machineScope/useMachineProviders";
+import {
+  SETTINGS_BREADCRUMB_CURRENT_CLASS,
+  SETTINGS_BREADCRUMB_SWITCH_CLASS,
+  SettingsBreadcrumb,
+  SettingsBreadcrumbSeparator,
+} from "../../SettingsBreadcrumb";
 
 function SwitcherOptionRow(props: {
   ref?: React.Ref<HTMLButtonElement>;
@@ -112,6 +118,8 @@ function AgentBreadcrumbBarContent(props: {
   const baseKind = baseAgentKind(props.agentKind);
   const baseAgent = isProfile ? byKind.get(baseKind) : undefined;
   const currentAgent = byKind.get(props.agentKind);
+  // The provider crumb carries the icon; the profile after it is only a name.
+  const showBaseCrumb = baseAgent !== undefined && props.onSelectAgent !== undefined;
   const currentSwitchLabel = baseAgent
     ? providerProfileDisplayName(props.agentLabel, props.agentKind)
     : props.agentLabel;
@@ -140,40 +148,28 @@ function AgentBreadcrumbBarContent(props: {
   };
 
   return (
-    <nav
-      aria-label={t`Agent navigation`}
-      className="mb-4 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted"
+    <SettingsBreadcrumb
+      ariaLabel={t`Agent navigation`}
+      parentLabel={<Trans>Agents</Trans>}
+      onBack={compactLayout ? undefined : props.onBackToAgents}
     >
-      {!compactLayout && props.onBackToAgents ? (
+      {baseAgent && showBaseCrumb ? (
         <>
           <Button
             size="sm"
             variant="ghost"
-            className="-ml-2 h-7 min-h-7 shrink-0 gap-1.5 px-2 text-xs text-muted hover:text-foreground"
-            onPress={props.onBackToAgents}
-          >
-            <ArrowLeft className="size-3.5 shrink-0" />
-            <Trans>Agents</Trans>
-          </Button>
-          <span className="shrink-0 text-muted/45" aria-hidden="true">
-            /
-          </span>
-        </>
-      ) : null}
-
-      {baseAgent && props.onSelectAgent ? (
-        <>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 min-h-7 shrink-0 px-1.5 text-xs text-muted hover:text-foreground [html[data-compact-layout]_&]:min-h-9"
+            className="h-7 min-h-7 shrink-0 gap-1.5 px-1.5 text-xs text-muted hover:text-foreground [html[data-compact-layout]_&]:min-h-9"
             onPress={() => props.onSelectAgent?.(baseKind)}
           >
+            <ProviderIcon
+              kind={baseKind}
+              {...(baseAgent.icon ? { icon: baseAgent.icon } : {})}
+              fallbackLabel={baseAgent.label}
+              className="size-3.5 shrink-0"
+            />
             <span className="truncate">{baseAgent.label}</span>
           </Button>
-          <span className="shrink-0 text-muted/45" aria-hidden="true">
-            /
-          </span>
+          <SettingsBreadcrumbSeparator />
         </>
       ) : null}
 
@@ -191,14 +187,16 @@ function AgentBreadcrumbBarContent(props: {
               size="sm"
               variant="ghost"
               aria-label={t`Switch agent`}
-              className="h-7 min-h-7 min-w-0 max-w-full gap-1.5 px-2 text-xs font-medium text-foreground [html[data-compact-layout]_&]:min-h-9"
+              className={SETTINGS_BREADCRUMB_SWITCH_CLASS}
             >
-              <ProviderIcon
-                kind={props.agentKind}
-                {...(currentAgent?.icon ? { icon: currentAgent.icon } : {})}
-                fallbackLabel={props.agentLabel}
-                className="size-3.5 shrink-0"
-              />
+              {showBaseCrumb ? null : (
+                <ProviderIcon
+                  kind={props.agentKind}
+                  {...(currentAgent?.icon ? { icon: currentAgent.icon } : {})}
+                  fallbackLabel={props.agentLabel}
+                  className="size-3.5 shrink-0"
+                />
+              )}
               <span className="truncate">{currentSwitchLabel}</span>
               <ChevronDown className="size-3 shrink-0 text-muted" aria-hidden="true" />
             </Button>
@@ -312,7 +310,7 @@ function AgentBreadcrumbBarContent(props: {
           </Popover.Content>
         </Popover>
       ) : (
-        <span className="inline-flex min-w-0 items-center gap-1.5 px-1 text-xs font-medium text-foreground">
+        <span className={SETTINGS_BREADCRUMB_CURRENT_CLASS}>
           <ProviderIcon
             kind={props.agentKind}
             {...(currentAgent?.icon ? { icon: currentAgent.icon } : {})}
@@ -322,6 +320,6 @@ function AgentBreadcrumbBarContent(props: {
           <span className="truncate">{currentSwitchLabel}</span>
         </span>
       )}
-    </nav>
+    </SettingsBreadcrumb>
   );
 }

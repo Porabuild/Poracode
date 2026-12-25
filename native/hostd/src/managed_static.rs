@@ -2,7 +2,7 @@
 mod html;
 mod representation;
 mod stream;
-pub(crate) use stream::http_response;
+pub(crate) use stream::{http_response, prepare};
 
 use serde_json::{Value, json};
 use std::fs::{self, File};
@@ -14,6 +14,14 @@ const SCAN_BYTES: usize = 64 * 1024;
 
 use poracode_hostdb_writer::stdio::HostReply;
 
+/// Where earlier web clients lived. Bookmarks, installed apps and old pairing
+/// links still open them; they belong at the root now.
+pub(crate) fn is_legacy_client_path(path: &str) -> bool {
+    matches!(path, "/app" | "/desktop" | "/mobile.html" | "/pair")
+        || path.starts_with("/desktop/")
+        || path.starts_with("/app/")
+}
+
 /// Only unmatched, admitted reads are eligible. Never send a missing asset,
 /// authentication path or reserved API endpoint to the SPA document.
 pub fn route(params: &Value, mut reply: Value) -> HostReply {
@@ -22,10 +30,7 @@ pub fn route(params: &Value, mut reply: Value) -> HostReply {
     if !matches!(method, "GET" | "HEAD") {
         return HostReply::Ready(reply);
     }
-    if matches!(path, "/app" | "/desktop" | "/mobile.html" | "/pair")
-        || path.starts_with("/desktop/")
-        || path.starts_with("/app/")
-    {
+    if is_legacy_client_path(path) {
         reply["redirect"] = json!(method == "GET");
         return HostReply::Ready(reply);
     }
@@ -138,7 +143,7 @@ pub(crate) fn available_pairing_paths(root: &Path) -> Vec<&'static str> {
     .collect()
 }
 
-fn allowed_relative_path(pathname: &str) -> Option<String> {
+pub(crate) fn allowed_relative_path(pathname: &str) -> Option<String> {
     let relative = if pathname == "/" || pathname == "/index.html" {
         "index.html"
     } else {

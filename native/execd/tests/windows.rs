@@ -552,7 +552,9 @@ impl Service {
                 "lease-renewal-v1",
                 "execution-readoption-v1",
                 "stream-writeback-v1",
-                "pipe-custody-v1"
+                "pipe-custody-v1",
+                "pipe-stderr-merge-v1",
+                "pipe-stderr-tail-v1"
             ])
         );
         let (_, frames) = mpsc::channel();
@@ -1065,14 +1067,19 @@ fn child_process_fixture_helper() {
     };
     let comspec = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
     match mode.as_str() {
-        "pipe_echo" | "hidden_pipe_echo" => {
-            if mode == "hidden_pipe_echo" {
-                // SAFETY: this queries only the current process's console.
-                let window = unsafe { windows::Win32::System::Console::GetConsoleWindow() };
-                assert!(
-                    window.0.is_null(),
-                    "background shell child acquired a console window"
-                );
+        "wait_for_ctrl_c" => {
+            println!("CTRL_READY");
+            std::io::stdout().flush().unwrap();
+            thread::sleep(Duration::from_secs(5));
+        }
+        "pipe_echo" => {
+            // A detached provider also has no window, but its console children
+            // would create one. Require a console they can inherit.
+            // SAFETY: both calls query only the current process's console.
+            unsafe {
+                use windows::Win32::System::Console::{GetConsoleCP, GetConsoleWindow};
+                assert_ne!(GetConsoleCP(), 0, "pipe process is detached");
+                assert!(GetConsoleWindow().0.is_null(), "pipe process has a window");
             }
             let mut input = vec![0; PIPE_ECHO_PAYLOAD.len()];
             std::io::stdin().read_exact(&mut input).unwrap();
@@ -1227,62 +1234,18 @@ fn shutdown_retires_descendants_and_eof_preserves_them_until_reconnect() {
 }
 
 #[test]
-fn close_remains_bounded_when_supervisor_stops_reading_stdout() {
-    let dir = Dir::new();
-    let (mut child, mut stdin, mut stdout) = raw_service(&dir);
-    let mut line = String::new();
-    let execution = execution(1);
-    let start = merge(
-        merge(authority(1, AUTHORITY), execution.clone()),
-        json!({"scopeKey":"scope", "command":"cmd.exe",
-        "args":["/d","/q","/c","for /l %i in (1,1,100000) do @echo 123456789012345678901234567890"],
-        "cwd":std::env::current_dir().unwrap().to_string_lossy(), "env":environment(), "cols":80, "rows":24}),
-    );
-    writeln!(stdin, "{}", envelope("start", start)).unwrap();
-    stdin.flush().unwrap();
-    line.clear();
-    stdout.read_line(&mut line).unwrap();
-    let started: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(started["type"], "started");
-    let process = unsafe {
-        OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-            false,
-            started["pid"].as_u64().unwrap() as u32,
-        )
-        .unwrap()
-    };
-    fill_stdout(&stdout);
-    writeln!(stdin, "{}", envelope("close", execution)).unwrap();
-    stdin.flush().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.0.kill();
-            let _ = child.0.wait();
-            panic!("blocked output prevented close");
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    assert!(!status.success());
-    assert_eq!(unsafe { WaitForSingleObject(process, 5000) }, WAIT_OBJECT_0);
-    unsafe {
-        CloseHandle(process).unwrap();
+fn short_executor_reconnect_and_retirement() {
+    for _ in 0..3 {
+        shutdown_retires_descendants_and_eof_preserves_them_until_reconnect();
     }
-    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
-    let execution: (String, bool) = db
-        .query_row("SELECT state,proof FROM executions", [], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .unwrap();
-    assert_eq!(execution, ("retired".into(), true));
-    let closed: bool = db
-        .query_row("SELECT closed FROM instances", [], |row| row.get(0))
-        .unwrap();
-    assert!(closed);
+}
+
+#[test]
+#[ignore = "extended executor lifecycle stress"]
+fn repeated_executor_reconnect_and_retirement() {
+    for _ in 0..100 {
+        shutdown_retires_descendants_and_eof_preserves_them_until_reconnect();
+    }
 }
 
 #[test]
@@ -1469,6 +1432,13 @@ fn natural_completion_in_writer_queue_survives_slow_reader() {
 }
 
 #[test]
+fn close_remains_bounded_when_supervisor_stops_reading_stdout() {
+    // Fill the supervisor pipe with inventory replies while the target waits
+    // for input, so close cannot race a noisy producer finishing on its own.
+    forced_completion_is_bounded_when_stdout_is_stalled(ForcedCompletion::CloseWithLiveController);
+}
+
+#[test]
 fn close_after_natural_retirement_remains_bounded_when_stdout_is_stalled() {
     forced_completion_is_bounded_when_stdout_is_stalled(ForcedCompletion::CloseAfterRetirement);
 }
@@ -1490,6 +1460,7 @@ fn epoch_after_natural_retirement_remains_bounded_when_stdout_is_stalled() {
 
 #[derive(Clone, Copy)]
 enum ForcedCompletion {
+    CloseWithLiveController,
     CloseAfterRetirement,
     CloseThenResume,
     EpochWithLiveController,
@@ -1552,7 +1523,10 @@ fn forced_completion_is_bounded_when_stdout_is_stalled(trigger: ForcedCompletion
     }
     fill_stdout(&stdout);
     assert_eq!(unsafe { WaitForSingleObject(process.0, 0) }, WAIT_TIMEOUT);
-    let already_retired = !matches!(trigger, ForcedCompletion::EpochWithLiveController);
+    let already_retired = !matches!(
+        trigger,
+        ForcedCompletion::CloseWithLiveController | ForcedCompletion::EpochWithLiveController
+    );
     if already_retired {
         send_frame(
             &mut stdin,
@@ -1585,8 +1559,15 @@ fn forced_completion_is_bounded_when_stdout_is_stalled(trigger: ForcedCompletion
         "writer was no longer backpressured"
     );
     let forced_at = Instant::now();
-    let deadline = forced_at + Duration::from_secs(12);
+    let deadline = forced_at
+        + match trigger {
+            ForcedCompletion::CloseWithLiveController => Duration::from_secs(10),
+            _ => Duration::from_secs(12),
+        };
     match trigger {
+        ForcedCompletion::CloseWithLiveController => {
+            send_frame(&mut stdin, "close", target.clone())
+        }
         ForcedCompletion::CloseAfterRetirement | ForcedCompletion::CloseThenResume => {
             let mut close = target.clone();
             for field in ["operationId", "executionGenerationId", "leaseId"] {
@@ -1710,6 +1691,10 @@ fn forced_completion_is_bounded_when_stdout_is_stalled(trigger: ForcedCompletion
         })
         .unwrap();
     assert_eq!(state, ("retired".into(), true));
+    let closed: bool = db
+        .query_row("SELECT closed FROM instances", [], |row| row.get(0))
+        .unwrap();
+    assert!(closed);
 }
 
 #[test]
@@ -3010,6 +2995,25 @@ fn executor_creation_time_matches_bootstrap_and_challenge() {
 }
 
 #[test]
+fn disconnected_empty_executor_releases_its_store_after_the_reconnect_window() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.disconnect();
+    service.open(1);
+    service.disconnect();
+    let process = HANDLE(service.child.as_raw_handle());
+    assert_eq!(
+        unsafe { WaitForSingleObject(process, 40_000) },
+        WAIT_OBJECT_0
+    );
+    assert!(service.wait().success());
+    let mut next = Service::new(&dir, "open");
+    next.open(1);
+    next.shutdown();
+}
+
+#[test]
 fn expired_orphan_is_retired_with_kernel_proof() {
     let dir = Dir::new();
     let mut service = Service::new(&dir, "create");
@@ -3500,7 +3504,7 @@ fn live_prior_service_identity_blocks_inventory_without_signalling_it() {
 }
 
 #[test]
-fn crash_with_absent_job_and_exited_root_stays_unresolved() {
+fn crash_with_absent_job_and_exited_root_frees_the_scope() {
     let dir = Dir::new();
     let mut s = Service::new(&dir, "create");
     s.open(1);
@@ -3558,20 +3562,23 @@ fn crash_with_absent_job_and_exited_root_stays_unresolved() {
             barrier["items"][0]["creationTicks"],
             started["creationTicks"]
         );
-        assert_eq!(barrier["items"][0]["state"], "unresolved");
-        assert!(barrier["items"][0]["proof"].is_null());
+        assert_eq!(barrier["items"][0]["state"], "retired");
+        assert_eq!(barrier["items"][0]["proof"]["kernelEmpty"], true);
     }
     replacement.shutdown();
     drop(replacement);
     let mut reopened = Service::new(&dir, "open");
     let barrier = reopened.open(1);
-    assert_eq!(barrier["items"][0]["state"], "unresolved");
-    assert!(barrier["items"][0]["proof"].is_null());
+    assert_eq!(barrier["items"][0]["state"], "retired");
     reopened.start(&execution(2), "scope", "exit 0");
-    let error = reopened.next();
-    assert_eq!(error["type"], "error");
-    assert_eq!(error["code"], "protocol");
-    assert!(!reopened.wait().success());
+    loop {
+        let frame = reopened.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        if frame["type"] == "retired" {
+            break;
+        }
+    }
+    reopened.shutdown();
     unsafe {
         CloseHandle(process).unwrap();
     }
@@ -3618,7 +3625,7 @@ fn close_reports_retirement_only_after_root_process_is_signaled() {
 }
 
 #[test]
-fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
+fn earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends() {
     let dir = Dir::new();
     let mut service = Service::new(&dir, "create");
     service.open(1);
@@ -3748,11 +3755,19 @@ fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
     assert!(inventory["items"][0]["proof"].is_null());
     service.shutdown();
     drop(service);
-    drop(job);
+    // While anyone holds the job, it still cannot account for every member.
     let mut replacement = Service::new(&dir, "open");
     let barrier = replacement.open(1);
     assert_eq!(barrier["items"][0]["state"], "unresolved");
     assert!(barrier["items"][0]["proof"].is_null());
+    replacement.shutdown();
+    drop(replacement);
+    // Closing it for good ended every member, known or not.
+    drop(job);
+    let mut replacement = Service::new(&dir, "open");
+    let barrier = replacement.open(1);
+    assert_eq!(barrier["items"][0]["state"], "retired");
+    assert_eq!(barrier["items"][0]["proof"]["kernelEmpty"], true);
     replacement.shutdown();
 }
 
@@ -4065,6 +4080,59 @@ fn pty_bridge_exit(script: &str) -> (String, Value) {
 }
 
 #[test]
+fn pty_child_accepts_ctrl_c_when_executor_inherits_ignore() {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::Foundation::STATUS_CONTROL_C_EXIT;
+    use windows::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+
+    let mut child = ChildGuard(
+        Command::new(execd_executable())
+            .arg("--pty")
+            .creation_flags(CREATE_NEW_PROCESS_GROUP.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let mut env = environment();
+    env.insert("PORACODE_EXECD_CHILD_MODE".into(), "wait_for_ctrl_c".into());
+    let launch = json!({"command":std::env::current_exe().unwrap(),
+        "args":["--exact","child_process_fixture_helper","--nocapture"],
+        "cwd":std::env::temp_dir(),"env":env,"cols":100,"rows":24});
+    writeln!(stdin, "{launch}").unwrap();
+    stdin.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut output = Vec::new();
+    let mut sent = false;
+    loop {
+        let frame = read_before(&mut stdout, pipe, deadline, "waiting for Ctrl+C exit");
+        match frame["type"].as_str() {
+            Some("started") => {}
+            Some("data") => {
+                output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+                if !sent && String::from_utf8_lossy(&output).contains("CTRL_READY") {
+                    let input = json!({"type":"input","data":STANDARD.encode([3])});
+                    writeln!(stdin, "{input}").unwrap();
+                    stdin.flush().unwrap();
+                    sent = true;
+                }
+            }
+            Some("exit") => {
+                assert!(sent);
+                assert_eq!(frame["exitCode"], STATUS_CONTROL_C_EXIT.0 as u32, "{frame}");
+                break;
+            }
+            _ => panic!("unexpected bridge frame {frame}"),
+        }
+    }
+    assert!(wait_before(&mut child.0, deadline, "bridge after Ctrl+C").success());
+}
+
+#[test]
 fn pty_bridge_reports_exit_when_the_shell_exits() {
     let (output, exit) = pty_bridge_exit("echo bridge-out");
     assert!(output.contains("bridge-out"), "bridge output: {output}");
@@ -4084,10 +4152,7 @@ fn pty_bridge_reports_exit_while_a_descendant_holds_the_console() {
 #[test]
 fn background_shell_child_stays_hidden_and_retires() {
     let mut env = environment();
-    env.insert(
-        "PORACODE_EXECD_CHILD_MODE".into(),
-        "hidden_pipe_echo".into(),
-    );
+    env.insert("PORACODE_EXECD_CHILD_MODE".into(), "pipe_echo".into());
     assert_pipe_echo_retires(
         PathBuf::from(std::env::var_os("ComSpec").unwrap()),
         vec![
@@ -4138,6 +4203,137 @@ fn wsl_pipe_forwards_stdin_and_retires_the_job() {
         ],
         environment(),
     );
+}
+
+/// A command an agent runs returns its errors with its output, in order.
+#[test]
+fn merged_pipe_start_returns_stderr_with_stdout() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.send(
+        "start",
+        merge(
+            merge(authority(1, AUTHORITY), execution(1)),
+            json!({
+                "scopeKey": "pipe-merged", "mode": "pipe-merged", "command": "cmd.exe",
+                "args": ["/d", "/c", "echo first& echo second>&2& echo third"],
+                "cwd": std::env::current_dir().unwrap(), "env": environment(),
+                "cols": 80, "rows": 24
+            }),
+        ),
+    );
+    let mut output = Vec::new();
+    let mut cursor = 0;
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        match frame["type"].as_str().unwrap() {
+            "output" => append_output(&frame, &mut cursor, &mut output),
+            "retired" => break,
+            _ => {}
+        }
+    }
+    let text = String::from_utf8(output).unwrap();
+    assert_eq!(
+        text.split_whitespace().collect::<Vec<_>>(),
+        ["first", "second", "third"]
+    );
+    service.shutdown();
+}
+
+/// Stderr stays out of the protocol stream, a flood of it does not block the
+/// child, and only its end is handed over, once.
+#[test]
+fn pipe_tail_start_keeps_the_end_of_stderr_until_taken() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let e = execution(1);
+    service.send(
+        "start",
+        merge(
+            merge(authority(1, AUTHORITY), e.clone()),
+            json!({
+                "scopeKey": "pipe-tail", "mode": "pipe-tail", "command": "cmd.exe",
+                // Far more than a pipe holds, then the reply, then wait.
+                "args": ["/d", "/c",
+                    "(for /l %i in (1,1,3000) do @echo 0123456789012345678901234567890123456789>&2)\
+                     & echo last-words>&2& echo done& set /p held="],
+                "cwd": std::env::current_dir().unwrap(), "env": environment(),
+                "cols": 80, "rows": 24
+            }),
+        ),
+    );
+    let mut output = Vec::new();
+    let mut cursor = 0;
+    while !output.windows(4).any(|word| word == b"done") {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        if frame["type"] == "output" {
+            append_output(&frame, &mut cursor, &mut output);
+        }
+    }
+    assert_eq!(String::from_utf8(output).unwrap().trim(), "done");
+    let take = |service: &mut Service, id: u64| {
+        service.send("stderr-take", merge(e.clone(), json!({"takeId": id})));
+        loop {
+            let frame = service.next();
+            assert_ne!(frame["type"], "error", "{frame}");
+            if frame["type"] == "stderr" {
+                assert_eq!(frame["takeId"], id);
+                break STANDARD.decode(frame["data"].as_str().unwrap()).unwrap();
+            }
+        }
+    };
+    // The last line may still be on its way through the pipe.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut kept = Vec::new();
+    let mut id = 1;
+    while !String::from_utf8_lossy(&kept).contains("last-words") {
+        assert!(Instant::now() < deadline, "the tail never arrived");
+        let bytes = take(&mut service, id);
+        assert!(bytes.len() <= 4096);
+        kept.extend(bytes);
+        id += 1;
+    }
+    assert!(take(&mut service, id).is_empty());
+    service.send("close", e.clone());
+    while service.next()["type"] != "retired" {}
+    service.shutdown();
+}
+
+/// A descendant that keeps stderr open delays neither the exit nor retirement.
+#[test]
+fn pipe_tail_retires_while_a_descendant_holds_stderr() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.send(
+        "start",
+        merge(
+            merge(authority(1, AUTHORITY), execution(1)),
+            json!({
+                "scopeKey": "pipe-tail-held", "mode": "pipe-tail", "command": "cmd.exe",
+                "args": ["/d", "/c", "start /b ping -n 60 127.0.0.1 >nul & echo done"],
+                "cwd": std::env::current_dir().unwrap(), "env": environment(),
+                "cols": 80, "rows": 24
+            }),
+        ),
+    );
+    let started = Instant::now();
+    let mut exited = false;
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        exited |= frame["type"] == "exited";
+        if frame["type"] == "retired" {
+            break;
+        }
+    }
+    assert!(exited);
+    assert!(started.elapsed() < Duration::from_secs(20));
+    service.shutdown();
 }
 
 fn assert_pipe_echo_retires(

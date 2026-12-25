@@ -17,10 +17,6 @@ internal val schema_798371e43709fd44: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("kind", "lastDraftConfig", "projectId"), properties = mapOf("kind" to schema_93f8fa8787f246fe, "lastDraftConfig" to schema_7018237b66762feb, "projectId" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
-internal val schema_798eeb053ed633fd: RemoteSchema by lazy {
-    RemoteSchema(type = "array", items = schema_29885eab7b63de6d, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_79ad680d46b7652b: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("model"), properties = mapOf("contextSize" to schema_bf0b727f7b1c6d07, "effort" to schema_bf0b727f7b1c6d07, "fast" to schema_feeb8bb50144d96d, "model" to schema_36fea325bf1aca70, "runtimeVariant" to schema_36fea325bf1aca70, "selectionBinding" to schema_a11ab76af3bce730, "thinking" to schema_feeb8bb50144d96d), additionalAllowed = false, unknownPolicy = RemoteUnknownFieldPolicy.REJECT)
 }
@@ -77,6 +73,10 @@ internal val schema_7b4d49cacb8e1430: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("automation"), JsonPrimitive("communication"), JsonPrimitive("developer-tools"), JsonPrimitive("productivity")), defaultValue = JsonPrimitive("developer-tools"), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_7b8f868a14c0b53f: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("paths", "version"), properties = mapOf("paths" to schema_2d5990edf9620d35, "version" to schema_7f9f5a0d72de0d9a), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_7bae770a0efbe60b: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("instanceId", "kind"), properties = mapOf("instanceId" to schema_fa4a387c10f5125f, "kind" to schema_034741cb26a53fe4), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -95,10 +95,6 @@ internal val schema_7c005d733590159d: RemoteSchema by lazy {
 
 internal val schema_7c8fd050dd5e98a8: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("Bearer")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_7cb5ed140c49a1dd: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("kind", "snapshot"), properties = mapOf("kind" to schema_9e712b4f87e5beb0, "snapshot" to schema_495d9e9b56460b15), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_7cccbb4b01b446c8: RemoteSchema by lazy {
@@ -187,10 +183,6 @@ internal val schema_7f0fc2dd36a6993f: RemoteSchema by lazy {
 
 internal val schema_7f27390751296eea: RemoteSchema by lazy {
     RemoteSchema(type = "string", pattern = "^pc_media_[A-Za-z0-9_-]{43}\$", unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_7f35bace73965f73: RemoteSchema by lazy {
-    RemoteSchema(unionKind = "oneOf", options = listOf(schema_ced55d8893218e84, schema_ac3c47c48ccf5bc6, schema_37c5f2164832811e, schema_174bab0c7c772746, schema_134ccbcdbce97927, schema_8234a888e59acdcd, schema_c215a52302a1f428), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_7f6bd58bd8881ec0: RemoteSchema by lazy {

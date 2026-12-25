@@ -38,6 +38,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
     results,
     {
       core = true,
+      browserLayout = core,
       tui = true,
       website = false,
       testPerf = true,
@@ -52,6 +53,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
         ...process.env,
         JOB_RESULTS: JSON.stringify(results),
         CORE_REQUIRED: String(core),
+        BROWSER_LAYOUT_REQUIRED: String(browserLayout),
         TUI_REQUIRED: String(tui),
         WEBSITE_REQUIRED: String(website),
         TEST_PERF_REQUIRED: String(testPerf),
@@ -110,6 +112,19 @@ void test("core qualification has an unconditional gate covering every CI job", 
     }),
     0,
   );
+  assert.equal(
+    evaluate(
+      { ...rendererOnlyCore, browser_layout: skipped },
+      {
+        core: true,
+        browserLayout: false,
+        tui: false,
+        testPerf: false,
+        ...skippedHelpers,
+      },
+    ),
+    0,
+  );
   const documentationOnly = Object.fromEntries(
     jobs.ci_gate.needs.map((name) => [
       name,
@@ -140,48 +155,44 @@ void test("core qualification has an unconditional gate covering every CI job", 
   assert.equal(evaluate(documentationOnly, websiteOnly), 1);
 });
 
-void test("nightly publication is triggered by qualification, with one serialized alias owner", async () => {
-  const workflow = await load("deploy-nightly-pwa");
-  assert.equal(workflow.on.push, undefined, "A master push must not deploy independently of CI");
-  assert.deepEqual(
-    workflow.on.workflow_run.workflows,
-    ["CI"],
-    "A native-only failure must not freeze the web-only nightly",
-  );
-  assert.deepEqual(workflow.on.workflow_run.types, ["completed"]);
-  assert.deepEqual(workflow.on.workflow_run.branches, ["master"]);
-  assert.ok(Object.hasOwn(workflow.on, "workflow_dispatch"));
-  assert.equal(workflow.concurrency.group, "deploy-nightly-pwa-master");
+void test("the nightly PWA deploys only from the nightly release, at the released commit", async () => {
+  const workflow = await load("release-nightly");
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.equal(workflow.concurrency.group, "release-nightly");
   assert.equal(workflow.concurrency["cancel-in-progress"], false);
-  assert.equal(workflow.jobs.web.environment, "mobile-web");
-  assert.equal(workflow.jobs.web.needs, "qualify");
-  assert.equal(workflow.jobs.web.if, "${{ needs.qualify.outputs.qualified == 'true' }}");
-  assert.equal(workflow.permissions.actions, "read");
-  assert.equal(
-    workflow.jobs.qualify.environment,
-    undefined,
-    "Qualification must not access deployment secrets",
-  );
-  assert.match(workflow.jobs.qualify.if, /github\.ref == 'refs\/heads\/master'/);
-  const checkout = workflow.jobs.web.steps.find((step) =>
-    step.uses?.startsWith("actions/checkout@"),
-  );
-  assert.equal(checkout.with.ref, "${{ needs.qualify.outputs.sha }}");
+  const job = workflow.jobs.deploy_pwa;
+  assert.deepEqual(job.needs, ["prepare", "release"]);
+  assert.equal(job.if, "${{ !inputs.dry_run && needs.prepare.outputs.skip != 'true' }}");
+  assert.equal(job.environment, "mobile-web");
+  assert.deepEqual(job.permissions, { contents: "read" });
+  const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+  assert.equal(checkout.with.ref, "${{ needs.prepare.outputs.source_ref }}");
   assert.equal(checkout.with["persist-credentials"], false);
-  const publish = workflow.jobs.web.steps.find(
-    (step) => step.name === "Deploy and update nightly alias",
-  );
-  const beforeUpload = publish.run.indexOf(
-    'node scripts/qualify-nightly-pwa.mjs --require "$QUALIFIED_SHA"',
-  );
+  const publish = job.steps.find((step) => step.name === "Deploy and update nightly alias");
   const upload = publish.run.indexOf("vercel deploy --prebuilt");
-  const beforeAlias = publish.run.lastIndexOf(
-    'node scripts/qualify-nightly-pwa.mjs --require "$QUALIFIED_SHA"',
-  );
   const alias = publish.run.indexOf("vercel alias set");
-  assert.ok(
-    beforeUpload >= 0 && beforeUpload < upload && upload < beforeAlias && beforeAlias < alias,
-  );
+  assert.ok(upload >= 0 && upload < alias);
+  // Vercel's preview environment is what selects the nightly channel.
+  const pull = job.steps.find((step) => step.name === "Pull Vercel environment");
+  assert.match(pull.run, /--environment=preview/u);
+  assert.ok(job.steps.every((step) => !/--prod\b/u.test(step.run ?? "")));
+  assert.equal(job.env.NIGHTLY_ALIAS, "app-nightly.poracode.com");
+});
+
+void test("rerunning an older nightly cannot move the PWA alias backwards", async () => {
+  const { deploy_pwa: job } = (await load("release-nightly")).jobs;
+  const guard = job.steps[0];
+  assert.equal(guard.name, "Require the newest nightly");
+  assert.equal(guard.shell, "bash", "pipefail must stop the job when the tag lookup fails");
+  const run = (tag, mockGh) =>
+    spawnSync(workflowBash(), ["-eo", "pipefail", "-c", `gh() { ${mockGh}; }\n${guard.run}`], {
+      env: { ...process.env, ...job.env, GITHUB_REPOSITORY: "o/r", RELEASE_TAG: tag },
+      encoding: "utf8",
+    }).status;
+  const published = "printf '%s\\n' 202612240147 202612221025";
+  assert.equal(run("v1.2.0-nightly.202612240147", published), 0);
+  assert.equal(run("v1.3.0-nightly.202612221025", published), 1);
+  assert.notEqual(run("v1.2.0-nightly.202612240147", "return 1"), 0);
 });
 
 void test("native qualification preserves every existing contract, build, and foundation prerequisite", async () => {

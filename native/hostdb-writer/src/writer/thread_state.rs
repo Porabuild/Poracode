@@ -41,7 +41,11 @@ impl Timing {
         } else if active(status) {
             self.start = Some(if active(&self.status) { start } else { now }.to_owned());
         }
-        if let Some(stamp) = updated.filter(|stamp| *stamp > self.updated.as_str()) {
+        // Every state event is stamped, also when a session merely opens or closes.
+        // Only work is activity; clients apply the same rule to live events.
+        if let Some(stamp) =
+            updated.filter(|stamp| status == "working" && *stamp > self.updated.as_str())
+        {
             self.updated = stamp.to_owned();
         } else if entering && now > self.updated.as_str() {
             self.updated = now.to_owned();
@@ -51,12 +55,22 @@ impl Timing {
 }
 
 pub(super) fn persist(conn: &Connection, event: &Value) -> OpResult<Value> {
+    // A queued batch of states supplies its own transaction.
+    if !conn.is_autocommit() {
+        return apply(conn, event);
+    }
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_failed)?;
+    let applied = apply(&tx, event)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(applied)
+}
+
+fn apply(tx: &Connection, event: &Value) -> OpResult<Value> {
     let id = req_str(event, "threadId")?;
     let status = req_str(event, "status")?;
     let attention = req_str(event, "attention")?;
-    let tx =
-        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_failed)?;
-    let Some(owner) = read_stored_thread(&tx, &id)? else {
+    let Some(owner) = read_stored_thread(tx, &id)? else {
         return Ok(Value::Bool(false));
     };
     if event["agentKind"]
@@ -112,18 +126,15 @@ pub(super) fn persist(conn: &Connection, event: &Value) -> OpResult<Value> {
     } else {
         None
     };
-    let can_resume = if mutable {
+    let can_resume = if mutable && event["canResumeWithConfig"].is_boolean() {
         bool_to_int(event.get("canResumeWithConfig"))
     } else {
         owner.can_resume_with_config
     };
-    let error = if status == "error" {
-        event["errorMessage"].as_str()
-    } else {
-        None
-    };
+    let error = event["errorMessage"].as_str();
     tx.execute(
-        "UPDATE threads SET status=:status, attention=:attention, error_message=:error,
+        "UPDATE threads SET status=:status, attention=:attention,
+         error_message=CASE WHEN :status='error' THEN coalesce(:error,error_message) END,
          can_resume_with_config=:resume, config=coalesce(:config,config),
          session_ref=coalesce(:session,session_ref), thread_status_source=coalesce(:source,thread_status_source),
          updated_at=:updated, active_turn_started_at=:start, last_turn_started_at=:last_start,
@@ -135,16 +146,15 @@ pub(super) fn persist(conn: &Connection, event: &Value) -> OpResult<Value> {
     ).map_err(sql_failed)?;
     if event["turnStopRequested"] == true {
         let stopped = Value::String("stopped".into());
-        update_thread_interrupted_turn(&tx, &id, active(&status).then_some(&stopped))?;
+        update_thread_interrupted_turn(tx, &id, active(&status).then_some(&stopped))?;
     } else if let Some(marker) = event.get("interruptedTurn") {
-        update_thread_interrupted_turn(&tx, &id, Some(marker))?;
+        update_thread_interrupted_turn(tx, &id, Some(marker))?;
     } else if status == "working" && timing.status != "working" {
-        update_thread_interrupted_turn(&tx, &id, None)?;
+        update_thread_interrupted_turn(tx, &id, None)?;
     }
     if record && let Some(begin) = timing.last_start.as_deref() {
-        record_completion(&tx, &id, begin, &now)?;
+        record_completion(tx, &id, begin, &now)?;
     }
-    tx.commit().map_err(sql_failed)?;
     Ok(Value::Bool(true))
 }
 
@@ -219,5 +229,37 @@ mod tests {
             (1, first.into(), last.into(), "answer".into(), first.into())
         );
         Ok(())
+    }
+
+    #[test]
+    fn only_a_working_state_moves_the_activity_time() {
+        let stored = "2026-10-01T10:00:00.000Z";
+        let later = "2026-10-01T10:00:05.000Z";
+        let after = |from: &str, to: &str, stamp: Option<&str>| {
+            let mut timing = Timing {
+                status: from.into(),
+                updated: stored.into(),
+                start: None,
+                last_start: None,
+                last_end: None,
+            };
+            timing.transition(to, stamp, later);
+            timing.updated
+        };
+        for (from, to) in [
+            ("inactive", "launching"),
+            ("launching", "idle"),
+            ("inactive", "idle"),
+            ("idle", "inactive"),
+            ("working", "idle"),
+            ("working", "needs_reply"),
+            ("idle", "error"),
+        ] {
+            assert_eq!(after(from, to, Some(later)), stored, "{from} -> {to}");
+        }
+        assert_eq!(after("idle", "working", Some(later)), later);
+        assert_eq!(after("idle", "working", None), later);
+        assert_eq!(after("working", "working", Some(later)), later);
+        assert_eq!(after("working", "working", None), stored);
     }
 }

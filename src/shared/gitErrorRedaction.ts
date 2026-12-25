@@ -45,6 +45,16 @@ function redactAssignmentValue(
   return `${key}${separator}${quote}<redacted>${closing}`;
 }
 
+/** Masks credential-shaped text: tokens, credential assignments and long opaque runs. */
+export function redactSecretText(text: string): string {
+  return text
+    .replace(FORGE_TOKEN_RX, "<redacted>")
+    .replace(AUTHORIZATION_VALUE_RX, redactAssignmentValue)
+    .replace(CREDENTIAL_ASSIGNMENT_RX, redactAssignmentValue)
+    .replace(BEARER_TOKEN_RX, "$1$2<redacted>")
+    .replace(OPAQUE_RUN_RX, "<redacted>");
+}
+
 /**
  * One log-safe line for a failed git operation. Git output can echo remote
  * URLs with credentials in the userinfo or query string, forge tokens, and
@@ -53,13 +63,7 @@ function redactAssignmentValue(
  */
 export function formatGitErrorForLog(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
-  const text = stripErrorDetails(raw)
-    .replace(URL_RX, "<url>")
-    .replace(FORGE_TOKEN_RX, "<redacted>")
-    .replace(AUTHORIZATION_VALUE_RX, redactAssignmentValue)
-    .replace(CREDENTIAL_ASSIGNMENT_RX, redactAssignmentValue)
-    .replace(BEARER_TOKEN_RX, "$1$2<redacted>")
-    .replace(OPAQUE_RUN_RX, "<redacted>")
+  const text = redactSecretText(stripErrorDetails(raw).replace(URL_RX, "<url>"))
     .replace(/\s+/gu, " ")
     .trim();
   return text.length > MAX_LOGGED_ERROR_LENGTH

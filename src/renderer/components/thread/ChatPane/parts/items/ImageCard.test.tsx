@@ -98,6 +98,7 @@ describe("ImageCard", () => {
             },
           ],
           0,
+          { composerId: "thread" },
         );
         expect(upgrade).not.toHaveBeenCalled();
         const revision = lightbox.imageLightboxRevision();
@@ -210,6 +211,7 @@ describe("ImageCard", () => {
           },
         ],
         0,
+        { composerId: "thread" },
       );
       expect(preview.mock.calls[0]![0][0]!.resource).toBe(resource);
       await act(async () => original.resolve("blob:full"));
@@ -328,6 +330,7 @@ describe("ImageCard", () => {
         expect(preview).toHaveBeenCalledExactlyOnceWith(
           [expect.objectContaining({ src: "blob:card-jpeg", resource })],
           0,
+          { composerId: "thread" },
         );
         // No live gallery holds the image, so the single-image dialog stays as opened.
         expect(upgrade).not.toHaveBeenCalled();
@@ -483,6 +486,7 @@ describe("ImageCard", () => {
       expect(preview).toHaveBeenCalledExactlyOnceWith(
         [expect.objectContaining({ src: "blob:card", width: 768, height: 512 })],
         0,
+        { composerId: "thread" },
       );
       expect(upgrade).not.toHaveBeenCalled();
       await act(async () => original.resolve("blob:full"));
@@ -522,6 +526,7 @@ describe("ImageCard", () => {
       expect(preview).toHaveBeenCalledExactlyOnceWith(
         [expect.objectContaining({ src: "blob:rotated-card", width: 600, height: 960 })],
         0,
+        { composerId: "thread" },
       );
       expect(upgrade).not.toHaveBeenCalled();
       await act(async () => original.resolve("blob:full"));
@@ -568,6 +573,7 @@ describe("ImageCard", () => {
         expect(preview).toHaveBeenCalledExactlyOnceWith(
           [expect.objectContaining({ src: "blob:card-jpeg", readBytes: expect.any(Function) })],
           0,
+          { composerId: "thread" },
         );
         expect(upgrade).not.toHaveBeenCalled();
         expect(danger).toHaveBeenCalledTimes(3);
@@ -714,6 +720,7 @@ describe("ImageCard", () => {
           },
         ],
         0,
+        { composerId: "thread" },
       );
     } finally {
       preview.mockRestore();
@@ -873,6 +880,7 @@ describe("ImageCard", () => {
           },
         ],
         0,
+        { composerId: "thread" },
       );
       expect(copyBytes).toHaveBeenCalledExactlyOnceWith(replacement);
       expect(fetchBytes).toHaveBeenCalledExactlyOnceWith(replacement.src);

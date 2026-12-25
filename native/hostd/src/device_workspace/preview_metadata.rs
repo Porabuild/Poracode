@@ -106,6 +106,7 @@ pub(super) fn android(origin: &str, token: &str, serial: &str, devices: bool) ->
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::socket::PrivateClone as _;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
@@ -144,7 +145,7 @@ mod tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut reader = BufReader::new(stream.try_clone_private().unwrap());
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             assert_eq!(

@@ -27,7 +27,8 @@ import {
 import { MobilePageHeaderActions } from "@/renderer/components/layout/MobilePageHeaderActions";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import { SidebarContext } from "@/renderer/views/MainView/parts/AppShell/AppShell";
-import { GitReviewSidebar } from "./GitReviewSidebar/GitReviewSidebar";
+import { GitReviewSidebar, type GitBranchRowControls } from "./GitReviewSidebar/GitReviewSidebar";
+import { PanelMenu } from "./GitReviewSidebar/parts/PanelMenu";
 import { GitReviewTouchMenus } from "./GitReviewTouchMenus";
 import { addGitRemote, initGitRepository } from "./initGitRepository";
 
@@ -56,6 +57,7 @@ export function GitReviewPanel(props: {
   hideToolbar?: boolean;
   touchMode?: boolean;
   compactHeaderActions?: boolean;
+  threadId?: string | undefined;
 }) {
   const {
     project,
@@ -71,6 +73,7 @@ export function GitReviewPanel(props: {
     hideToolbar,
     touchMode,
     compactHeaderActions,
+    threadId,
   } = props;
   const { t } = useLingui();
   const threadRemoveAction = useSharedSettings((s) => s.threadRemoveAction);
@@ -157,9 +160,7 @@ export function GitReviewPanel(props: {
       }
       // Manual refresh runs a full sync: git fetch + snapshot (status,
       // branches, worktrees, gh check) + per-worktree status + source-branch
-      // info + PR data. Matches the periodic fetchRemotes path in
-      // useGitRefresh so the button surface and the background loop converge
-      // on the same state.
+      // info + PR data.
       await refreshGitProject({ id: project.id, location: project.location }, "manual", "full", {
         fetchRemote: true,
       });
@@ -178,6 +179,120 @@ export function GitReviewPanel(props: {
       createNew,
     });
   }
+
+  // The branch row is rendered inside the sidebar, which owns the sync state.
+  const renderBranchRow = ({ sync, worktreeActions }: GitBranchRowControls) => (
+    <div
+      className={`flex h-8 shrink-0 items-center gap-1.5 text-xs leading-tight ${hideHeader ? "pl-2 pr-2.5" : "pl-2.5 pr-2"}`}
+    >
+      {gitStatus?.branch ? (
+        <>
+          {statusKey ? (
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <span className={branchPillClass}>
+                <GitBranch className="size-3 shrink-0 text-muted/60" />
+                <Tooltip delay={300}>
+                  <Tooltip.Trigger className="min-w-0 flex-1" tabIndex={-1} role="none">
+                    <span className="block truncate text-muted">{gitStatus.branch}</span>
+                  </Tooltip.Trigger>
+                  <Tooltip.Content placement="bottom">{gitStatus.branch}</Tooltip.Content>
+                </Tooltip>
+              </span>
+            </div>
+          ) : (
+            <BranchSelector
+              className="min-w-0 flex-1"
+              projectId={project.id}
+              currentBranch={gitStatus.branch}
+              value={gitStatus.branch}
+              onSwitchBranch={handleSwitchBranch}
+              hideWorktreeToggle
+              showMoveBranchAction
+              {...(project.scripts?.worktreeCopyPatterns
+                ? { moveBranchCopyIgnoredPatterns: project.scripts.worktreeCopyPatterns }
+                : {})}
+              popoverPlacement="bottom"
+              trigger={
+                <button
+                  type="button"
+                  className={`${branchPillClass} max-w-full cursor-pointer transition-colors hover:bg-[var(--row-hover)] hover:text-foreground`}
+                  aria-label={t`Switch branch`}
+                >
+                  <GitBranch className="size-3 shrink-0 text-muted/60" />
+                  <span className="block truncate text-left text-muted">{gitStatus.branch}</span>
+                </button>
+              }
+            />
+          )}
+          {sync}
+        </>
+      ) : (
+        <div className="min-w-0 flex-1 truncate font-medium text-foreground">
+          {hideHeader ? null : project.name}
+        </div>
+      )}
+      <PanelMenu
+        label={t`More branch options`}
+        isBusy={refreshing}
+        groups={[
+          [
+            {
+              id: "refresh",
+              label: t`Refresh`,
+              icon: <RefreshCw className="size-3.5" />,
+              isDisabled: refreshing,
+              onAction: () => void handleRefresh(),
+            },
+            {
+              id: "wrap",
+              label: wrapLines ? t`No wrap` : t`Wrap lines`,
+              icon: <WrapText className="size-3.5" />,
+              onAction: () => setWrapLines((wrap) => !wrap),
+            },
+          ],
+          worktreeActions,
+          onRemove
+            ? [
+                threadRemoveAction === "archive"
+                  ? {
+                      id: "remove",
+                      label: t`Archive`,
+                      icon: <Archive className="size-3.5" />,
+                      onAction: onRemove,
+                    }
+                  : {
+                      id: "remove",
+                      label: t`Delete`,
+                      icon: <Trash2 className="size-3.5" />,
+                      variant: "danger" as const,
+                      onAction: onRemove,
+                    },
+              ]
+            : [],
+        ]}
+      />
+      {hideHeader ? null : (
+        <>
+          <button
+            type="button"
+            className={panelHeaderIconButtonClass}
+            title={t`Open as page`}
+            onClick={onExpandToOverlay}
+          >
+            <Maximize2 className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            className={panelHeaderIconButtonClass}
+            title={t`Hide`}
+            onClick={onClose}
+          >
+            <PanelRightClose className="size-3.5" />
+          </button>
+        </>
+      )}
+    </div>
+  );
 
   const sidebar = (
     <GitReviewSidebar
@@ -215,6 +330,8 @@ export function GitReviewPanel(props: {
       statusKey={statusKey}
       mode="panel"
       wrapLines={wrapLines}
+      {...(threadId ? { threadId } : {})}
+      {...(hideToolbar ? {} : { renderBranchRow })}
     />
   );
 
@@ -235,193 +352,6 @@ export function GitReviewPanel(props: {
             </MobileCircleButton>
           </MobilePageHeaderActions>
         ) : null}
-        {/* Header — full when standalone, slim git-actions-only bar when parent provides its own header */}
-        {hideToolbar ? null : hideHeader ? (
-          <div className="flex h-7 shrink-0 items-center gap-1.5 pl-2 pr-2.5 text-xs leading-tight">
-            {gitStatus?.branch ? (
-              <>
-                {statusKey ? (
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span className={branchPillClass}>
-                      <GitBranch className="size-3 shrink-0 text-muted/60" />
-                      <Tooltip delay={300}>
-                        <Tooltip.Trigger className="min-w-0 flex-1" tabIndex={-1} role="none">
-                          <span className="block truncate text-muted">{gitStatus.branch}</span>
-                        </Tooltip.Trigger>
-                        <Tooltip.Content placement="bottom">{gitStatus.branch}</Tooltip.Content>
-                      </Tooltip>
-                    </span>
-                  </div>
-                ) : (
-                  <BranchSelector
-                    className="min-w-0 flex-1"
-                    projectId={project.id}
-                    currentBranch={gitStatus.branch}
-                    value={gitStatus.branch}
-                    onSwitchBranch={handleSwitchBranch}
-                    hideWorktreeToggle
-                    showMoveBranchAction
-                    {...(project.scripts?.worktreeCopyPatterns
-                      ? { moveBranchCopyIgnoredPatterns: project.scripts.worktreeCopyPatterns }
-                      : {})}
-                    popoverPlacement="bottom"
-                    trigger={
-                      <button
-                        type="button"
-                        className={`${branchPillClass} max-w-full cursor-pointer transition-colors hover:bg-[var(--row-hover)] hover:text-foreground`}
-                        aria-label={t`Switch branch`}
-                      >
-                        <GitBranch className="size-3 shrink-0 text-muted/60" />
-                        <span className="block truncate text-left text-muted">
-                          {gitStatus.branch}
-                        </span>
-                      </button>
-                    }
-                  />
-                )}
-                {((gitStatus.behind ?? 0) > 0 || (gitStatus.ahead ?? 0) > 0) && (
-                  <span className="shrink-0 text-muted/50">
-                    ↓{gitStatus.behind ?? 0} ↑{gitStatus.ahead ?? 0}
-                  </span>
-                )}
-              </>
-            ) : (
-              <div className="flex-1" />
-            )}
-            {onRemove && (
-              <button
-                type="button"
-                className={`${panelHeaderIconButtonClass} ${threadRemoveAction === "archive" ? "hover:bg-warning/10 hover:text-warning" : "hover:bg-danger/10 hover:text-danger"}`}
-                title={threadRemoveAction === "archive" ? t`Archive` : t`Delete`}
-                onClick={onRemove}
-              >
-                {threadRemoveAction === "archive" ? (
-                  <Archive className="size-3.5" />
-                ) : (
-                  <Trash2 className="size-3.5" />
-                )}
-              </button>
-            )}
-            <button
-              type="button"
-              className={`${panelHeaderIconButtonClass} ${wrapLines ? "text-foreground" : ""}`}
-              title={wrapLines ? t`No wrap` : t`Wrap lines`}
-              onClick={() => setWrapLines((v) => !v)}
-            >
-              <WrapText className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              className={panelHeaderIconButtonClass}
-              title={t`Refresh`}
-              onClick={() => void handleRefresh()}
-            >
-              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            </button>
-          </div>
-        ) : (
-          <div className="flex h-8 shrink-0 items-center gap-1.5 pl-2.5 pr-2 text-xs leading-tight">
-            {gitStatus?.branch ? (
-              <>
-                {statusKey ? (
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span className={branchPillClass}>
-                      <GitBranch className="size-3 shrink-0 text-muted/60" />
-                      <Tooltip delay={300}>
-                        <Tooltip.Trigger className="min-w-0 flex-1" tabIndex={-1} role="none">
-                          <span className="block truncate text-muted">{gitStatus.branch}</span>
-                        </Tooltip.Trigger>
-                        <Tooltip.Content placement="bottom">{gitStatus.branch}</Tooltip.Content>
-                      </Tooltip>
-                    </span>
-                  </div>
-                ) : (
-                  <BranchSelector
-                    className="min-w-0 flex-1"
-                    projectId={project.id}
-                    currentBranch={gitStatus.branch}
-                    value={gitStatus.branch}
-                    onSwitchBranch={handleSwitchBranch}
-                    hideWorktreeToggle
-                    showMoveBranchAction
-                    {...(project.scripts?.worktreeCopyPatterns
-                      ? { moveBranchCopyIgnoredPatterns: project.scripts.worktreeCopyPatterns }
-                      : {})}
-                    popoverPlacement="bottom"
-                    trigger={
-                      <button
-                        type="button"
-                        className={`${branchPillClass} max-w-full cursor-pointer transition-colors hover:bg-[var(--row-hover)] hover:text-foreground`}
-                        aria-label={t`Switch branch`}
-                      >
-                        <GitBranch className="size-3 shrink-0 text-muted/60" />
-                        <span className="block truncate text-left text-muted">
-                          {gitStatus.branch}
-                        </span>
-                      </button>
-                    }
-                  />
-                )}
-                {((gitStatus.behind ?? 0) > 0 || (gitStatus.ahead ?? 0) > 0) && (
-                  <span className="shrink-0 tabular-nums text-muted/50">
-                    ↓{gitStatus.behind ?? 0} ↑{gitStatus.ahead ?? 0}
-                  </span>
-                )}
-              </>
-            ) : (
-              <div className="min-w-0 flex-1 truncate font-medium text-foreground">
-                {project.name}
-              </div>
-            )}
-            {onRemove && (
-              <button
-                type="button"
-                className={`${panelHeaderIconButtonClass} ${threadRemoveAction === "archive" ? "hover:bg-warning/10 hover:text-warning" : "hover:bg-danger/10 hover:text-danger"}`}
-                title={threadRemoveAction === "archive" ? t`Archive` : t`Delete`}
-                onClick={onRemove}
-              >
-                {threadRemoveAction === "archive" ? (
-                  <Archive className="size-3.5" />
-                ) : (
-                  <Trash2 className="size-3.5" />
-                )}
-              </button>
-            )}
-            <button
-              type="button"
-              className={`${panelHeaderIconButtonClass} ${wrapLines ? "text-foreground" : ""}`}
-              title={wrapLines ? t`No wrap` : t`Wrap lines`}
-              onClick={() => setWrapLines((v) => !v)}
-            >
-              <WrapText className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              className={panelHeaderIconButtonClass}
-              title={t`Refresh`}
-              onClick={() => void handleRefresh()}
-            >
-              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            </button>
-            <button
-              type="button"
-              className={panelHeaderIconButtonClass}
-              title={t`Open as page`}
-              onClick={onExpandToOverlay}
-            >
-              <Maximize2 className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              className={panelHeaderIconButtonClass}
-              title={t`Hide`}
-              onClick={onClose}
-            >
-              <PanelRightClose className="size-3.5" />
-            </button>
-          </div>
-        )}
-
         {/* Sidebar content */}
         <div className="min-h-0 flex-1 overflow-hidden">
           {touchMode ? (

@@ -5,10 +5,13 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   utimesSync,
@@ -21,15 +24,20 @@ import { fileURLToPath } from "node:url";
 import {
   NATIVE_HELPER_TARGETS,
   UnsupportedArchError,
+  builtBinary,
   cargoBuildEnv,
-  cargoTargetDirectory,
+  cargoWorkspace,
+  copyBuiltBinary,
+  helperFingerprint,
   isCurrent,
+  launcherBuilds,
   nativeSourceFingerprint,
   parseArgs,
   prepareWindowsOrLinux,
   readHello,
   recordFreshness,
   requestedTargets,
+  resolveCargoProfile,
   runNativeHelperPrepare,
   verifyRequested,
 } from "./lib/native-helper-prepare.mjs";
@@ -38,6 +46,7 @@ import { spec as relaySpec } from "./prepare-mcp-relay.mjs";
 import { spec as gitHelperSpec } from "./prepare-git-helper.mjs";
 import { spec as hostdSpec } from "./prepare-hostd.mjs";
 import { spec as credstoreSpec } from "./prepare-credstore.mjs";
+import { DEV_HELPERS, prepareDevHelpers } from "./prepare-dev-helpers.mjs";
 
 const temps = [];
 function tempDir() {
@@ -66,6 +75,23 @@ function stubHello(dir, payload, name = "stub-helper") {
 }
 
 void describe("workspace helper freshness", () => {
+  void it("preserves identical staged executables and replaces same-size changes", () => {
+    const root = tempDir();
+    const source = join(root, "built");
+    const destination = join(root, "staged");
+    const bytes = Buffer.alloc(256 * 1024 + 1, 42);
+    writeFileSync(source, bytes);
+    copyBuiltBinary(source, destination);
+    utimesSync(destination, 1, 1);
+    const original = statSync(destination).mtimeMs;
+    copyBuiltBinary(source, destination);
+    assert.equal(statSync(destination).mtimeMs, original);
+    bytes[bytes.length - 1] = 43;
+    writeFileSync(source, bytes);
+    copyBuiltBinary(source, destination);
+    assert.deepEqual(readFileSync(destination), bytes);
+  });
+
   void it("invalidates artifacts for workspace input and binary changes, even with old mtimes", () => {
     const root = tempDir();
     const workspace = join(root, "native");
@@ -91,6 +117,11 @@ void describe("workspace helper freshness", () => {
     const fingerprint = nativeSourceFingerprint(workspace);
     assert.equal(isCurrent(binary, fingerprint, target, "release"), false);
     recordFreshness(binary, fingerprint, target, "release");
+    assert.equal(nativeSourceFingerprint(workspace), fingerprint);
+    const corpus = join(workspace, "quality", "fuzz", "corpus");
+    mkdirSync(corpus, { recursive: true });
+    writeFileSync(join(workspace, "quality", "Cargo.toml"), "[workspace]\n");
+    writeFileSync(join(corpus, "seed"), "local fuzz input");
     assert.equal(nativeSourceFingerprint(workspace), fingerprint);
     assert.equal(isCurrent(binary, fingerprint, target, "release"), true);
     assert.equal(isCurrent(binary, fingerprint, target, "dev"), false);
@@ -178,7 +209,9 @@ void describe("workspace helper freshness", () => {
     const script = join(scripts, "fixture.mjs");
     writeFileSync(script, "fixture");
     execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd: workspace });
-    const driver = new URL("./lib/native-helper-prepare.mjs", import.meta.url);
+    const driver = join(scripts, "lib", "native-helper-prepare.mjs");
+    mkdirSync(dirname(driver));
+    writeFileSync(driver, "driver");
     const previousTarget = process.env.CARGO_TARGET_DIR;
     process.env.CARGO_TARGET_DIR = join(workspace, "custom-cargo-output");
     try {
@@ -198,9 +231,9 @@ void describe("workspace helper freshness", () => {
         scriptName: "fixture",
         profile: "dev",
       };
-      const targetDirectory = cargoTargetDirectory(workspace);
+      const targetDirectory = cargoWorkspace(workspace).targetDirectory;
       const fingerprint = () =>
-        nativeSourceFingerprint(workspace, [fileURLToPath(driver), script], targetDirectory);
+        nativeSourceFingerprint(workspace, [driver, script], targetDirectory);
       const first = fingerprint();
       assert.equal(
         prepareWindowsOrLinux(
@@ -255,6 +288,22 @@ void describe("workspace helper freshness", () => {
         true,
       );
       assert.equal(execFileSync(binary, { encoding: "utf8" }), "new two two");
+      const debugBinary = builtBinary(
+        targetDirectory,
+        triple,
+        ctx.profile,
+        ctx.binaryName,
+        process.platform === "win32" ? ".exe" : "",
+      );
+      prepareWindowsOrLinux(
+        { ...ctx, profile: "release" },
+        process.platform === "win32" ? "win" : "linux",
+        [target],
+        third,
+        false,
+        targetDirectory,
+      );
+      assert.equal(execFileSync(debugBinary, { encoding: "utf8" }), "new two two");
     } finally {
       if (previousTarget === undefined) delete process.env.CARGO_TARGET_DIR;
       else process.env.CARGO_TARGET_DIR = previousTarget;
@@ -370,6 +419,207 @@ void describe("mandatory native tools", () => {
       assert.match(result.stderr, /Rust cargo\/rustup is required to build poracode-git-helper/u);
     });
   }
+});
+
+void describe("builds shared between checkouts", () => {
+  const cacheEnv = (cache) => {
+    const env = {
+      ...process.env,
+      PORACODE_NATIVE_ARTIFACT_CACHE: cache,
+      PORACODE_HEAVY_GATE_DISABLE: "1",
+    };
+    for (const name of [
+      "CI",
+      "PORACODE_RELEASE_BUILD",
+      "CARGO_TARGET_DIR",
+      "CARGO_BUILD_BUILD_DIR",
+    ])
+      delete env[name];
+    return env;
+  };
+
+  void it(
+    "stages a second checkout without compiling and rebuilds after a source edit",
+    { skip: process.platform === "darwin" && "a universal build needs both Apple targets" },
+    () => {
+      const temporary = tempDir();
+      const triple = /host: ([^\r\n]+)/u.exec(
+        execFileSync("rustc", ["-vV"], { encoding: "utf8" }),
+      )[1];
+      const platform = process.platform === "win32" ? "win" : "linux";
+      const target = { arch: process.arch, id: `${process.platform}-${process.arch}`, triple };
+      const checkout = (name) => {
+        const repoRoot = join(temporary, name);
+        const native = join(repoRoot, "native");
+        mkdirSync(join(native, "app", "src"), { recursive: true });
+        writeFileSync(
+          join(native, "Cargo.toml"),
+          '[workspace]\nmembers = ["app"]\nresolver = "2"\n',
+        );
+        writeFileSync(
+          join(native, "app", "Cargo.toml"),
+          '[package]\nname = "shared-fixture"\nversion = "0.1.0"\nedition = "2021"\n',
+        );
+        mkdirSync(join(repoRoot, "scripts", "lib"), { recursive: true });
+        for (const script of ["prepare-shared-fixture.mjs", "lib/native-helper-prepare.mjs"])
+          writeFileSync(join(repoRoot, "scripts", script), "fixture");
+        const source = join(native, "app", "src", "main.rs");
+        writeFileSync(source, 'fn main() { print!("{{\\"version\\":1}}"); }\n');
+        execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd: native });
+        const stage = join(repoRoot, "resources");
+        const spec = {
+          scriptName: "prepare-shared-fixture",
+          noun: "fixture",
+          label: "Fixture",
+          helloNoun: "Fixture",
+          binaryName: "shared-fixture",
+          crateRoot: join(native, "app"),
+          repoRoot,
+          cargoProfile: () => "dev",
+          resourcesRoot: () => stage,
+          targetTable: { win: [target], linux: [target] },
+          expectedVersion: () => 1,
+          validateHello: (hello) => assert.equal(hello.version, 1),
+          manifestFields: (hello) => ({ version: hello.version }),
+          verifyManifest: (manifest) => assert.equal(manifest.version, 1),
+          manifestMatchesHello: (manifest, hello) => manifest.version === hello.version,
+        };
+        return {
+          source,
+          compiled: () => existsSync(join(native, "target", triple)),
+          staged: () => existsSync(join(stage, "manifest.json")),
+          prepare: () =>
+            runNativeHelperPrepare(spec, {
+              platform,
+              argv: ["--host-only"],
+              env: cacheEnv(join(temporary, "cache")),
+              workspace: { ...cargoWorkspace(native), targetDirectory: join(native, "target") },
+            }),
+        };
+      };
+      const previousTarget = process.env.CARGO_TARGET_DIR;
+      delete process.env.CARGO_TARGET_DIR;
+      try {
+        const first = checkout("first");
+        first.prepare();
+        assert.equal(first.compiled(), true);
+        const second = checkout("second");
+        second.prepare();
+        assert.equal(second.staged(), true);
+        assert.equal(second.compiled(), false, "the shared build is staged as it is");
+        writeFileSync(second.source, 'fn main() { print!("{{\\"version\\":1 }}"); }\n');
+        second.prepare();
+        assert.equal(second.compiled(), true, "an edited source never reuses it");
+      } finally {
+        if (previousTarget !== undefined) process.env.CARGO_TARGET_DIR = previousTarget;
+      }
+    },
+  );
+
+  void it("replaces a WSL filesystem stage written before source fingerprints", () => {
+    const repoRoot = tempDir();
+    const native = join(repoRoot, "native");
+    const env = cacheEnv(join(repoRoot, "cache"));
+    cpSync(new URL("./lib", import.meta.url), join(repoRoot, "scripts", "lib"), {
+      recursive: true,
+    });
+    for (const name of ["prepare-wslfs.mjs", "heavy-run-gate.mjs", "native-build-seed.mjs"]) {
+      const source = new URL(`./${name}`, import.meta.url);
+      if (existsSync(source)) copyFileSync(source, join(repoRoot, "scripts", name));
+    }
+    mkdirSync(join(native, "wslfs", "src"), { recursive: true });
+    writeFileSync(join(native, "Cargo.toml"), '[workspace]\nmembers = ["wslfs"]\n');
+    writeFileSync(join(native, "Cargo.lock"), "");
+    writeFileSync(
+      join(native, "wslfs", "Cargo.toml"),
+      '[package]\nname = "poracode-wslfs"\nversion = "0.1.0"\nedition = "2021"\n',
+    );
+    writeFileSync(join(native, "wslfs", "src", "main.rs"), "fn main() {}\n");
+    writeFileSync(
+      join(native, "wslfs", "src", "protocol.rs"),
+      "pub const WSLFS_PROTOCOL_VERSION: u32 = 1;\n",
+    );
+    const stage = join(repoRoot, "resources", "wsl-helpers", "wslfs");
+    const targets = ["linux-x64", "linux-arm64"];
+    const staged = (target) => join(stage, target, "poracode-wslfs");
+    for (const target of targets) {
+      mkdirSync(join(stage, target), { recursive: true });
+      writeFileSync(staged(target), "old build");
+    }
+    const manifestPath = join(stage, "manifest.json");
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({ helper: "poracode-wslfs", protocolVersion: 1, targets }),
+    );
+    const metadata = JSON.parse(
+      execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], {
+        cwd: native,
+        encoding: "utf8",
+        env,
+      }),
+    );
+    const sourceSha256 = helperFingerprint({
+      repoRoot,
+      scriptName: "prepare-wslfs",
+      binaryName: "poracode-wslfs",
+      targetDirectory: metadata.target_directory,
+      packages: metadata.packages,
+      env,
+    });
+    const builds = launcherBuilds({
+      repoRoot,
+      name: "prepare-wslfs",
+      sourceSha256,
+      enabled: true,
+      env,
+    });
+    for (const target of targets) {
+      const compiled = join(repoRoot, "built", target, "poracode-wslfs");
+      mkdirSync(dirname(compiled), { recursive: true });
+      writeFileSync(compiled, `new ${target}`);
+      builds.compiled(target, compiled);
+    }
+    builds.share(targets);
+
+    const prepare = () => {
+      const result = spawnSync(
+        process.execPath,
+        [join(repoRoot, "scripts", "prepare-wslfs.mjs"), "--dev"],
+        { encoding: "utf8", env },
+      );
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      return result.stdout;
+    };
+    assert.match(prepare(), /reused a build shared by another checkout/u);
+    for (const target of targets)
+      assert.equal(readFileSync(staged(target), "utf8"), `new ${target}`);
+    assert.equal(JSON.parse(readFileSync(manifestPath, "utf8")).sourceFingerprint, sourceSha256);
+    assert.match(prepare(), /are current, skipping/u);
+    writeFileSync(staged("linux-x64"), "damaged");
+    assert.match(prepare(), /reused a build shared by another checkout/u);
+  });
+
+  void it("prepares every development helper in one process and names a failing one", () => {
+    const calls = [];
+    prepareDevHelpers({ prepare: (spec, io) => calls.push([spec.scriptName, io]) });
+    assert.deepEqual(
+      calls.map(([name]) => name),
+      DEV_HELPERS.map(([spec]) => spec.scriptName),
+    );
+    for (const [name, io] of calls) {
+      assert.equal(io.argv[0], "--host-only", name);
+      assert.equal(io.workspace, calls[0][1].workspace, "the workspace is queried once");
+    }
+    assert.throws(
+      () =>
+        prepareDevHelpers({
+          prepare: () => {
+            throw new Error("compile error");
+          },
+        }),
+      /\[prepare-hostd\] compile error/u,
+    );
+  });
 });
 
 void describe("unsupported native helper architecture", () => {
@@ -796,5 +1046,24 @@ void describe("--hello handshake and manifest verify", () => {
     });
     assert.notEqual(stableFp, nightlyFp);
     assert.equal(nightlyFp, nightlyLegacyFp);
+  });
+
+  void it("defaults local --host-only release builds to ci-release while preserving CI and packaging release builds", () => {
+    assert.equal(resolveCargoProfile("release", {}, { hostOnly: true }), "ci-release");
+    assert.equal(resolveCargoProfile("release", {}, { hostOnly: false }), "release");
+    assert.equal(resolveCargoProfile("release", { CI: "true" }, { hostOnly: true }), "release");
+    assert.equal(
+      resolveCargoProfile("release", { PORACODE_RELEASE_BUILD: "1" }, { hostOnly: true }),
+      "release",
+    );
+    assert.equal(
+      resolveCargoProfile(
+        "release",
+        { PORACODE_NATIVE_CARGO_PROFILE: "release" },
+        { hostOnly: true },
+      ),
+      "release",
+    );
+    assert.equal(resolveCargoProfile("dev", {}, { hostOnly: true }), "dev");
   });
 });

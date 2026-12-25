@@ -14,6 +14,7 @@ import {
   runGitSyncCommand,
   showGitActionError,
 } from "@/renderer/actions/gitCommandRunner";
+import { resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
 
 const MAX_PROBLEM_MESSAGE_LENGTH = 200;
 
@@ -138,17 +139,13 @@ export function SyncBadge(props: {
     try {
       if (syncAction === "push") {
         if (props.worktreePath) {
-          const thread = useAppStore
-            .getState()
-            .threads.find(
-              (candidate) =>
-                candidate.worktreePath === props.worktreePath && candidate.worktreeBranch,
-            );
+          // The checkout may have moved to another branch since its thread started.
+          const branch = resolveWorktreeBranch(props.projectId, props.worktreePath);
           await runGitSyncCommand({
             command: "push",
             projectLocation: location,
             remote: "origin",
-            ...(thread?.worktreeBranch ? { branch: thread.worktreeBranch } : {}),
+            ...(branch ? { branch } : {}),
             setUpstream: true,
           });
         } else {
@@ -165,8 +162,6 @@ export function SyncBadge(props: {
       }
 
       // Eagerly refresh git status so the badge updates immediately.
-      // The file watcher is disabled for WSL projects, so without this
-      // the badge would stay stale until the next periodic fetch.
       await refreshStatus();
     } catch (error) {
       showGitActionError(error, {

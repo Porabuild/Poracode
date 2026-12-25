@@ -1,5 +1,6 @@
 //! HTTP proxy for an authenticated browser-forward origin.
 
+use crate::socket::PrivateClone as _;
 use std::collections::HashSet;
 use std::io::{Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -336,7 +337,8 @@ async fn exchange(
         status,
         content_type,
         body: bytes,
-        file: spool.map(std::sync::Arc::new),
+        file: spool
+            .map(|file| std::sync::Arc::new(crate::http_v3::ResponseFile { file, guard: None })),
         content_length: Some(head_length.unwrap_or(length)),
         cache_control,
         headers: out_headers,
@@ -525,7 +527,7 @@ pub(crate) fn stream_http(
         .try_acquire()
         .map_err(|_| V3Response::error(503, "forward_busy", "Too many forwarded requests."))?;
     let runtime = runtime().ok_or_else(failure)?;
-    let socket = client.socket().try_clone().map_err(|_| failure())?;
+    let socket = client.socket().try_clone_private().map_err(|_| failure())?;
     let _client_guard = lifetime.register_socket(&socket).map_err(|_| revoked())?;
     client.set_nonblocking(true).map_err(|_| failure())?;
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
@@ -740,7 +742,9 @@ mod tests {
         response
             .file
             .expect("spool")
-            .as_ref()
+            .file
+            .try_clone()
+            .expect("spool handle")
             .read_to_end(&mut bytes)
             .expect("read spool");
         assert_eq!(bytes.len(), MEMORY_LIMIT + 1);

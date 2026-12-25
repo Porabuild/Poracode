@@ -1,0 +1,200 @@
+diff --git a/react.js b/react.js
+index 4089a9c08b4acffb1093837fcecfa68e37b5e129..4a4f2a8146bd91005cd72a31f47e5663a468f891 100644
+--- a/react.js
++++ b/react.js
+@@ -2042,6 +2042,8 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+         positionDiff
+       });
+       const follow = state.props.maintainScrollAtEnd;
++      // Check before the correction below moves the scroller and hides the reader's scroll.
++      if (follow && peek$(ctx, "isFollowingEnd")) interruptIfReaderLeftEnd(ctx);
+       const shouldMaintainEnd = follow && !follow.animated && (dataChanged ? shouldMaintainScrollAtEndOnDataChange(state) : adjustmentSource === "item-size" ? follow.onItemLayout : adjustmentSource === "layout" && follow.onLayout) && state.didFinishInitialScroll && !state.isDragging && state.userScrollContentSize === void 0 && !state.visibleContentAnchor && !state.scrollingTo && !((_a5 = ctx.scrollRequestTracker) == null ? void 0 : _a5.isWaitingToRun()) && peek$(ctx, "isFollowingEnd");
+       if (shouldMaintainEnd) {
+         const endOffset = getScrollRangeEnd(ctx);
+@@ -2208,7 +2210,11 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+       if (state.props.maintainScrollAtEnd) set$(ctx, "isFollowingEnd", true);
+     }
+   }
+-  const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : void 0;
++  // One event can carry a layout correction and the reader's own movement. The
++  // correction is already in prevScroll, so any remaining distance is the reader's.
++  const readerScrollDelta = newScroll - previousComparableScroll;
++  const isCoalescedUserScroll = adjustChanged && !!(options == null ? void 0 : options.fromNativeScrollEvent) && !options.nativeGeometryChanged && !hasActiveInitialScroll(state) && Math.abs(readerScrollDelta) > 0.1 && scrollingTo === void 0 && !state.pendingNativeMVCPAdjust;
++  const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : isCoalescedUserScroll ? beginReachedEdgeUserScroll(ctx, readerScrollDelta) : void 0;
+   const didResolvePendingNativeMVCPAdjust = resolvePendingNativeMVCPAdjust(ctx, newScroll);
+   const scrollLength = state.scrollLength;
+   const isLargeUserScrollJump = scrollLength > 0 && scrollingTo === void 0 && scrollDelta > scrollLength && !state.pendingNativeMVCPAdjust;
+@@ -2399,23 +2405,26 @@ function reissueClampedNativeEndScroll(ctx) {
+     }
+   }
+ }
++// Chrome queues the scroll event, so the scroller can already be away from the end.
++function interruptIfReaderLeftEnd(ctx) {
++  var _a4, _b, _c, _d;
++  const state = ctx.state;
++  const observed = getObservedScrollOffset(ctx);
++  const comparable = Math.min(
++    state.scroll,
++    (_a4 = state.lastNativeScroll) != null ? _a4 : observed,
++    (_d = (_c = (_b = state.refScroller.current) == null ? void 0 : _b.getMaxScrollOffset) == null ? void 0 : _c.call(_b)) != null ? _d : state.scroll
++  );
++  if (!isWebScrollAwayFromEnd(ctx, observed, comparable, state.lastNativeScroll)) return false;
++  ctx.interruptUserScroll();
++  return true;
++}
+ function doMaintainScrollAtEnd(ctx, options) {
+   var _a4, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o;
+   const state = ctx.state;
+   if (state.isUnmounted) return false;
+   if (hasNativeScrollToStart(ctx)) return false;
+-  {
+-    const observed = getObservedScrollOffset(ctx);
+-    const comparable = Math.min(
+-      state.scroll,
+-      (_a4 = state.lastNativeScroll) != null ? _a4 : observed,
+-      (_d = (_c = (_b = state.refScroller.current) == null ? void 0 : _b.getMaxScrollOffset) == null ? void 0 : _c.call(_b)) != null ? _d : state.scroll
+-    );
+-    if (isWebScrollAwayFromEnd(ctx, observed, comparable, state.lastNativeScroll)) {
+-      ctx.interruptUserScroll();
+-      return false;
+-    }
+-  }
++  if (interruptIfReaderLeftEnd(ctx)) return false;
+   if (state.isDragging || state.userScrollContentSize !== void 0 || ((_f = (_e = state.refScroller.current) == null ? void 0 : _e.isScrollInRange) == null ? void 0 : _f.call(_e)) === false) {
+     finishMaintainScrollAtEnd(ctx);
+     return false;
+@@ -5320,7 +5329,7 @@ function calculateItemsInView(ctx, params = {}) {
+     let startBufferedId = null;
+     let endBuffered = null;
+     let loopStart = (_h = suppressInitialScrollSideEffects ? bootstrapInitialScrollState == null ? void 0 : bootstrapInitialScrollState.targetIndexSeed : void 0) != null ? _h : !dataChanged && startBufferedIdOrig ? indexByKey.get(startBufferedIdOrig) || 0 : 0;
+-    for (let i = loopStart; i >= 0; i--) {
++    for (let i = loopStart; i >= 0 && i < data.length; i--) {
+       const id = (_i = idCache[i]) != null ? _i : getId(state, i);
+       const top = positions[i];
+       const size = (_j = sizes.get(id)) != null ? _j : getItemSize(ctx, id, i, data[i]);
+@@ -5779,6 +5788,10 @@ function flushItemSizeUpdates(ctx, result) {
+   if (result.didChange) {
+     maybeUpdateAnchoredEndSpace(ctx);
+     checkThresholds(ctx);
++  } else if (state.anchoredEndSpacePendingReady) {
++    // A first measurement equal to its estimate changes no size, but can be
++    // the last one the anchored end space was waiting for.
++    maybeUpdateAnchoredEndSpace(ctx);
+   }
+ }
+ function updateItemSizes(ctx, measurement) {
+@@ -8253,6 +8266,14 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false, prepare
+     doMVCP: true,
+     ...reusePositions ? { preparedRange, reusePositions } : void 0
+   });
++  // Forget rows that left, so one that returns is measured again. This runs after
++  // the layout pass, which still needs the old sizes to keep the reader in place.
++  const currentKeys = new Set(dataProp.map((_, index) => getId(state, index)));
++  for (const sizes of [state.sizes, state.sizesKnown]) {
++    for (const key of sizes.keys()) {
++      if (!currentKeys.has(key)) sizes.delete(key);
++    }
++  }
+   if ((_a4 = state.pendingEndMeasurements) == null ? void 0 : _a4.size) {
+     const removedMeasurements = new Set(state.pendingEndMeasurements);
+     for (let index = 0; index < dataProp.length && removedMeasurements.size; index++) {
+diff --git a/react.mjs b/react.mjs
+index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..1edf4c7a3be8d5fba48161353298e6b8624928db 100644
+--- a/react.mjs
++++ b/react.mjs
+@@ -2021,6 +2021,8 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+         positionDiff
+       });
+       const follow = state.props.maintainScrollAtEnd;
++      // Check before the correction below moves the scroller and hides the reader's scroll.
++      if (follow && peek$(ctx, "isFollowingEnd")) interruptIfReaderLeftEnd(ctx);
+       const shouldMaintainEnd = follow && !follow.animated && (dataChanged ? shouldMaintainScrollAtEndOnDataChange(state) : adjustmentSource === "item-size" ? follow.onItemLayout : adjustmentSource === "layout" && follow.onLayout) && state.didFinishInitialScroll && !state.isDragging && state.userScrollContentSize === void 0 && !state.visibleContentAnchor && !state.scrollingTo && !((_a5 = ctx.scrollRequestTracker) == null ? void 0 : _a5.isWaitingToRun()) && peek$(ctx, "isFollowingEnd");
+       if (shouldMaintainEnd) {
+         const endOffset = getScrollRangeEnd(ctx);
+@@ -2187,7 +2189,11 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+       if (state.props.maintainScrollAtEnd) set$(ctx, "isFollowingEnd", true);
+     }
+   }
+-  const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : void 0;
++  // One event can carry a layout correction and the reader's own movement. The
++  // correction is already in prevScroll, so any remaining distance is the reader's.
++  const readerScrollDelta = newScroll - previousComparableScroll;
++  const isCoalescedUserScroll = adjustChanged && !!(options == null ? void 0 : options.fromNativeScrollEvent) && !options.nativeGeometryChanged && !hasActiveInitialScroll(state) && Math.abs(readerScrollDelta) > 0.1 && scrollingTo === void 0 && !state.pendingNativeMVCPAdjust;
++  const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : isCoalescedUserScroll ? beginReachedEdgeUserScroll(ctx, readerScrollDelta) : void 0;
+   const didResolvePendingNativeMVCPAdjust = resolvePendingNativeMVCPAdjust(ctx, newScroll);
+   const scrollLength = state.scrollLength;
+   const isLargeUserScrollJump = scrollLength > 0 && scrollingTo === void 0 && scrollDelta > scrollLength && !state.pendingNativeMVCPAdjust;
+@@ -2378,23 +2384,26 @@ function reissueClampedNativeEndScroll(ctx) {
+     }
+   }
+ }
++// Chrome queues the scroll event, so the scroller can already be away from the end.
++function interruptIfReaderLeftEnd(ctx) {
++  var _a4, _b, _c, _d;
++  const state = ctx.state;
++  const observed = getObservedScrollOffset(ctx);
++  const comparable = Math.min(
++    state.scroll,
++    (_a4 = state.lastNativeScroll) != null ? _a4 : observed,
++    (_d = (_c = (_b = state.refScroller.current) == null ? void 0 : _b.getMaxScrollOffset) == null ? void 0 : _c.call(_b)) != null ? _d : state.scroll
++  );
++  if (!isWebScrollAwayFromEnd(ctx, observed, comparable, state.lastNativeScroll)) return false;
++  ctx.interruptUserScroll();
++  return true;
++}
+ function doMaintainScrollAtEnd(ctx, options) {
+   var _a4, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o;
+   const state = ctx.state;
+   if (state.isUnmounted) return false;
+   if (hasNativeScrollToStart(ctx)) return false;
+-  {
+-    const observed = getObservedScrollOffset(ctx);
+-    const comparable = Math.min(
+-      state.scroll,
+-      (_a4 = state.lastNativeScroll) != null ? _a4 : observed,
+-      (_d = (_c = (_b = state.refScroller.current) == null ? void 0 : _b.getMaxScrollOffset) == null ? void 0 : _c.call(_b)) != null ? _d : state.scroll
+-    );
+-    if (isWebScrollAwayFromEnd(ctx, observed, comparable, state.lastNativeScroll)) {
+-      ctx.interruptUserScroll();
+-      return false;
+-    }
+-  }
++  if (interruptIfReaderLeftEnd(ctx)) return false;
+   if (state.isDragging || state.userScrollContentSize !== void 0 || ((_f = (_e = state.refScroller.current) == null ? void 0 : _e.isScrollInRange) == null ? void 0 : _f.call(_e)) === false) {
+     finishMaintainScrollAtEnd(ctx);
+     return false;
+@@ -5299,7 +5308,7 @@ function calculateItemsInView(ctx, params = {}) {
+     let startBufferedId = null;
+     let endBuffered = null;
+     let loopStart = (_h = suppressInitialScrollSideEffects ? bootstrapInitialScrollState == null ? void 0 : bootstrapInitialScrollState.targetIndexSeed : void 0) != null ? _h : !dataChanged && startBufferedIdOrig ? indexByKey.get(startBufferedIdOrig) || 0 : 0;
+-    for (let i = loopStart; i >= 0; i--) {
++    for (let i = loopStart; i >= 0 && i < data.length; i--) {
+       const id = (_i = idCache[i]) != null ? _i : getId(state, i);
+       const top = positions[i];
+       const size = (_j = sizes.get(id)) != null ? _j : getItemSize(ctx, id, i, data[i]);
+@@ -5758,6 +5767,10 @@ function flushItemSizeUpdates(ctx, result) {
+   if (result.didChange) {
+     maybeUpdateAnchoredEndSpace(ctx);
+     checkThresholds(ctx);
++  } else if (state.anchoredEndSpacePendingReady) {
++    // A first measurement equal to its estimate changes no size, but can be
++    // the last one the anchored end space was waiting for.
++    maybeUpdateAnchoredEndSpace(ctx);
+   }
+ }
+ function updateItemSizes(ctx, measurement) {
+@@ -8232,6 +8245,14 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false, prepare
+     doMVCP: true,
+     ...reusePositions ? { preparedRange, reusePositions } : void 0
+   });
++  // Forget rows that left, so one that returns is measured again. This runs after
++  // the layout pass, which still needs the old sizes to keep the reader in place.
++  const currentKeys = new Set(dataProp.map((_, index) => getId(state, index)));
++  for (const sizes of [state.sizes, state.sizesKnown]) {
++    for (const key of sizes.keys()) {
++      if (!currentKeys.has(key)) sizes.delete(key);
++    }
++  }
+   if ((_a4 = state.pendingEndMeasurements) == null ? void 0 : _a4.size) {
+     const removedMeasurements = new Set(state.pendingEndMeasurements);
+     for (let index = 0; index < dataProp.length && removedMeasurements.size; index++) {

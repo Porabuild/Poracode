@@ -35,10 +35,6 @@ msgstr "\"{name}\" supera los 2 GB, el máximo que puedes adjuntar."
 msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Poracode on the host to send larger files."
 msgstr "\"{name}\" supera los 20 MB, el máximo que acepta este host. Actualiza Poracode en el host para enviar archivos más grandes."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "(Draft)"
-msgstr "(Borrador)"
-
 #: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
 msgid "(no branch)"
 msgstr "(sin rama)"
@@ -87,6 +83,7 @@ msgstr "{0, plural, one {# archivo indicado sin contenido} other {# archivos ind
 #. placeholder {0}: changed.length
 #. placeholder {0}: details.changedFiles
 #. placeholder {0}: entry.files
+#: src/renderer/components/thread/ChatPane/parts/items/ChatPullRequestCard.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
@@ -303,10 +300,20 @@ msgstr "{0} está sin conexión. Se muestra el último estado conocido."
 msgid "{0} isn't available, so {1} stays the lead."
 msgstr "{0} no está disponible, así que {1} seguirá liderando."
 
+#. placeholder {0}: stack.layers.length
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "{0} layers"
+msgstr "{0} capas"
+
 #. placeholder {0}: summary.maxLabel
 #: src/renderer/components/thread/ThreadContextDock.tsx
 msgid "{0} limit"
 msgstr "Límite de {0}"
+
+#. placeholder {0}: badge.count
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrBadge.tsx
+msgid "{0} linked pull requests"
+msgstr "{0} pull requests vinculados"
 
 #. placeholder {0}: Math.ceil(item.downloadBytes / 1_000_000)
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -392,9 +399,9 @@ msgstr "{0} comparten el inicio de sesión aislado de este perfil. Muévelos pri
 msgid "{0} skipped"
 msgstr "{0} omitidas"
 
+#. placeholder {0}: formatTokens(activity.tokens)
 #. placeholder {0}: formatTokens(reported.tokens.total)
 #. placeholder {0}: formatTokens(snapshot.tokens.total)
-#. placeholder {0}: formatTokens(tokens.total)
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
@@ -448,7 +455,9 @@ msgstr "{0} actualizado a v{newVersion}."
 msgid "{0} updated."
 msgstr "{0} actualizado."
 
+#. placeholder {0}: activity.creditsUsed.toLocaleString(i18n.locale, { maximumFractionDigits: 2 })
 #. placeholder {0}: summary.usedLabel
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/thread/ThreadContextDock.tsx
 msgid "{0} used"
 msgstr "{0} usados"
@@ -714,7 +723,7 @@ msgstr "Intervalo de actualización automática de {label} en minutos"
 msgid "{label} can't lead a crew. Pick another model first."
 msgstr "{label} no puede liderar un equipo. Elige otro modelo primero."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/useCopyValue.ts
 msgid "{label} copied."
 msgstr "Se copió {label}."
 
@@ -824,6 +833,10 @@ msgstr "{projectName} en {targetLabel} no es un repositorio de Git, por lo que s
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 msgid "{projectName} Settings"
 msgstr "Ajustes de {projectName}"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "{promptCount, plural, one {Attach # prompt to composer} other {Attach # prompts to composer}}"
+msgstr "{promptCount, plural, one {Adjuntar # prompt al composer} many {Adjuntar # prompts al composer} other {Adjuntar # prompts al composer}}"
 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{prompts, plural, one {# prompt} other {# prompts}} this week"
@@ -947,6 +960,10 @@ msgstr "@scope/plugin@version"
 msgid "/skill-creator-poracode Create a new managed skill for {destinationLabel}."
 msgstr "/skill-creator-poracode Crea un nuevo skill gestionado para {destinationLabel}."
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "#123 or https://github.com/owner/repo/pull/123"
+msgstr "#123 o https://github.com/owner/repo/pull/123"
+
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 msgid "© {currentYear} Serhii Vecherenko. All rights reserved."
 msgstr "© {currentYear} Serhii Vecherenko. Todos los derechos reservados."
@@ -961,11 +978,17 @@ msgstr "+{0}"
 msgid "+{0} more"
 msgstr "+{0} más"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 msgid "+{hidden} more"
 msgstr "+{hidden} más"
+
+#: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
+msgid "<0/> added this to the merge queue"
+msgstr "<0/> añadió esto a la cola de fusión"
 
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
 msgid "<0/> changed the base branch"
@@ -1030,6 +1053,15 @@ msgstr "<0/> quitó la etiqueta <1/>"
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
 msgid "<0/> removed the review request for <1>{reviewer}</1>"
 msgstr "<0/> eliminó la solicitud de revisión a <1>{reviewer}</1>"
+
+#: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
+msgid "<0/> removed this from the merge queue"
+msgstr "<0/> eliminó esto de la cola de fusión"
+
+#. placeholder {0}: event.text.replaceAll(/[-_]/gu, " ")
+#: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
+msgid "<0/> removed this from the merge queue ({0})"
+msgstr "<0/> eliminó esto de la cola de fusión ({0})"
 
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
 msgid "<0/> renamed this"
@@ -1253,6 +1285,10 @@ msgstr "Acerca de la longitud de contexto"
 msgid "About cost breakdown"
 msgstr "Acerca del desglose de costes"
 
+#: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
+msgid "About host-owned environments"
+msgstr "Acerca de los entornos propiedad del host"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About model sources"
 msgstr "Acerca de las fuentes de modelos"
@@ -1260,6 +1296,14 @@ msgstr "Acerca de las fuentes de modelos"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "About recorded token categories"
 msgstr "Acerca de las categorías de tokens registradas"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+msgid "About remote projects"
+msgstr "Acerca de los proyectos remotos"
+
+#: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
+msgid "About SSH connections"
+msgstr "Acerca de las conexiones SSH"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "About subscription bill"
@@ -1305,7 +1349,7 @@ msgstr "Aceptar cambio entrante"
 msgid "Accessibility inspector"
 msgstr "Inspector de accesibilidad"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Account"
 msgstr "Cuenta"
 
@@ -1326,7 +1370,7 @@ msgstr "Etiqueta de la cuenta"
 msgid "Account label for {0}"
 msgstr "Etiqueta de la cuenta para {0}"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Account options"
 msgstr "Opciones de cuenta"
 
@@ -1454,7 +1498,7 @@ msgstr "La actividad en <0>{0}</0> subió un {1}% esta semana"
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Add"
 msgstr "Añadir"
@@ -1589,7 +1633,7 @@ msgid "Add files, drop here, or paste an image"
 msgstr "Añade archivos, suéltalos aquí o pega una imagen"
 
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add folder"
 msgstr "Añadir carpeta"
 
@@ -1629,6 +1673,7 @@ msgid "Add profile"
 msgstr "Agregar perfil"
 
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add project"
 msgstr "Agregar proyecto"
 
@@ -1707,6 +1752,14 @@ msgstr "Agregar a favoritos"
 msgid "Add to Home Screen"
 msgstr "Agregar a la pantalla de inicio"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+#: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
+msgid "Add to merge queue"
+msgstr "Añadir a la cola de fusión"
+
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 msgid "Add to review"
 msgstr "Añadir a la revisión"
@@ -1732,10 +1785,19 @@ msgstr "Añadir espacio de trabajo"
 msgid "Added"
 msgstr "Añadido"
 
+#. placeholder {0}: prData.number
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Added pull request #{0} to the merge queue."
+msgstr "Pull request #{0} añadido a la cola de fusión."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Additional arguments passed to each new Terminal-panel shell. Quote values containing spaces."
 msgstr "Argumentos adicionales que se pasan a cada nuevo shell del panel de terminal. Escribe entre comillas los valores que contengan espacios."
+
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
+msgid "Adds this pull request to the merge queue so checks run against the latest base branch before merging."
+msgstr "Añade este pull request a la cola de fusión para que las comprobaciones se ejecuten sobre la rama base más reciente antes de fusionar."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "Adjust your project filter."
@@ -1782,8 +1844,8 @@ msgstr "Cuando el turno se asienta (90 s)"
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Agent"
 msgstr "Agente"
@@ -2074,6 +2136,11 @@ msgstr "Permitir que los agentes lean y escriban cookies y almacenamiento"
 #: src/renderer/components/common/QrScanner.tsx
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "Permite el acceso a la cámara para este sitio en la configuración del navegador e inténtalo de nuevo, o pega el enlace de emparejamiento en su lugar."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
+msgstr "Permite conexiones en tu red local. Otras personas en la red pueden leer las conexiones HTTP. Úsalo solo en redes de confianza o configura HTTPS."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -2377,6 +2444,10 @@ msgstr "¿Seguro que quieres revertir todos los cambios sin preparar? Esto no se
 msgid "Arguments"
 msgstr "Argumentos"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Arrow"
+msgstr "Flecha"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Artifact (optional)"
 msgstr "Artefacto (opcional)"
@@ -2470,11 +2541,16 @@ msgstr "Adjuntar"
 msgid "Attach side chat"
 msgstr "Acoplar chat lateral"
 
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Attach to composer"
+msgstr "Adjuntar al composer"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
 msgid "Attach to thread"
 msgstr "Adjuntar al hilo"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
 msgid "Attached browser selection."
 msgstr "Selección del navegador adjuntada."
 
@@ -2722,6 +2798,10 @@ msgstr "Volver al texto más reciente"
 msgid "Back to plugins"
 msgstr "Volver a plugins"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Back to preview"
+msgstr "Volver a la vista previa"
+
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Back to Thread Info"
 msgstr "Volver a la información del hilo"
@@ -2747,6 +2827,7 @@ msgid "Background process restarted"
 msgstr "El proceso en segundo plano se reinició"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 msgid "Background task"
 msgstr "Tarea en segundo plano"
 
@@ -2837,6 +2918,10 @@ msgstr "Archivo binario o diff no disponible"
 msgid "Binary files can't be edited here."
 msgstr "Los archivos binarios no se pueden editar aquí."
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Black"
+msgstr "Negro"
+
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Blank crew"
 msgstr "Equipo vacío"
@@ -2853,6 +2938,7 @@ msgstr "Bloqueado por el navegador. Permite las notificaciones para este sitio e
 msgid "blocked:"
 msgstr "bloqueado:"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Blue"
 msgstr "Azul"
@@ -3234,6 +3320,7 @@ msgstr "No se puede usar esta selección de modelo en esta interfaz"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
@@ -3245,6 +3332,7 @@ msgstr "No se puede usar esta selección de modelo en esta interfaz"
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrEditSheet.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
@@ -3261,6 +3349,8 @@ msgstr "No se puede usar esta selección de modelo en esta interfaz"
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
@@ -3454,6 +3544,7 @@ msgstr "Cambiado para este hilo"
 msgid "Changelog"
 msgstr "Registro de cambios"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
 #: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
@@ -3532,12 +3623,12 @@ msgid "Chat links open in the review view when the repository is in your workspa
 msgstr "Los enlaces del chat abren la vista de revisión si el repositorio está en tu espacio de trabajo."
 
 #: src/renderer/commands/registry.ts
-msgid "Chat starred"
-msgstr "Chat destacado"
+msgid "Chat pinned to top"
+msgstr "Chat fijado arriba"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat unstarred"
-msgstr "Destacado del chat quitado"
+msgid "Chat unpinned"
+msgstr "Chat desanclado"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -3604,6 +3695,8 @@ msgstr "Comprueba el nivel de entrada en tiempo real del dispositivo seleccionad
 msgid "Check the supported languages before downloading."
 msgstr "Verifique los idiomas admitidos antes de descargar."
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Checked"
 msgstr "Seleccionado"
@@ -3710,7 +3803,7 @@ msgstr "Elige un turno completado desde el que bifurcar."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/GeneralSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose a folder"
 msgstr "Elige una carpeta"
 
@@ -3721,7 +3814,7 @@ msgstr "Elige una carpeta en {machine}"
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose a folder…"
 msgstr "Elige una carpeta…"
 
@@ -3865,6 +3958,10 @@ msgstr "Elige si los mensajes de chat enviados mientras un agente está trabajan
 msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
 msgstr "Elige si los enlaces de Poracode y las ventanas emergentes del navegador permanecen en Poracode o se abren de forma externa."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+msgid "Choose which projects appear in your sidebar."
+msgstr "Elige qué proyectos aparecen en la barra lateral."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Choose which providers show usage rings in the sidebar."
@@ -3992,8 +4089,11 @@ msgstr "Borrar objetivo"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/SidebarUsageVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Clear search"
@@ -4045,13 +4145,9 @@ msgstr "Haz clic en una línea para comentarla. Arrastra sobre los números de l
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "Haz clic en un atajo para registrar una nueva tecla, o en ＋ para añadir otro."
 
-#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
-#~ msgid "Click to scroll to prompt"
-#~ msgstr "Haz clic para desplazarte al prompt"
-
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Clone"
 msgstr "Clonar"
 
@@ -4061,7 +4157,7 @@ msgstr "Clonar"
 msgid "Clone a repository"
 msgstr "Clonar un repositorio"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Clone repo"
 msgstr "Clonar repo"
 
@@ -4225,7 +4321,7 @@ msgstr "Cerrar puerto"
 msgid "Close port {0}?"
 msgstr "¿Cerrar el puerto {0}?"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Close PR"
 msgstr "Cerrar PR"
 
@@ -4401,6 +4497,7 @@ msgstr "Contraer"
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "Collapse {label}"
 msgstr "Contraer {label}"
@@ -4497,6 +4594,7 @@ msgid "Combine with {name} ({machines})"
 msgstr "Combinar con {name} ({machines})"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Command"
 msgstr "Comando"
@@ -4595,21 +4693,20 @@ msgstr "Haz al menos un commit antes de mover este hilo."
 msgid "Commit failed: {detail}"
 msgstr "Error al confirmar: {detail}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit message"
 msgstr "Mensaje del commit"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit message (Ctrl+Enter)"
 msgstr "Mensaje del commit (Ctrl+Enter)"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Commit Message Generation"
 msgstr "Generación del mensaje del commit"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit options"
 msgstr "Opciones del commit"
 
@@ -4812,11 +4909,11 @@ msgstr "Confirmar antes de eliminar hilos"
 
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
 msgid "Confirm merge"
 msgstr "Confirmar fusión"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Conflict Resolver"
 msgstr "Resolutor de conflictos"
@@ -4856,10 +4953,6 @@ msgstr "Conecta un agente antes de supervisar PR."
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Connect an agent to create schedules."
 msgstr "Conecta un agente para crear programaciones."
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
-msgid "Connect directly, through a relay, or over SSH. Every transport uses the same Poracode remote protocol, projects, threads, and agent runtimes."
-msgstr "Conéctate directamente, mediante un relé o por SSH. Todos los transportes usan el mismo protocolo remoto de Poracode, los mismos proyectos, hilos y entornos de ejecución de agentes."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -4927,6 +5020,7 @@ msgid "Connection"
 msgstr "Conexión"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Connection details"
 msgstr "Detalles de conexión"
 
@@ -5124,10 +5218,12 @@ msgstr "Convertir en borrador"
 msgid "Cookies"
 msgstr "Cookies"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/CopyTextButton.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
 #: src/renderer/components/thread/CopyValueButton.tsx
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/RendererCrashScreen.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
@@ -5158,6 +5254,10 @@ msgstr "Copiar (recomendado)"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 msgid "Copy {0} device code {1}"
 msgstr "Copiar el código de dispositivo de {0} {1}"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Copy {label}"
+msgstr "Copiar {label}"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Copy accessibility tree"
@@ -5273,6 +5373,10 @@ msgstr "Copiar URL de Tailscale"
 msgid "Copy uncommitted changes here (keeps them on this branch)"
 msgstr "Copiar los cambios sin confirmar aquí (los mantiene en esta rama)"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Copy URL"
+msgstr "Copiar URL"
+
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Cost"
@@ -5323,6 +5427,7 @@ msgstr "No se pudo completar la fusión"
 msgid "Could not confirm that the Auto Fix thread \"{id}\" was stopped. Poracode keeps it recorded and will retry stopping it."
 msgstr "No se pudo confirmar que el hilo de Corrección automática \"{id}\" se detuvo. Poracode lo mantiene registrado y volverá a intentar detenerlo."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
 msgid "Could not copy to the clipboard."
 msgstr "No se pudo copiar al portapapeles."
@@ -5330,6 +5435,10 @@ msgstr "No se pudo copiar al portapapeles."
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Could not create the project folder."
 msgstr "No se pudo crear la carpeta del proyecto."
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Could not determine repository. Paste the full pull request URL."
+msgstr "No se pudo determinar el repositorio. Pega la URL completa del pull request."
 
 #: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
@@ -5344,10 +5453,22 @@ msgstr "No se pudo generar el mensaje de confirmación: {detail}"
 msgid "Could not import this theme. Use a version 1 theme JSON file under 32 KB with a name and valid light and dark palettes."
 msgstr "No se pudo importar este tema. Usa un archivo JSON de tema de versión 1 de menos de 32 KB con un nombre y paletas clara y oscura válidas."
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Could not link pull request."
+msgstr "No se pudo vincular el pull request."
+
 #. placeholder {0}: failure.project.name
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests for {0}."
 msgstr "No se pudieron cargar las pull requests de {0}."
+
+#: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
+msgid "Could not load pull requests."
+msgstr "No se pudieron cargar las pull requests."
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
+msgid "Could not load the workflow inputs."
+msgstr "No se pudieron cargar las entradas del workflow."
 
 #: src/renderer/components/providers/HostUsageView.tsx
 msgid "Could not load usage. Check the host connection and permissions, then try again."
@@ -5555,7 +5676,7 @@ msgstr "Informes de fallos"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Create"
 msgstr "Crear"
 
@@ -5702,6 +5823,7 @@ msgstr "Credencial usada al llamar a DeepSeek Search API o Fetch API."
 msgid "Credentials are configured."
 msgstr "Las credenciales están configuradas."
 
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageProviderCardView.tsx
 msgid "Credits"
@@ -5930,6 +6052,7 @@ msgstr "Personalizado"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "Intervalo personalizado de actualización automática en minutos. Déjalo vacío para usar el predeterminado."
 
+#: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
 msgstr "Color personalizado"
@@ -6242,6 +6365,10 @@ msgstr "Eliminar archivo"
 msgid "Delete memory?"
 msgstr "¿Eliminar recuerdo?"
 
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Delete prompt"
+msgstr "Eliminar prompt"
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Delete run"
 msgstr "Eliminar ejecución"
@@ -6352,6 +6479,10 @@ msgstr "Describe el resultado que completa este heartbeat."
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Describe what the agent should do"
 msgstr "Describe lo que debe hacer el agente"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Describe what to do here"
+msgstr "Describe qué hacer aquí"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
@@ -6710,6 +6841,14 @@ msgstr "Descartar {0}"
 msgid "Discard changes"
 msgstr "Descartar cambios"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing"
+msgstr "Descartar dibujo"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing?"
+msgstr "¿Descartar el dibujo?"
+
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 msgid "Discard experiment"
@@ -6879,6 +7018,7 @@ msgid "done"
 msgstr "listo"
 
 #. Notification status: thread is done
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
@@ -7021,6 +7161,15 @@ msgstr "Arrastra para reordenar; doble clic para editar"
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 msgid "Draggable model"
 msgstr "Modelo que se puede arrastrar"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
+msgid "Draw on page"
+msgstr "Dibujar en la página"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Drawing tools"
+msgstr "Herramientas de dibujo"
 
 #. placeholder {0}: friendlyError(err)
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
@@ -7193,6 +7342,11 @@ msgstr "Editar contraseña"
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "Edit profile"
 msgstr "Editar perfil"
+
+#. placeholder {0}: index + 1
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Edit prompt {0}"
+msgstr "Editar prompt {0}"
 
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
@@ -7423,6 +7577,10 @@ msgstr "Introduce un ID de persona o conserva la elección actual."
 msgid "Enter a port from 1 to 65535."
 msgstr "Introduce un puerto entre 1 y 65535."
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Enter a pull request number or URL."
+msgstr "Introduce un número o URL de pull request."
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Enter a repository URL."
 msgstr "Introduce una URL de repositorio."
@@ -7523,7 +7681,6 @@ msgstr "Introduce un JSON válido."
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Environment"
 msgstr "Entorno"
 
@@ -7597,6 +7754,11 @@ msgstr "Las estimaciones y los costes informados por el proveedor son vistas sep
 msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
 msgstr "Las estimaciones usan tarifas de lista en USD guardadas y fechadas para identificadores de modelo exactos a velocidad estándar de API. Excluyen suscripciones, descuentos negociados, suplementos de velocidad, herramientas e impuestos. Los precios nunca se aplican a fechas anteriores a su primera referencia verificada."
 
+#. placeholder {0}: formatEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "ETA {0}"
+msgstr "ETA {0}"
+
 #: src/renderer/views/SchedulesView/parts/ScheduleExecutionSection.tsx
 msgid "Evaluate the result after every iteration."
 msgstr "Evalúa el resultado después de cada iteración."
@@ -7659,7 +7821,6 @@ msgid "Exactly what is collected, and how to turn it off."
 msgstr "Exactamente qué se recopila y cómo desactivarlo."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Exclude from sync"
 msgstr "Excluir de la sincronización"
 
@@ -7711,6 +7872,7 @@ msgstr "Expandir"
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "Expand {label}"
 msgstr "Expandir {label}"
@@ -8224,6 +8386,10 @@ msgstr "Filtrar y ordenar"
 msgid "Filter and sort ({count} active)"
 msgstr "Filtrar y ordenar ({count} activos)"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Filter by #number, title, or branch"
+msgstr "Filtrar por #número, título o rama"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
 msgid "Filter by project"
 msgstr "Filtrar por proyecto"
@@ -8468,7 +8634,7 @@ msgid "Folder no longer exists — imports into the project chosen above."
 msgstr "La carpeta ya no existe: se importa en el proyecto elegido arriba."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
 msgstr "Ruta de carpeta en el servidor"
 
@@ -8616,6 +8782,11 @@ msgstr "Frecuencia"
 msgid "Friday at 4:00 PM"
 msgstr "Viernes a las 4:00 p. m."
 
+#. Before the base branch of a new worktree
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "from"
+msgstr "desde"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 msgid "From"
 msgstr "Desde"
@@ -8720,7 +8891,7 @@ msgstr "Gemini ejecuta este perfil con GEMINI_CLI_HOME apuntando al directorio d
 msgid "General"
 msgstr "General"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Generate commit message"
 msgstr "Generar mensaje de commit"
 
@@ -8737,13 +8908,11 @@ msgid "Generated image"
 msgstr "Imagen generada"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates commit messages from staged changes."
 msgstr "Genera mensajes de commit a partir de los cambios preparados."
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates short titles for new threads."
 msgstr "Genera títulos cortos para los nuevos hilos."
@@ -8843,6 +9012,10 @@ msgstr "Repositorio de GitHub"
 msgid "GitHub stars"
 msgstr "Estrellas de GitHub"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "GitHub's rate limit was reached. Try again later."
+msgstr "Se alcanzó el límite de solicitudes de GitHub. Inténtalo de nuevo más tarde."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
 msgstr "Archivos ignorados por Git para copiar del proyecto principal a cada nuevo worktree. Patrones estilo gitignore, uno por línea (p. ej., <0>.env.*</0>)."
@@ -8939,6 +9112,7 @@ msgid "Grant"
 msgstr "Conceder"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Granted permissions"
 msgstr "Permisos concedidos"
 
@@ -8946,6 +9120,7 @@ msgstr "Permisos concedidos"
 msgid "Granted scopes"
 msgstr "Permisos concedidos"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Green"
 msgstr "Verde"
@@ -9379,18 +9554,11 @@ msgstr "Host sin conexión. No hay datos de uso en caché disponibles."
 msgid "Host offline. Showing last known usage."
 msgstr "Host sin conexión. Se muestra el último uso conocido."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "Host settings"
-msgstr "Configuración del host"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
 msgid "Host update failed."
 msgstr "No se pudo actualizar el host."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
-msgid "Host version: {currentVersion}"
-msgstr "Versión del host: {currentVersion}"
-
+#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Host-owned environment"
@@ -9537,6 +9705,10 @@ msgstr "Se ignoró un campo desconocido en plugin.json."
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Image"
 msgstr "Imagen"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Image canvas"
+msgstr "Lienzo de imagen"
 
 #: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
 #: src/renderer/components/composer/ImageLightboxView.tsx
@@ -9703,7 +9875,6 @@ msgid "Inactive"
 msgstr "Inactivo"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Include in sync"
 msgstr "Incluir en la sincronización"
 
@@ -10060,6 +10231,7 @@ msgstr "Instalado, desactivado"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Installing"
 msgstr "Instalando"
@@ -10216,6 +10388,10 @@ msgstr "Mantener rama"
 msgid "Keep current choice"
 msgstr "Conservar la elección actual"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Keep drawing"
+msgstr "Seguir dibujando"
+
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Keep me on track"
 msgstr "Manténme encaminado"
@@ -10348,6 +10524,10 @@ msgstr "Últimos 30 días"
 msgid "Last 7 days"
 msgstr "Últimos 7 días"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Last connected {lastConnected}"
+msgstr "Última conexión: {lastConnected}"
+
 #. placeholder {0}: formatSessionTime(session.lastConnectedAt)
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Last connected: {0}"
@@ -10361,7 +10541,7 @@ msgstr "Última conexión: desconocida"
 msgid "Last evaluation:"
 msgstr "Última evaluación:"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Last progress {elapsed} ago"
 msgstr "Último progreso hace {elapsed}"
 
@@ -10535,13 +10715,33 @@ msgstr "Los comentarios de línea solo están disponibles en la revisión comple
 msgid "Lines {0}–{1}"
 msgstr "Líneas {0}–{1}"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Link"
+msgstr "Vincular"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Link as the same project"
 msgstr "Vincular como el mismo proyecto"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
 msgid "Link copied"
 msgstr "Enlace copiado"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Link on GitHub"
+msgstr "Vincular en GitHub"
+
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
+msgid "Link PR…"
+msgstr "Vincular PR…"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Link pull request"
+msgstr "Vincular pull request"
 
 #: src/renderer/components/skills/SkillImportModal.tsx
 msgid "Link to source"
@@ -10550,6 +10750,15 @@ msgstr "Vincular al origen"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Linked"
 msgstr "Vinculado"
+
+#. placeholder {0}: badge.primaryLink.number
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrBadge.tsx
+msgid "Linked pull request #{0}"
+msgstr "Pull request vinculado #{0}"
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Linked pull request stack."
+msgstr "Pila de pull requests vinculada."
 
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Linux"
@@ -10646,12 +10855,11 @@ msgstr "Cargar las notas guardadas"
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Loading"
 msgstr "Cargando"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Loading accounts…"
 msgstr "Cargando cuentas…"
 
@@ -10687,10 +10895,6 @@ msgstr "Cargando fuentes…"
 #: src/renderer/components/composer/ImageLightboxOriginalStatus.tsx
 msgid "Loading full resolution…"
 msgstr "Cargando resolución completa…"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "Loading host settings…"
-msgstr "Cargando la configuración del host…"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Loading jobs"
@@ -10750,6 +10954,7 @@ msgstr "Cargando vista previa…"
 msgid "Loading previous runs"
 msgstr "Cargando ejecuciones anteriores"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Loading pull requests"
 msgstr "Cargando pull requests"
@@ -10799,6 +11004,7 @@ msgid "Loading:"
 msgstr "Cargando:"
 
 #: src/renderer/app.tsx
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
 #: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
@@ -10807,6 +11013,7 @@ msgstr "Cargando:"
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrReadOnlyNotice.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
@@ -10816,6 +11023,7 @@ msgstr "Cargando…"
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/components/common/RemoteServerPicker.tsx
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/utils/machineLabels.ts
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
@@ -10834,6 +11042,11 @@ msgstr "Se revirtió el historial local del chat. El proveedor aún puede usar l
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Local model profile"
 msgstr "Perfil de modelo local"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Local network access"
+msgstr "Acceso a la red local"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Local Ollama"
@@ -10978,6 +11191,14 @@ msgstr "Trabajador paralelo y económico: toma una tarea estrecha e independient
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Lower brightness on supported displays while the cover is visible, then restore the previous brightness when the Mac locks again."
 msgstr "Reduce el brillo de las pantallas compatibles mientras se muestra la cubierta y restaura el brillo anterior cuando el Mac vuelve a bloquearse."
+
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
+msgid "Lower layers include a closed PR."
+msgstr "Las capas inferiores incluyen un PR cerrado."
+
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
+msgid "Lower layers include a draft PR."
+msgstr "Las capas inferiores incluyen un PR en borrador."
 
 #: src/renderer/views/SettingsOverlay/parts/ArchivedThreadsMachinePicker.tsx
 msgid "Machine"
@@ -11155,6 +11376,7 @@ msgid "Mark as viewed"
 msgstr "Marcar como visto"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "Marcar como hecho"
@@ -11450,9 +11672,18 @@ msgstr "Ajustes de memoria"
 msgid "Merge"
 msgstr "Fusionar"
 
+#. placeholder {0}: mergeScope.layers.length
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+msgid "Merge {0} PRs"
+msgstr "Fusionar {0} PR"
+
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Merge {crownedLabel}'s changes into {mergeTarget}?"
 msgstr "¿Fusionar los cambios de {crownedLabel} en {mergeTarget}?"
+
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
+msgid "Merge {layerCount} pull requests?"
+msgstr "¿Fusionar {layerCount} pull requests?"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Merge & Remove"
@@ -11497,7 +11728,6 @@ msgstr "Fusión en curso"
 msgid "Merge Locally & Remove Worktree"
 msgstr "Fusionar localmente y eliminar worktree"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
@@ -11505,21 +11735,14 @@ msgstr "Fusionar localmente y eliminar worktree"
 msgid "Merge method"
 msgstr "Método de fusión"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Merge options"
-msgstr "Opciones de fusión"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Commit"
 msgstr "Fusionar PR: Commit"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Rebase"
 msgstr "Fusionar PR: Rebase"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Squash"
 msgstr "Fusionar PR: Squash"
@@ -11531,6 +11754,10 @@ msgstr "Preparación para fusionar"
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Merge requested. Refresh to check its progress."
 msgstr "Fusión solicitada. Actualiza para comprobar su progreso."
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Merge stack"
+msgstr "Fusionar pila"
 
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "Merge status"
@@ -11559,6 +11786,16 @@ msgstr "Fusionar worktree"
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 msgid "Merged"
 msgstr "Fusionado"
+
+#. placeholder {0}: result.completedNumbers.length
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Merged {0} layer(s). Refresh to check status."
+msgstr "Se fusionaron {0} capa(s). Actualiza para comprobar el estado."
+
+#. placeholder {0}: result.completedNumbers.length
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Merged {0} pull request(s)."
+msgstr "Se fusionaron {0} pull request(s)."
 
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Merged pull requests"
@@ -11781,10 +12018,12 @@ msgstr "Superficie del modelo"
 msgid "Model usage"
 msgstr "Uso de modelos"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/buildItems.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/primaryModelRows.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/WindowedProviderModelList.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.ts
 msgid "Models"
 msgstr "Modelos"
 
@@ -11801,7 +12040,7 @@ msgstr "Modos"
 msgid "Modified"
 msgstr "Modificado"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Monitor"
 msgstr "Monitor"
 
@@ -11837,7 +12076,12 @@ msgstr "Más acciones para el candidato {0} ({label})"
 msgid "More approval options"
 msgstr "Más opciones de aprobación"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+msgid "More branch options"
+msgstr "Más opciones de rama"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "More commit options"
 msgstr "Más opciones de commit"
 
@@ -11845,7 +12089,7 @@ msgstr "Más opciones de commit"
 msgid "More people match. Refine your search."
 msgstr "Hay más personas que coinciden. Afina tu búsqueda."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrActions.tsx
 msgid "More PR actions"
 msgstr "Más acciones de PR"
 
@@ -11858,6 +12102,7 @@ msgstr "Más opciones de PR"
 msgid "More providers"
 msgstr "Más proveedores"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "Más opciones de pull request"
@@ -11870,7 +12115,8 @@ msgstr "Más opciones de programación"
 msgid "More sign-in methods"
 msgstr "Más métodos de inicio de sesión"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "More sync options"
 msgstr "Más opciones de sincronización"
 
@@ -12085,7 +12331,7 @@ msgstr "my-mcp-server"
 #: src/renderer/components/workspace/WorkspaceNameDialog.tsx
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 msgid "Name"
 msgstr "Nombre"
 
@@ -12108,6 +12354,10 @@ msgstr "Configuración MCP nativa actualizada. Inicia una nueva sesión de CLI p
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Native Providers"
 msgstr "Proveedores nativos"
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Native stacks are unavailable for this repository."
+msgstr "Las pilas nativas no están disponibles para este repositorio."
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Native support"
@@ -12566,7 +12816,7 @@ msgid "No default one-shot model configured for {provider}"
 msgstr "No hay ningún modelo predeterminado de ejecución única configurado para {provider}"
 
 #: src/renderer/components/skills/SkillsManager.tsx
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No description"
 msgstr "Sin descripción"
 
@@ -12620,7 +12870,7 @@ msgstr "Ningún archivo coincide con \"{0}\"."
 msgid "No free branch name is left for {branch}."
 msgstr "No queda ningún nombre de rama libre para {branch}."
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No GitHub CLI accounts found. Sign in with <0>gh auth login</0>, or <1>paste a clone URL</1>."
 msgstr "No se encontraron cuentas de GitHub CLI. Inicia sesión con <0>gh auth login</0>, o <1>pega una URL de clonación</1>."
 
@@ -12633,10 +12883,6 @@ msgstr "Aún no hay historial"
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "No host location is available for this machine."
 msgstr "No hay una ubicación del host disponible para esta máquina."
-
-#: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-msgid "No host-owned environments on this server yet."
-msgstr "Aún no hay entornos propiedad del host en este servidor."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "No icons found"
@@ -12682,7 +12928,9 @@ msgstr "Ninguna skill del marketplace coincide con estos filtros."
 msgid "No matches for “{query}”."
 msgstr "No hay coincidencias para “{query}”."
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 msgid "No matches."
 msgstr "Sin coincidencias."
 
@@ -12699,6 +12947,7 @@ msgstr "No hay etiquetas coincidentes."
 msgid "No matching providers."
 msgstr "No hay proveedores coincidentes."
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "No matching pull requests."
 msgstr "No hay pull requests coincidentes."
@@ -12870,9 +13119,17 @@ msgstr "Aún no hay proveedores conectados."
 msgid "No providers found"
 msgstr "No se encontraron proveedores"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+msgid "No pull request"
+msgstr "Sin pull request"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "No pull requests found."
 msgstr "No se encontraron pull requests."
+
+#: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
+msgid "No reachable projects in this workspace."
+msgstr "No hay proyectos accesibles en este espacio de trabajo."
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "No remote configured. Add a remote to enable push and pull."
@@ -12887,7 +13144,7 @@ msgstr "Todavía no hay entornos remotos conectados."
 msgid "No repositories"
 msgstr "Sin repositorios"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No repositories found."
 msgstr "No se encontraron repositorios."
 
@@ -13037,6 +13294,10 @@ msgstr "ninguno"
 msgid "None"
 msgstr "Ninguno"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "None of the signed-in GitHub accounts can access {repository}. Run \"gh auth login\" with an account that can, or check the remote."
+msgstr "Ninguna de las cuentas de GitHub con sesión iniciada puede acceder a {repository}. Ejecuta \"gh auth login\" con una cuenta que tenga acceso o revisa el remoto."
+
 #: src/renderer/actions/experimentDecisionActions.ts
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "None of these agents can run the AI comparison."
@@ -13103,6 +13364,7 @@ msgstr "Aún no se comparte con {unlinkedNames}: solo coincide el nombre del pro
 
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageTooltipBody.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Not signed in"
 msgstr "No has iniciado sesión"
 
@@ -13111,7 +13373,6 @@ msgid "Not supported"
 msgstr "No compatible"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "Sin sincronizar"
 
@@ -13391,7 +13652,6 @@ msgstr "Solo puedes editar tus propios comentarios en esta solicitud de cambios.
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
-#: src/renderer/notifications.ts
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -13487,7 +13747,6 @@ msgid "Open comment by {0}"
 msgstr "Abrir el comentario de {0}"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Open conflict resolver in"
 msgstr "Abrir el resolutor de conflictos en"
 
@@ -13554,6 +13813,7 @@ msgid "Open fullscreen"
 msgstr "Abrir en pantalla completa"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 msgid "Open Git"
 msgstr "Abrir Git"
 
@@ -13655,6 +13915,10 @@ msgstr "Abrir nueva pestaña"
 msgid "Open new threads as a full page or a side-by-side panel."
 msgstr "Abrir los nuevos hilos como una página completa o como un panel lateral."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Open on forge"
+msgstr "Abrir en el host"
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "Open on GitHub"
@@ -13709,6 +13973,10 @@ msgstr "Solicitudes abiertas"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/structuredElicitation.tsx
 msgid "Open required URL"
 msgstr "Abrir URL requerida"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Open review"
+msgstr "Abrir revisión"
 
 #. placeholder {0}: review.author.login
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEntryRow.tsx
@@ -13894,6 +14162,10 @@ msgstr "Opciones"
 msgid "or"
 msgstr "o"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Or enter a PR number or URL"
+msgstr "O introduce un número o URL de PR"
+
 #: src/renderer/utils/projectIconColors.ts
 msgid "Orange"
 msgstr "Naranja"
@@ -13904,7 +14176,7 @@ msgstr "Organización (opcional)"
 
 #: src/renderer/components/plugins/pluginCategories.ts
 #: src/renderer/components/plugins/PluginMarketplace.tsx
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredCustomValues.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
@@ -14075,10 +14347,6 @@ msgstr "Empareja con Poracode en tu escritorio para sincronizar hilos, proyectos
 msgid "Paired {0} on this device."
 msgstr "{0} vinculado en este dispositivo."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
-msgid "Paired connection"
-msgstr "Conexión emparejada"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Paired devices"
 msgstr "Dispositivos emparejados"
@@ -14131,7 +14399,7 @@ msgid "Parallel builders"
 msgstr "Constructores en paralelo"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Parent folder"
 msgstr "Carpeta principal"
 
@@ -14147,6 +14415,8 @@ msgstr "Parte del historial de esta conversación se perdió en el servidor y no
 msgid "Partial"
 msgstr "Parcial"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Partially checked"
 msgstr "Parcialmente seleccionado"
@@ -14298,6 +14568,10 @@ msgstr "día pico"
 msgid "Peak day"
 msgstr "Día pico"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Pen"
+msgstr "Lápiz"
+
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "pending"
@@ -14402,6 +14676,10 @@ msgstr "Fijar {0} arriba"
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "Fija un endpoint y un modelo compatibles con OpenAI. Los perfiles locales ejecutan un servidor y una base de datos de OpenCode aislados; nunca heredan las credenciales en la nube de la cuenta base."
+
+#: src/renderer/commands/registry.ts
+msgid "Pin chat or favorite model"
+msgstr "Fijar chat o marcar modelo como favorito"
 
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 msgid "Pin tab"
@@ -14725,7 +15003,7 @@ msgstr "PR #{prNumber}"
 msgid "PR #{prNumber}: {reviewTitle}"
 msgstr "PR #{prNumber}: {reviewTitle}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrActions.tsx
 msgid "PR actions"
 msgstr "Acciones de PR"
 
@@ -15063,7 +15341,7 @@ msgstr "Servidores MCP del proyecto"
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/GeneralSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Project name"
 msgstr "Nombre del proyecto"
 
@@ -15107,7 +15385,7 @@ msgstr "Anulaciones específicas del proyecto sobre los ajustes de búsqueda glo
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Projects"
 msgstr "Proyectos"
@@ -15130,11 +15408,16 @@ msgstr "Promoviendo este perfil al directorio de datos propio…"
 msgid "prompt"
 msgstr "prompt"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Prompt"
 msgstr "Prompt"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Prompt {draftNumber}"
+msgstr "Prompt {draftNumber}"
 
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Prompt cache hit"
@@ -15265,7 +15548,7 @@ msgstr "Publicar el worktree actual con una descripción adecuada del PR y captu
 msgid "Pull"
 msgstr "Pull"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull ({behind})"
 msgstr "Pull ({behind})"
@@ -15282,32 +15565,40 @@ msgstr "El pull no se completó. Tus cambios locales permanecen en un stash de P
 msgid "Pull failed: {detail}"
 msgstr "Error en el pull: {detail}"
 
+#. placeholder {0}: pullSource.branch
+#. placeholder {1}: pullSource.ahead
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+msgid "Pull from {0} ({1})"
+msgstr "Pull desde {0} ({1})"
+
 #. placeholder {0}: activeDialog.sourceBranch
 #: src/renderer/views/MainView/parts/PullFromSourceDialog.tsx
 msgid "Pull from {0}?"
 msgstr "¿Hacer pull desde {0}?"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
-msgid "Pull from {sourceBranch} ({sourceAhead})"
-msgstr "Pull desde {sourceBranch} ({sourceAhead})"
 
 #. placeholder {0}: vis.sourceAhead
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull from Source ({0})"
 msgstr "Pull desde origen ({0})"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Pull Rebase ({behind})"
 msgstr "Pull con rebase ({behind})"
 
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Pull request"
 msgstr "Pull request"
 
-#. placeholder {0}: pr.state
-#: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
-msgid "Pull request {0}"
-msgstr "Pull request {0}"
+#. placeholder {0}: item.number
+#. placeholder {0}: link.number
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrListPopover.tsx
+msgid "Pull request #{0}"
+msgstr "Pull request #{0}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Pull request #{number} was created, but marking it as draft failed. Refresh before changing its state."
@@ -15326,7 +15617,13 @@ msgstr "Valores predeterminados de pull requests"
 msgid "Pull request details"
 msgstr "Detalles de la pull request"
 
+#: src/renderer/components/common/GithubPollingNotice.tsx
+msgid "Pull request lookup failed"
+msgstr "Error al buscar el pull request"
+
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
 msgstr "Opciones de pull request"
 
@@ -15335,8 +15632,12 @@ msgstr "Opciones de pull request"
 msgid "Pull request sections"
 msgstr "Secciones de la pull request"
 
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/sidebarShortcuts.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrListPopover.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PullRequestsOverlay.tsx
@@ -15347,17 +15648,19 @@ msgstr "Pull requests"
 msgid "Pulling…"
 msgstr "Haciendo pull…"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push"
 msgstr "Push"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "Push ({ahead})"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "Push y crear PR"
 
@@ -15394,14 +15697,37 @@ msgstr "Preguntas"
 msgid "Queue"
 msgstr "Poner en cola"
 
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Queue entry cannot be merged."
+msgstr "La entrada de la cola no se puede fusionar."
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Queue entry locked while merging."
+msgstr "Entrada de la cola bloqueada durante la fusión."
+
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 msgid "Queue message"
 msgstr "Poner mensaje en cola"
 
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
+#: src/renderer/views/PullRequestsOverlay/list/PrListRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Queued"
 msgstr "En cola"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
+#: src/renderer/views/PullRequestsOverlay/list/PrListRow.tsx
+msgid "Queued #{queuePos}"
+msgstr "En cola #{queuePos}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Queued follow-up not found: {id}."
@@ -15414,6 +15740,10 @@ msgstr "Seguimientos en cola"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Queued follow-ups are only supported for chat threads."
 msgstr "Los seguimientos en cola solo son compatibles con hilos de chat."
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Queued for merge."
+msgstr "En cola para fusión."
 
 #. placeholder {0}: update.targetVersion
 #: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
@@ -15559,9 +15889,13 @@ msgstr "Listo para dictar."
 msgid "Ready for review"
 msgstr "Listo para revisión"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Ready for Review"
 msgstr "Listo para revisión"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Ready to merge from queue."
+msgstr "Listo para fusionar desde la cola."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Ready. New pairing codes will advertise the Tailscale HTTPS URL when serve is active."
@@ -15620,6 +15954,8 @@ msgstr "Recientes"
 
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Reconnect"
 msgstr "Reconectar"
 
@@ -15628,11 +15964,11 @@ msgid "Reconnect live preview"
 msgstr "Reconectar la vista previa en directo"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Reconnect the server to add projects."
 msgstr "Vuelve a conectar el servidor para agregar proyectos."
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
+#: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Reconnecting"
 msgstr "Reconectando"
 
@@ -15673,6 +16009,11 @@ msgstr "Las grabaciones se procesan localmente en este host."
 msgid "Recordings are processed on {hostName}, not on this device."
 msgstr "Las grabaciones se procesan en {hostName}, no en este dispositivo."
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Rectangle"
+msgstr "Rectángulo"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Red"
 msgstr "Rojo"
@@ -15682,6 +16023,7 @@ msgid "Redact notification content"
 msgstr "Ocultar el contenido de las notificaciones"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "Redo"
 msgstr "Rehacer"
 
@@ -15714,7 +16056,6 @@ msgstr "Referencia"
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Refresh"
@@ -15763,6 +16104,10 @@ msgstr "Actualizar ejecución"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Refresh skills"
 msgstr "Actualizar skills"
+
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
+msgid "Refresh to load head commits before merging the stack."
+msgstr "Actualiza para cargar los commits head antes de fusionar la pila."
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Refresh workflow runs"
@@ -15816,6 +16161,10 @@ msgstr "Recargar página del navegador"
 msgid "Reload preview"
 msgstr "Recargar vista previa"
 
+#: src/renderer/views/MainView/parts/AppOverlays.tsx
+msgid "Reload the billing page in the background every 30 minutes for this session"
+msgstr "Recargar la página de facturación en segundo plano cada 30 minutos durante esta sesión"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Remaining"
 msgstr "Restante"
@@ -15834,6 +16183,7 @@ msgstr "Acceso remoto"
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Remote Access"
 msgstr "Acceso remoto"
 
@@ -15846,6 +16196,7 @@ msgid "Remote access port {occupiedPort} is already in use. Stop the other serve
 msgstr "El puerto de acceso remoto {occupiedPort} ya está en uso. Detén el otro servidor y vuelve a intentarlo."
 
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerBreadcrumb.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote Environments"
@@ -15893,6 +16244,7 @@ msgstr "URL del remoto"
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -15960,12 +16312,12 @@ msgid "Remove comment"
 msgstr "Quitar comentario"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove connection"
 msgstr "Eliminar conexión"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove connection and environments"
 msgstr "Quitar conexión y entornos"
 
@@ -15993,6 +16345,14 @@ msgstr "Quitar de favoritos"
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Remove from group"
 msgstr "Quitar del grupo"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+#: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
+msgid "Remove from merge queue"
+msgstr "Quitar de la cola de fusión"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
@@ -16084,8 +16444,7 @@ msgstr "Elimina los experimentos del proyecto antes de eliminarlo."
 msgid "Remove the saved credential for this provider? You can connect it again from Add provider."
 msgstr "¿Eliminar las credenciales guardadas de este proveedor? Puedes volver a conectarlo desde «Añadir proveedor»."
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove this connection?"
 msgstr "¿Quitar esta conexión?"
 
@@ -16099,11 +16458,49 @@ msgid "Remove this plugin and its service accounts from Poracode?"
 msgstr "¿Eliminar este plugin y sus cuentas de servicio de Poracode?"
 
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Remove worktree?"
 msgstr "¿Eliminar worktree?"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
+msgid "Removed from merge queue"
+msgstr "Eliminado de la cola de fusión"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
+msgid "Removed from merge queue: checks failed"
+msgstr "Eliminado de la cola de fusión: fallaron las comprobaciones"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Removed from merge queue: checks failed."
+msgstr "Eliminado de la cola de fusión: fallaron las comprobaciones."
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
+msgid "Removed from merge queue: merge conflict"
+msgstr "Eliminado de la cola de fusión: conflicto de fusión"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Removed from merge queue: merge conflict."
+msgstr "Eliminado de la cola de fusión: conflicto de fusión."
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Removed from merge queue."
+msgstr "Eliminado de la cola de fusión."
+
+#. placeholder {0}: prData.number
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Removed pull request #{0} from the merge queue."
+msgstr "Pull request #{0} eliminado de la cola de fusión."
+
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Removes this device's saved connection and credentials. It does not stop the host or revoke access on other devices."
 msgstr "Elimina la conexión y las credenciales guardadas en este dispositivo. No detiene el host ni revoca el acceso en otros dispositivos."
 
@@ -16140,6 +16537,7 @@ msgstr "Eliminando…"
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Rename"
 msgstr "Renombrar"
@@ -16278,8 +16676,12 @@ msgid "Repository pre-receive hook is blocking the merge."
 msgstr "El hook pre-receive del repositorio está bloqueando la fusión."
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+msgid "Repository source"
+msgstr "Origen del repositorio"
+
+#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Repository URL"
 msgstr "URL del repositorio"
 
@@ -16460,7 +16862,6 @@ msgid "Resolved"
 msgstr "Resuelto"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Resolves merge conflicts during rebase or merge."
 msgstr "Resuelve conflictos de fusión durante el rebase o la fusión."
@@ -16476,6 +16877,26 @@ msgstr "Responder a solicitudes del agente"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserDeviceToolbar.tsx
 msgid "Responsive"
 msgstr "Adaptable"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
+msgid "Restack"
+msgstr "Reapilar"
+
+#. placeholder {0}: pins.length
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+msgid "Restack {0} PRs"
+msgstr "Reapilar {0} PR"
+
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
+msgid "Restack {layerCount} pull requests?"
+msgstr "¿Reapilar {layerCount} pull requests?"
+
+#. placeholder {0}: result.updatedCount
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Restacked {0} layer(s)."
+msgstr "Se reapilaron {0} capa(s)."
 
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 msgid "Restart Poracode"
@@ -16594,7 +17015,7 @@ msgstr "Solo el uso conservado en este host."
 #: src/renderer/views/SettingsOverlay/parts/PluginsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 #: src/renderer/windowApps/ThreadWindowApp.tsx
 msgid "Retry"
 msgstr "Reintentar"
@@ -17110,11 +17531,12 @@ msgstr "en ejecución"
 msgid "Running"
 msgstr "Ejecutándose"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadBackgroundTaskIndicator.tsx
 msgid "Running background tasks: {count}"
 msgstr "Tareas en segundo plano en ejecución: {count}"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Running for {elapsed}"
 msgstr "En ejecución durante {elapsed}"
 
@@ -17207,7 +17629,7 @@ msgstr "Saturación y brillo"
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Save"
 msgstr "Guardar"
@@ -17236,7 +17658,6 @@ msgid "Save as new crew:"
 msgstr "Guardar como equipo nuevo:"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Save changes"
 msgstr "Guardar cambios"
 
@@ -17615,15 +18036,19 @@ msgstr "Buscar proveedores"
 msgid "Search providers…"
 msgstr "Buscar proveedores…"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Search pull requests"
+msgstr "Buscar pull requests"
+
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Search recent chats"
 msgstr "Buscar chats recientes"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Search repositories"
 msgstr "Buscar repositorios"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Search repositories…"
 msgstr "Buscar repositorios…"
 
@@ -17670,6 +18095,11 @@ msgstr "Buscar skills..."
 #: src/renderer/commands/registry.ts
 msgid "Search the current view"
 msgstr "Buscar en la vista actual"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+msgid "Search this folder"
+msgstr "Buscar en esta carpeta"
 
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Search threads, commands, settings, and files…"
@@ -17783,7 +18213,7 @@ msgstr "Selecciona un repositorio."
 msgid "Select a workflow to see its runs."
 msgstr "Selecciona un workflow para ver sus ejecuciones."
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Select account"
 msgstr "Seleccionar cuenta"
 
@@ -17932,6 +18362,7 @@ msgstr "Enviando {sent} de {total}…"
 msgid "Sends memory snapshots to Sentry that may contain sensitive data."
 msgstr "Envía instantáneas de memoria a Sentry que pueden contener datos confidenciales."
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Sent selection to terminal."
 msgstr "Selección enviada al terminal."
@@ -18181,6 +18612,10 @@ msgstr "Mostrar {label}"
 msgid "Show {machine} as its own project"
 msgstr "Mostrar {machine} como proyecto propio"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
+msgid "Show {projectName} in sidebar"
+msgstr "Mostrar {projectName} en la barra lateral"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Show a confirmation before permanently deleting a thread."
@@ -18299,6 +18734,7 @@ msgstr "Mostrar teclado"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Show less"
@@ -18325,6 +18761,7 @@ msgstr "Mostrar sugerencias de modelos"
 #: src/renderer/commands/EverythingSearchResults.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Show more"
@@ -18954,6 +19391,54 @@ msgstr "Puerto SSH (opcional)"
 msgid "SSH target"
 msgstr "Destino SSH"
 
+#. placeholder {0}: item.stack.position
+#. placeholder {0}: resolvedStack.position
+#. placeholder {0}: stack.position
+#. placeholder {1}: item.stack.size
+#. placeholder {1}: resolvedStack.size
+#. placeholder {1}: stack.size
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrListPopover.tsx
+msgid "Stack {0}/{1}"
+msgstr "Pila {0}/{1}"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackPill.tsx
+msgid "Stack {position}/{size}"
+msgstr "Pila {position}/{size}"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+msgid "Stack {stackPosition}/{stackSize}"
+msgstr "Pila {stackPosition}/{stackSize}"
+
+#. placeholder {0}: stack.number
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Stack #{0}"
+msgstr "Pila #{0}"
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Stack is already up to date."
+msgstr "La pila ya está actualizada."
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackPill.tsx
+msgid "Stack layer {position} of {size}"
+msgstr "Capa {position} de {size} de la pila"
+
+#. placeholder {0}: result.queuedNumber
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Stack merge paused: #{0} is in the merge queue."
+msgstr "Fusión de pila en pausa: #{0} está en la cola de fusión."
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Stack merge queued."
+msgstr "Fusión de pila en cola."
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStackLayers.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Stacked pull requests"
+msgstr "Pull requests apilados"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictGroup.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileRow.tsx
@@ -18984,10 +19469,6 @@ msgstr "Preparado ({0})"
 #: src/renderer/components/newsLine/useNewsLineItems.tsx
 msgid "Star on GitHub"
 msgstr "Dar estrella en GitHub"
-
-#: src/renderer/commands/registry.ts
-msgid "Star or unstar the current chat or model"
-msgstr "Marcar o desmarcar como favorito el chat o modelo actual"
 
 #. Button: start the microphone level test
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
@@ -19043,7 +19524,7 @@ msgid "Start from a template"
 msgstr "Empezar con una plantilla"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Start from scratch"
 msgstr "Empezar desde cero"
 
@@ -19129,7 +19610,7 @@ msgstr "El inicio está tardando más de lo esperado"
 msgid "Stash & Pull"
 msgstr "Guardar en stash y extraer"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Stashed changes pending"
 msgstr "Cambios en stash pendientes"
 
@@ -19215,6 +19696,10 @@ msgstr "Detener {label}"
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "Stop and move"
 msgstr "Detener y mover"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Stop drawing"
+msgstr "Dejar de dibujar"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Stop forwarding"
@@ -19438,7 +19923,7 @@ msgstr "Soporte:"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 msgid "Supports Fast mode"
 msgstr "Compatible con el modo rápido"
 
@@ -19482,6 +19967,10 @@ msgstr "Cambiar de agente…"
 msgid "Switch branch"
 msgstr "Cambiar de rama"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerBreadcrumb.tsx
+msgid "Switch connection"
+msgstr "Cambiar de conexión"
+
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Switch mode"
 msgstr "Cambiar de modo"
@@ -19505,6 +19994,10 @@ msgstr "Cambiar este chat al modo agente"
 #: src/renderer/components/providers/standardGuiSlashCommands.ts
 msgid "Switch this chat to plan mode"
 msgstr "Cambiar este chat al modo de plan"
+
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Switch to canvas mode"
+msgstr "Cambiar al modo lienzo"
 
 #: src/renderer/commands/registry.ts
 msgid "Switch to the next chat"
@@ -19555,14 +20048,15 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "Cambiar inicia un nuevo hilo con el mismo título, porque el chat solo puede continuar en el mismo lugar entre dos proveedores de chat."
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Sync"
 msgstr "Sincronizar"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Sync (Rebase)"
 msgstr "Sincronizar (rebase)"
 
@@ -19583,7 +20077,8 @@ msgstr "Error en la sincronización: {detail}"
 msgid "Sync now"
 msgstr "Sincronizar ahora"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Sync options"
 msgstr "Opciones de sincronización"
 
@@ -19591,6 +20086,10 @@ msgstr "Opciones de sincronización"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Sync right panel to active thread"
 msgstr "Sincronizar el panel derecho con el hilo activo"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+msgid "Synced"
+msgstr "Sincronizado"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Synced with {count} hosts; memories updated."
@@ -19789,6 +20288,7 @@ msgstr "Entrada del terminal"
 msgid "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
 msgstr "La entrada del terminal falló. Es posible que parte de la entrada no haya llegado al intérprete de comandos. Vuelve a abrir el terminal antes de seguir escribiendo."
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Terminal not ready — added selection to composer."
 msgstr "El terminal no está listo — se agregó la selección al compositor."
@@ -19857,6 +20357,11 @@ msgstr "Tester"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Testing"
 msgstr "Pruebas"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Text"
+msgstr "Texto"
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemePalette.tsx
 msgid "Text color"
@@ -20033,6 +20538,10 @@ msgstr "La conversación ya no está disponible. El resultado guardado sigue sie
 msgid "The conversation was already working."
 msgstr "La conversación ya estaba en curso."
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The current GitHub account can't access {repository}, or it doesn't exist."
+msgstr "La cuenta de GitHub actual no puede acceder a {repository}, o el repositorio no existe."
+
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 msgid "The custom theme limit has been reached. Delete a theme before adding another."
 msgstr "Se ha alcanzado el límite de temas personalizados. Elimina un tema antes de añadir otro."
@@ -20140,6 +20649,10 @@ msgstr "el ámbito WSL global de {0}"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The goal can't do that in its current state."
 msgstr "El objetivo no puede hacer eso en su estado actual."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The Grok Build SDK requires an API key. Configure it in Poracode or set CURSOR_API_KEY."
+msgstr "Grok Build SDK necesita una clave de API. Configúrala en Poracode o define CURSOR_API_KEY."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The guide did not cover every changed file or contained an invalid excerpt. Rewrite the guide."
@@ -20434,6 +20947,10 @@ msgid "The selected repository no longer matches this project's source remote. R
 msgstr "El repositorio seleccionado ya no coincide con el remoto de origen de este proyecto. Actualiza antes de continuar."
 
 #: src/renderer/i18n/sharedMessages.ts
+msgid "The selected SDK profile requires {variable}."
+msgstr "El perfil de SDK seleccionado necesita {variable}."
+
+#: src/renderer/i18n/sharedMessages.ts
 msgid "The selected source account does not match the project's remote."
 msgstr "La cuenta de origen seleccionada no coincide con el remoto del proyecto."
 
@@ -20653,10 +21170,6 @@ msgstr "Tema y tamaño de fuente del chat"
 msgid "Theme name"
 msgstr "Nombre del tema"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "These AI helpers run on this host for its projects. Changes apply to the host, not this desktop."
-msgstr "Estos asistentes de IA se ejecutan en este host para sus proyectos. Los cambios se aplican al host, no a este equipo."
-
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "These choices apply to Chat. In CLI mode, configure the workspace from the terminal."
 msgstr "Estas opciones se aplican al chat. En modo CLI, configura el espacio de trabajo desde la terminal."
@@ -20675,6 +21188,10 @@ msgstr "Estos servidores provienen de plugins. Actívalos o desactívalos en Plu
 #: src/renderer/components/thread/ThreadComposer.tsx
 msgid "Thinking"
 msgstr "Pensando"
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "Esta versión de {agent} no puede usar servidores MCP, así que este chat se inició sin ellos: {servers}."
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
@@ -20745,10 +21262,6 @@ msgstr "Este ordenador"
 msgid "This connection can view projects but not manage them. Re-pair to enable."
 msgstr "Esta conexión puede ver proyectos, pero no administrarlos. Vuelve a emparejarla para habilitarlo."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
-msgid "This connection can't manage projects."
-msgstr "Esta conexión no puede gestionar proyectos."
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "This connection does not allow terminal access on the selected host."
@@ -20768,7 +21281,7 @@ msgstr "Esta conexión no tiene permiso para actualizar el uso."
 msgid "This connection is read-only."
 msgstr "Esta conexión es de solo lectura."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "This connection owns host-owned environment records on this device. Removing it also removes those local records and their device grants. The host keeps its environments."
 msgstr "Esta conexión posee registros de entornos propiedad del host en este dispositivo. Quitarla también elimina esos registros locales y sus concesiones del dispositivo. El host conserva sus entornos."
 
@@ -20974,6 +21487,10 @@ msgstr "El servidor remoto de este proyecto está sin conexión. Vuelve a conect
 msgid "This provider configuration has no detected runtime on the selected machine."
 msgstr "No se ha detectado ningún entorno de ejecución para esta configuración del proveedor en el equipo seleccionado."
 
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
+msgid "This pull request and every open layer below it are merged. This cannot be undone here."
+msgstr "Se fusionan esta pull request y todas las capas abiertas por debajo. No se puede deshacer desde aquí."
+
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "This pull request could not be loaded."
 msgstr "No se pudo cargar esta pull request."
@@ -20999,6 +21516,10 @@ msgstr "Este mensaje de seguimiento en cola ha cambiado. Vuelve a abrirlo antes 
 msgid "This queued follow-up is already being sent."
 msgstr "Este seguimiento en cola ya se está enviando."
 
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
+msgid "This rebases each open layer onto its updated parent in an isolated workspace and pushes with lease."
+msgstr "Realiza un rebase de cada capa abierta sobre su rama padre actualizada en un espacio aislado y hace push con lease."
+
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "This removes later messages and restores files when a checkpoint snapshot is available."
 msgstr "Esto elimina los mensajes posteriores y restaura los archivos cuando hay disponible una instantánea de punto de control."
@@ -21020,14 +21541,14 @@ msgstr "Esto elimina de Poracode la contraseña guardada de <0>{0}</0>."
 msgid "This removes the schedule and all its saved run results."
 msgstr "Esto elimina la programación y todos sus resultados de ejecución guardados."
 
-#. placeholder {0}: pendingDelete.branch.name
-#. placeholder {1}: pendingDelete.threadCount
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#. placeholder {0}: props.branchName
+#. placeholder {1}: props.threadCount
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
 msgid "This removes the worktree on \"{0}\" and closes {1, plural, one {# linked thread} other {# linked threads}}, then deletes the branch."
 msgstr "Esto elimina el worktree en \"{0}\" y cierra {1, plural, one {# hilo vinculado} other {# hilos vinculados}}, y luego elimina la rama."
 
-#. placeholder {0}: pendingDelete.branch.name
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#. placeholder {0}: props.branchName
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
 msgid "This removes the worktree on \"{0}\", then deletes the branch."
 msgstr "Esto elimina el worktree en \"{0}\" y luego elimina la rama."
 
@@ -21189,6 +21710,7 @@ msgstr "Esto eliminará permanentemente el hilo y quitará el worktree <0>{0}</0
 msgid "This will permanently delete the thread."
 msgstr "Esto eliminará permanentemente el hilo."
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "This workflow cannot be started manually."
 msgstr "Este workflow no se puede iniciar manualmente."
@@ -21363,7 +21885,6 @@ msgid "Title"
 msgstr "Título"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Title Generation"
 msgstr "Generación de títulos"
@@ -21415,10 +21936,6 @@ msgid "Toggle sidebar"
 msgstr "Alternar barra lateral"
 
 #: src/renderer/commands/registry.ts
-msgid "Toggle star"
-msgstr "Alternar favorito"
-
-#: src/renderer/commands/registry.ts
 msgid "Toggle Terminal"
 msgstr "Alternar terminal"
 
@@ -21429,6 +21946,10 @@ msgstr "Alternar entrada de texto"
 #: src/renderer/commands/registry.ts
 msgid "Toggle the file tree panel"
 msgstr "Alternar el panel del árbol de archivos"
+
+#: src/renderer/commands/registry.ts
+msgid "Toggle the pin on the current chat, or the favorite on the selected model"
+msgstr "Fijar o desanclar el chat actual, o agregar o quitar de favoritos el modelo seleccionado"
 
 #: src/renderer/commands/composerCommands.ts
 msgid "Toggle Work or Plan"
@@ -21486,7 +22007,7 @@ msgstr "Hay demasiadas solicitudes remotas en curso. Inténtalo de nuevo en un m
 msgid "Too many visuals in this message. Showing source only."
 msgstr "Demasiadas visualizaciones en este mensaje. Solo se muestra el código fuente."
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Tool"
 msgstr "Herramienta"
 
@@ -21662,6 +22183,10 @@ msgstr "Escribe tu respuesta…"
 msgid "UI"
 msgstr "Interfaz"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
+msgid "Unable to attach image."
+msgstr "No se pudo adjuntar la imagen."
+
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
@@ -21673,6 +22198,10 @@ msgstr "No se puede autenticar {0}."
 msgid "Unable to authenticate {agentLabel}."
 msgstr "No se puede autenticar {agentLabel}."
 
+#: src/renderer/actions/browserCanvasActions.ts
+msgid "Unable to capture this page."
+msgstr "No se ha podido capturar esta página."
+
 #. placeholder {0}: friendlyError(error)
 #: src/renderer/actions/experimentDecisionActions.ts
 msgid "Unable to compare candidates: {0}"
@@ -21681,6 +22210,10 @@ msgstr "No se pueden comparar los candidatos: {0}"
 #: src/renderer/sidebar/ChatSidebarView.tsx
 msgid "Unable to connect. Retrying…"
 msgstr "No se pudo conectar. Reintentando…"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Unable to copy {label}."
+msgstr "No se pudo copiar {label}."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy desktop endpoint."
@@ -21819,6 +22352,10 @@ msgstr "No se pudo abrir el archivo"
 msgid "Unable to open the file in the editor"
 msgstr "No se pudo abrir el archivo en el editor"
 
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Unable to open this image in canvas mode."
+msgstr "No se pudo abrir esta imagen en modo lienzo."
+
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Unable to prepare voice model."
 msgstr "No se pudo preparar el modelo de voz."
@@ -21946,11 +22483,8 @@ msgid "Unable to update {0} hooks."
 msgstr "No se pueden actualizar los hooks de {0}."
 
 #. placeholder {0}: agent.label
-#. placeholder {0}: agentStatus.label
 #. placeholder {1}: detail.slice(0, 240)
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
-#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
-#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 msgid "Unable to update {0}: {1}"
 msgstr "No se puede actualizar {0}: {1}"
 
@@ -21973,10 +22507,14 @@ msgstr "No se puede actualizar {agentLabel} ({envName}): {detailText}"
 msgid "Unable to update {agentLabel} ({envName})."
 msgstr "No se puede actualizar {agentLabel} ({envName})."
 
+#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to update {agentLabel}: {detailText}"
 msgstr "No se puede actualizar {agentLabel}: {detailText}"
 
+#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to update {agentLabel}."
@@ -21995,6 +22533,10 @@ msgstr "No se puede actualizar el Grok Build SDK."
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
 msgstr "No se pudieron actualizar las etiquetas aprendidas."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Unable to update local network access."
+msgstr "No se pudo actualizar el acceso a la red local."
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Unable to update native MCP configuration. Refresh and review the configuration before retrying."
@@ -22064,6 +22606,8 @@ msgstr "Proyecto no disponible"
 msgid "Unavailable provider"
 msgstr "Proveedor no disponible"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Unchecked"
 msgstr "No seleccionado"
@@ -22077,6 +22621,7 @@ msgid "Undid the last Dream run."
 msgstr "Se deshizo el último proceso de sueño."
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Undo"
 msgstr "Deshacer"
@@ -22138,6 +22683,10 @@ msgstr "Proceso desconocido"
 msgid "Unlimited"
 msgstr "Ilimitado"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Unlink from thread"
+msgstr "Desvincular del hilo"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Unload idle threads after"
@@ -22152,6 +22701,7 @@ msgid "Unload Thread"
 msgstr "Descargar hilo"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "Desmarcar como hecho"
@@ -22318,7 +22868,7 @@ msgstr "Actualiza Antigravity a {minVersion} o una versión posterior para usar 
 msgid "Update available"
 msgstr "Actualización disponible"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"
 msgstr "Actualizar rama"
@@ -22343,10 +22893,6 @@ msgstr "Actualizar el Grok Build SDK en {environment}"
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Update Grok Build SDK to v{availableVersion}"
 msgstr "Actualizar el Grok Build SDK a v{availableVersion}"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Update method"
-msgstr "Método de actualización"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 msgid "Update plugin"
@@ -22420,11 +22966,7 @@ msgstr "Actualizar a {updateLabel} para {0}"
 msgid "Update to v{0}"
 msgstr "Actualizar a v{0}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Update with merge commit"
-msgstr "Actualizar con commit de fusión"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Update with rebase"
 msgstr "Actualizar con rebase"
 
@@ -22447,6 +22989,7 @@ msgstr "Actualizado {formattedUpdatedAt}"
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating"
 msgstr "Actualizando"
@@ -22852,6 +23395,8 @@ msgstr "Verificar"
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Version"
 msgstr "Versión"
 
@@ -22917,10 +23462,6 @@ msgstr "Ver resultado de {0}"
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
 msgstr "Ver el registro de cambios"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "View-only — this connection can't change host settings."
-msgstr "Solo lectura: esta conexión no puede cambiar la configuración del host."
 
 #: src/renderer/views/PullRequestsOverlay/changes/FileDiffCard.tsx
 msgid "Viewed"
@@ -23096,6 +23637,10 @@ msgstr "Esperando tareas en segundo plano"
 msgid "Waiting for checks to finish."
 msgstr "Esperando a que terminen las comprobaciones."
 
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Waiting for merge queue checks."
+msgstr "Esperando las comprobaciones de la cola de fusión."
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/devices/LiveDevicePreview.tsx
 msgid "Waiting for the device…"
@@ -23228,6 +23773,10 @@ msgstr "Qué ofrece este servidor"
 msgid "What would you like to see?"
 msgstr "¿Qué te gustaría ver?"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "What you drew on this page will be lost."
+msgstr "Se perderá lo que dibujaste en esta página."
+
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
@@ -23278,13 +23827,16 @@ msgid "When you close the window, keep Poracode running in the system tray. Disa
 msgstr "Cuando cierres la ventana, mantener Poracode en ejecución en la bandeja del sistema. Desactívalo para salir al cerrar."
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Where a browser element-picker selection goes in terminal-native threads. A collapsed composer always routes to the terminal."
 msgstr "Adónde va la selección del selector de elementos del navegador en los hilos nativos de terminal. Un redactor contraído siempre la envía al terminal."
 
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Where do you want to begin?"
 msgstr "¿Por dónde quieres empezar?"
+
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Where picked page elements and canvas prompts go in terminal-native threads. A collapsed composer always routes to the terminal."
+msgstr "Adónde van los elementos de página seleccionados y los prompts del lienzo en los hilos nativos de terminal. Un redactor contraído siempre los envía al terminal."
 
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
 msgid "Where Poracode creates git worktrees for new branches. Changes apply to worktrees created from now on; existing worktrees stay where they are."
@@ -23303,6 +23855,10 @@ msgstr "Dónde aparece el panel del terminal."
 msgid "Whisper with broad multilingual support."
 msgstr "Whisper con amplio soporte multilingüe."
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "White"
+msgstr "Blanco"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Will run in this environment:"
 msgstr "Se ejecutará en este entorno:"
@@ -23310,7 +23866,6 @@ msgstr "Se ejecutará en este entorno:"
 #: src/renderer/components/mcp/McpProjectDestinationDropdown.tsx
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Windows"
 msgstr "Windows"
 
@@ -23349,8 +23904,8 @@ msgstr "Trabaja con las páginas y sesiones iniciadas que ya están abiertas en 
 msgid "Worked for {elapsed}"
 msgstr "Trabajó durante {elapsed}"
 
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Workflow"
 msgstr "Flujo de trabajo"
 
@@ -23431,6 +23986,10 @@ msgstr "Árbol de trabajo limpio"
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
 msgid "Working…"
 msgstr "Trabajando…"
+
+#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+msgid "Works with HTTPS and SSH URLs from any Git host."
+msgstr "Funciona con URL HTTPS y SSH de cualquier servidor Git."
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
@@ -23563,7 +24122,6 @@ msgid "Writing guide. You can leave this review and return when it is ready."
 msgstr "Creando la guía. Puedes salir de esta revisión y volver cuando esté lista."
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "WSL"
 msgstr "WSL"
 
@@ -23585,6 +24143,10 @@ msgstr "Carpeta base de WSL"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "WSL bridge unavailable for source control."
 msgstr "El puente WSL no está disponible para el control de código."
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Yellow"
+msgstr "Amarillo"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Yes"
@@ -23668,7 +24230,7 @@ msgstr "Tu rama local {branch} no está en la cabecera de este pull request, as�
 msgid "Your local branch {branch} is not at this pull request's head, so nothing was changed. Update it with a fast-forward only, or rename it to keep its commits, then try again."
 msgstr "Tu rama local {branch} no está en la cabecera de este pull request, así que no se cambió nada. Actualízala solo con avance rápido o renómbrala para conservar sus commits, y vuelve a intentarlo."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Your local changes are stashed and will be re-applied when you commit or abort this merge."
 msgstr "Tus cambios locales están en un stash y se volverán a aplicar cuando confirmes o abortes esta fusión."
 

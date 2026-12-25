@@ -2,31 +2,85 @@
 //! (`model/list`, `configRequirements/read`, `skills/list`, `account/read`,
 //! `thread/realtime/listVoices`).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
+use super::{ConfiguredAgentInstance, codex_commands};
+use crate::native_supervisor::context_windows;
 use crate::native_supervisor::detection::binary::{
-    build_probe_command, kill_and_wait, parse_semver_triplet, run_command_with_timeout,
+    build_probe_command, empty_probe_dir, parse_semver_triplet, run_command_with_timeout,
+    spawn_interactive_probe, user_home_dir,
 };
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, capitalize_word, make_model_option,
 };
+use crate::native_supervisor::sessions::{codex_profile_home, native_profile_home};
+
+/// What `config.toml` already sets for the values Settings can override, so an
+/// empty field can show what applies. `max_threads` is Codex's accepted alias.
+pub(super) fn config_defaults(
+    instance: Option<&ConfiguredAgentInstance>,
+    base_dir: &Path,
+) -> Map<String, Value> {
+    let home = match instance {
+        Some(instance) => codex_profile_home(
+            base_dir,
+            &instance.id,
+            instance.codex_local,
+            instance.codex_home.as_deref(),
+        )
+        .and_then(|home| native_profile_home(&home))
+        .ok(),
+        None => std::env::var_os("CODEX_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| user_home_dir().map(|home| home.join(".codex"))),
+    };
+    let Some(config) = home
+        .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+    else {
+        return Map::new();
+    };
+    let agents = config.get("agents").and_then(|item| item.as_table_like());
+    let agent = |key: &str| agents.and_then(|table| table.get(key));
+    let text = |item: Option<&toml_edit::Item>| {
+        item.and_then(toml_edit::Item::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let max_threads = agent("max_concurrent_threads_per_session")
+        .or_else(|| agent("max_threads"))
+        .and_then(toml_edit::Item::as_integer)
+        .map(|count| count.to_string());
+    [
+        ("subagentModel", text(agent("default_subagent_model"))),
+        (
+            "subagentReasoningEffort",
+            text(agent("default_subagent_reasoning_effort")),
+        ),
+        ("maxSubagents", max_threads),
+        (
+            "planModeReasoningEffort",
+            text(config.get("plan_mode_reasoning_effort")),
+        ),
+        ("parentModel", text(config.get("model"))),
+        (
+            "parentReasoningEffort",
+            text(config.get("model_reasoning_effort")),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key.to_owned(), json!(value?))))
+    .collect()
+}
 
 const DEFAULT_CODEX_CONTEXT_WINDOWS: &[&str] = &["272k", "400k", "1m"];
-
-fn codex_context_label(id: &str) -> &str {
-    match id {
-        "1m" => "1M",
-        other => other,
-    }
-}
 
 pub fn build_codex_context_size_capabilities(
     model_ids: &[String],
@@ -34,7 +88,7 @@ pub fn build_codex_context_size_capabilities(
 ) -> (Vec<Value>, Map<String, Value>, String) {
     let context_sizes: Vec<Value> = windows
         .iter()
-        .map(|id| json!({ "id": id, "label": codex_context_label(id) }))
+        .map(|id| json!({ "id": id, "label": context_windows::label_for(id) }))
         .collect();
     let default_id = if windows.contains(&"400k") {
         "400k".to_owned()
@@ -52,6 +106,29 @@ pub fn build_codex_context_size_capabilities(
         model_context_sizes.insert(id.clone(), json!(ordered_for_model));
     }
     (context_sizes, model_context_sizes, default_id)
+}
+
+/// Offers the windows the user keeps instead of the built-in ones.
+pub(super) fn apply_context_windows(capabilities: &mut Value, agent_settings: &Value) {
+    // A profile pointed at a local model offers none.
+    if !capabilities["contextSizes"].is_array() {
+        return;
+    }
+    let Some(windows) = context_windows::saved(agent_settings, |_| true) else {
+        return;
+    };
+    let ids: Vec<&str> = windows.iter().map(|(_, id)| id.as_str()).collect();
+    let models: Vec<String> = capabilities["modelContextSizes"]
+        .as_object()
+        .map(|sizes| sizes.keys().cloned().collect())
+        .unwrap_or_default();
+    let (context_sizes, model_context_sizes, default_id) =
+        build_codex_context_size_capabilities(&models, &ids);
+    capabilities["contextSizes"] = Value::Array(context_sizes);
+    capabilities["defaultContextSize"] = json!(default_id);
+    if !models.is_empty() {
+        capabilities["modelContextSizes"] = Value::Object(model_context_sizes);
+    }
 }
 
 pub fn humanize_codex_model_name(id: &str, display_name: &str) -> String {
@@ -147,11 +224,12 @@ fn codex_account_type_label(raw: &str) -> String {
 }
 
 fn codex_model_supports_fast(entry: &Value) -> bool {
-    if let Some(arr) = entry.get("additionalSpeedTiers").and_then(Value::as_array) {
-        return arr
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|t| t == "fast" || t == "priority");
+    if let Some(tiers) = entry.get("additionalSpeedTiers") {
+        return tiers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|t| t == "fast" || t == "priority")
+        });
     }
     entry
         .get("serviceTiers")
@@ -170,15 +248,14 @@ pub fn parse_codex_model_list_response(data: &[Value]) -> ProbedCapabilities {
     }
     visible.sort_by_key(|entry| i32::from(entry["id"].as_str() != Some("gpt-5.5")));
 
-    let reports_tier_data = visible.iter().any(|m| {
-        m.get("additionalSpeedTiers").is_some_and(|v| !v.is_null())
-            || m.get("serviceTiers").is_some_and(|v| !v.is_null())
-    });
+    let reports_tier_data = visible
+        .iter()
+        .any(|m| m.get("additionalSpeedTiers").is_some() || m.get("serviceTiers").is_some());
 
     let mut models = Vec::with_capacity(visible.len());
     let mut model_ids = Vec::with_capacity(visible.len());
     let mut fast_models = Vec::new();
-    let mut all_efforts = BTreeSet::<String>::new();
+    let mut sorted_efforts = Vec::new();
     let mut per_model_efforts = Vec::<(String, Vec<String>)>::new();
 
     for entry in &visible {
@@ -202,12 +279,15 @@ pub fn parse_codex_model_list_response(data: &[Value]) -> ProbedCapabilities {
             .collect();
         efforts.sort_by_key(|e| effort_rank(e));
         for e in &efforts {
-            all_efforts.insert(e.clone());
+            // The stable sort must retain provider order for new, equally
+            // ranked levels, including those absent from older clients.
+            if !sorted_efforts.contains(e) {
+                sorted_efforts.push(e.clone());
+            }
         }
         per_model_efforts.push((id.to_owned(), efforts));
     }
 
-    let mut sorted_efforts: Vec<String> = all_efforts.into_iter().collect();
     sorted_efforts.sort_by_key(|e| effort_rank(e));
 
     let default_entry = visible
@@ -356,6 +436,7 @@ pub fn probe_codex(
         context_size_change_reloads_session: Some(true),
         default_approval_policy: Some("never".to_owned()),
         default_sandbox_mode: Some("danger-full-access".to_owned()),
+        slash_commands: Some(codex_commands::built_in_slash_commands()),
         bypass_permissions: Some(json!({
             "approvalPolicy": "never",
             "sandboxMode": "danger-full-access",
@@ -478,28 +559,16 @@ fn probe_codex_app_server(
         .entry("TERM".to_owned())
         .or_insert_with(|| "xterm-256color".to_owned());
 
-    let mut cmd = build_probe_command(bin, &["app-server"], &env_with_term, None);
+    let cwd = empty_probe_dir();
+    let mut cmd = build_probe_command(bin, &["app-server"], &env_with_term, cwd.as_deref());
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-
-    let (tx, rx) = mpsc::channel::<Value>();
-    let _reader = thread::Builder::new()
-        .name("codex-probe-stdout".to_owned())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-                    let _ = tx.send(val);
-                }
-                line.clear();
-            }
-        });
+    let probe = spawn_interactive_probe(cmd, "codex-probe-stdout", |line| {
+        serde_json::from_str::<Value>(line).ok()
+    })?;
+    let rx = &probe.rx;
 
     let deadline = Instant::now() + Duration::from_secs(12);
     let wait_for_id = |target_id: u64| -> Option<Value> {
@@ -525,16 +594,8 @@ fn probe_codex_app_server(
         }
     }))
     .ok()?;
-    if writeln!(stdin, "{init_req}").is_err() || stdin.flush().is_err() {
-        drop(stdin);
-        kill_and_wait(&mut child);
-        return None;
-    }
-    let Some(init_msg) = wait_for_id(1) else {
-        drop(stdin);
-        kill_and_wait(&mut child);
-        return None;
-    };
+    probe.send(&init_req)?;
+    let init_msg = wait_for_id(1)?;
     let user_agent = init_msg["result"]["userAgent"].as_str().map(str::to_owned);
 
     for frame in [
@@ -545,9 +606,8 @@ fn probe_codex_app_server(
         r#"{"jsonrpc":"2.0","id":5,"method":"account/read","params":{"refreshToken":false}}"#,
         r#"{"jsonrpc":"2.0","id":6,"method":"thread/realtime/listVoices","params":{}}"#,
     ] {
-        let _ = writeln!(stdin, "{frame}");
+        probe.send(frame)?;
     }
-    let _ = stdin.flush();
 
     let mut model_msg = None;
     let mut reqs_msg = None;
@@ -591,8 +651,7 @@ fn probe_codex_app_server(
         }
     }
 
-    drop(stdin);
-    kill_and_wait(&mut child);
+    drop(probe);
 
     let mut caps = model_msg
         .and_then(|msg| msg["result"]["data"].as_array().cloned())
@@ -652,15 +711,15 @@ fn probe_codex_app_server(
         }
     }
 
+    let mut skills = Vec::new();
     if let Some(skills_res) = skills_msg.and_then(|m| m.get("result").cloned()) {
-        let (cmds, disabled) = parse_codex_skills_list(&skills_res);
-        if !cmds.is_empty() {
-            caps.slash_commands = Some(cmds);
-        }
+        let (commands, disabled) = parse_codex_skills_list(&skills_res);
+        skills = commands;
         if !disabled.is_empty() {
             caps.disabled_skill_names = Some(disabled);
         }
     }
+    caps.slash_commands = Some(codex_commands::slash_commands(&init_msg["result"], skills));
 
     let mut auth_state = None;
     let mut provider_metadata = None;
@@ -729,12 +788,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_unprobed_codex_still_suggests_its_built_in_commands() {
+        let commands = probe_codex(None, None, None)
+            .capabilities
+            .slash_commands
+            .unwrap();
+        assert!(commands.iter().any(|command| command["id"] == "model"));
+        assert!(
+            commands
+                .iter()
+                .all(|command| command["section"] != "skills")
+        );
+    }
+
+    #[test]
     fn codex_live_voice_accepts_versioned_voice_catalog() {
         assert!(has_codex_voices(&json!({ "v1": ["cove"] })));
         assert!(has_codex_voices(&json!(["cove"])));
         assert!(!has_codex_voices(&json!({})));
         assert!(!has_codex_voices(&json!([])));
         assert!(!has_codex_voices(&Value::Null));
+    }
+
+    #[test]
+    fn explicit_null_speed_tiers_do_not_fall_back_to_service_tiers() {
+        let parsed = parse_codex_model_list_response(&[json!({
+            "id": "model",
+            "additionalSpeedTiers": null,
+            "serviceTiers": [{ "id": "priority" }]
+        })]);
+        assert!(parsed.fast_models.is_none());
+    }
+
+    #[test]
+    fn preserves_server_order_for_unranked_reasoning_levels() {
+        let parsed = parse_codex_model_list_response(&[json!({
+            "id":"gpt-test",
+            "supportedReasoningEfforts":[
+                {"reasoningEffort":"max"}, {"reasoningEffort":"ultra"},
+                {"reasoningEffort":"persistent"}, {"reasoningEffort":"low"}
+            ]
+        })]);
+        assert_eq!(
+            parsed.efforts.unwrap(),
+            ["low", "max", "ultra", "persistent"]
+        );
+        assert!(parsed.model_efforts.is_none());
     }
 
     #[test]

@@ -187,26 +187,37 @@ pub(super) fn project_history(
         set_at_path(payload, &entry.path, value);
     }
     if raw.len() >= MIN_REF_BYTES {
-        let mut found = Vec::new();
-        collect_deep_locations(payload, &mut Vec::new(), 0, &mut found);
-        for (path, text, class) in found {
-            if text.len() < MIN_REF_BYTES {
-                continue;
-            }
-            let size = read_image_dimensions(&text, &class);
-            let mut value = reference(
-                thread,
-                item,
-                &path,
-                &json!(class.mime),
-                text.len() as i64,
-                size,
-            );
-            previews.decorate(&mut value, || digest(&text));
-            set_at_path(payload, &path, value);
-        }
+        reference_inline_images(thread, item, payload, previews);
     }
     Ok(())
+}
+
+/// Swap every inline image still in `payload` for a reference to its place in
+/// the persisted item, which the image route resolves.
+pub(super) fn reference_inline_images(
+    thread: &str,
+    item: &str,
+    payload: &mut Value,
+    previews: &mut Previews,
+) {
+    let mut found = Vec::new();
+    collect_deep_locations(payload, &mut Vec::new(), 0, &mut found);
+    for (path, text, class) in found {
+        if text.len() < MIN_REF_BYTES {
+            continue;
+        }
+        let size = read_image_dimensions(&text, &class);
+        let mut value = reference(
+            thread,
+            item,
+            &path,
+            &json!(class.mime),
+            text.len() as i64,
+            size,
+        );
+        previews.decorate(&mut value, || digest(&text));
+        set_at_path(payload, &path, value);
+    }
 }
 
 pub(super) fn packing_delta(raw: Option<&str>) -> i64 {

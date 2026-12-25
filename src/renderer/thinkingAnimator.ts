@@ -64,14 +64,22 @@ function paintFrame(now: number): void {
   if (shimmerEls.size > 0) {
     // background-position-x sweeps 0% → -200% (with 200% size + repeat-x this loops seamlessly).
     const phase = (now % SHIMMER_PERIOD_MS) / SHIMMER_PERIOD_MS;
-    const x = `${(-200 * phase).toFixed(1)}%`;
-    for (const el of shimmerEls) el.style.backgroundPositionX = x;
+    const x = `${Number((-200 * phase).toFixed(1))}%`;
+    for (const el of shimmerEls) {
+      if (el.style.backgroundPositionX !== x) el.style.backgroundPositionX = x;
+    }
   }
+  if (brainPaths.size === 0) return;
+  const opacity = [0, 1, 2].map((group) => {
+    const delay = group * BRAIN_GROUP_DELAY_MS;
+    const t = (((now - delay) % BRAIN_PERIOD_MS) + BRAIN_PERIOD_MS) % BRAIN_PERIOD_MS;
+    return String(Number(brainOpacity(t / BRAIN_PERIOD_MS).toFixed(3)));
+  });
   for (const paths of brainPaths.values()) {
     for (let i = 0; i < paths.length; i++) {
-      const delay = (i % 3) * BRAIN_GROUP_DELAY_MS;
-      const t = (((now - delay) % BRAIN_PERIOD_MS) + BRAIN_PERIOD_MS) % BRAIN_PERIOD_MS;
-      paths[i]!.style.opacity = brainOpacity(t / BRAIN_PERIOD_MS).toFixed(3);
+      const style = paths[i]!.style;
+      const next = opacity[i % 3]!;
+      if (style.opacity !== next) style.opacity = next;
     }
   }
 }

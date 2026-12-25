@@ -447,7 +447,7 @@ describe("ThreadView", () => {
       expect(header).not.toHaveClass("hidden");
       expect(header?.querySelector(".poracode-thread-pane-title")).not.toBeNull();
       expect(header?.querySelector("[data-poracode-thread-actions]")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Mark Done" })).toBeNull();
       expect(screen.queryByRole("button", { name: /^Thread actions/ })).toBeNull();
       expect(screen.queryByRole("button", { name: "Thread info" })).toBeNull();
       const toolsTrigger = screen.getByRole("button", { name: "Show thread tools" });
@@ -460,9 +460,65 @@ describe("ThreadView", () => {
       expect(screen.getByRole("menuitem", { name: "Thread info" })).toBeInTheDocument();
       fireEvent.click(await screen.findByRole("menuitem", { name: "Terminal" }));
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+      // Compact panels are full-screen pages, so an open one keeps the launcher.
+      act(() => usePanelStore.setState({ notesPanelOpen: true, rightPanelTab: "notes" }));
+      expect(screen.getByRole("button", { name: "Show thread tools" })).toBeInTheDocument();
+      act(() => closeAllPanels());
     } finally {
       useAppStore.setState({ projects: prevProjects });
     }
+  });
+
+  it.each([
+    { done: false, label: "Mark Done" },
+    { done: true, label: "Unmark Done" },
+  ])("toggles done from the header when done is $done", ({ done, label }) => {
+    const onMarkDone = vi.fn<() => void>();
+    renderThreadView({
+      thread: {
+        id: "thread-header-done",
+        projectId: "project-1",
+        title: "Header done thread",
+        agentKind: "codex",
+        config: { model: "gpt-5.4" },
+        status: "idle",
+        attention: "none",
+        canResumeWithConfig: true,
+        archived: false,
+        done,
+        starred: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+      onMarkDone,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: label }));
+
+    expect(onMarkDone).toHaveBeenCalledOnce();
+  });
+
+  it("shows the Done button once a mounted pane gains the action", () => {
+    const props: Parameters<typeof ThreadView>[0] = {
+      thread: handoffThread("thread-gains-done"),
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+    };
+    const { rerender } = renderThreadView(props);
+    expect(screen.queryByRole("button", { name: "Mark Done" })).toBeNull();
+
+    rerender(
+      <AppProvider>
+        <ThreadView {...props} onMarkDone={() => undefined} />
+      </AppProvider>,
+    );
+
+    const button = screen.getByRole("button", { name: "Mark Done" });
+    // The tooltip wrapper must not add a second, inert button stop.
+    expect(button.parentElement?.closest('[role="button"], [tabindex="0"]')).toBeNull();
   });
 
   it("does not infer MCP enablement from the provider identity", () => {
@@ -2328,7 +2384,7 @@ describe("ThreadView", () => {
     expect(hasAncestorWithClassFragment(headerRail as HTMLElement, "@container")).toBe(true);
     expect(document.querySelector("[data-poracode-device-toggle]")).toBeNull();
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Mark Done" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open in new window" })).toBeNull();
 
     fireEvent.pointerEnter(headerRail as HTMLElement);
@@ -2610,7 +2666,7 @@ describe("ThreadView", () => {
     usePanelStore.setState({
       deviceWorkspaceThreadId: null,
       rightPanelTab: "git",
-      notesPanelOpen: true,
+      notesPanelOpen: false,
     });
     const view = render(rail("first"));
     openMenu();
@@ -2620,9 +2676,11 @@ describe("ThreadView", () => {
     expect(usePanelStore.getState()).toMatchObject({
       deviceWorkspaceThreadId: "first",
       rightPanelTab: "devices",
-      notesPanelOpen: true,
     });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    // Detached devices keep their thread but leave the right panel closed, so
+    // the launcher is available.
+    act(() => usePanelStore.setState({ deviceWorkspaceDetached: true }));
     view.rerender(rail("second"));
     openMenu();
     const second = await screen.findByRole("menuitem", { name: "Devices" });
@@ -2631,6 +2689,7 @@ describe("ThreadView", () => {
     expect(usePanelStore.getState().deviceWorkspaceThreadId).toBe("second");
     expect(screen.queryByRole("menuitem", { name: "Browser" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Usage" })).toBeNull();
+    act(() => usePanelStore.setState({ deviceWorkspaceDetached: false }));
   });
 
   it("opens Thread info when its previous return destination belongs to another thread", async () => {
@@ -2677,13 +2736,13 @@ describe("ThreadView", () => {
     });
   });
 
-  describe("header launcher toggle", () => {
+  describe("header launcher visibility", () => {
     const originalTerminalPosition = useSharedSettings.getState().terminalPosition;
     const renderLauncher = () => {
       const thread: Thread = {
-        id: "thread-header-toggle",
+        id: "thread-header-launcher",
         projectId: "project-1",
-        title: "Header toggle",
+        title: "Header launcher",
         agentKind: "codex",
         config: { model: "gpt-5.4" },
         status: "idle",
@@ -2731,26 +2790,16 @@ describe("ThreadView", () => {
       useDevTerminalStore.getState().closePanel();
     });
 
-    it("keeps the tools menu available while Thread info holds the panel", async () => {
-      const launcher = renderLauncher();
-      act(() =>
-        usePanelStore.setState({
-          threadDocksPanelOpen: true,
-          rightPanelTab: "docks",
-          threadDocksFocus: null,
-          threadDocksReturnThreadId: null,
-        }),
-      );
-      expect(launcher).not.toHaveAttribute("aria-expanded", "true");
+    it.each([
+      ["Notes", { notesPanelOpen: true, rightPanelTab: "notes" as const }],
+      ["Usage", { usagePanelOpen: true, rightPanelTab: "usage" as const }],
+    ])("hides the launcher while %s holds the right panel", (_label, panelState) => {
+      renderLauncher();
+      act(() => usePanelStore.setState(panelState));
+      expect(screen.queryByRole("button", { name: "Show thread tools" })).toBeNull();
 
-      fireEvent.click(launcher);
-      const menu = await screen.findByRole("menu");
-      const item = within(menu).getByRole("menuitem", { name: /^Thread info/ });
-      expect(item.querySelector("[data-tool-active]")).not.toBeNull();
-
-      fireEvent.click(item);
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-      expect(usePanelStore.getState().threadDocksPanelOpen).toBe(false);
+      act(() => closeAllPanels());
+      expect(screen.getByRole("button", { name: "Show thread tools" })).toBeInTheDocument();
     });
 
     it("previews Thread info from the tools menu without opening the panel", async () => {
@@ -2766,46 +2815,24 @@ describe("ThreadView", () => {
       expect(usePanelStore.getState().threadDocksPanelOpen).toBe(false);
     });
 
-    it("hides Notes, which is panel-wide, from any pane's launcher", () => {
-      const launcher = renderLauncher();
-      act(() => usePanelStore.setState({ notesPanelOpen: true, rightPanelTab: "notes" }));
-      fireEvent.click(launcher);
-      expect(usePanelStore.getState().notesPanelOpen).toBe(false);
-    });
-
-    it("keeps the panel and offers no menu when a key other than activation hits the icon", async () => {
-      const launcher = renderLauncher();
-      act(() => usePanelStore.setState({ notesPanelOpen: true, rightPanelTab: "notes" }));
-      launcher.focus();
-      fireEvent.keyDown(launcher, { key: "ArrowDown" });
-      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-      expect(usePanelStore.getState().notesPanelOpen).toBe(true);
-      expect(screen.queryByRole("menu")).toBeNull();
-    });
-
-    it("hides a right-docked terminal, which closeAllPanels alone leaves open", () => {
+    it("hides the launcher while a right-docked terminal is open", () => {
       useSharedSettings.setState({ terminalPosition: "right" });
-      const launcher = renderLauncher();
+      renderLauncher();
       act(() => {
         openScopedTerminal();
         usePanelStore.setState({ rightPanelTab: "terminal" });
       });
-      fireEvent.click(launcher);
-      expect(useDevTerminalStore.getState().isOpen).toBe(false);
+      expect(screen.queryByRole("button", { name: "Show thread tools" })).toBeNull();
     });
 
     it("still opens the menu for a bottom-docked terminal and marks it active", async () => {
       useSharedSettings.setState({ terminalPosition: "bottom" });
       const launcher = renderLauncher();
-      act(() => {
-        openScopedTerminal();
-        usePanelStore.setState({ usagePanelOpen: true, rightPanelTab: "usage" });
-      });
+      act(() => openScopedTerminal());
       fireEvent.click(launcher);
       const item = await screen.findByRole("menuitem", { name: /^Terminal/ });
       expect(item.querySelector("[data-tool-active]")).not.toBeNull();
       expect(item).toHaveAccessibleName("Terminal Active");
-      expect(usePanelStore.getState().usagePanelOpen).toBe(true);
       expect(useDevTerminalStore.getState().isOpen).toBe(true);
     });
 

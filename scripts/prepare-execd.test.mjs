@@ -97,6 +97,8 @@ const correctHello = {
     "execution-readoption-v1",
     "stream-writeback-v1",
     "pipe-custody-v1",
+    "pipe-stderr-merge-v1",
+    "pipe-stderr-tail-v1",
   ],
 };
 function posixHello(platform, arch = "x64") {
@@ -117,6 +119,8 @@ function posixHello(platform, arch = "x64") {
       "lease-renewal-v1",
       "execution-readoption-v1",
       "stream-writeback-v1",
+      "pipe-stderr-merge-v1",
+      "pipe-stderr-tail-v1",
     ],
   };
 }
@@ -208,6 +212,7 @@ void test("handshakes the host, structurally checks the cross target, and remove
       if (command === "cargo") {
         triples.push(args[args.indexOf("--target") + 1]);
         tempDirs.push(args[args.indexOf("--target-dir") + 1]);
+        assert.equal(options.env.CARGO_BUILD_BUILD_DIR, tempDirs.at(-1), "no reused intermediates");
       } else if (args[0] === "--hello") helloPaths.push(command);
       return fakeCompiler(command, args, options);
     },
@@ -251,7 +256,7 @@ for (const platform of ["darwin", "linux"])
       execdResource(f.outDir).files.map((file) => file.path),
       [`${target}/execd-v1`, "manifest.json"],
     );
-    assert.equal(posixHello(platform).capabilities.length, 10);
+    assert.equal(posixHello(platform).capabilities.length, 12);
     assert(posixHello(platform).capabilities.includes("pipe-custody-v1"));
     // Windows cannot represent POSIX mode bits; chmod there only toggles the write bit.
     if (process.platform !== "win32") assert.equal(statSync(staged).mode & 0o777, 0o755);

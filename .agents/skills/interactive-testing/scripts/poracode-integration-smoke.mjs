@@ -3,7 +3,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -15,7 +14,11 @@ import {
 } from "./smoke-scenarios.mjs";
 import { finalizeManualOutcomes, recordManualGate } from "./smoke-gate-outcomes.mjs";
 import { inspectCdpWindowTargets } from "./poracode-cdp-target.mjs";
-import { readDebugSession, resolveDebugConnection } from "./poracode-debug-session.mjs";
+import {
+  integrationOutputDirectory,
+  readDebugSession,
+  resolveDebugConnection,
+} from "./poracode-debug-session.mjs";
 import { mockLiveVoiceGate } from "./smoke-live-voice.mjs";
 import { runEverythingSearchScenario } from "./smoke-everything-search.mjs";
 import { findActiveDialogCloseButton, runSettingsScenario } from "./smoke-settings.mjs";
@@ -38,13 +41,7 @@ let port;
 let appUrl;
 let sessionFile;
 const timeoutMs = Number(args.timeoutMs ?? 12_000);
-const outDir = resolve(
-  String(
-    args.outDir ??
-      process.env.PORACODE_SMOKE_OUT_DIR ??
-      join(homedir(), ".poracode-smoke", `integration-${Date.now()}`),
-  ),
-);
+let outDir;
 
 try {
   if (command === "audit") {
@@ -68,6 +65,10 @@ try {
     appUrl = connection.appUrl;
     sessionFile = connection.sessionFile;
     const sessionManifest = sessionFile ? await readDebugSession(sessionFile) : null;
+    outDir = integrationOutputDirectory(
+      sessionManifest,
+      args.outDir ?? process.env.PORACODE_SMOKE_OUT_DIR,
+    );
     await runSmoke(buildPlan(scope), {
       runtime: connection.runtime ?? null,
       timings: sessionManifest?.timings ?? null,
@@ -1627,7 +1628,9 @@ async function runMockGate(client, gate, fixture) {
         outDir,
         fixture,
       });
+    case "terminal-pty":
     case "provider-live": {
+      // Mock discovery reports no installed CLIs. Each gate must work in isolation.
       const state = await evaluate(
         client,
         `(() => {
@@ -1665,6 +1668,26 @@ async function runMockGate(client, gate, fixture) {
         })()`,
       );
       assert(state.hydrated, `provider fixture hydration failed: ${state.reason ?? "unknown"}`);
+      if (gate === "terminal-pty") {
+        assert(fixture.bridgeKeys.includes("startThread"), "thread launch bridge is missing");
+        await waitForValue(
+          () =>
+            evaluate(
+              client,
+              `(() => {
+                const tab = document.querySelector('[data-draft-controls] [role="tab"][data-tab-id="terminal"]');
+                if (!tab) return false;
+                const rect = tab.getBoundingClientRect();
+                const style = getComputedStyle(tab);
+                return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden"
+                  && !tab.disabled && tab.getAttribute("aria-disabled") !== "true";
+              })()`,
+            ),
+          (visible) => visible === true,
+          "visible, enabled terminal presentation control in the fixture draft",
+        );
+        return "terminal launch contract and entry point were checked without spawning a real provider";
+      }
       const controls = await waitForValue(
         () =>
           evaluate(
@@ -1726,30 +1749,6 @@ async function runMockGate(client, gate, fixture) {
     }
     case "delegated-agent-recovery":
       return mockDelegatedAgentRecoveryGate({ client, evaluate, fixture });
-    case "terminal-pty": {
-      assert(fixture.bridgeKeys.includes("startThread"), "thread launch bridge is missing");
-      await evaluate(
-        client,
-        `window.__poracodeDev.stores.app.getState().openDraft(${JSON.stringify(fixture.project.id)})`,
-      );
-      await waitForValue(
-        () =>
-          evaluate(
-            client,
-            `(() => {
-              const tab = document.querySelector('[data-draft-controls] [role="tab"][data-tab-id="terminal"]');
-              if (!tab) return false;
-              const rect = tab.getBoundingClientRect();
-              const style = getComputedStyle(tab);
-              return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden"
-                && !tab.disabled && tab.getAttribute("aria-disabled") !== "true";
-            })()`,
-          ),
-        (visible) => visible === true,
-        "visible, enabled terminal presentation control in the fixture draft",
-      );
-      return "terminal launch contract and entry point were checked without spawning a real provider";
-    }
     case "visual-a11y": {
       const result = await evaluate(
         client,

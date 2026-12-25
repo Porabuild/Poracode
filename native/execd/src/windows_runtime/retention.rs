@@ -132,6 +132,11 @@ impl RetainedOutput {
         self.from += drained as u64;
     }
 
+    /// Release spare storage once the execution has exited and cannot append again.
+    pub(super) fn compact(&mut self) {
+        self.bytes.shrink_to_fit();
+    }
+
     /// Non-destructive contiguous copy for replay. Bytes stay retained until
     /// the host acknowledges them; replaying never releases anything.
     pub(super) fn copy_chunk(&self, from: u64, limit: usize) -> (u64, Vec<u8>) {
@@ -230,5 +235,32 @@ mod tests {
         assert_eq!((output.from, output.to), (3, 3));
         assert_eq!(output.len(), 0);
         assert_eq!(budget.retained_total, 0);
+    }
+
+    #[test]
+    fn final_compaction_releases_capacity_without_changing_replay() {
+        let mut budget = RetentionBudget::default();
+        let mut output = RetainedOutput::new();
+        let mut bytes = vec![b'x'; EXECUTION_LIMIT];
+        bytes.extend_from_slice(b"retained tail");
+        output.append(0, &bytes, &mut budget).unwrap();
+        let capacity = output.bytes.capacity();
+        let prefix = EXECUTION_LIMIT as u64;
+        output.acknowledge(prefix, &mut budget);
+        assert_eq!(output.bytes.capacity(), capacity);
+        output.compact();
+        assert!(output.bytes.capacity() < capacity / 4);
+        assert_eq!(
+            output.copy_chunk(prefix, 64),
+            (prefix, b"retained tail".to_vec())
+        );
+        assert_eq!(budget.retained_total, b"retained tail".len());
+        output
+            .append(bytes.len() as u64, b"!", &mut budget)
+            .unwrap();
+        assert_eq!(
+            output.copy_chunk(prefix, 64),
+            (prefix, b"retained tail!".to_vec())
+        );
     }
 }

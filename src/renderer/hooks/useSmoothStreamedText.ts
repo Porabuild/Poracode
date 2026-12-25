@@ -97,6 +97,7 @@ export function useSmoothStreamedText(
   const idleSinceRef = useRef<number | null>(null);
   const frameRef = useRef<number | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const skippedFrameMsRef = useRef(0);
   const lastFrameRef = useRef<number | null>(null);
   const lastClockRef = useRef<number>(nowMs());
   const pendingFrameQueuedAtRef = useRef<number | null>(null);
@@ -113,6 +114,7 @@ export function useSmoothStreamedText(
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
+      skippedFrameMsRef.current = 0;
       if (
         isVisibleRef.current &&
         frameRef.current === null &&
@@ -134,8 +136,10 @@ export function useSmoothStreamedText(
   // closure only touches refs and the stable setRevealed, so one assignment on
   // mount stays fresh; rAF callbacks always read through the ref.
   useEffect(() => {
-    tickRef.current = (now: number) => {
+    tickRef.current = (now) => {
       frameRef.current = null;
+      const skippedFrameMs = skippedFrameMsRef.current;
+      skippedFrameMsRef.current = 0;
       if (!isVisibleRef.current) return;
 
       const previous = lastFrameRef.current;
@@ -156,15 +160,21 @@ export function useSmoothStreamedText(
       const target = targetRef.current;
       if (shownRef.current > target.length) shownRef.current = target.length;
       const backlog = target.length - shownRef.current;
-      const advanced = advanceStreamReveal(
-        {
-          shown: shownRef.current,
-          velocity: velocityRef.current,
-          arrivalRate: arrivalRateRef.current,
-        },
-        target.length,
-        elapsed,
-      );
+      const displayStepMs = elapsed > 0 && elapsed < 0.008 ? elapsed * 1_000 : skippedFrameMs;
+      // Velocity eases per frame. Integrate the skipped steps without asking
+      // Chromium to prepare a frame for each one. Stalls use normal catch-up.
+      const steps =
+        skippedFrameMs && elapsed <= 0.06
+          ? Math.max(1, Math.min(24, Math.round((elapsed * 1_000) / skippedFrameMs)))
+          : 1;
+      let advanced = {
+        shown: shownRef.current,
+        velocity: velocityRef.current,
+        arrivalRate: arrivalRateRef.current,
+      };
+      for (let step = 0; step < steps; step++) {
+        advanced = advanceStreamReveal(advanced, target.length, elapsed / steps);
+      }
       shownRef.current = advanced.shown;
       velocityRef.current = advanced.velocity;
 
@@ -216,7 +226,14 @@ export function useSmoothStreamedText(
           interval > 0 && scheduledEmitAt !== null
             ? scheduledEmitAt - now
             : Number.NEGATIVE_INFINITY;
-        if (remainingMs > TIMER_SLEEP_THRESHOLD_MS) {
+        // On the first frame of a short cadence (<= 60 ms), wait one frame to
+        // measure the display refresh interval so skippedFrameMs stays exact.
+        const needsDisplayStep =
+          previous === null && displayStepMs === 0 && interval > 0 && remainingMs <= 60;
+        if (remainingMs > TIMER_SLEEP_THRESHOLD_MS && !needsDisplayStep) {
+          if (displayStepMs > 0 && remainingMs <= 60) {
+            skippedFrameMsRef.current = displayStepMs;
+          }
           timerRef.current = setTimeout(
             () => {
               timerRef.current = null;
@@ -252,6 +269,14 @@ export function useSmoothStreamedText(
     const now = nowMs();
     const previousTarget = targetRef.current;
     const isAppendOnly = text.startsWith(previousTarget);
+
+    if (!animate || !isAppendOnly || !isVisible) {
+      skippedFrameMsRef.current = 0;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    }
 
     if (!animate || !isAppendOnly) {
       cancelPendingTick();
@@ -387,6 +412,30 @@ export function useSmoothStreamedText(
     }
 
     if (text.length > previousTarget.length) {
+      // Settle skipped frames against the old backlog and arrival rate. A
+      // chunk may arrive after the timer fires but before the next paint.
+      const stepMs = skippedFrameMsRef.current;
+      const lastFrame = lastFrameRef.current;
+      if (stepMs && lastFrame !== null && now - lastFrame <= 50) {
+        const steps = Math.min(
+          24,
+          Math.floor((now - lastFrame - FRAME_TIME_TOLERANCE_MS) / stepMs),
+        );
+        for (let step = 0; step < steps; step++) {
+          const next = advanceStreamReveal(
+            {
+              shown: shownRef.current,
+              velocity: velocityRef.current,
+              arrivalRate: arrivalRateRef.current,
+            },
+            previousTarget.length,
+            stepMs / 1_000,
+          );
+          shownRef.current = next.shown;
+          velocityRef.current = next.velocity;
+          lastFrameRef.current = lastFrame + (step + 1) * stepMs;
+        }
+      }
       if (
         timerRef.current === null &&
         now - lastClockRef.current > STALLED_FRAME_THRESHOLD_MS &&
@@ -425,6 +474,7 @@ export function useSmoothStreamedText(
     () => () => {
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
       if (timerRef.current !== null) clearTimeout(timerRef.current);
+      skippedFrameMsRef.current = 0;
       frameRef.current = null;
       timerRef.current = null;
       lastFrameRef.current = null;

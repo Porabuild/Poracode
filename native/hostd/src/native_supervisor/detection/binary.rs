@@ -4,12 +4,62 @@
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock, mpsc};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use super::probe_scope;
+
+pub(crate) mod project_env;
+
+/// `<data root>/agent-probe`, named by the host that owns the data root.
+static PROBE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub(crate) fn set_probe_root(data_root: &Path) {
+    let mut dir = PROBE_DIR.lock().unwrap_or_else(|p| p.into_inner());
+    *dir = Some(data_root.join("agent-probe"));
+}
+
+/// The empty folder capability probes run in on macOS and Linux. Some CLIs
+/// index their working folder, and in a home folder that brings up macOS
+/// privacy prompts. `None` on Windows, in a distribution, and when this user
+/// cannot have such a folder.
+pub(crate) fn empty_probe_dir() -> Option<PathBuf> {
+    if cfg!(windows) || probe_scope::current().is_some() {
+        return None;
+    }
+    let dir = PROBE_DIR
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()?;
+    own_directory(&dir).then_some(dir)
+}
+
+/// Create `dir` for this user alone. A link, or another user's folder, is
+/// refused.
+fn own_directory(dir: &Path) -> bool {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let Ok(metadata) = builder.create(dir).and_then(|()| fs::symlink_metadata(dir)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid has no preconditions.
+        if metadata.uid() != unsafe { libc::geteuid() } {
+            return false;
+        }
+        if metadata.is_dir() && fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).is_err()
+        {
+            return false;
+        }
+    }
+    metadata.is_dir()
+}
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -39,6 +89,9 @@ pub struct CommandOutput {
 }
 
 pub fn user_home_dir() -> Option<PathBuf> {
+    if let Some(distro) = probe_scope::current() {
+        return Some(distro.home.clone());
+    }
     env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -47,7 +100,7 @@ pub fn user_home_dir() -> Option<PathBuf> {
 pub fn any_env_nonempty(vars: &[&str], extra: &BTreeMap<String, String>) -> bool {
     vars.iter().any(|k| {
         extra.get(*k).is_some_and(|v| !v.trim().is_empty())
-            || env::var(k).is_ok_and(|v| !v.trim().is_empty())
+            || probe_scope::host_env(k).is_some_and(|v| !v.trim().is_empty())
     })
 }
 
@@ -71,6 +124,7 @@ pub fn parse_semver_triplet(version: &str) -> Option<(u32, u32, u32)> {
 }
 
 pub fn invalidate_binary_caches() {
+    project_env::clear();
     #[cfg(not(windows))]
     if let Some(m) = PRIMED_POSIX_ENV.get()
         && let Ok(mut g) = m.lock()
@@ -180,48 +234,78 @@ fn windows_search_dirs() -> Vec<PathBuf> {
     normal
 }
 
+const LOGIN_ENV_START: &str = "__PORACODE_ENV_START__";
+const LOGIN_ENV_END: &str = "__PORACODE_ENV_END__";
+
+/// Shell command that prints the environment between two marker lines.
+pub(crate) fn login_env_script() -> String {
+    format!("printf '{LOGIN_ENV_START}\\n'; env; printf '\\n{LOGIN_ENV_END}\\n'")
+}
+
+/// Read the environment printed by [`login_env_script`], ignoring shell noise.
+/// A line that does not name a variable continues the value above it.
+pub(crate) fn parse_login_env(stdout: &str) -> BTreeMap<String, String> {
+    let mut lines: Vec<&str> = stdout
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .skip_while(|line| *line != LOGIN_ENV_START)
+        .skip(1)
+        .take_while(|line| *line != LOGIN_ENV_END)
+        .collect();
+    // The script ends the dump with an empty line of its own.
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    let mut map = BTreeMap::<String, String>::new();
+    let mut current: Option<String> = None;
+    for line in lines {
+        if line.starts_with("BASH_FUNC_") {
+            current = None;
+        } else if let Some((key, value)) = line.split_once('=').filter(|(key, _)| env_name(key)) {
+            map.insert(key.to_owned(), value.to_owned());
+            current = Some(key.to_owned());
+        } else if let Some(value) = current.as_ref().and_then(|key| map.get_mut(key)) {
+            value.push('\n');
+            value.push_str(line);
+        }
+    }
+    map
+}
+
+/// Whether `key` names a variable. `+` and `/` are left out so that a line of
+/// base64 inside a multiline value is not mistaken for one.
+fn env_name(key: &str) -> bool {
+    key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-:@".contains(&b))
+}
+
+/// The login-shell environment, when an earlier call already captured it.
 #[cfg(not(windows))]
-fn posix_login_shell_env() -> Option<BTreeMap<String, String>> {
+pub(crate) fn cached_login_shell_env() -> Option<BTreeMap<String, String>> {
+    PRIMED_POSIX_ENV.get()?.try_lock().ok()?.clone().flatten()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn posix_login_shell_env() -> Option<BTreeMap<String, String>> {
     let cell = PRIMED_POSIX_ENV.get_or_init(|| Mutex::new(None));
     let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(cached) = guard.as_ref() {
         return cached.clone();
     }
-    let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+    let shell = project_env::user_shell();
     let home = user_home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
-    const START_MARKER: &str = "__PORACODE_ENV_START__";
-    const END_MARKER: &str = "__PORACODE_ENV_END__";
-    let script = format!("printf '{START_MARKER}\\n'; env; printf '\\n{END_MARKER}\\n'");
+    let script = login_env_script();
     let out = run_raw_command_with_timeout(
         Path::new(&shell),
         &["-l", "-i", "-c", &script],
         &BTreeMap::new(),
         Some(&home),
-        Duration::from_secs(5),
+        Duration::from_secs(15),
     );
     let parsed = if out.ok {
-        let mut map = BTreeMap::new();
-        let mut in_block = false;
-        for line in out.stdout.lines() {
-            let trimmed = line.trim_end_matches('\r');
-            if trimmed == START_MARKER {
-                in_block = true;
-                continue;
-            }
-            if trimmed == END_MARKER {
-                break;
-            }
-            if !in_block {
-                continue;
-            }
-            if let Some((k, v)) = trimmed.split_once('=')
-                && !k.is_empty()
-                && !k.contains(char::is_whitespace)
-                && !k.starts_with("BASH_FUNC_")
-            {
-                map.insert(k.to_owned(), v.to_owned());
-            }
-        }
+        let map = parse_login_env(&out.stdout);
         if map.is_empty() { None } else { Some(map) }
     } else {
         None
@@ -244,6 +328,10 @@ fn is_executable_regular_file(path: &Path) -> bool {
 }
 
 pub fn resolve_binary_with_search(name: &str, custom_dirs: Option<&[PathBuf]>) -> Option<PathBuf> {
+    // The distribution's own login shell looks the name up.
+    if probe_scope::current().is_some() {
+        return Some(PathBuf::from(name.trim())).filter(|path| !path.as_os_str().is_empty());
+    }
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return None;
@@ -263,13 +351,23 @@ pub fn resolve_binary_with_search(name: &str, custom_dirs: Option<&[PathBuf]>) -
             .flat_map(|path| env::split_paths(&path).collect::<Vec<_>>())
             .map(|dir| PathBuf::from(dir.to_string_lossy().trim().trim_matches('"')))
             .collect();
-        find_windows_agent_binary(trimmed, &windows_search_dirs(), &path_dirs)
+        let dirs = windows_search_dirs();
+        let selected = find_windows_agent_binary(trimmed, &dirs, &path_dirs)?;
+        Some(prefer_native_launcher(
+            trimmed,
+            selected,
+            &dirs,
+            user_home_dir().as_deref(),
+        ))
     }
     #[cfg(not(windows))]
     resolve_binary(trimmed)
 }
 
 pub fn resolve_binary(name: &str) -> Option<PathBuf> {
+    if probe_scope::current().is_some() {
+        return resolve_binary_with_search(name, None);
+    }
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return None;
@@ -282,7 +380,13 @@ pub fn resolve_binary(name: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let dirs = windows_search_dirs();
-        find_in_dirs(trimmed, &dirs)
+        let selected = find_in_dirs(trimmed, &dirs)?;
+        Some(prefer_native_launcher(
+            trimmed,
+            selected,
+            &dirs,
+            user_home_dir().as_deref(),
+        ))
     }
 
     #[cfg(not(windows))]
@@ -327,6 +431,14 @@ pub fn resolve_binary(name: &str) -> Option<PathBuf> {
                 dirs.push(PathBuf::from(sys));
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            dirs.iter().map(|dir| dir.join(trimmed)).find(|path| {
+                is_executable_regular_file(path)
+                    && !super::providers::incomplete_installation(trimmed, path)
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
         find_in_dirs(trimmed, &dirs)
     }
 }
@@ -341,6 +453,33 @@ fn is_windows_alias_dir(dir: &Path) -> bool {
 }
 
 #[cfg(windows)]
+fn prefer_native_launcher(
+    name: &str,
+    selected: PathBuf,
+    dirs: &[PathBuf],
+    home: Option<&Path>,
+) -> PathBuf {
+    if selected
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"))
+        && let Some(suffix) = super::providers::windows_native_bin(name)
+        && let Some(dir) = home.map(|home| home.join(suffix))
+        && dir.is_absolute()
+        && dirs.contains(&dir)
+        && let Ok(native) = fs::canonicalize(&dir)
+        && !env::current_dir()
+            .and_then(fs::canonicalize)
+            .is_ok_and(|cwd| cwd == native)
+    {
+        let exe = dir.join(format!("{name}.exe"));
+        if exe.is_file() {
+            return exe;
+        }
+    }
+    selected
+}
+
+#[cfg(windows)]
 fn find_windows_agent_binary(
     name: &str,
     dirs: &[PathBuf],
@@ -352,6 +491,8 @@ fn find_windows_agent_binary(
     let mut selected = None;
     let mut fallback = None;
     let mut windows_apps = None;
+    let mut current_dir = None;
+    let mut system_dirs = None;
     for dir in dirs {
         if !dir.is_absolute() {
             continue;
@@ -363,19 +504,25 @@ fn find_windows_agent_binary(
             continue;
         };
         let key = canonical.to_string_lossy().to_lowercase();
-        if env::current_dir()
-            .ok()
-            .and_then(|path| fs::canonicalize(path).ok())
-            .is_some_and(|path| path.to_string_lossy().to_lowercase() == key)
-        {
+        let current_dir = current_dir.get_or_insert_with(|| {
+            env::current_dir()
+                .ok()
+                .and_then(|path| fs::canonicalize(path).ok())
+                .map(|path| path.to_string_lossy().to_lowercase())
+        });
+        if current_dir.as_deref() == Some(key.as_str()) {
             continue;
         }
-        if let Some(root) = env::var_os("SystemRoot").map(PathBuf::from)
-            && [root.clone(), root.join("System32"), root.join("SysWOW64")]
-                .iter()
+        let system_dirs = system_dirs.get_or_insert_with(|| {
+            env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .into_iter()
+                .flat_map(|root| [root.clone(), root.join("System32"), root.join("SysWOW64")])
                 .filter_map(|path| fs::canonicalize(path).ok())
-                .any(|path| path.to_string_lossy().to_lowercase() == key)
-        {
+                .map(|path| path.to_string_lossy().to_lowercase())
+                .collect::<HashSet<_>>()
+        });
+        if system_dirs.contains(&key) {
             return Some(candidate);
         }
         if is_windows_alias_dir(dir) {
@@ -685,6 +832,9 @@ pub fn build_probe_command(
     env_overrides: &BTreeMap<String, String>,
     cwd: Option<&Path>,
 ) -> Command {
+    if let Some(distro) = probe_scope::current() {
+        return probe_scope::distro_command(&distro, bin, args, env_overrides);
+    }
     #[cfg(windows)]
     let mut cmd = {
         let ext = bin
@@ -800,110 +950,130 @@ pub fn run_command_with_timeout(
     wait_child_output(cmd, timeout)
 }
 
-fn wait_child_output(mut cmd: Command, timeout: Duration) -> CommandOutput {
-    let Ok(mut child) = cmd.spawn() else {
-        return CommandOutput::default();
-    };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
-    let (err_tx, err_rx) = mpsc::channel::<Vec<u8>>();
-    if let Some(mut r) = stdout {
-        let _ = thread::Builder::new()
-            .name("probe-stdout".to_owned())
-            .spawn(move || {
-                let mut buf = Vec::new();
-                let _ = r.read_to_end(&mut buf);
-                let _ = out_tx.send(buf);
-            });
-    } else {
-        let _ = out_tx.send(Vec::new());
-    }
-    if let Some(mut r) = stderr {
-        let _ = thread::Builder::new()
-            .name("probe-stderr".to_owned())
-            .spawn(move || {
-                let mut buf = Vec::new();
-                let _ = r.read_to_end(&mut buf);
-                let _ = err_tx.send(buf);
-            });
-    } else {
-        let _ = err_tx.send(Vec::new());
-    }
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    kill_and_wait(&mut child);
-                    let stdout_bytes = out_rx
-                        .recv_timeout(Duration::from_millis(150))
-                        .unwrap_or_default();
-                    let stderr_bytes = err_rx
-                        .recv_timeout(Duration::from_millis(150))
-                        .unwrap_or_default();
-                    return CommandOutput {
-                        ok: false,
-                        status_code: None,
-                        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-                        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-                        timed_out: true,
-                    };
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(_) => break None,
-        }
-    };
-
-    let stdout_bytes = out_rx
-        .recv_timeout(Duration::from_millis(500))
-        .unwrap_or_default();
-    let stderr_bytes = err_rx
-        .recv_timeout(Duration::from_millis(500))
-        .unwrap_or_default();
-    let ok = status.is_some_and(|s| s.success());
-    let status_code = status.and_then(|s| s.code());
-    CommandOutput {
-        ok,
-        status_code,
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-        timed_out: false,
+fn wait_child_output(cmd: Command, timeout: Duration) -> CommandOutput {
+    match super::super::binary_exec::run_command_with_timeout(cmd, timeout) {
+        Ok(output) => CommandOutput {
+            ok: output.status.success(),
+            status_code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            timed_out: false,
+        },
+        Err(error) => CommandOutput {
+            timed_out: error == "Command timed out",
+            ..CommandOutput::default()
+        },
     }
 }
 
-pub fn kill_and_wait(child: &mut Child) {
-    if child.try_wait().ok().flatten().is_some() {
-        return;
-    }
-    let pid = child.id();
+// Interactive probes exchange messages before exiting. Keep the process tree
+// and its reader together even when protocol parsing returns early via `?`.
+pub(crate) struct InteractiveProbe<T> {
+    stdin: Option<std::sync::mpsc::SyncSender<String>>,
+    pub rx: std::sync::mpsc::Receiver<T>,
+    child: Child,
     #[cfg(windows)]
-    {
-        let mut killer = Command::new("taskkill");
-        killer
-            .args(["/T", "/F", "/PID", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW);
-        let _ = killer.status();
+    job: super::super::binary_exec::probe_job::Job,
+    reader: Option<std::thread::JoinHandle<()>>,
+    writer: Option<std::thread::JoinHandle<()>>,
+}
+
+impl<T> InteractiveProbe<T> {
+    pub fn send(&self, frame: &str) -> Option<()> {
+        if frame.len() > 1024 * 1024 {
+            return None;
+        }
+        self.stdin.as_ref()?.try_send(frame.to_owned()).ok()
     }
-    #[cfg(not(windows))]
-    {
-        if let Ok(pgid) = libc::pid_t::try_from(pid)
-            && pgid > 0
-        {
-            // Safety: negative PID targets the child's process group created via `process_group(0)`.
+}
+
+impl<T> Drop for InteractiveProbe<T> {
+    fn drop(&mut self) {
+        self.stdin.take();
+        #[cfg(windows)]
+        self.job.terminate();
+        #[cfg(unix)]
+        if let Ok(pgid) = libc::pid_t::try_from(self.child.id()) {
+            // SAFETY: this probe's child is still unreaped and owns the group.
             unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
+                libc::killpg(pgid, libc::SIGKILL);
             }
         }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
-    let _ = child.kill();
-    let _ = child.wait();
+}
+
+pub(crate) fn spawn_interactive_probe<T: Send + 'static>(
+    cmd: Command,
+    name: &str,
+    parse: impl Fn(&str) -> Option<T> + Send + 'static,
+) -> Option<InteractiveProbe<T>> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    #[cfg(windows)]
+    let job = super::super::binary_exec::probe_job::Job::new().ok()?;
+    #[cfg(windows)]
+    let child = job.spawn(cmd).ok()?;
+    #[cfg(unix)]
+    let child = {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = cmd;
+        cmd.process_group(0).spawn().ok()?
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel(128);
+    let mut probe = InteractiveProbe {
+        stdin: None,
+        rx,
+        child,
+        #[cfg(windows)]
+        job,
+        reader: None,
+        writer: None,
+    };
+    if let Some(mut stdin) = probe.child.stdin.take() {
+        // Keep the response deadline enforceable even when a peer stops reading.
+        // The largest initialization burst contains six requests.
+        let (send, requests) = std::sync::mpsc::sync_channel::<String>(8);
+        probe.stdin = Some(send);
+        probe.writer = Some(
+            std::thread::Builder::new()
+                .name("probe-stdin".into())
+                .spawn(move || {
+                    for frame in requests {
+                        if writeln!(stdin, "{frame}").is_err() || stdin.flush().is_err() {
+                            break;
+                        }
+                    }
+                })
+                .ok()?,
+        );
+    }
+    let stdout = probe.child.stdout.take()?;
+    probe.reader = Some(
+        std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || {
+                // Cap the whole exchange, including noise and unterminated lines.
+                let mut reader = BufReader::new(stdout).take(4 * 1024 * 1024 + 1);
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) && reader.limit() > 0 {
+                    if let Some(message) = parse(line.trim())
+                        && tx.try_send(message).is_err()
+                    {
+                        break;
+                    }
+                    line.clear();
+                }
+            })
+            .ok()?,
+    );
+    Some(probe)
 }
 
 pub fn read_binary_version_bounded(
@@ -920,24 +1090,220 @@ pub fn read_binary_version_bounded(
     extract_semver_like(&combined)
 }
 
-pub fn extract_semver_like(text: &str) -> Option<String> {
-    for token in text.split_whitespace() {
-        let cleaned = token
-            .trim_start_matches('v')
-            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
-        let parts: Vec<&str> = cleaned.split('.').collect();
-        if parts.len() >= 2 && !parts[0].is_empty() && parts[0].chars().all(|c| c.is_ascii_digit())
-        {
-            return Some(cleaned.to_owned());
-        }
+fn is_numeric_part(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+}
+
+fn parse_semver_token(raw: &str) -> Option<(String, bool)> {
+    let cleaned = raw
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+        .trim_start_matches(['v', 'V'])
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    if cleaned.is_empty() {
+        return None;
+    }
+    let core = cleaned.split('-').next().unwrap_or(cleaned);
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() >= 3 && parts.iter().take(3).all(|p| is_numeric_part(p)) {
+        return Some((cleaned.to_owned(), true));
+    }
+    if parts.len() == 2 && is_numeric_part(parts[0]) && is_numeric_part(parts[1]) {
+        return Some((cleaned.to_owned(), false));
     }
     None
+}
+
+pub fn extract_semver_like(text: &str) -> Option<String> {
+    let mut fallback_two_part: Option<String> = None;
+    for token in
+        text.split(|c: char| c.is_whitespace() || matches!(c, '/' | ',' | '=' | ':' | '(' | ')'))
+    {
+        if let Some((ver, is_three_part)) = parse_semver_token(token) {
+            if is_three_part {
+                return Some(ver);
+            }
+            if fallback_two_part.is_none() {
+                fallback_two_part = Some(ver);
+            }
+        }
+    }
+    fallback_two_part
 }
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_probes_get_a_folder_of_their_own_in_the_data_root() {
+        let root = tempfile::tempdir().expect("root");
+        let dir = root.path().join("data/agent-probe");
+        assert!(own_directory(&dir));
+        assert!(own_directory(&dir), "an existing folder is reused");
+        let file = root.path().join("taken");
+        fs::write(&file, "").expect("file");
+        assert!(!own_directory(&file));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&dir).expect("folder").permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&dir, &link).expect("link");
+            assert!(!own_directory(&link), "a link is refused");
+            set_probe_root(root.path());
+            assert_eq!(empty_probe_dir(), Some(root.path().join("agent-probe")));
+        }
+    }
+
+    #[test]
+    fn bounded_probes_recognize_prefixed_versions_and_prefer_full_triplets() {
+        assert_eq!(extract_semver_like("agy/1.6.3").as_deref(), Some("1.6.3"));
+        assert_eq!(
+            extract_semver_like("runtime 26.13 cli=v0.3.0-rc.4").as_deref(),
+            Some("0.3.0-rc.4")
+        );
+    }
+
+    #[test]
+    fn ignores_sentence_punctuation_after_cli_versions() {
+        assert_eq!(
+            extract_semver_like(
+                "GitHub Copilot CLI 1.0.129.\nRun 'copilot update' to check for updates."
+            )
+            .as_deref(),
+            Some("1.0.129")
+        );
+        assert_eq!(
+            extract_semver_like("v1.0.129-beta.2.").as_deref(),
+            Some("1.0.129-beta.2")
+        );
+    }
+
+    #[test]
+    fn probe_pipe_holder_fixture() {
+        match std::env::var("PORACODE_PROBE_PIPE_FIXTURE").as_deref() {
+            Ok("parent") => {
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args(["probe_pipe_holder_fixture", "--nocapture"])
+                    .env("PORACODE_PROBE_PIPE_FIXTURE", "hold")
+                    .stdout(Stdio::inherit())
+                    .stderr(Stdio::inherit())
+                    .spawn()
+                    .unwrap();
+                // Simulate a launcher that exits successfully while its live
+                // child keeps both pipes. The outer probe owns their cleanup.
+                assert!(child.try_wait().unwrap().is_none());
+                std::process::exit(0);
+            }
+            Ok("hold") => {
+                println!("holding pipes");
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            Ok(mode @ ("flood" | "oversize")) => {
+                use std::io::Write;
+                let output = if mode == "flood" {
+                    "response\n".repeat(256)
+                } else {
+                    "x".repeat(4 * 1024 * 1024 + 1)
+                };
+                // The reader closes its pipe at the limit. Avoid libtest
+                // printing its summary to that closed pipe in this child.
+                let mut stdout = std::io::stdout().lock();
+                if let Err(error) = stdout
+                    .write_all(output.as_bytes())
+                    .and_then(|()| stdout.flush())
+                {
+                    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+                }
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn interactive_probe_reaps_pipe_holder_after_launcher_exit() {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["probe_pipe_holder_fixture", "--nocapture"])
+            .env("PORACODE_PROBE_PIPE_FIXTURE", "parent")
+            .stdout(Stdio::piped());
+        let probe = spawn_interactive_probe(cmd, "probe-reader", |line| {
+            line.contains("holding pipes").then_some(())
+        })
+        .unwrap();
+        probe.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let start = std::time::Instant::now();
+        drop(probe);
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn interactive_probe_can_stop_when_peer_does_not_read() {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["probe_pipe_holder_fixture", "--nocapture"])
+            .env("PORACODE_PROBE_PIPE_FIXTURE", "hold")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let probe = spawn_interactive_probe(cmd, "probe-reader", |line| {
+            line.contains("holding pipes").then_some(())
+        })
+        .unwrap();
+        probe.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let start = std::time::Instant::now();
+        let frame = "x".repeat(1024 * 1024);
+        assert!(probe.send(&frame).is_some());
+        assert!(probe.send(&format!("{frame}x")).is_none());
+        assert!((0..10).any(|_| probe.send(&frame).is_none()));
+        drop(probe);
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn interactive_probe_bounds_pending_messages_and_unterminated_output() {
+        for (mode, count) in [("flood", 128), ("oversize", 0)] {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args(["probe_pipe_holder_fixture", "--nocapture"])
+                .env("PORACODE_PROBE_PIPE_FIXTURE", mode)
+                .stdout(Stdio::piped());
+            let mut probe = spawn_interactive_probe(cmd, "probe-reader", |line| {
+                (line.contains("response") || line.len() > 1024).then_some(())
+            })
+            .unwrap();
+            probe.reader.take().unwrap().join().unwrap();
+            assert_eq!(probe.rx.try_iter().count(), count);
+        }
+    }
+
+    #[test]
+    fn probe_times_out_when_descendant_holds_pipes() {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["probe_pipe_holder_fixture", "--nocapture"])
+            .env("PORACODE_PROBE_PIPE_FIXTURE", "parent");
+        let result = wait_child_output(cmd, Duration::from_secs(1));
+        assert!(!result.ok);
+        assert!(result.timed_out);
+    }
+
+    #[test]
+    fn probe_rejects_output_over_budget() {
+        #[cfg(windows)]
+        let cmd = {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-Command", "[Console]::Write('x' * 1048577)"]);
+            cmd
+        };
+        #[cfg(unix)]
+        let cmd = {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "head -c 1048577 /dev/zero"]);
+            cmd
+        };
+        let result = wait_child_output(cmd, Duration::from_secs(10));
+        assert!(!result.ok);
+        assert!(result.stdout.is_empty());
+    }
 
     #[test]
     fn extracts_npm_and_pnpm_cmd_shim_scripts() {
@@ -975,6 +1341,34 @@ SET "CLI_JS=%~dp0\node_modules\demo\bin\cli.js"
             extract_windows_cmd_shim_script(indirect).as_deref(),
             Some("node_modules\\demo\\bin\\cli.js")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_provider_launchers_win_over_legacy_npm_shims_on_path() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, folder) in [("grok", ".grok/bin"), ("qwen", ".qwen/bin/qwen")] {
+            let bin = root.path().join(folder);
+            fs::create_dir_all(&bin).unwrap();
+            let exe = bin.join(format!("{name}.exe"));
+            let shim = root.path().join(format!("{name}.cmd"));
+            fs::write(&exe, "native").unwrap();
+            fs::write(&shim, "npm").unwrap();
+            let home = Some(root.path());
+            assert_eq!(prefer_native_launcher(name, shim.clone(), &[], home), shim);
+            assert_eq!(
+                prefer_native_launcher(name, shim.clone(), std::slice::from_ref(&bin), Some(&bin)),
+                shim
+            );
+            assert_eq!(
+                prefer_native_launcher(name, shim.clone(), &[bin], home),
+                exe
+            );
+            assert_eq!(
+                resolve_binary_with_search(shim.to_str().unwrap(), None),
+                Some(shim)
+            );
+        }
     }
 
     #[cfg(windows)]
@@ -1026,6 +1420,30 @@ SET "CLI_JS=%~dp0\node_modules\demo\bin\cli.js"
             Some(root.path().join("npm/codex.cmd"))
         );
     }
+    #[cfg(windows)]
+    #[test]
+    fn windows_system_directory_keeps_priority_over_path_candidates() {
+        let Some(root) = env::var_os("SystemRoot").map(PathBuf::from) else {
+            return;
+        };
+        let system = root.join("System32");
+        let system_cmd = system.join("cmd.exe");
+        if !system_cmd.is_file() {
+            return;
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let candidate = temp.path().join("cmd.exe");
+        fs::write(&candidate, "synthetic candidate").expect("candidate");
+        assert_eq!(
+            find_windows_agent_binary(
+                "cmd",
+                &[temp.path().to_path_buf(), system.clone()],
+                &[temp.path().to_path_buf()],
+            ),
+            Some(system_cmd)
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn resolves_cmd_shim_in_custom_search_dir() {

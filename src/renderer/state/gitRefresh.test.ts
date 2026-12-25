@@ -1993,6 +1993,52 @@ describe("watcher git status refresh", () => {
     },
   );
 
+  it("refreshes remote metadata without scanning watched checkouts and replays edits during fetch", async () => {
+    const branches =
+      Promise.withResolvers<Awaited<ReturnType<PoracodeBridge["gitListBranches"]>>>();
+    const gitListBranches = vi
+      .fn<PoracodeBridge["gitListBranches"]>()
+      .mockReturnValue(branches.promise);
+    const gitProjectSnapshot = vi.fn<PoracodeBridge["gitProjectSnapshot"]>();
+    const getGitStatus = vi
+      .fn<PoracodeBridge["getGitStatus"]>()
+      .mockResolvedValue({ ...status, behind: 1 });
+    const gitWorktreeStatusBatch = vi.fn<PoracodeBridge["gitWorktreeStatusBatch"]>();
+    Object.defineProperty(window, "poracode", {
+      configurable: true,
+      value: {
+        platform: "darwin",
+        gitListBranches,
+        gitProjectSnapshot,
+        getGitStatus,
+        gitWorktreeStatusBatch,
+        gitListWorktrees: vi
+          .fn<PoracodeBridge["gitListWorktrees"]>()
+          .mockResolvedValue({ worktrees: [] }),
+        gitWatchWorktrees: vi
+          .fn<PoracodeBridge["gitWatchWorktrees"]>()
+          .mockResolvedValue(undefined),
+        ghCheckAvailable: vi
+          .fn<PoracodeBridge["ghCheckAvailable"]>()
+          .mockResolvedValue({ available: false }),
+      },
+    });
+    useGitStore.getState().setStatus(project.id, status);
+    const fetch = refreshGitProject(project, "fetch", "full", { statusWatched: true });
+    await refreshGitProject(project, "watcher", "status", {
+      includeMainStatus: true,
+      worktreePaths: [],
+    });
+    expect(getGitStatus).not.toHaveBeenCalled();
+    branches.resolve({ current: status.branch, branches: [] });
+    await fetch;
+    await vi.waitFor(() => expect(useGitStore.getState().statuses[project.id]?.behind).toBe(1));
+    expect(getGitStatus).toHaveBeenCalledOnce();
+    expect(gitListBranches).toHaveBeenCalledOnce();
+    expect(gitProjectSnapshot).not.toHaveBeenCalled();
+    expect(gitWorktreeStatusBatch).not.toHaveBeenCalled();
+  });
+
   it("preserves cached worktree diff stats during fetch refreshes", async () => {
     const cachedWorktreeStatus: GitStatusResult = {
       ...status,

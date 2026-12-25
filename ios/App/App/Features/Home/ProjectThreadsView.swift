@@ -51,55 +51,13 @@ struct ProjectThreadsView: View {
         )
       } else {
         List {
-          ForEach(entries) { entry in
-            switch entry {
-            case .thread(let item):
-              threadRow(item.thread)
-            case .worktree(let group):
-              DisclosureGroup(isExpanded: expansionBinding(group.id)) {
-                ForEach(group.threads) { item in threadRow(item.thread) }
-              } label: {
-                groupLabel(
-                  group.worktreeBranch,
-                  count: group.threads.count,
-                  systemImage: "arrow.triangle.branch"
-                )
-                .poracodeRowActions {
-                  Button(ThreadLifecycleStrings.markDone, systemImage: "checkmark.circle") {
-                    markAllDone(group.threads.map(\.thread))
-                  }
-                  .disabled(!canOperate(group.threads.map(\.thread)))
-                  Button(ThreadLifecycleStrings.delete, systemImage: "trash", role: .destructive) {
-                    requestDeleteWorktree(group)
-                  }
-                  .disabled(!canOperate(group.threads.map(\.thread)))
-                }
-              }
-            case .conversation(let group):
-              DisclosureGroup(isExpanded: expansionBinding(group.id)) {
-                ForEach(group.threads) { item in threadRow(item.thread) }
-              } label: {
-                groupLabel(
-                  group.groupName,
-                  count: group.threads.count,
-                  systemImage: "square.stack.3d.up.fill"
-                )
-                .poracodeRowActions {
-                  Button(ThreadLifecycleStrings.rename, systemImage: "pencil") {
-                    groupRenameIntent = ThreadGroupRenameIntent(
-                      id: group.groupID,
-                      title: group.groupName,
-                      threads: group.threads.map(\.thread)
-                    )
-                  }
-                  .disabled(!canOperate(group.threads.map(\.thread)))
-                  Button(ThreadLifecycleStrings.markDone, systemImage: "checkmark.circle") {
-                    markAllDone(group.threads.map(\.thread))
-                  }
-                  .disabled(!canOperate(group.threads.map(\.thread)))
-                }
-              }
-            }
+          let entries = self.entries
+          let pinned = entries.prefix { $0.isPinned }
+          if !pinned.isEmpty {
+            Section { ForEach(pinned) { entry in entryRow(entry) } }
+          }
+          if pinned.count < entries.count {
+            Section { ForEach(entries.dropFirst(pinned.count)) { entry in entryRow(entry) } }
           }
         }
         .listStyle(.insetGrouped)
@@ -312,6 +270,58 @@ struct ProjectThreadsView: View {
         if case .failed(_, _)? = lifecycle.lastOutcome { return }
       }
       await session.refreshSnapshot()
+    }
+  }
+
+  @ViewBuilder
+  private func entryRow(_ entry: HomeThreadListEntry) -> some View {
+    switch entry {
+    case .thread(let item):
+      threadRow(item.thread)
+    case .worktree(let group):
+      DisclosureGroup(isExpanded: expansionBinding(group.id)) {
+        ForEach(group.threads) { item in threadRow(item.thread) }
+      } label: {
+        groupLabel(
+          group.worktreeBranch,
+          count: group.threads.count,
+          systemImage: "arrow.triangle.branch"
+        )
+        .poracodeRowActions {
+          Button(ThreadLifecycleStrings.markDone, systemImage: "checkmark.circle") {
+            markAllDone(group.threads.map(\.thread))
+          }
+          .disabled(!canOperate(group.threads.map(\.thread)))
+          Button(ThreadLifecycleStrings.delete, systemImage: "trash", role: .destructive) {
+            requestDeleteWorktree(group)
+          }
+          .disabled(!canOperate(group.threads.map(\.thread)))
+        }
+      }
+    case .conversation(let group):
+      DisclosureGroup(isExpanded: expansionBinding(group.id)) {
+        ForEach(group.threads) { item in threadRow(item.thread) }
+      } label: {
+        groupLabel(
+          group.groupName,
+          count: group.threads.count,
+          systemImage: "square.stack.3d.up.fill"
+        )
+        .poracodeRowActions {
+          Button(ThreadLifecycleStrings.rename, systemImage: "pencil") {
+            groupRenameIntent = ThreadGroupRenameIntent(
+              id: group.groupID,
+              title: group.groupName,
+              threads: group.threads.map(\.thread)
+            )
+          }
+          .disabled(!canOperate(group.threads.map(\.thread)))
+          Button(ThreadLifecycleStrings.markDone, systemImage: "checkmark.circle") {
+            markAllDone(group.threads.map(\.thread))
+          }
+          .disabled(!canOperate(group.threads.map(\.thread)))
+        }
+      }
     }
   }
 

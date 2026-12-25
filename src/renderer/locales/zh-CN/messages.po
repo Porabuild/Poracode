@@ -35,10 +35,6 @@ msgstr "“{name}”超过 2 GB，这是可附加的最大大小。"
 msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Poracode on the host to send larger files."
 msgstr "“{name}”超过 20 MB，这是此主机接受的最大大小。请更新主机上的 Poracode 以发送更大的文件。"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "(Draft)"
-msgstr "（草案）"
-
 #: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
 msgid "(no branch)"
 msgstr "（无分支）"
@@ -87,6 +83,7 @@ msgstr "{0, plural, one {# 个文件仅列出名称，未包含内容} other {# 
 #. placeholder {0}: changed.length
 #. placeholder {0}: details.changedFiles
 #. placeholder {0}: entry.files
+#: src/renderer/components/thread/ChatPane/parts/items/ChatPullRequestCard.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
@@ -303,10 +300,20 @@ msgstr "{0} 已离线。正在显示最后已知状态。"
 msgid "{0} isn't available, so {1} stays the lead."
 msgstr "{0} 不可用，因此仍由 {1} 担任负责人。"
 
+#. placeholder {0}: stack.layers.length
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "{0} layers"
+msgstr "{0} 层"
+
 #. placeholder {0}: summary.maxLabel
 #: src/renderer/components/thread/ThreadContextDock.tsx
 msgid "{0} limit"
 msgstr "{0}限制"
+
+#. placeholder {0}: badge.count
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrBadge.tsx
+msgid "{0} linked pull requests"
+msgstr "{0} 个已关联的拉取请求"
 
 #. placeholder {0}: Math.ceil(item.downloadBytes / 1_000_000)
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -392,9 +399,9 @@ msgstr "{0} 共享此配置文件的独立登录。请先将它们移到其他�
 msgid "{0} skipped"
 msgstr "{0} 项已跳过"
 
+#. placeholder {0}: formatTokens(activity.tokens)
 #. placeholder {0}: formatTokens(reported.tokens.total)
 #. placeholder {0}: formatTokens(snapshot.tokens.total)
-#. placeholder {0}: formatTokens(tokens.total)
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
@@ -448,7 +455,9 @@ msgstr "{0}更新为 v{newVersion}。"
 msgid "{0} updated."
 msgstr "{0}已更新。"
 
+#. placeholder {0}: activity.creditsUsed.toLocaleString(i18n.locale, { maximumFractionDigits: 2 })
 #. placeholder {0}: summary.usedLabel
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/thread/ThreadContextDock.tsx
 msgid "{0} used"
 msgstr "已使用 {0}"
@@ -714,7 +723,7 @@ msgstr "{label} 自动刷新间隔（分钟）"
 msgid "{label} can't lead a crew. Pick another model first."
 msgstr "{label} 无法领导团队。请先选择其他模型。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/useCopyValue.ts
 msgid "{label} copied."
 msgstr "已复制{label}。"
 
@@ -824,6 +833,10 @@ msgstr "{targetLabel} 上的 {projectName} 不是 Git 仓库，因此无法移�
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 msgid "{projectName} Settings"
 msgstr "{projectName}设置"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "{promptCount, plural, one {Attach # prompt to composer} other {Attach # prompts to composer}}"
+msgstr "{promptCount, plural, other {将 # 条提示附加到编写器}}"
 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{prompts, plural, one {# prompt} other {# prompts}} this week"
@@ -947,6 +960,10 @@ msgstr "@scope/plugin@version"
 msgid "/skill-creator-poracode Create a new managed skill for {destinationLabel}."
 msgstr "/skill-creator-poracode 为 {destinationLabel} 创建一个新的托管技能。"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "#123 or https://github.com/owner/repo/pull/123"
+msgstr "#123 或 https://github.com/owner/repo/pull/123"
+
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 msgid "© {currentYear} Serhii Vecherenko. All rights reserved."
 msgstr "©{currentYear} Serhii Vecherenko。版权所有。"
@@ -961,11 +978,17 @@ msgstr "+{0}"
 msgid "+{0} more"
 msgstr "另外 +{0} 项"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 msgid "+{hidden} more"
 msgstr "另外 +{hidden} 项"
+
+#: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
+msgid "<0/> added this to the merge queue"
+msgstr "<0/> 将此项加入合并队列"
 
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
 msgid "<0/> changed the base branch"
@@ -1030,6 +1053,15 @@ msgstr "<0/> 移除了标签 <1/>"
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
 msgid "<0/> removed the review request for <1>{reviewer}</1>"
 msgstr "<0/> 撤销了对 <1>{reviewer}</1> 的审查请求"
+
+#: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
+msgid "<0/> removed this from the merge queue"
+msgstr "<0/> 将此项移出合并队列"
+
+#. placeholder {0}: event.text.replaceAll(/[-_]/gu, " ")
+#: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
+msgid "<0/> removed this from the merge queue ({0})"
+msgstr "<0/> 将此项移出合并队列 ({0})"
 
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
 msgid "<0/> renamed this"
@@ -1253,6 +1285,10 @@ msgstr "关于上下文长度"
 msgid "About cost breakdown"
 msgstr "关于成本明细"
 
+#: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
+msgid "About host-owned environments"
+msgstr "关于主机拥有的环境"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About model sources"
 msgstr "关于模型来源"
@@ -1260,6 +1296,14 @@ msgstr "关于模型来源"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "About recorded token categories"
 msgstr "关于已记录的 token 类别"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+msgid "About remote projects"
+msgstr "关于远程项目"
+
+#: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
+msgid "About SSH connections"
+msgstr "关于 SSH 连接"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "About subscription bill"
@@ -1305,7 +1349,7 @@ msgstr "接受传入的更改"
 msgid "Accessibility inspector"
 msgstr "无障碍检查器"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Account"
 msgstr "帐户"
 
@@ -1326,7 +1370,7 @@ msgstr "账户标签"
 msgid "Account label for {0}"
 msgstr "{0} 的账户标签"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Account options"
 msgstr "账户选项"
 
@@ -1454,7 +1498,7 @@ msgstr "本周 <0>{0}</0> 上的活动激增 {1}%"
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Add"
 msgstr "添加"
@@ -1589,7 +1633,7 @@ msgid "Add files, drop here, or paste an image"
 msgstr "添加文件、拖放到此处或粘贴图片"
 
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add folder"
 msgstr "添加文件夹"
 
@@ -1629,6 +1673,7 @@ msgid "Add profile"
 msgstr "添加配置文件"
 
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add project"
 msgstr "添加项目"
 
@@ -1707,6 +1752,14 @@ msgstr "添加到收藏夹"
 msgid "Add to Home Screen"
 msgstr "添加到主屏幕"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+#: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
+msgid "Add to merge queue"
+msgstr "加入合并队列"
+
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 msgid "Add to review"
 msgstr "添加到审查"
@@ -1732,10 +1785,19 @@ msgstr "添加工作区"
 msgid "Added"
 msgstr "已添加"
 
+#. placeholder {0}: prData.number
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Added pull request #{0} to the merge queue."
+msgstr "已将拉取请求 #{0} 加入合并队列。"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Additional arguments passed to each new Terminal-panel shell. Quote values containing spaces."
 msgstr "传递给每个新终端面板 shell 的附加参数。包含空格的值请用引号括起来。"
+
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
+msgid "Adds this pull request to the merge queue so checks run against the latest base branch before merging."
+msgstr "将此拉取请求加入合并队列，以便在合并前基于最新基础分支运行检查。"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "Adjust your project filter."
@@ -1782,8 +1844,8 @@ msgstr "回合结束后等待 (90 秒)"
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Agent"
 msgstr "智能体"
@@ -2074,6 +2136,11 @@ msgstr "允许代理读/写 cookie 和存储"
 #: src/renderer/components/common/QrScanner.tsx
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "请在浏览器设置中允许此站点访问摄像头后重试，或改为粘贴配对链接。"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
+msgstr "允许本地网络上的连接。网络上的其他人可以读取 HTTP 连接。请仅在受信任的网络上使用或配置 HTTPS。"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -2377,6 +2444,10 @@ msgstr "您确定要恢复所有未暂存的更改吗？此操作无法撤消。
 msgid "Arguments"
 msgstr "参数"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Arrow"
+msgstr "箭头"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Artifact (optional)"
 msgstr "产物（可选）"
@@ -2470,11 +2541,16 @@ msgstr "附加"
 msgid "Attach side chat"
 msgstr "停靠侧边聊天"
 
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Attach to composer"
+msgstr "附加到编写器"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
 msgid "Attach to thread"
 msgstr "连接到线程"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
 msgid "Attached browser selection."
 msgstr "已附加浏览器选区。"
 
@@ -2722,6 +2798,10 @@ msgstr "返回最新文本"
 msgid "Back to plugins"
 msgstr "返回插件"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Back to preview"
+msgstr "返回预览"
+
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Back to Thread Info"
 msgstr "返回线程信息"
@@ -2747,6 +2827,7 @@ msgid "Background process restarted"
 msgstr "后台进程重新启动"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 msgid "Background task"
 msgstr "后台任务"
 
@@ -2837,6 +2918,10 @@ msgstr "二进制文件或没有可用的差异"
 msgid "Binary files can't be edited here."
 msgstr "此处无法编辑二进制文件。"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Black"
+msgstr "黑色"
+
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Blank crew"
 msgstr "空白团队"
@@ -2853,6 +2938,7 @@ msgstr "已被浏览器阻止。请在浏览器设置中允许此网站发送通
 msgid "blocked:"
 msgstr "已阻止："
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Blue"
 msgstr "蓝色"
@@ -3234,6 +3320,7 @@ msgstr "无法在此界面使用所选模型配置"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
@@ -3245,6 +3332,7 @@ msgstr "无法在此界面使用所选模型配置"
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrEditSheet.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
@@ -3261,6 +3349,8 @@ msgstr "无法在此界面使用所选模型配置"
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
@@ -3454,6 +3544,7 @@ msgstr "已为此线程更改"
 msgid "Changelog"
 msgstr "变更日志"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
 #: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
@@ -3532,12 +3623,12 @@ msgid "Chat links open in the review view when the repository is in your workspa
 msgstr "如果仓库位于当前工作区，聊天中的链接将在审查视图中打开。"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat starred"
-msgstr "已为聊天加星标"
+msgid "Chat pinned to top"
+msgstr "已将聊天固定到顶部"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat unstarred"
-msgstr "已取消聊天星标"
+msgid "Chat unpinned"
+msgstr "已取消固定聊天"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -3604,6 +3695,8 @@ msgstr "检查所选设备的实时输入电平。"
 msgid "Check the supported languages before downloading."
 msgstr "下载前检查支持的语言。"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Checked"
 msgstr "已选中"
@@ -3710,7 +3803,7 @@ msgstr "请选择一个已完成的轮次作为分支起点。"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/GeneralSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose a folder"
 msgstr "选择文件夹"
 
@@ -3721,7 +3814,7 @@ msgstr "在 {machine} 上选择文件夹"
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose a folder…"
 msgstr "选择一个文件夹..."
 
@@ -3865,6 +3958,10 @@ msgstr "选择在智能体工作时发送的聊天消息是引导当前响应，
 msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
 msgstr "选择来自 Poracode 和浏览器弹出窗口的链接是保留在 Poracode 中还是在外部打开。"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+msgid "Choose which projects appear in your sidebar."
+msgstr "选择要在侧边栏中显示的项目。"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Choose which providers show usage rings in the sidebar."
@@ -3992,8 +4089,11 @@ msgstr "清除目标"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/SidebarUsageVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Clear search"
@@ -4045,13 +4145,9 @@ msgstr "点击某一行即可评论。拖动行号或按住 Shift 点击可选�
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "点击快捷键以录制新的按键，或点击 ＋ 添加另一个。"
 
-#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
-#~ msgid "Click to scroll to prompt"
-#~ msgstr "点击滚动到提示"
-
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Clone"
 msgstr "克隆"
 
@@ -4061,7 +4157,7 @@ msgstr "克隆"
 msgid "Clone a repository"
 msgstr "克隆存储库"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Clone repo"
 msgstr "克隆仓库"
 
@@ -4225,7 +4321,7 @@ msgstr "关闭端口"
 msgid "Close port {0}?"
 msgstr "关闭端口 {0}？"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Close PR"
 msgstr "关闭 PR"
 
@@ -4401,6 +4497,7 @@ msgstr "折叠"
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "Collapse {label}"
 msgstr "折叠{label}"
@@ -4497,6 +4594,7 @@ msgid "Combine with {name} ({machines})"
 msgstr "与 {name} 合并 ({machines})"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Command"
 msgstr "命令"
@@ -4595,21 +4693,20 @@ msgstr "移动此线程前请至少提交一次。"
 msgid "Commit failed: {detail}"
 msgstr "提交失败：{detail}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit message"
 msgstr "提交信息"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit message (Ctrl+Enter)"
 msgstr "提交消息（Ctrl+Enter）"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Commit Message Generation"
 msgstr "提交消息生成"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit options"
 msgstr "提交选项"
 
@@ -4812,11 +4909,11 @@ msgstr "删除线程前确认"
 
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
 msgid "Confirm merge"
 msgstr "确认合并"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Conflict Resolver"
 msgstr "冲突解决者"
@@ -4856,10 +4953,6 @@ msgstr "请先连接代理，再监视 PR。"
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Connect an agent to create schedules."
 msgstr "连接代理以创建计划。"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
-msgid "Connect directly, through a relay, or over SSH. Every transport uses the same Poracode remote protocol, projects, threads, and agent runtimes."
-msgstr "可直接、通过中继或通过 SSH 连接。所有传输方式都使用相同的 Poracode 远程协议、项目、线程和代理运行时。"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -4927,6 +5020,7 @@ msgid "Connection"
 msgstr "连接"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Connection details"
 msgstr "连接详情"
 
@@ -5124,10 +5218,12 @@ msgstr "转为草稿"
 msgid "Cookies"
 msgstr "Cookie"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/CopyTextButton.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
 #: src/renderer/components/thread/CopyValueButton.tsx
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/RendererCrashScreen.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
@@ -5158,6 +5254,10 @@ msgstr "复制（推荐）"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 msgid "Copy {0} device code {1}"
 msgstr "复制{0}设备代码{1}"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Copy {label}"
+msgstr "复制{label}"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Copy accessibility tree"
@@ -5273,6 +5373,10 @@ msgstr "复制 Tailscale URL"
 msgid "Copy uncommitted changes here (keeps them on this branch)"
 msgstr "将未提交的更改复制到此处（将它们保留在此分支上）"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Copy URL"
+msgstr "复制 URL"
+
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Cost"
@@ -5323,6 +5427,7 @@ msgstr "无法完成合并"
 msgid "Could not confirm that the Auto Fix thread \"{id}\" was stopped. Poracode keeps it recorded and will retry stopping it."
 msgstr "无法确认自动修复线程“{id}”已停止。Poracode 会保留其记录并重试停止。"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
 msgid "Could not copy to the clipboard."
 msgstr "无法复制到剪贴板。"
@@ -5330,6 +5435,10 @@ msgstr "无法复制到剪贴板。"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Could not create the project folder."
 msgstr "无法创建项目文件夹。"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Could not determine repository. Paste the full pull request URL."
+msgstr "无法确定仓库。请粘贴完整的拉取请求 URL。"
 
 #: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
@@ -5344,10 +5453,22 @@ msgstr "无法生成提交消息：{detail}"
 msgid "Could not import this theme. Use a version 1 theme JSON file under 32 KB with a name and valid light and dark palettes."
 msgstr "无法导入此主题。请使用小于 32 KB 的版本 1 主题 JSON 文件，其中需包含名称及有效的浅色和深色配色。"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Could not link pull request."
+msgstr "无法关联拉取请求。"
+
 #. placeholder {0}: failure.project.name
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests for {0}."
 msgstr "无法加载 {0} 的拉取请求。"
+
+#: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
+msgid "Could not load pull requests."
+msgstr "无法加载拉取请求。"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
+msgid "Could not load the workflow inputs."
+msgstr "无法加载工作流输入。"
 
 #: src/renderer/components/providers/HostUsageView.tsx
 msgid "Could not load usage. Check the host connection and permissions, then try again."
@@ -5555,7 +5676,7 @@ msgstr "崩溃报告"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Create"
 msgstr "创建"
 
@@ -5702,6 +5823,7 @@ msgstr "调用 DeepSeek Search API 或 Fetch API 时使用的凭据。"
 msgid "Credentials are configured."
 msgstr "凭证已配置。"
 
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageProviderCardView.tsx
 msgid "Credits"
@@ -5930,6 +6052,7 @@ msgstr "定制"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "自定义自动刷新间隔（分钟）。清空以使用默认值。"
 
+#: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
 msgstr "自定义颜色"
@@ -6242,6 +6365,10 @@ msgstr "删除文件"
 msgid "Delete memory?"
 msgstr "删除记忆？"
 
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Delete prompt"
+msgstr "删除提示"
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Delete run"
 msgstr "删除运行"
@@ -6352,6 +6479,10 @@ msgstr "描述完成此心跳所需的结果。"
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Describe what the agent should do"
 msgstr "描述代理应执行的操作"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Describe what to do here"
+msgstr "描述要在此处执行的操作"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
@@ -6710,6 +6841,14 @@ msgstr "放弃 {0}"
 msgid "Discard changes"
 msgstr "放弃更改"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing"
+msgstr "放弃绘图"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing?"
+msgstr "放弃绘图？"
+
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 msgid "Discard experiment"
@@ -6879,6 +7018,7 @@ msgid "done"
 msgstr "完成"
 
 #. Notification status: thread is done
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
@@ -7021,6 +7161,15 @@ msgstr "拖动即可重新排序；双击进行编辑"
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 msgid "Draggable model"
 msgstr "可拖动的模型"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
+msgid "Draw on page"
+msgstr "在页面上绘图"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Drawing tools"
+msgstr "绘图工具"
 
 #. placeholder {0}: friendlyError(err)
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
@@ -7193,6 +7342,11 @@ msgstr "编辑密码"
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "Edit profile"
 msgstr "编辑资料"
+
+#. placeholder {0}: index + 1
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Edit prompt {0}"
+msgstr "编辑提示 {0}"
 
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
@@ -7423,6 +7577,10 @@ msgstr "输入角色 ID 或保留当前选择。"
 msgid "Enter a port from 1 to 65535."
 msgstr "请输入 1 到 65535 之间的端口。"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Enter a pull request number or URL."
+msgstr "请输入拉取请求编号或 URL。"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Enter a repository URL."
 msgstr "输入存储库 URL。"
@@ -7523,7 +7681,6 @@ msgstr "请输入有效的 JSON。"
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Environment"
 msgstr "环境"
 
@@ -7597,6 +7754,11 @@ msgstr "估算与提供商报告的费用是用量的不同视图，请勿相加
 msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
 msgstr "估算使用已保存且注明日期的美元标价，适用于精确模型 ID 和标准 API 速度。不含订阅、协商折扣、速度附加费、工具和税费。价格绝不应用于首次核实价格快照之前的日期。"
 
+#. placeholder {0}: formatEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "ETA {0}"
+msgstr "预计 {0}"
+
 #: src/renderer/views/SchedulesView/parts/ScheduleExecutionSection.tsx
 msgid "Evaluate the result after every iteration."
 msgstr "每次迭代后评估结果。"
@@ -7659,7 +7821,6 @@ msgid "Exactly what is collected, and how to turn it off."
 msgstr "具体收集了什么，以及如何关闭。"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Exclude from sync"
 msgstr "从同步中排除"
 
@@ -7711,6 +7872,7 @@ msgstr "展开"
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "Expand {label}"
 msgstr "展开{label}"
@@ -8224,6 +8386,10 @@ msgstr "筛选和排序"
 msgid "Filter and sort ({count} active)"
 msgstr "筛选和排序（已启用 {count} 项）"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Filter by #number, title, or branch"
+msgstr "按 #编号、标题或分支筛选"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
 msgid "Filter by project"
 msgstr "按项目筛选"
@@ -8468,7 +8634,7 @@ msgid "Folder no longer exists — imports into the project chosen above."
 msgstr "文件夹已不存在 — 将导入到上方选择的项目中。"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
 msgstr "服务器上的文件夹路径"
 
@@ -8616,6 +8782,11 @@ msgstr "频率"
 msgid "Friday at 4:00 PM"
 msgstr "星期五下午 4:00"
 
+#. Before the base branch of a new worktree
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "from"
+msgstr "基于"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 msgid "From"
 msgstr "来源"
@@ -8720,7 +8891,7 @@ msgstr "Gemini 会将 GEMINI_CLI_HOME 设为下方目录来运行此配置文件
 msgid "General"
 msgstr "一般"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Generate commit message"
 msgstr "生成提交消息"
 
@@ -8737,13 +8908,11 @@ msgid "Generated image"
 msgstr "生成的图片"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates commit messages from staged changes."
 msgstr "从分阶段更改生成提交消息。"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates short titles for new threads."
 msgstr "为新线程生成短标题。"
@@ -8843,6 +9012,10 @@ msgstr "GitHub 存储库"
 msgid "GitHub stars"
 msgstr "GitHub 星标"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "GitHub's rate limit was reached. Try again later."
+msgstr "已达到 GitHub 的请求频率限制。请稍后重试。"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
 msgstr "Gitignored 文件从主项目复制到每个新工作树中。 Gitignore 风格的模式，每行一个（例如 <0>.env.*</0>）。"
@@ -8939,6 +9112,7 @@ msgid "Grant"
 msgstr "授予"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Granted permissions"
 msgstr "已授予的权限"
 
@@ -8946,6 +9120,7 @@ msgstr "已授予的权限"
 msgid "Granted scopes"
 msgstr "已授予的权限"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Green"
 msgstr "绿色"
@@ -9379,18 +9554,11 @@ msgstr "主机离线。没有可用的缓存用量数据。"
 msgid "Host offline. Showing last known usage."
 msgstr "主机离线。显示上次已知的用量。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "Host settings"
-msgstr "主机设置"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
 msgid "Host update failed."
 msgstr "主机更新失败。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
-msgid "Host version: {currentVersion}"
-msgstr "主机版本：{currentVersion}"
-
+#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Host-owned environment"
@@ -9537,6 +9705,10 @@ msgstr "已忽略 plugin.json 中一个无法识别的字段。"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Image"
 msgstr "图片"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Image canvas"
+msgstr "图像画布"
 
 #: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
 #: src/renderer/components/composer/ImageLightboxView.tsx
@@ -9703,7 +9875,6 @@ msgid "Inactive"
 msgstr "不活跃"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Include in sync"
 msgstr "加入同步"
 
@@ -10060,6 +10231,7 @@ msgstr "已安装，已关闭"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Installing"
 msgstr "安装中"
@@ -10216,6 +10388,10 @@ msgstr "保留分支"
 msgid "Keep current choice"
 msgstr "保留当前选择"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Keep drawing"
+msgstr "继续绘图"
+
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Keep me on track"
 msgstr "让我保持正轨"
@@ -10348,6 +10524,10 @@ msgstr "过去 30 天"
 msgid "Last 7 days"
 msgstr "过去 7 天"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Last connected {lastConnected}"
+msgstr "上次连接：{lastConnected}"
+
 #. placeholder {0}: formatSessionTime(session.lastConnectedAt)
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Last connected: {0}"
@@ -10361,7 +10541,7 @@ msgstr "上次连接：未知"
 msgid "Last evaluation:"
 msgstr "上次评估："
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Last progress {elapsed} ago"
 msgstr "上次进度报告于 {elapsed}前"
 
@@ -10535,13 +10715,33 @@ msgstr "行评论仅适用于整个审查，不适用于单个提交。"
 msgid "Lines {0}–{1}"
 msgstr "第 {0}–{1} 行"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Link"
+msgstr "关联"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Link as the same project"
 msgstr "关联为同一个项目"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
 msgid "Link copied"
 msgstr "链接已复制"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Link on GitHub"
+msgstr "在 GitHub 上关联"
+
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
+msgid "Link PR…"
+msgstr "关联 PR…"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Link pull request"
+msgstr "关联拉取请求"
 
 #: src/renderer/components/skills/SkillImportModal.tsx
 msgid "Link to source"
@@ -10550,6 +10750,15 @@ msgstr "链接到源"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Linked"
 msgstr "已链接"
+
+#. placeholder {0}: badge.primaryLink.number
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrBadge.tsx
+msgid "Linked pull request #{0}"
+msgstr "已关联的拉取请求 #{0}"
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Linked pull request stack."
+msgstr "已关联拉取请求栈。"
 
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Linux"
@@ -10646,12 +10855,11 @@ msgstr "加载已保存的笔记"
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Loading"
 msgstr "加载中"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Loading accounts…"
 msgstr "正在加载帐户..."
 
@@ -10687,10 +10895,6 @@ msgstr "正在加载字体…"
 #: src/renderer/components/composer/ImageLightboxOriginalStatus.tsx
 msgid "Loading full resolution…"
 msgstr "正在加载完整分辨率..."
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "Loading host settings…"
-msgstr "正在加载主机设置…"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Loading jobs"
@@ -10750,6 +10954,7 @@ msgstr "正在加载预览…"
 msgid "Loading previous runs"
 msgstr "正在加载历史运行记录"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Loading pull requests"
 msgstr "正在加载拉取请求"
@@ -10799,6 +11004,7 @@ msgid "Loading:"
 msgstr "正在加载："
 
 #: src/renderer/app.tsx
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
 #: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
@@ -10807,6 +11013,7 @@ msgstr "正在加载："
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrReadOnlyNotice.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
@@ -10816,6 +11023,7 @@ msgstr "加载中..."
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/components/common/RemoteServerPicker.tsx
+#: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/utils/machineLabels.ts
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
@@ -10834,6 +11042,11 @@ msgstr "本地聊天记录已回退。提供商仍可能使用已移除的消息
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Local model profile"
 msgstr "本地模型配置"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Local network access"
+msgstr "本地网络访问"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Local Ollama"
@@ -10978,6 +11191,14 @@ msgstr "低成本并行工作者：一次处理一个狭窄、独立的搜索、
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Lower brightness on supported displays while the cover is visible, then restore the previous brightness when the Mac locks again."
 msgstr "在保护遮罩显示期间降低受支持显示器的亮度，并在 Mac 再次锁定时恢复原来的亮度。"
+
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
+msgid "Lower layers include a closed PR."
+msgstr "下层包含已关闭的 PR。"
+
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
+msgid "Lower layers include a draft PR."
+msgstr "下层包含草稿 PR。"
 
 #: src/renderer/views/SettingsOverlay/parts/ArchivedThreadsMachinePicker.tsx
 msgid "Machine"
@@ -11155,6 +11376,7 @@ msgid "Mark as viewed"
 msgstr "标为已查看"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "标记完成"
@@ -11450,9 +11672,18 @@ msgstr "记忆设置"
 msgid "Merge"
 msgstr "合并"
 
+#. placeholder {0}: mergeScope.layers.length
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+msgid "Merge {0} PRs"
+msgstr "合并 {0} 个 PR"
+
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Merge {crownedLabel}'s changes into {mergeTarget}?"
 msgstr "将 {crownedLabel} 的更改合并到 {mergeTarget}？"
+
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
+msgid "Merge {layerCount} pull requests?"
+msgstr "合并 {layerCount} 个拉取请求？"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Merge & Remove"
@@ -11496,7 +11727,6 @@ msgstr "正在合并"
 msgid "Merge Locally & Remove Worktree"
 msgstr "本地合并并删除工作树"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
@@ -11504,21 +11734,14 @@ msgstr "本地合并并删除工作树"
 msgid "Merge method"
 msgstr "合并方式"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Merge options"
-msgstr "合并选项"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Commit"
 msgstr "合并 PR：提交"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Rebase"
 msgstr "合并 PR：Rebase"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Squash"
 msgstr "合并 PR：Squash"
@@ -11530,6 +11753,10 @@ msgstr "合并就绪状态"
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Merge requested. Refresh to check its progress."
 msgstr "已请求合并。请刷新以查看进度。"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Merge stack"
+msgstr "合并栈"
 
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "Merge status"
@@ -11558,6 +11785,16 @@ msgstr "合并工作树"
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 msgid "Merged"
 msgstr "已合并"
+
+#. placeholder {0}: result.completedNumbers.length
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Merged {0} layer(s). Refresh to check status."
+msgstr "已合并 {0} 层。请刷新以查看状态。"
+
+#. placeholder {0}: result.completedNumbers.length
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Merged {0} pull request(s)."
+msgstr "已合并 {0} 个拉取请求。"
 
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Merged pull requests"
@@ -11780,10 +12017,12 @@ msgstr "模型界面"
 msgid "Model usage"
 msgstr "模型用量"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/buildItems.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/primaryModelRows.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/WindowedProviderModelList.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.ts
 msgid "Models"
 msgstr "模型"
 
@@ -11800,7 +12039,7 @@ msgstr "模式"
 msgid "Modified"
 msgstr "已修改"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Monitor"
 msgstr "监控"
 
@@ -11836,7 +12075,12 @@ msgstr "候选 {0}（{label}）的更多操作"
 msgid "More approval options"
 msgstr "更多审批选项"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+msgid "More branch options"
+msgstr "更多分支选项"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "More commit options"
 msgstr "更多提交选项"
 
@@ -11844,7 +12088,7 @@ msgstr "更多提交选项"
 msgid "More people match. Refine your search."
 msgstr "还有更多匹配的人员。请缩小搜索范围。"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrActions.tsx
 msgid "More PR actions"
 msgstr "更多 PR 操作"
 
@@ -11857,6 +12101,7 @@ msgstr "更多 PR 选项"
 msgid "More providers"
 msgstr "更多提供商"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "更多拉取请求选项"
@@ -11869,7 +12114,8 @@ msgstr "更多计划选项"
 msgid "More sign-in methods"
 msgstr "更多登录方式"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "More sync options"
 msgstr "更多同步选项"
 
@@ -12084,7 +12330,7 @@ msgstr "my-mcp-server"
 #: src/renderer/components/workspace/WorkspaceNameDialog.tsx
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 msgid "Name"
 msgstr "名称"
 
@@ -12107,6 +12353,10 @@ msgstr "原生 MCP 配置已更新。请启动新的 CLI 会话以使用该配�
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Native Providers"
 msgstr "原生提供商"
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Native stacks are unavailable for this repository."
+msgstr "此仓库不支持原生栈。"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Native support"
@@ -12565,7 +12815,7 @@ msgid "No default one-shot model configured for {provider}"
 msgstr "尚未为 {provider} 配置默认单次生成模型"
 
 #: src/renderer/components/skills/SkillsManager.tsx
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No description"
 msgstr "无描述"
 
@@ -12619,7 +12869,7 @@ msgstr "没有文件匹配“{0}”。"
 msgid "No free branch name is left for {branch}."
 msgstr "{branch} 已没有可用的分支名称。"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No GitHub CLI accounts found. Sign in with <0>gh auth login</0>, or <1>paste a clone URL</1>."
 msgstr "未找到 GitHub CLI 帐户。使用<0>gh auth login</0>登录，或<1>粘贴克隆网址</1>。"
 
@@ -12632,10 +12882,6 @@ msgstr "暂无历史记录"
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "No host location is available for this machine."
 msgstr "此计算机没有可用的主机位置。"
-
-#: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-msgid "No host-owned environments on this server yet."
-msgstr "此服务器上尚无主机拥有的环境。"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "No icons found"
@@ -12681,7 +12927,9 @@ msgstr "没有符合这些筛选条件的市场技能。"
 msgid "No matches for “{query}”."
 msgstr "没有匹配“{query}”。"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 msgid "No matches."
 msgstr "没有匹配项。"
 
@@ -12698,6 +12946,7 @@ msgstr "没有匹配的标签。"
 msgid "No matching providers."
 msgstr "没有匹配的提供商。"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "No matching pull requests."
 msgstr "没有匹配的拉取请求。"
@@ -12869,9 +13118,17 @@ msgstr "尚未连接任何提供商。"
 msgid "No providers found"
 msgstr "未找到提供商"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+msgid "No pull request"
+msgstr "无拉取请求"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "No pull requests found."
 msgstr "未找到拉取请求。"
+
+#: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
+msgid "No reachable projects in this workspace."
+msgstr "此工作区中没有可访问的项目。"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "No remote configured. Add a remote to enable push and pull."
@@ -12886,7 +13143,7 @@ msgstr "尚未连接远程环境。"
 msgid "No repositories"
 msgstr "无仓库"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No repositories found."
 msgstr "未找到存储库。"
 
@@ -13036,6 +13293,10 @@ msgstr "无"
 msgid "None"
 msgstr "无"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "None of the signed-in GitHub accounts can access {repository}. Run \"gh auth login\" with an account that can, or check the remote."
+msgstr "已登录的 GitHub 账户均无法访问 {repository}。请使用有权限的账户运行 \"gh auth login\"，或检查远程仓库。"
+
 #: src/renderer/actions/experimentDecisionActions.ts
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "None of these agents can run the AI comparison."
@@ -13102,6 +13363,7 @@ msgstr "尚未与 {unlinkedNames} 共享：只有项目名称相同。"
 
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageTooltipBody.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Not signed in"
 msgstr "未登录"
 
@@ -13110,7 +13372,6 @@ msgid "Not supported"
 msgstr "不支持"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "未同步"
 
@@ -13390,7 +13651,6 @@ msgstr "你只能编辑此拉取请求中自己的评论。"
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
-#: src/renderer/notifications.ts
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -13486,7 +13746,6 @@ msgid "Open comment by {0}"
 msgstr "打开 {0} 的评论"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Open conflict resolver in"
 msgstr "在以下位置打开冲突解决器"
 
@@ -13553,6 +13812,7 @@ msgid "Open fullscreen"
 msgstr "全屏打开"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 msgid "Open Git"
 msgstr "打开 Git"
 
@@ -13654,6 +13914,10 @@ msgstr "打开新选项卡"
 msgid "Open new threads as a full page or a side-by-side panel."
 msgstr "以整页或并排面板的形式打开新线程。"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Open on forge"
+msgstr "在托管平台打开"
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "Open on GitHub"
@@ -13708,6 +13972,10 @@ msgstr "未完成请求"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/structuredElicitation.tsx
 msgid "Open required URL"
 msgstr "打开需要的网址"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Open review"
+msgstr "打开审查"
 
 #. placeholder {0}: review.author.login
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEntryRow.tsx
@@ -13893,6 +14161,10 @@ msgstr "选项"
 msgid "or"
 msgstr "或"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Or enter a PR number or URL"
+msgstr "或输入 PR 编号或 URL"
+
 #: src/renderer/utils/projectIconColors.ts
 msgid "Orange"
 msgstr "橙色"
@@ -13903,7 +14175,7 @@ msgstr "组织（可选）"
 
 #: src/renderer/components/plugins/pluginCategories.ts
 #: src/renderer/components/plugins/PluginMarketplace.tsx
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredCustomValues.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
@@ -14074,10 +14346,6 @@ msgstr "与桌面端的 Poracode 配对，以同步线程、项目和设置。"
 msgid "Paired {0} on this device."
 msgstr "已在此设备上配对 {0}。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
-msgid "Paired connection"
-msgstr "已配对的连接"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Paired devices"
 msgstr "已配对设备"
@@ -14130,7 +14398,7 @@ msgid "Parallel builders"
 msgstr "并行构建者"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Parent folder"
 msgstr "父文件夹"
 
@@ -14146,6 +14414,8 @@ msgstr "此对话的部分历史记录已在服务器上丢失，无法显示。
 msgid "Partial"
 msgstr "部分"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Partially checked"
 msgstr "部分选中"
@@ -14297,6 +14567,10 @@ msgstr "最活跃日"
 msgid "Peak day"
 msgstr "最活跃日"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Pen"
+msgstr "画笔"
+
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "pending"
@@ -14401,6 +14675,10 @@ msgstr "将 {0} 置顶"
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "固定一个 OpenAI 兼容的端点和模型。本地配置运行独立的 OpenCode 服务器和数据库，绝不继承基础账户的云凭据。"
+
+#: src/renderer/commands/registry.ts
+msgid "Pin chat or favorite model"
+msgstr "固定聊天或收藏模型"
 
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 msgid "Pin tab"
@@ -14724,7 +15002,7 @@ msgstr "PR #{prNumber}"
 msgid "PR #{prNumber}: {reviewTitle}"
 msgstr "PR #{prNumber}：{reviewTitle}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrActions.tsx
 msgid "PR actions"
 msgstr "PR 操作"
 
@@ -15062,7 +15340,7 @@ msgstr "项目 MCP 服务器"
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/GeneralSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Project name"
 msgstr "项目名称"
 
@@ -15106,7 +15384,7 @@ msgstr "在全局搜索设置基础上的项目特定覆盖。"
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Projects"
 msgstr "项目"
@@ -15129,11 +15407,16 @@ msgstr "正在将此个人资料迁移到专属数据根目录…"
 msgid "prompt"
 msgstr "条提示"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Prompt"
 msgstr "提示"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Prompt {draftNumber}"
+msgstr "提示 {draftNumber}"
 
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Prompt cache hit"
@@ -15264,7 +15547,7 @@ msgstr "发布当前工作树，附上恰当的 PR 描述以及界面更改前�
 msgid "Pull"
 msgstr "拉取"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull ({behind})"
 msgstr "拉 ({behind})"
@@ -15281,32 +15564,40 @@ msgstr "拉取未完成。您的本地更改仍保留在 Poracode 贮藏区中�
 msgid "Pull failed: {detail}"
 msgstr "拉取失败：{detail}"
 
+#. placeholder {0}: pullSource.branch
+#. placeholder {1}: pullSource.ahead
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+msgid "Pull from {0} ({1})"
+msgstr "从{0}({1}) 拉取"
+
 #. placeholder {0}: activeDialog.sourceBranch
 #: src/renderer/views/MainView/parts/PullFromSourceDialog.tsx
 msgid "Pull from {0}?"
 msgstr "从{0}拉取？"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
-msgid "Pull from {sourceBranch} ({sourceAhead})"
-msgstr "从{sourceBranch}({sourceAhead}) 拉取"
 
 #. placeholder {0}: vis.sourceAhead
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull from Source ({0})"
 msgstr "从源拉取 ({0})"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Pull Rebase ({behind})"
 msgstr "拉变基 ({behind})"
 
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Pull request"
 msgstr "拉取请求"
 
-#. placeholder {0}: pr.state
-#: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
-msgid "Pull request {0}"
-msgstr "拉取请求 {0}"
+#. placeholder {0}: item.number
+#. placeholder {0}: link.number
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrListPopover.tsx
+msgid "Pull request #{0}"
+msgstr "拉取请求 #{0}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Pull request #{number} was created, but marking it as draft failed. Refresh before changing its state."
@@ -15325,7 +15616,13 @@ msgstr "拉取请求默认设置"
 msgid "Pull request details"
 msgstr "拉取请求详情"
 
+#: src/renderer/components/common/GithubPollingNotice.tsx
+msgid "Pull request lookup failed"
+msgstr "拉取请求查询失败"
+
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
 msgstr "拉取请求选项"
 
@@ -15334,8 +15631,12 @@ msgstr "拉取请求选项"
 msgid "Pull request sections"
 msgstr "拉取请求分区"
 
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/sidebarShortcuts.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrListPopover.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PullRequestsOverlay.tsx
@@ -15346,17 +15647,19 @@ msgstr "拉取请求"
 msgid "Pulling…"
 msgstr "拉取中…"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push"
 msgstr "推送"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "推 ({ahead})"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "推送并创建 PR"
 
@@ -15393,14 +15696,37 @@ msgstr "问题"
 msgid "Queue"
 msgstr "排队"
 
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Queue entry cannot be merged."
+msgstr "队列条目无法合并。"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Queue entry locked while merging."
+msgstr "合并期间队列条目已锁定。"
+
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 msgid "Queue message"
 msgstr "将消息排队"
 
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
+#: src/renderer/views/PullRequestsOverlay/list/PrListRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Queued"
 msgstr "已排队"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
+#: src/renderer/views/PullRequestsOverlay/list/PrListRow.tsx
+msgid "Queued #{queuePos}"
+msgstr "队列中 #{queuePos}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Queued follow-up not found: {id}."
@@ -15413,6 +15739,10 @@ msgstr "排队的后续消息"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Queued follow-ups are only supported for chat threads."
 msgstr "排队的后续消息仅支持聊天线程。"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Queued for merge."
+msgstr "正在等待合并。"
 
 #. placeholder {0}: update.targetVersion
 #: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
@@ -15558,9 +15888,13 @@ msgstr "已准备好听写。"
 msgid "Ready for review"
 msgstr "可供审查"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Ready for Review"
 msgstr "准备审查"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Ready to merge from queue."
+msgstr "已可从队列合并。"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Ready. New pairing codes will advertise the Tailscale HTTPS URL when serve is active."
@@ -15619,6 +15953,8 @@ msgstr "最近任务"
 
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Reconnect"
 msgstr "重新连接"
 
@@ -15627,11 +15963,11 @@ msgid "Reconnect live preview"
 msgstr "重新连接实时预览"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Reconnect the server to add projects."
 msgstr "重新连接服务器后即可添加项目。"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
+#: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Reconnecting"
 msgstr "正在重新连接"
 
@@ -15672,6 +16008,11 @@ msgstr "录音在此主机上本地处理。"
 msgid "Recordings are processed on {hostName}, not on this device."
 msgstr "录音是在 {hostName} 上处理的，而不是在此设备上处理的。"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Rectangle"
+msgstr "矩形"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Red"
 msgstr "红色"
@@ -15681,6 +16022,7 @@ msgid "Redact notification content"
 msgstr "隐藏通知内容"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "Redo"
 msgstr "重做"
 
@@ -15713,7 +16055,6 @@ msgstr "引用"
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Refresh"
@@ -15762,6 +16103,10 @@ msgstr "刷新运行"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Refresh skills"
 msgstr "刷新技能"
+
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
+msgid "Refresh to load head commits before merging the stack."
+msgstr "请在合并栈前刷新以加载 head 提交。"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Refresh workflow runs"
@@ -15815,6 +16160,10 @@ msgstr "重新加载浏览器页面"
 msgid "Reload preview"
 msgstr "重新加载预览"
 
+#: src/renderer/views/MainView/parts/AppOverlays.tsx
+msgid "Reload the billing page in the background every 30 minutes for this session"
+msgstr "在本次会话中每隔 30 分钟在后台重新加载结算页面"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Remaining"
 msgstr "剩余"
@@ -15833,6 +16182,7 @@ msgstr "远程访问"
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Remote Access"
 msgstr "远程访问"
 
@@ -15845,6 +16195,7 @@ msgid "Remote access port {occupiedPort} is already in use. Stop the other serve
 msgstr "远程访问端口 {occupiedPort} 已被占用。请停止其他服务器，然后重试。"
 
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerBreadcrumb.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote Environments"
@@ -15892,6 +16243,7 @@ msgstr "远程网址"
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -15959,12 +16311,12 @@ msgid "Remove comment"
 msgstr "移除评论"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove connection"
 msgstr "删除连接"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove connection and environments"
 msgstr "移除连接和环境"
 
@@ -15992,6 +16344,14 @@ msgstr "从收藏夹中删除"
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Remove from group"
 msgstr "从组中删除"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+#: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
+msgid "Remove from merge queue"
+msgstr "移出合并队列"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
@@ -16083,8 +16443,7 @@ msgstr "删除项目前，请先删除该项目的实验。"
 msgid "Remove the saved credential for this provider? You can connect it again from Add provider."
 msgstr "要删除此提供商已保存的凭据吗？你可以在“添加提供商”中重新连接。"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove this connection?"
 msgstr "移除此连接？"
 
@@ -16098,11 +16457,49 @@ msgid "Remove this plugin and its service accounts from Poracode?"
 msgstr "从 Poracode 中移除此插件及其服务账户？"
 
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Remove worktree?"
 msgstr "删除工作树？"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
+msgid "Removed from merge queue"
+msgstr "已移出合并队列"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
+msgid "Removed from merge queue: checks failed"
+msgstr "已移出合并队列：检查失败"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Removed from merge queue: checks failed."
+msgstr "已移出合并队列：检查失败。"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
+msgid "Removed from merge queue: merge conflict"
+msgstr "已移出合并队列：合并冲突"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Removed from merge queue: merge conflict."
+msgstr "已移出合并队列：合并冲突。"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Removed from merge queue."
+msgstr "已移出合并队列。"
+
+#. placeholder {0}: prData.number
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Removed pull request #{0} from the merge queue."
+msgstr "已将拉取请求 #{0} 移出合并队列。"
+
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Removes this device's saved connection and credentials. It does not stop the host or revoke access on other devices."
 msgstr "移除此设备保存的连接和凭据。不会停止主机，也不会撤销其他设备的访问权限。"
 
@@ -16139,6 +16536,7 @@ msgstr "正在移除…"
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Rename"
 msgstr "重命名"
@@ -16277,8 +16675,12 @@ msgid "Repository pre-receive hook is blocking the merge."
 msgstr "存储库预接收挂钩正在阻止合并。"
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+msgid "Repository source"
+msgstr "存储库来源"
+
+#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Repository URL"
 msgstr "存储库网址"
 
@@ -16459,7 +16861,6 @@ msgid "Resolved"
 msgstr "已解决"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Resolves merge conflicts during rebase or merge."
 msgstr "解决变基或合并期间的合并冲突。"
@@ -16475,6 +16876,26 @@ msgstr "响应智能体请求"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserDeviceToolbar.tsx
 msgid "Responsive"
 msgstr "响应式"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
+msgid "Restack"
+msgstr "重新堆叠"
+
+#. placeholder {0}: pins.length
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+msgid "Restack {0} PRs"
+msgstr "重新堆叠 {0} 个 PR"
+
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
+msgid "Restack {layerCount} pull requests?"
+msgstr "重新堆叠 {layerCount} 个拉取请求？"
+
+#. placeholder {0}: result.updatedCount
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Restacked {0} layer(s)."
+msgstr "已重新堆叠 {0} 层。"
 
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 msgid "Restart Poracode"
@@ -16593,7 +17014,7 @@ msgstr "仅显示此主机保留的用量。"
 #: src/renderer/views/SettingsOverlay/parts/PluginsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 #: src/renderer/windowApps/ThreadWindowApp.tsx
 msgid "Retry"
 msgstr "重试"
@@ -17109,11 +17530,12 @@ msgstr "运行中"
 msgid "Running"
 msgstr "正在运行"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadBackgroundTaskIndicator.tsx
 msgid "Running background tasks: {count}"
 msgstr "正在运行的后台任务：{count}"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Running for {elapsed}"
 msgstr "已运行 {elapsed}"
 
@@ -17206,7 +17628,7 @@ msgstr "饱和度与亮度"
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Save"
 msgstr "保存"
@@ -17235,7 +17657,6 @@ msgid "Save as new crew:"
 msgstr "另存为新 Crew："
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Save changes"
 msgstr "保存更改"
 
@@ -17614,15 +18035,19 @@ msgstr "搜索提供商"
 msgid "Search providers…"
 msgstr "搜索提供商…"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Search pull requests"
+msgstr "搜索拉取请求"
+
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Search recent chats"
 msgstr "搜索最近的聊天"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Search repositories"
 msgstr "搜索存储库"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Search repositories…"
 msgstr "搜索存储库..."
 
@@ -17669,6 +18094,11 @@ msgstr "搜索技能..."
 #: src/renderer/commands/registry.ts
 msgid "Search the current view"
 msgstr "搜索当前视图"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+msgid "Search this folder"
+msgstr "搜索此文件夹"
 
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Search threads, commands, settings, and files…"
@@ -17782,7 +18212,7 @@ msgstr "选择一个存储库。"
 msgid "Select a workflow to see its runs."
 msgstr "选择一个工作流以查看其运行记录。"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Select account"
 msgstr "选择账户"
 
@@ -17931,6 +18361,7 @@ msgstr "正在发送 {sent} / {total}…"
 msgid "Sends memory snapshots to Sentry that may contain sensitive data."
 msgstr "将可能包含敏感数据的内存快照发送到 Sentry。"
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Sent selection to terminal."
 msgstr "将选择发送到终端。"
@@ -18180,6 +18611,10 @@ msgstr "显示{label}"
 msgid "Show {machine} as its own project"
 msgstr "将 {machine} 显示为独立项目"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
+msgid "Show {projectName} in sidebar"
+msgstr "在侧边栏中显示 {projectName}"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Show a confirmation before permanently deleting a thread."
@@ -18298,6 +18733,7 @@ msgstr "显示键盘"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Show less"
@@ -18324,6 +18760,7 @@ msgstr "显示模型建议"
 #: src/renderer/commands/EverythingSearchResults.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Show more"
@@ -18953,6 +19390,54 @@ msgstr "SSH 端口（可选）"
 msgid "SSH target"
 msgstr "SSH 目标"
 
+#. placeholder {0}: item.stack.position
+#. placeholder {0}: resolvedStack.position
+#. placeholder {0}: stack.position
+#. placeholder {1}: item.stack.size
+#. placeholder {1}: resolvedStack.size
+#. placeholder {1}: stack.size
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrListPopover.tsx
+msgid "Stack {0}/{1}"
+msgstr "栈 {0}/{1}"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackPill.tsx
+msgid "Stack {position}/{size}"
+msgstr "栈 {position}/{size}"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+msgid "Stack {stackPosition}/{stackSize}"
+msgstr "栈 {stackPosition}/{stackSize}"
+
+#. placeholder {0}: stack.number
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Stack #{0}"
+msgstr "栈 #{0}"
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Stack is already up to date."
+msgstr "栈已是最新状态。"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackPill.tsx
+msgid "Stack layer {position} of {size}"
+msgstr "栈层 {position}/{size}"
+
+#. placeholder {0}: result.queuedNumber
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Stack merge paused: #{0} is in the merge queue."
+msgstr "栈合并已暂停：#{0} 在合并队列中。"
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Stack merge queued."
+msgstr "栈合并已加入队列。"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStackLayers.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Stacked pull requests"
+msgstr "堆叠的拉取请求"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictGroup.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileRow.tsx
@@ -18983,10 +19468,6 @@ msgstr "已暂存（{0}）"
 #: src/renderer/components/newsLine/useNewsLineItems.tsx
 msgid "Star on GitHub"
 msgstr "在 GitHub 上加星标"
-
-#: src/renderer/commands/registry.ts
-msgid "Star or unstar the current chat or model"
-msgstr "收藏或取消收藏当前聊天或模型"
 
 #. Button: start the microphone level test
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
@@ -19042,7 +19523,7 @@ msgid "Start from a template"
 msgstr "从模板开始"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Start from scratch"
 msgstr "从头开始"
 
@@ -19128,7 +19609,7 @@ msgstr "启动所需时间超出预期"
 msgid "Stash & Pull"
 msgstr "贮藏并拉取"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Stashed changes pending"
 msgstr "贮藏的更改待应用"
 
@@ -19214,6 +19695,10 @@ msgstr "停止 {label}"
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "Stop and move"
 msgstr "停止并移动"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Stop drawing"
+msgstr "停止绘图"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Stop forwarding"
@@ -19437,7 +19922,7 @@ msgstr "支持："
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 msgid "Supports Fast mode"
 msgstr "支持快速模式"
 
@@ -19481,6 +19966,10 @@ msgstr "切换智能体…"
 msgid "Switch branch"
 msgstr "切换分支"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerBreadcrumb.tsx
+msgid "Switch connection"
+msgstr "切换连接"
+
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Switch mode"
 msgstr "切换模式"
@@ -19504,6 +19993,10 @@ msgstr "将此聊天切换到代理模式"
 #: src/renderer/components/providers/standardGuiSlashCommands.ts
 msgid "Switch this chat to plan mode"
 msgstr "将此聊天切换到计划模式"
+
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Switch to canvas mode"
+msgstr "切换到画布模式"
 
 #: src/renderer/commands/registry.ts
 msgid "Switch to the next chat"
@@ -19554,14 +20047,15 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "聊天只能在两个聊天提供商之间原地继续，因此切换会以相同标题开始一个新线程。"
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Sync"
 msgstr "同步"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Sync (Rebase)"
 msgstr "同步（变基）"
 
@@ -19582,7 +20076,8 @@ msgstr "同步失败：{detail}"
 msgid "Sync now"
 msgstr "立即同步"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Sync options"
 msgstr "同步选项"
 
@@ -19590,6 +20085,10 @@ msgstr "同步选项"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Sync right panel to active thread"
 msgstr "将右侧面板与活动线程同步"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+msgid "Synced"
+msgstr "已同步"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Synced with {count} hosts; memories updated."
@@ -19788,6 +20287,7 @@ msgstr "终端输入"
 msgid "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
 msgstr "终端输入失败。部分输入可能未到达 shell。请重新打开终端后再继续输入。"
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Terminal not ready — added selection to composer."
 msgstr "终端未就绪 — 已将所选内容添加到编辑器。"
@@ -19856,6 +20356,11 @@ msgstr "测试者"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Testing"
 msgstr "测试"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Text"
+msgstr "文本"
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemePalette.tsx
 msgid "Text color"
@@ -20032,6 +20537,10 @@ msgstr "对话已不可用，但仍可查看此已保存的结果。"
 msgid "The conversation was already working."
 msgstr "该对话当时正在执行任务。"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The current GitHub account can't access {repository}, or it doesn't exist."
+msgstr "当前 GitHub 账户无法访问 {repository}，或该仓库不存在。"
+
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 msgid "The custom theme limit has been reached. Delete a theme before adding another."
 msgstr "已达到自定义主题数量上限。请先删除一个主题再添加新主题。"
@@ -20139,6 +20648,10 @@ msgstr "全局 {0} WSL 范围"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The goal can't do that in its current state."
 msgstr "目标当前的状态不支持此操作。"
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The Grok Build SDK requires an API key. Configure it in Poracode or set CURSOR_API_KEY."
+msgstr "Grok Build SDK 需要 API 密钥。请在 Poracode 中配置，或设置 CURSOR_API_KEY。"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The guide did not cover every changed file or contained an invalid excerpt. Rewrite the guide."
@@ -20433,6 +20946,10 @@ msgid "The selected repository no longer matches this project's source remote. R
 msgstr "所选仓库不再与此项目的源远程仓库匹配。请刷新后再继续。"
 
 #: src/renderer/i18n/sharedMessages.ts
+msgid "The selected SDK profile requires {variable}."
+msgstr "所选 SDK 配置需要 {variable}。"
+
+#: src/renderer/i18n/sharedMessages.ts
 msgid "The selected source account does not match the project's remote."
 msgstr "所选源账号与项目的远程仓库不匹配。"
 
@@ -20652,10 +21169,6 @@ msgstr "主题和聊天字号"
 msgid "Theme name"
 msgstr "主题名称"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "These AI helpers run on this host for its projects. Changes apply to the host, not this desktop."
-msgstr "这些 AI 助手在此主机上为其项目运行。更改应用于主机，而不是此桌面端。"
-
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "These choices apply to Chat. In CLI mode, configure the workspace from the terminal."
 msgstr "这些选择适用于聊天。在 CLI 模式下，请从终端配置工作区。"
@@ -20674,6 +21187,10 @@ msgstr "这些服务器来自插件。请在「插件」中启用或禁用，此
 #: src/renderer/components/thread/ThreadComposer.tsx
 msgid "Thinking"
 msgstr "思考"
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "此版本的 {agent} 无法使用 MCP 服务器，因此本次聊天在没有以下服务器的情况下启动：{servers}。"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
@@ -20744,10 +21261,6 @@ msgstr "此计算机"
 msgid "This connection can view projects but not manage them. Re-pair to enable."
 msgstr "此连接可以查看项目，但不能管理项目。请重新配对以启用。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
-msgid "This connection can't manage projects."
-msgstr "此连接无法管理项目。"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "This connection does not allow terminal access on the selected host."
@@ -20767,7 +21280,7 @@ msgstr "此连接没有刷新用量的权限。"
 msgid "This connection is read-only."
 msgstr "此连接为只读。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "This connection owns host-owned environment records on this device. Removing it also removes those local records and their device grants. The host keeps its environments."
 msgstr "此连接拥有本设备上的主机环境记录。移除它还会移除这些本地记录及其设备授权。主机保留其环境。"
 
@@ -20973,6 +21486,10 @@ msgstr "该项目的远程服务器处于离线状态。请重新连接后再开
 msgid "This provider configuration has no detected runtime on the selected machine."
 msgstr "在所选计算机上未检测到此提供商配置的运行时。"
 
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
+msgid "This pull request and every open layer below it are merged. This cannot be undone here."
+msgstr "此拉取请求及其下方所有打开的层都将被合并。在此处无法撤销。"
+
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "This pull request could not be loaded."
 msgstr "无法加载此拉取请求。"
@@ -20998,6 +21515,10 @@ msgstr "此排队的后续消息已更改。请重新打开后再保存。"
 msgid "This queued follow-up is already being sent."
 msgstr "此排队的后续消息已在发送中。"
 
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
+msgid "This rebases each open layer onto its updated parent in an isolated workspace and pushes with lease."
+msgstr "在隔离工作区中将每个打开的层变基到更新后的父分支，并使用 lease 推送。"
+
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "This removes later messages and restores files when a checkpoint snapshot is available."
 msgstr "当检查点快照可用时，这会删除稍后的消息并恢复文件。"
@@ -21019,14 +21540,14 @@ msgstr "这会从 Poracode 中删除 <0>{0}</0> 的已保存密码。"
 msgid "This removes the schedule and all its saved run results."
 msgstr "此操作将删除计划及其所有已保存的运行结果。"
 
-#. placeholder {0}: pendingDelete.branch.name
-#. placeholder {1}: pendingDelete.threadCount
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#. placeholder {0}: props.branchName
+#. placeholder {1}: props.threadCount
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
 msgid "This removes the worktree on \"{0}\" and closes {1, plural, one {# linked thread} other {# linked threads}}, then deletes the branch."
 msgstr "这将删除“{0}”上的工作树并关闭 {1, plural, other {# 个关联线程}}，然后删除分支。"
 
-#. placeholder {0}: pendingDelete.branch.name
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#. placeholder {0}: props.branchName
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
 msgid "This removes the worktree on \"{0}\", then deletes the branch."
 msgstr "这将删除“{0}”上的工作树，然后删除分支。"
 
@@ -21188,6 +21709,7 @@ msgstr "这将永久删除该线程并移除工作树 <0>{0}</0>。"
 msgid "This will permanently delete the thread."
 msgstr "这将永久删除该线程。"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "This workflow cannot be started manually."
 msgstr "此工作流无法手动启动。"
@@ -21362,7 +21884,6 @@ msgid "Title"
 msgstr "标题"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Title Generation"
 msgstr "标题生成"
@@ -21414,10 +21935,6 @@ msgid "Toggle sidebar"
 msgstr "切换侧边栏"
 
 #: src/renderer/commands/registry.ts
-msgid "Toggle star"
-msgstr "切换收藏"
-
-#: src/renderer/commands/registry.ts
 msgid "Toggle Terminal"
 msgstr "切换终端"
 
@@ -21428,6 +21945,10 @@ msgstr "切换文本输入"
 #: src/renderer/commands/registry.ts
 msgid "Toggle the file tree panel"
 msgstr "切换文件树面板"
+
+#: src/renderer/commands/registry.ts
+msgid "Toggle the pin on the current chat, or the favorite on the selected model"
+msgstr "固定或取消固定当前聊天，或者收藏或取消收藏所选模型"
 
 #: src/renderer/commands/composerCommands.ts
 msgid "Toggle Work or Plan"
@@ -21485,7 +22006,7 @@ msgstr "正在进行的远程请求过多。请稍后重试。"
 msgid "Too many visuals in this message. Showing source only."
 msgstr "此消息中的可视化内容过多。仅显示源代码。"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Tool"
 msgstr "工具"
 
@@ -21661,6 +22182,10 @@ msgstr "输入你的回答…"
 msgid "UI"
 msgstr "界面"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
+msgid "Unable to attach image."
+msgstr "无法附加图像。"
+
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
@@ -21672,6 +22197,10 @@ msgstr "无法验证{0}。"
 msgid "Unable to authenticate {agentLabel}."
 msgstr "无法验证{agentLabel}。"
 
+#: src/renderer/actions/browserCanvasActions.ts
+msgid "Unable to capture this page."
+msgstr "无法截取此页面。"
+
 #. placeholder {0}: friendlyError(error)
 #: src/renderer/actions/experimentDecisionActions.ts
 msgid "Unable to compare candidates: {0}"
@@ -21680,6 +22209,10 @@ msgstr "无法比较候选项：{0}"
 #: src/renderer/sidebar/ChatSidebarView.tsx
 msgid "Unable to connect. Retrying…"
 msgstr "无法连接。正在重试…"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Unable to copy {label}."
+msgstr "无法复制{label}。"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy desktop endpoint."
@@ -21818,6 +22351,10 @@ msgstr "无法打开文件"
 msgid "Unable to open the file in the editor"
 msgstr "无法在编辑器中打开文件"
 
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Unable to open this image in canvas mode."
+msgstr "无法在画布模式下打开此图像。"
+
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Unable to prepare voice model."
 msgstr "无法准备语音模型。"
@@ -21945,11 +22482,8 @@ msgid "Unable to update {0} hooks."
 msgstr "无法更新{0}挂钩。"
 
 #. placeholder {0}: agent.label
-#. placeholder {0}: agentStatus.label
 #. placeholder {1}: detail.slice(0, 240)
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
-#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
-#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 msgid "Unable to update {0}: {1}"
 msgstr "无法更新{0}：{1}"
 
@@ -21972,10 +22506,14 @@ msgstr "无法更新{agentLabel}({envName}):{detailText}"
 msgid "Unable to update {agentLabel} ({envName})."
 msgstr "无法更新{agentLabel}({envName})。"
 
+#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to update {agentLabel}: {detailText}"
 msgstr "无法更新{agentLabel}：{detailText}"
 
+#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to update {agentLabel}."
@@ -21994,6 +22532,10 @@ msgstr "无法更新 Grok Build SDK。"
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
 msgstr "无法更新已学习的标签。"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Unable to update local network access."
+msgstr "无法更新本地网络访问。"
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Unable to update native MCP configuration. Refresh and review the configuration before retrying."
@@ -22063,6 +22605,8 @@ msgstr "不可用的项目"
 msgid "Unavailable provider"
 msgstr "提供商不可用"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Unchecked"
 msgstr "未选中"
@@ -22076,6 +22620,7 @@ msgid "Undid the last Dream run."
 msgstr "已撤销上次整理。"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Undo"
 msgstr "撤销"
@@ -22137,6 +22682,10 @@ msgstr "未知进程"
 msgid "Unlimited"
 msgstr "无限"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Unlink from thread"
+msgstr "取消与线程关联"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Unload idle threads after"
@@ -22151,6 +22700,7 @@ msgid "Unload Thread"
 msgstr "卸载线程"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "取消标记完成"
@@ -22317,7 +22867,7 @@ msgstr "将 Antigravity 更新到 {minVersion} 或更高版本以使用 GUI 聊�
 msgid "Update available"
 msgstr "可用更新"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"
 msgstr "更新分支"
@@ -22342,10 +22892,6 @@ msgstr "更新 {environment} 中的 Grok Build SDK"
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Update Grok Build SDK to v{availableVersion}"
 msgstr "将 Grok Build SDK 更新到 v{availableVersion}"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Update method"
-msgstr "更新方法"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 msgid "Update plugin"
@@ -22419,11 +22965,7 @@ msgstr "将{0}更新到{updateLabel}"
 msgid "Update to v{0}"
 msgstr "更新到 v{0}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Update with merge commit"
-msgstr "使用合并提交更新"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Update with rebase"
 msgstr "使用变基更新"
 
@@ -22446,6 +22988,7 @@ msgstr "更新于 {formattedUpdatedAt}"
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating"
 msgstr "更新中"
@@ -22851,6 +23394,8 @@ msgstr "验证"
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Version"
 msgstr "版本"
 
@@ -22916,10 +23461,6 @@ msgstr "查看 {0} 的结果"
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
 msgstr "查看变更日志"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "View-only — this connection can't change host settings."
-msgstr "只读 — 此连接无法更改主机设置。"
 
 #: src/renderer/views/PullRequestsOverlay/changes/FileDiffCard.tsx
 msgid "Viewed"
@@ -23095,6 +23636,10 @@ msgstr "正在等待后台任务"
 msgid "Waiting for checks to finish."
 msgstr "正在等待检查完成。"
 
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Waiting for merge queue checks."
+msgstr "正在等待合并队列检查。"
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/devices/LiveDevicePreview.tsx
 msgid "Waiting for the device…"
@@ -23227,6 +23772,10 @@ msgstr "此服务器提供的功能"
 msgid "What would you like to see?"
 msgstr "您希望看到什么？"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "What you drew on this page will be lost."
+msgstr "您在此页面上绘制的内容将会丢失。"
+
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
@@ -23277,13 +23826,16 @@ msgid "When you close the window, keep Poracode running in the system tray. Disa
 msgstr "当您关闭窗口时，请保持 Poracode 在系统托盘中运行。禁用关闭时退出。"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Where a browser element-picker selection goes in terminal-native threads. A collapsed composer always routes to the terminal."
 msgstr "在终端原生线程中，浏览器元素选择器的选择内容流向何处。折叠的输入框始终路由到终端。"
 
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Where do you want to begin?"
 msgstr "您想从哪里开始？"
+
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Where picked page elements and canvas prompts go in terminal-native threads. A collapsed composer always routes to the terminal."
+msgstr "在终端原生线程中，所选页面元素和画布提示的去向。折叠的输入框始终路由到终端。"
 
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
 msgid "Where Poracode creates git worktrees for new branches. Changes apply to worktrees created from now on; existing worktrees stay where they are."
@@ -23302,6 +23854,10 @@ msgstr "终端面板出现的位置。"
 msgid "Whisper with broad multilingual support."
 msgstr "Whisper 具有广泛的多语言支持。"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "White"
+msgstr "白色"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Will run in this environment:"
 msgstr "将在这个环境运行："
@@ -23309,7 +23865,6 @@ msgstr "将在这个环境运行："
 #: src/renderer/components/mcp/McpProjectDestinationDropdown.tsx
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Windows"
 msgstr "Windows"
 
@@ -23348,8 +23903,8 @@ msgstr "使用 Chrome 中已打开的页面和已登录会话。"
 msgid "Worked for {elapsed}"
 msgstr "已工作 {elapsed}"
 
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Workflow"
 msgstr "工作流程"
 
@@ -23430,6 +23985,10 @@ msgstr "工作树干净"
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
 msgid "Working…"
 msgstr "工作…"
+
+#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+msgid "Works with HTTPS and SSH URLs from any Git host."
+msgstr "支持任何 Git 托管服务的 HTTPS 和 SSH 地址。"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
@@ -23562,7 +24121,6 @@ msgid "Writing guide. You can leave this review and return when it is ready."
 msgstr "正在编写指南。你可以离开此审查，待指南就绪后再返回。"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "WSL"
 msgstr "WSL"
 
@@ -23584,6 +24142,10 @@ msgstr "WSL 基础文件夹"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "WSL bridge unavailable for source control."
 msgstr "用于源代码管理的 WSL 桥接不可用。"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Yellow"
+msgstr "黄色"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Yes"
@@ -23667,7 +24229,7 @@ msgstr "你的本地分支 {branch} 不在此拉取请求的头部，因此未�
 msgid "Your local branch {branch} is not at this pull request's head, so nothing was changed. Update it with a fast-forward only, or rename it to keep its commits, then try again."
 msgstr "你的本地分支 {branch} 不在此拉取请求的头部，因此未更改任何内容。请仅通过快进更新该分支，或将其重命名以保留其提交，然后重试。"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Your local changes are stashed and will be re-applied when you commit or abort this merge."
 msgstr "您的本地更改已贮藏，在您提交或中止此合并时将重新应用。"
 

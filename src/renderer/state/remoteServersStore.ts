@@ -64,6 +64,7 @@ import {
   type RefreshSubject,
   type RemoteEnvironmentGrantSubject,
 } from "@/renderer/state/remoteServers/refreshTokens";
+import { installLastConnectedStamp } from "@/renderer/state/remoteServers/lastConnected";
 import { createRemoteServerClientBindings } from "@/renderer/state/remoteServers/storeClient";
 import {
   admitEnvironmentUploadedLocalImage,
@@ -84,7 +85,10 @@ import {
   remoteConnectionKey,
 } from "@/renderer/state/remoteServers/types";
 import { installPairedItemInterests } from "@/renderer/state/remoteServers/pairedItemInterests";
-import { installPairedGitStateInterests } from "@/renderer/state/remoteServers/pairedGitStateInterests";
+import {
+  setPairedGitWatch,
+  installPairedGitStateInterests,
+} from "@/renderer/state/remoteServers/pairedGitStateInterests";
 import {
   certPinForDesktop,
   createPairingActions,
@@ -291,6 +295,7 @@ export const useRemoteServersStore = create<RemoteServersState>()(
         servers: [],
         runtime: {},
         hostUpdates: {},
+        hostUpdateChecks: {},
         hostUpdateRestarts: {},
         excludedProjectIds: {},
         projectWorkspaceIds: {},
@@ -523,6 +528,7 @@ export const useRemoteServersStore = create<RemoteServersState>()(
       // `recentHistoryCacheId` is additive local cache metadata (no credential):
       // records without it stay valid, gain one after their next verified
       // connect, and older apps ignore it, so no version bump or migration.
+      // `lastConnectedAt` is additive in the same way: absent until the next connect.
       // Remote Home uses the existing ids and workspace filings; v2 caches and
       // exclusions remain valid and are reprojected without a version bump.
       // `lastKnownProjects` entries retain optional `icon` (without `iconDataUrl`);
@@ -559,6 +565,7 @@ installPairedGitStateInterests(() =>
 );
 
 registerRemoteProcedureHost({
+  setGitWatch: setPairedGitWatch,
   resolveThreadOwner: (threadId) => {
     const thread = useAppStore.getState().threads.find((candidate) => candidate.id === threadId);
     return remoteOwner(thread);
@@ -577,6 +584,8 @@ registerRemoteProcedureHost({
   },
   withClient: (desktopId, invoke) => useRemoteServersStore.getState().withClient(desktopId, invoke),
 });
+
+installLastConnectedStamp(useRemoteServersStore);
 
 /**
  * Applies what another window or tab committed to the shared records: a
@@ -664,5 +673,10 @@ export function __resetRemoteServersStoreForTest(): void {
     projects: state.projects.filter((project) => !project.remoteServerId),
     threads: state.threads.filter((thread) => !thread.remoteServerId),
   }));
-  useRemoteServersStore.setState({ openThread: null, hostUpdates: {}, hostUpdateRestarts: {} });
+  useRemoteServersStore.setState({
+    openThread: null,
+    hostUpdates: {},
+    hostUpdateChecks: {},
+    hostUpdateRestarts: {},
+  });
 }

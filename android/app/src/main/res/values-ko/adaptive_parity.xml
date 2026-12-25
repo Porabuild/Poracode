@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">워크스페이스 편집</string>
     <string name="home_workspace_name_placeholder">워크스페이스 이름</string>
     <string name="settings_pinned_shortcuts">고정된 설정</string>
+    <string name="inspector_changes">변경 사항</string>
     <string name="inspector_tab_info">스레드 정보</string>
     <string name="inspector_show">인스펙터 표시</string>
     <string name="inspector_hide">인스펙터 숨기기</string>

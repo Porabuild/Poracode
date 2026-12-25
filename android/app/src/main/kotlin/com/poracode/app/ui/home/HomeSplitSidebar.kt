@@ -238,7 +238,9 @@ internal fun HomeSplitSidebar(
                         )
                     }
                     if (showThreadRows) {
+                        val gapEntryId = HomeThreadListPresentation.pinnedGapEntryId(activeEntries)
                         items(activeEntries, key = { it.id }) { entry ->
+                            if (entry.id == gapEntryId) PinnedThreadsGap()
                             SplitSidebarEntryRow(
                                 entry = entry,
                                 selectedThreadId = selectedThreadId,

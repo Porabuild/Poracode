@@ -78,7 +78,7 @@ interface ThreadMentionSnapshot {
   readonly worktreeBranch: string | undefined;
 }
 
-function sameThreadMentionSnapshot(a: ThreadMentionSnapshot, b: ThreadMentionSnapshot): boolean {
+function sameThreadMentionSnapshot(a: ThreadMentionSnapshot, b: Thread): boolean {
   return (
     a.id === b.id &&
     a.projectId === b.projectId &&
@@ -99,33 +99,35 @@ function selectThreadMentionSnapshots(
 ): readonly ThreadMentionSnapshot[] {
   if (threads === lastSourceThreads) return lastThreadMentionSnapshots;
 
-  const next: ThreadMentionSnapshot[] = [];
+  let next: ThreadMentionSnapshot[] | undefined;
+  let index = 0;
   for (const thread of threads) {
     if (thread.archived) continue;
-    next.push({
-      id: thread.id,
-      projectId: thread.projectId,
-      workspaceId: thread.workspaceId,
-      remoteServerId: thread.remoteServerId,
-      title: thread.title,
-      updatedAt: thread.updatedAt,
-      worktreePath: thread.worktreePath,
-      worktreeBranch: thread.worktreeBranch,
-    });
+    const previous = lastThreadMentionSnapshots[index];
+    if (previous && sameThreadMentionSnapshot(previous, thread)) {
+      next?.push(previous);
+    } else {
+      next ??= lastThreadMentionSnapshots.slice(0, index);
+      next.push({
+        id: thread.id,
+        projectId: thread.projectId,
+        workspaceId: thread.workspaceId,
+        remoteServerId: thread.remoteServerId,
+        title: thread.title,
+        updatedAt: thread.updatedAt,
+        worktreePath: thread.worktreePath,
+        worktreeBranch: thread.worktreeBranch,
+      });
+    }
+    index++;
   }
 
   lastSourceThreads = threads;
-  if (
-    next.length === lastThreadMentionSnapshots.length &&
-    next.every((snapshot, index) =>
-      sameThreadMentionSnapshot(lastThreadMentionSnapshots[index]!, snapshot),
-    )
-  ) {
-    return lastThreadMentionSnapshots;
+  if (next) lastThreadMentionSnapshots = next;
+  else if (index < lastThreadMentionSnapshots.length) {
+    lastThreadMentionSnapshots = lastThreadMentionSnapshots.slice(0, index);
   }
-
-  lastThreadMentionSnapshots = next;
-  return next;
+  return lastThreadMentionSnapshots;
 }
 
 const EMPTY_THREAD_MENTIONS: ThreadMentionItem[] = [];
@@ -147,7 +149,6 @@ export function useThreadMentionItems(
   const isThreadVisible = useWorkspaceThreadFilter();
   const mentionToolsAvailable = useSharedSettings(readThreadToolEnabled);
   const projects = useAppStore((state) => state.projects);
-  const threads = useAppStore((state) => selectThreadMentionSnapshots(state.threads));
   const groupIndex = useProjectGroupIndex();
   const serverLabels = useRemoteServersStore(
     useShallow((state) => {
@@ -166,7 +167,10 @@ export function useThreadMentionItems(
     !isProjectedRemoteEntityId(scope.projectId, "project");
   const effectiveToolsAvailable =
     liveToolsAvailable ?? (settingsGovernScope ? mentionToolsAvailable : true);
-  if (!effectiveToolsAvailable) return EMPTY_THREAD_MENTIONS;
+  const threads = useAppStore((state) =>
+    effectiveToolsAvailable ? selectThreadMentionSnapshots(state.threads) : null,
+  );
+  if (!threads) return EMPTY_THREAD_MENTIONS;
   const projectsById = new Map<string, Project>(projects.map((project) => [project.id, project]));
   const scopeProjectIds =
     scope.kind === "project"

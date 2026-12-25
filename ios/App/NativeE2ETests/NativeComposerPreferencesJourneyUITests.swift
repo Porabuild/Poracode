@@ -106,7 +106,7 @@ extension NativeFamilyJourneyUITests {
   }
 
   private func moveReviewerToTop() async throws {
-    let bar = app.navigationBars["Models"]
+    let bar = app.navigationBars["Agents"]
     if bar.buttons["Edit"].exists { bar.buttons["Edit"].tap() }
     let handles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Reorder"))
     XCTAssertGreaterThanOrEqual(handles.count, 2, "Native ordering exposes its reorder handles")
@@ -154,9 +154,7 @@ extension NativeFamilyJourneyUITests {
     try await poll { more.isHittable }
     more.tap()
     app.buttons["Settings"].tap()
-    let models = app.buttons["Models"].firstMatch
-    for _ in 0..<4 { if models.isHittable { break }; app.swipeUp() }
-    XCTAssertTrue(models.isHittable); models.tap()
+    openNativeDesktopSettingsRow("native-e2e.settings.agents")
     let enabled = app.switches["native-e2e.settings.agent-enabled.fixture-reviewer"]
     XCTAssertTrue(enabled.waitForExistence(timeout: 10))
     await fulfillment(of: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in enabled.isEnabled },
@@ -172,10 +170,7 @@ extension NativeFamilyJourneyUITests {
     let recorded = try await preferenceOperationIDs()
     XCTAssertTrue(recorded.dropFirst(journalStart).contains("route:settings-write"))
     preferenceProof("provider-disabled-in-native-settings")
-    app.navigationBars["Models"].buttons["Settings"].tap()
-    app.navigationBars["Settings"].buttons["More"].tap()
-    let done = app.buttons["native-e2e.more.close"]
-    XCTAssertTrue(done.waitForExistence(timeout: 5)); done.tap()
+    try closeNativeModelsSettings()
 
     openPreferenceDraft()
     let updated = NSPredicate { _, _ in self.preferenceSummary.contains("Fixture Pro") }
@@ -285,13 +280,15 @@ extension NativeFamilyJourneyUITests {
       "native-e2e.split-empty-new-task", "native-e2e.split-new-thread",
       "native-e2e.new-thread", "native-e2e.sidebar.new-thread",
     ]))
-    let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-      candidates.allElementsBoundByIndex.contains { $0.isHittable }
-    }, object: app)
-    XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 10), .completed)
-    guard let create = candidates.allElementsBoundByIndex.first(where: { $0.isHittable }) else {
-      return XCTFail("No visible new-thread action")
+    // One lookup can outlast the wait while the app settles after pairing. An
+    // expectation then discards what it found, so read the last lookup instead.
+    let deadline = Date(timeIntervalSinceNow: 10)
+    var visible = candidates.allElementsBoundByIndex.first { $0.isHittable }
+    while visible == nil, Date() < deadline {
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+      visible = candidates.allElementsBoundByIndex.first { $0.isHittable }
     }
+    guard let create = visible else { return XCTFail("No visible new-thread action") }
     create.tap()
     XCTAssertTrue(app.textViews["native-e2e.new-thread-prompt"].waitForExistence(timeout: 10))
   }

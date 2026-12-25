@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{
@@ -12,31 +13,154 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use poracode_hostdb_writer::stdio::HostReply;
-use poracode_hostdb_writer::writer::now_iso;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::app_controls::redact_mcp_server;
-use crate::attachments::AttachmentStore;
 use crate::auth::AuthenticatedSession;
+use crate::command_receipts::CommandReceipt;
+use crate::db::WorktreeObservation;
+use crate::durable::ScheduleError;
+use crate::forward_registry::ForwardLifetime;
+use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
+use crate::project_commands::{ProjectCommands, publish_projects_changed};
 
 use super::session::sanitize_remote_project;
-use super::{V3DispatchContext, V3Request, V3Response};
+use super::{MediaStreamGuard, ResponseFile, V3DispatchContext, V3Request, V3Response};
 
 const IMAGE_TICKET_TTL_MS: u64 = 30_000;
 const MAX_IMAGE_TICKETS: usize = 256;
 const FILE_MEDIA_TICKET_TTL_MS: u64 = 120_000;
 const MAX_FILE_MEDIA_TICKETS: usize = 512;
 const MAX_LOCAL_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
-const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+const SINGLE_REQUEST_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 
 #[derive(Clone)]
 struct FileMediaTicket {
     canonical_path: PathBuf,
     content_type: String,
     attachment: bool,
+    /// Basename of the requested path.
+    name: String,
     session_id: String,
     expires_ms: u64,
+    /// The project the file was opened from, and whether the session may use
+    /// the host's home folder as one. An external file has none.
+    project: Option<(Value, bool)>,
+    /// The file the grant was minted for.
+    version: FileVersion,
+    /// Revoked on release and with the session, cutting streams in flight.
+    lifetime: ForwardLifetime,
+    /// Instant past which a stream of this grant stops: the grant's expiry,
+    /// or the session's for a download the client cannot renew mid-way.
+    stream_deadline: Arc<AtomicU64>,
+}
+
+/// Length, modification time and file identity (inode, or creation time).
+type FileVersion = (u64, Option<SystemTime>, u64);
+
+fn file_version(meta: &std::fs::Metadata) -> FileVersion {
+    #[cfg(unix)]
+    let identity = std::os::unix::fs::MetadataExt::ino(meta);
+    #[cfg(windows)]
+    let identity = std::os::windows::fs::MetadataExt::creation_time(meta);
+    #[cfg(not(any(unix, windows)))]
+    let identity = 0;
+    (meta.len(), meta.modified().ok(), identity)
+}
+
+impl FileMediaTicket {
+    /// A grant ends with the registration of the project it was opened from, or
+    /// once the file is no longer inside it.
+    fn authorize_project(&self, ctx: &V3DispatchContext<'_>) -> Result<(), V3Response> {
+        let Some((location, include_home)) = &self.project else {
+            return Ok(());
+        };
+        let stored = authorize_registered_location(ctx, location, *include_home)?;
+        if stored["kind"] != "wsl" {
+            return Ok(());
+        }
+        let root = std::fs::canonicalize(extract_project_location_path(&stored)?)
+            .map_err(|_| outside_distro_project())?;
+        require_distro_containment(ctx, &stored, &root, &self.canonical_path)?;
+        // The distribution can take a while to answer.
+        authorize_registered_location(ctx, location, *include_home).map(|_| ())
+    }
+}
+
+fn outside_distro_project() -> V3Response {
+    V3Response::error(
+        403,
+        "path_outside_root",
+        "The file could not be verified inside the project.",
+    )
+}
+
+/// Which of `paths` a WSL project's distribution finds inside its checkout.
+/// Windows may not resolve a Linux link seen through the WSL share, so only the
+/// distribution can prove it, and anything but its confirmation is a no. The
+/// whole list costs one launch. `None` for a project outside WSL.
+fn distro_containment(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+    paths: &[&str],
+) -> Option<Vec<bool>> {
+    if location["kind"] != "wsl" {
+        return None;
+    }
+    let paths: Vec<String> = paths
+        .iter()
+        .map(|path| {
+            path.split(['/', '\\'])
+                .filter(|part| !part.is_empty() && *part != ".")
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect();
+    let answer = ctx
+        .call_supervisor(
+            "containDistroProjectFiles",
+            json!({ "projectLocation": location, "paths": paths }),
+        )
+        .unwrap_or_default();
+    Some((0..paths.len()).map(|at| answer[at] == true).collect())
+}
+
+fn require_distro_file(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+    relative: &str,
+) -> Result<(), V3Response> {
+    match distro_containment(ctx, location, &[relative]) {
+        Some(inside) if inside != [true] => Err(outside_distro_project()),
+        _ => Ok(()),
+    }
+}
+
+/// [`require_distro_file`] for the file a host path under `root` would open.
+fn require_distro_containment(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+    root: &Path,
+    target: &Path,
+) -> Result<(), V3Response> {
+    if location["kind"] != "wsl" {
+        return Ok(());
+    }
+    let relative = target
+        .strip_prefix(root)
+        .ok()
+        .and_then(Path::to_str)
+        .ok_or_else(outside_distro_project)?;
+    require_distro_file(ctx, location, relative)
+}
+
+fn media_file_changed() -> V3Response {
+    V3Response::error(
+        409,
+        "media_file_changed",
+        "The media file changed; reopen its preview.",
+    )
 }
 
 static FILE_MEDIA_TICKETS: OnceLock<Mutex<HashMap<String, FileMediaTicket>>> = OnceLock::new();
@@ -149,8 +273,10 @@ pub fn handle(
             forward_env_media(req, ctx, params, "issueEnvironmentMediaTicket", session)
         }
         "local-image-ticket" => handle_local_image_ticket(req, session),
-        "local-image" => handle_local_image(req, ctx, session),
-        "runtime-image" => handle_runtime_image(req, ctx, params, session),
+        "local-image" => finish_image_response(req, handle_local_image(req, ctx, session)),
+        "runtime-image" => {
+            finish_image_response(req, handle_runtime_image(req, ctx, params, session))
+        }
         "attachment-upload" => handle_attachment_upload(req, ctx),
         "attachment-upload-create" => handle_attachment_upload_create(req, ctx, session),
         "attachment-upload-chunk" => handle_attachment_upload_chunk(req, ctx, params, session),
@@ -164,7 +290,8 @@ pub fn handle(
         "pr-watch-read" => handle_pr_watch_read(req, ctx),
         "pr-watch-check" => handle_pr_watch_check(req, ctx),
         "pr-watch-agent-sync" => handle_pr_watch_agent_sync(req, ctx),
-        "pr-watch-upsert" | "pr-watch-scoped-upsert" => handle_pr_watch_upsert(req, ctx),
+        "pr-watch-upsert" => handle_pr_watch_upsert(req, ctx),
+        "pr-watch-scoped-upsert" => handle_pr_watch_scoped_upsert(req, ctx),
         "pr-watch-delete" => handle_pr_watch_delete(req, ctx),
         "browser-state" => handle_browser_state(ctx),
         "browser-command" => handle_browser_command(req, ctx),
@@ -172,8 +299,10 @@ pub fn handle(
         "port-forward" => handle_port_operation("forwardPort", req, ctx, session),
         "port-enter" => handle_port_operation("enterPortForward", req, ctx, session),
         "port-unforward" => handle_port_operation("unforwardPort", req, ctx, session),
-        "procedure-call" | "thread-runtime-procedure" => handle_procedure_call(req, ctx, session),
-        "project-command" => handle_project_command(req, ctx),
+        "procedure-call" | "thread-runtime-procedure" => {
+            handle_procedure_call(req, ctx, session, route_id == "thread-runtime-procedure")
+        }
+        "project-command" => handle_project_command(req, ctx, session),
         "project-settings" => handle_project_settings(ctx, params),
         "push-config" => handle_push_config(ctx),
         "push-register" => handle_push_register(req, ctx),
@@ -297,7 +426,7 @@ fn can_manage_host_files(session: Option<&AuthenticatedSession>) -> bool {
     session.is_some_and(|s| s.scopes.iter().any(|sc| sc == "projects:manage"))
 }
 
-fn normalize_posix_path(raw: &str) -> String {
+pub(crate) fn normalize_posix_path(raw: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     let absolute = raw.starts_with('/');
     for seg in raw.split('/') {
@@ -451,7 +580,7 @@ fn collect_registered_locations(
             "Project ownership could not be verified.",
         )
     })?;
-    let snapshot = db.snapshot().map_err(|_| {
+    let (projects, worktrees) = db.workspace_location_rows().map_err(|_| {
         V3Response::error(
             503,
             "project_registry_unavailable",
@@ -460,38 +589,34 @@ fn collect_registered_locations(
     })?;
     let mut locations: Vec<(String, Value)> = Vec::new();
     let mut project_locs: HashMap<String, Value> = HashMap::new();
-    if let Some(projects) = snapshot.get("projects").and_then(Value::as_array) {
-        for project in projects {
-            let Some(id) = project.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            if !include_home && id == crate::db::HOME_PROJECT_ID {
-                continue;
-            }
-            let Some(loc) = project.get("location").filter(|v| v.is_object()) else {
-                continue;
-            };
-            project_locs.insert(id.to_owned(), loc.clone());
-            locations.push((id.to_owned(), loc.clone()));
+    for project in projects {
+        let Some(id) = project.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !include_home && id == crate::db::HOME_PROJECT_ID {
+            continue;
         }
+        let Some(loc) = project.get("location").filter(|v| v.is_object()) else {
+            continue;
+        };
+        project_locs.insert(id.to_owned(), loc.clone());
+        locations.push((id.to_owned(), loc.clone()));
     }
-    if let Some(threads) = snapshot.get("threads").and_then(Value::as_array) {
-        for thread in threads {
-            let Some(project_id) = thread.get("projectId").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(wt_path) = thread
-                .get("worktreePath")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            if let Some(project_loc) = project_locs.get(project_id)
-                && let Some(wt_loc) = build_worktree_location(project_loc, wt_path)
-            {
-                locations.push((project_id.to_owned(), wt_loc));
-            }
+    for thread in worktrees {
+        let Some(project_id) = thread.get("projectId").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(wt_path) = thread
+            .get("worktreePath")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if let Some(project_loc) = project_locs.get(project_id)
+            && let Some(wt_loc) = build_worktree_location(project_loc, wt_path)
+        {
+            locations.push((project_id.to_owned(), wt_loc));
         }
     }
     Ok(locations)
@@ -579,27 +704,29 @@ fn resolve_media_file_target(
                 "External media access requires projects:manage scope.",
             ));
         }
+        let mut host_path = raw_path.to_owned();
         if let Some(loc) = body.get("projectLocation") {
             let _ = extract_project_location_path(loc)?;
+            // A Windows host reads a WSL project's Linux paths through the
+            // drive mount or the distro share.
+            if cfg!(windows) && loc["kind"] == "wsl" && raw_path.starts_with('/') {
+                use crate::native_supervisor::wsl;
+                let distro = loc["distro"].as_str().unwrap_or_default();
+                host_path = wsl::wsl_drvf_to_windows_path(raw_path)
+                    .map_or_else(|| wsl::to_wsl_unc_path(distro, raw_path), Ok)
+                    .map_err(|message| {
+                        V3Response::error(400, "invalid_project_location", &message)
+                    })?;
+            }
         }
-        let target_path = Path::new(raw_path);
-        if !target_path.is_absolute() {
+        if !Path::new(&host_path).is_absolute() {
             return Err(V3Response::error(
                 400,
                 "invalid_path",
                 "External media path must be absolute.",
             ));
         }
-        let sym_meta = std::fs::symlink_metadata(target_path)
-            .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
-        if sym_meta.file_type().is_symlink() {
-            return Err(V3Response::error(
-                403,
-                "invalid_path",
-                "Symlinks are not allowed.",
-            ));
-        }
-        std::fs::canonicalize(target_path)
+        std::fs::canonicalize(&host_path)
             .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
     } else {
         let loc = body.get("projectLocation").ok_or_else(|| {
@@ -622,56 +749,32 @@ fn resolve_media_file_target(
             ));
         }
         let candidate = Path::new(raw_path);
-        let canonical_target = if candidate.is_absolute() {
-            let sym_meta = std::fs::symlink_metadata(candidate)
-                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
-            if sym_meta.file_type().is_symlink() {
-                return Err(V3Response::error(
-                    403,
-                    "invalid_path",
-                    "Symlinks are not allowed.",
-                ));
-            }
-            std::fs::canonicalize(candidate)
-                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
+        let requested = if candidate.is_absolute() {
+            candidate.to_path_buf()
         } else {
-            let rel = raw_path.trim_start_matches(['/', '\\']);
-            if rel.is_empty() {
+            let rel = Path::new(raw_path.trim_start_matches(['/', '\\']));
+            if rel.as_os_str().is_empty() {
                 return Err(V3Response::error(
                     400,
                     "invalid_path",
                     "A valid file path is required.",
                 ));
             }
-            let mut cur = canonical_root.clone();
-            for comp in Path::new(rel).components() {
-                match comp {
-                    Component::Normal(seg) => {
-                        cur.push(seg);
-                        let step_meta = std::fs::symlink_metadata(&cur).map_err(|_| {
-                            V3Response::error(404, "file_not_found", "File not found.")
-                        })?;
-                        if step_meta.file_type().is_symlink() {
-                            return Err(V3Response::error(
-                                403,
-                                "invalid_path",
-                                "Symlinks are not allowed.",
-                            ));
-                        }
-                    }
-                    Component::CurDir => {}
-                    _ => {
-                        return Err(V3Response::error(
-                            403,
-                            "path_outside_root",
-                            "The file path is outside the project root.",
-                        ));
-                    }
-                }
+            if !rel
+                .components()
+                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+            {
+                return Err(V3Response::error(
+                    403,
+                    "path_outside_root",
+                    "The file path is outside the project root.",
+                ));
             }
-            std::fs::canonicalize(&cur)
-                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
+            canonical_root.join(rel)
         };
+        // Links are followed first, so containment judges the file served.
+        let canonical_target = std::fs::canonicalize(requested)
+            .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
         if !canonical_target.starts_with(&canonical_root) || canonical_target == canonical_root {
             return Err(V3Response::error(
                 403,
@@ -679,6 +782,7 @@ fn resolve_media_file_target(
                 "The file path is outside the project root.",
             ));
         }
+        require_distro_containment(ctx, &stored_loc, &canonical_root, &canonical_target)?;
         canonical_target
     };
 
@@ -723,9 +827,42 @@ fn handle_file_media_ticket(
         return V3Response::error(500, "internal_error", "Media ticket generation failed.");
     }
     let ticket = format!("pc_media_{}", URL_SAFE_NO_PAD.encode(bytes));
+    let name = body
+        .get("path")
+        .or_else(|| body.get("relativePath"))
+        .and_then(Value::as_str)
+        .and_then(|path| path.rsplit(['/', '\\']).find(|part| !part.is_empty()))
+        .unwrap_or_default()
+        .to_owned();
     let now = now_ms();
     let expires_ms = now.saturating_add(FILE_MEDIA_TICKET_TTL_MS);
     let session_id = session.map(|s| s.session_id.clone()).unwrap_or_default();
+    let Ok(meta) = std::fs::metadata(&canonical_path) else {
+        return V3Response::error(404, "file_not_found", "File not found.");
+    };
+    let version = file_version(&meta);
+    let project = (body["access"] != "external").then(|| {
+        (
+            body["projectLocation"].clone(),
+            can_manage_host_files(session),
+        )
+    });
+    let lifetime = ForwardLifetime::new(0, None);
+    let mut deadline_ms = expires_ms;
+    if let Some(auth) = ctx.auth
+        && !session_id.is_empty()
+    {
+        if attachment {
+            deadline_ms = auth.session_expiry_ms(&session_id).unwrap_or(expires_ms);
+        }
+        if !auth.register_media_lifetime(&session_id, &lifetime, deadline_ms) {
+            return V3Response::error(
+                401,
+                "invalid_media_ticket",
+                "The media preview has expired.",
+            );
+        }
+    }
 
     let mut guard = file_media_tickets()
         .lock()
@@ -745,8 +882,13 @@ fn handle_file_media_ticket(
             canonical_path,
             content_type: content_type.clone(),
             attachment,
+            name,
             session_id,
             expires_ms,
+            project,
+            version,
+            lifetime,
+            stream_deadline: Arc::new(AtomicU64::new(deadline_ms)),
         },
     );
 
@@ -808,6 +950,9 @@ fn handle_file_media_renew(
         existing
     };
 
+    if let Err(resp) = entry_snapshot.authorize_project(ctx) {
+        return resp;
+    }
     let (size_bytes, modified_at_ms) =
         match validate_regular_media_file(&entry_snapshot.canonical_path) {
             Ok(meta) => meta,
@@ -820,7 +965,27 @@ fn handle_file_media_renew(
             }
         };
 
+    if !std::fs::metadata(&entry_snapshot.canonical_path)
+        .is_ok_and(|meta| file_version(&meta) == entry_snapshot.version)
+    {
+        return media_file_changed();
+    }
     let expires_ms = now.saturating_add(FILE_MEDIA_TICKET_TTL_MS);
+    if !entry_snapshot.attachment {
+        if let Some(auth) = ctx.auth
+            && !entry_snapshot.session_id.is_empty()
+            && !auth.register_media_lifetime(
+                &entry_snapshot.session_id,
+                &entry_snapshot.lifetime,
+                expires_ms,
+            )
+        {
+            return V3Response::error(410, "media_ticket_expired", "Media ticket has expired.");
+        }
+        entry_snapshot
+            .stream_deadline
+            .store(expires_ms, Ordering::Release);
+    }
     {
         let mut guard = file_media_tickets()
             .lock()
@@ -868,8 +1033,9 @@ fn handle_file_media_release(
     if let Some(existing) = guard.get(ticket)
         && session
             .is_none_or(|s| existing.session_id.is_empty() || existing.session_id == s.session_id)
+        && let Some(entry) = guard.remove(ticket)
     {
-        guard.remove(ticket);
+        entry.lifetime.revoke();
     }
     V3Response::json(200, json!({ "ok": true }))
 }
@@ -1022,6 +1188,7 @@ fn forward_env_media(
         hyper::body::Bytes::new(),
         None,
         Some(&identity),
+        (ctx.http_base_url, ctx.ws_base_url),
     );
     let header = |name: &str| {
         let mut values = probe
@@ -1120,6 +1287,39 @@ fn forward_env_media(
     }
 }
 
+/// `Content-Disposition` carrying the requested file's name, so a download is
+/// saved under it rather than the route's last segment.
+fn content_disposition(name: &str, attachment: bool) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = if name.is_empty() { "preview" } else { &name };
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, ' '..='~') && !matches!(c, '"' | '\\') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded = crate::web_push::encode_uri_component(name)
+        .replace('\'', "%27")
+        .replace('(', "%28")
+        .replace(')', "%29")
+        .replace('*', "%2A");
+    let kind = if attachment { "attachment" } else { "inline" };
+    format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
 fn handle_file_media(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
@@ -1128,23 +1328,6 @@ fn handle_file_media(
     let ticket = req.query_param("ticket").unwrap_or("").trim();
     if ticket.is_empty() && session.is_none() {
         return V3Response::error(401, "invalid_media_ticket", "A media ticket is required.");
-    }
-    if let Some(cm_mutex) = ctx.child_media
-        && let Some(port_val) = req.query_i64("port")
-        && let Ok(port) = u16::try_from(port_val)
-    {
-        let reply = {
-            let mut cm = cm_mutex.lock().unwrap_or_else(|p| p.into_inner());
-            let req_id = uuid::Uuid::new_v4().to_string();
-            cm.dispatch(
-                "host.childMedia.read",
-                &json!({ "requestId": req_id, "port": port, "ticket": ticket }),
-            )
-            .and_then(resolve_host_reply)
-        };
-        if let Ok(val) = reply {
-            return V3Response::json(200, val);
-        }
     }
     if ticket.is_empty() {
         return V3Response::error(400, "invalid_media_ticket", "A media ticket is required.");
@@ -1190,6 +1373,9 @@ fn handle_file_media(
         existing
     };
 
+    if let Err(resp) = entry.authorize_project(ctx) {
+        return resp;
+    }
     if let Err(resp) = validate_regular_media_file(&entry.canonical_path) {
         return resp;
     }
@@ -1208,6 +1394,13 @@ fn handle_file_media(
     if !meta.is_file() {
         return V3Response::error(404, "file_not_found", "File not found.");
     }
+    if file_version(&meta) != entry.version {
+        return media_file_changed();
+    }
+    let guard = Some(MediaStreamGuard {
+        lifetime: entry.lifetime,
+        deadline_ms: entry.stream_deadline,
+    });
     let total_len = meta.len();
     if total_len > MAX_LOCAL_PROJECT_FILE_BYTES {
         return V3Response::error(
@@ -1224,27 +1417,29 @@ fn handle_file_media(
             "x-poracode-media-expires-at".to_owned(),
             format_iso_ms(entry.expires_ms),
         ),
+        (
+            "content-security-policy".to_owned(),
+            "sandbox; default-src 'none'".to_owned(),
+        ),
+        ("referrer-policy".to_owned(), "no-referrer".to_owned()),
+        (
+            "content-disposition".to_owned(),
+            content_disposition(
+                &entry.name,
+                entry.attachment || entry.content_type.eq_ignore_ascii_case("image/svg+xml"),
+            ),
+        ),
     ];
-    if entry.attachment || entry.content_type.eq_ignore_ascii_case("image/svg+xml") {
-        base_headers.push(("content-disposition".to_owned(), "attachment".to_owned()));
-    }
 
     if let Some(range_header) = req.header("range") {
         let Ok((start, end)) = parse_media_byte_range(range_header, total_len) else {
+            base_headers.push(("content-range".to_owned(), format!("bytes */{total_len}")));
             return V3Response::binary(
                 416,
                 "text/plain; charset=utf-8",
                 Vec::new(),
                 Some("no-store"),
-                vec![
-                    ("accept-ranges".to_owned(), "bytes".to_owned()),
-                    ("content-range".to_owned(), format!("bytes */{total_len}")),
-                    ("x-content-type-options".to_owned(), "nosniff".to_owned()),
-                    (
-                        "x-poracode-media-expires-at".to_owned(),
-                        format_iso_ms(entry.expires_ms),
-                    ),
-                ],
+                base_headers,
             );
         };
         let count = end - start + 1;
@@ -1263,7 +1458,7 @@ fn handle_file_media(
             base_headers,
         );
         response.content_length = Some(count as usize);
-        response.file = Some(std::sync::Arc::new(file));
+        response.file = Some(Arc::new(ResponseFile { file, guard }));
         return response;
     }
 
@@ -1275,7 +1470,7 @@ fn handle_file_media(
         base_headers,
     );
     response.content_length = Some(total_len as usize);
-    response.file = Some(std::sync::Arc::new(file));
+    response.file = Some(Arc::new(ResponseFile { file, guard }));
     response
 }
 
@@ -1369,7 +1564,7 @@ fn handle_local_image(
                     local_images.dispatch("host.localImage.close", &json!({ "readId": read_id }));
             }
             if offset == total_size {
-                return hardened_image_response(mime, bytes);
+                return image_response(mime, bytes, HOST_PATH_IMAGE_CACHE);
             }
             return V3Response::error(502, "image_read_failed", "Image read failed.");
         }
@@ -1424,7 +1619,7 @@ fn read_local_image_fallback(path: &Path) -> V3Response {
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
     match file.take(MAX_LOCAL_IMAGE_BYTES + 1).read_to_end(&mut bytes) {
         Ok(_) if bytes.len() as u64 <= MAX_LOCAL_IMAGE_BYTES => {
-            hardened_image_response(mime, bytes)
+            image_response(mime, bytes, HOST_PATH_IMAGE_CACHE)
         }
         _ => V3Response::error(404, "image_not_found", "Image not found."),
     }
@@ -1457,53 +1652,97 @@ fn handle_runtime_image(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    if raw_path.trim().is_empty() {
-        return V3Response::error(400, "invalid_path", "An image reference path is required.");
+    let Ok(path) = serde_json::from_str::<Vec<Value>>(raw_path) else {
+        return V3Response::error(400, "invalid_path", "Invalid image reference path.");
+    };
+    if !(1..=8).contains(&path.len())
+        || !path.iter().all(|part| {
+            part.is_string()
+                || part
+                    .as_i64()
+                    .is_some_and(|n| n.unsigned_abs() <= 9_007_199_254_740_991)
+        })
+    {
+        return V3Response::error(400, "invalid_path", "Invalid image reference path.");
     }
-    match db.execute_op(
+    let reference = db.execute_op(
         "read_image_reference",
         &json!({
             "threadId": thread_id,
             "itemId": item_id,
-            "path": raw_path,
+            "path": path,
+            "mode": "full",
         }),
-    ) {
-        Ok(val) => {
-            let Some(mime) = val.get("mime").and_then(Value::as_str) else {
-                return V3Response::error(
-                    404,
-                    "image_not_found",
-                    "No inline image at that reference.",
-                );
-            };
-            let Some(b64) = val.get("dataBase64").and_then(Value::as_str) else {
-                return V3Response::error(
-                    404,
-                    "image_not_found",
-                    "No inline image at that reference.",
-                );
-            };
-            let Ok(bytes) = STANDARD.decode(b64) else {
-                return V3Response::error(500, "internal_error", "Corrupt inline image payload.");
-            };
-            hardened_image_response(mime, bytes)
-        }
-        Err(_) => V3Response::error(404, "image_not_found", "No inline image at that reference."),
+    );
+    if let Ok(value) = reference
+        && let Some((mime, bytes)) = poracode_hostdb_writer::reader::decode_image_reference(&value)
+        && let Some(subtype) = mime.strip_prefix("image/")
+        && !subtype.is_empty()
+        && subtype
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return image_response(&mime, bytes, RUNTIME_IMAGE_CACHE);
     }
+    V3Response::error(404, "image_not_found", "No inline image at that reference.")
 }
 
-fn hardened_image_response(mime: &str, bytes: Vec<u8>) -> V3Response {
-    let mut headers = Vec::new();
-    if mime.eq_ignore_ascii_case("image/svg+xml") {
-        headers.push(("content-disposition".to_owned(), "attachment".to_owned()));
+/// A host path can be rewritten in place, so its bytes are revalidated (by
+/// `ETag`) on every use.
+const HOST_PATH_IMAGE_CACHE: &str = "private, no-cache";
+/// A runtime item's image never changes under the same reference.
+const RUNTIME_IMAGE_CACHE: &str = "private, max-age=31536000, immutable";
+
+fn image_response(mime: &str, bytes: Vec<u8>, cache: &str) -> V3Response {
+    V3Response::binary(200, mime, bytes, Some(cache), Vec::new())
+}
+
+/// Shrink a served image when the request asks for `?variant=card`, then harden
+/// it: the bytes come from agents and project files and are served from this
+/// host's own origin.
+fn finish_image_response(req: &V3Request<'_>, mut response: V3Response) -> V3Response {
+    if response.status != 200 {
+        return response;
     }
-    V3Response::binary(
-        200,
-        mime,
-        bytes,
-        Some("private, max-age=31536000, immutable"),
-        headers,
-    )
+    if req.query_param("variant") == Some("card")
+        && let Some((mime, bytes)) = crate::local_image_thumb::create_card_variant(&response.body)
+    {
+        mime.clone_into(&mut response.content_type);
+        response.content_length = Some(bytes.len());
+        response.body = bytes;
+    }
+    let mime = response.content_type.to_ascii_lowercase();
+    let (disposition, filename) = match mime.as_str() {
+        "image/png" => ("inline", "image.png"),
+        "image/jpeg" => ("inline", "image.jpg"),
+        "image/gif" => ("inline", "image.gif"),
+        "image/webp" => ("inline", "image.webp"),
+        "image/svg+xml" => ("attachment", "image.svg"),
+        "image/bmp" => ("inline", "image.bmp"),
+        "image/avif" => ("inline", "image.avif"),
+        "image/x-icon" => ("inline", "image.ico"),
+        _ => ("inline", "image"),
+    };
+    let etag = format!("\"{}\"", crate::http::sha256_hex_digest(&response.body));
+    // `Origin` is named here because CORS adds its own `Vary` only when none is set.
+    let mut headers = vec![
+        ("vary".to_owned(), "Authorization, Origin".to_owned()),
+        ("etag".to_owned(), etag.clone()),
+    ];
+    if crate::http::if_none_match_matches(req.header("if-none-match"), &etag) {
+        response.status = 304;
+        response.body.clear();
+        response.content_length = None;
+    } else {
+        headers.push(("content-security-policy".to_owned(), "sandbox".to_owned()));
+        headers.push(("x-content-type-options".to_owned(), "nosniff".to_owned()));
+        headers.push((
+            "content-disposition".to_owned(),
+            format!("{disposition}; filename=\"{filename}\""),
+        ));
+    }
+    response.headers.extend(headers);
+    response
 }
 
 fn handle_attachment_upload(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1516,7 +1755,11 @@ fn handle_attachment_upload(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
     };
     let thread_id = req.query_param("threadId").unwrap_or("").trim();
     let file_name = req.query_param("name").unwrap_or("").trim();
-    if thread_id.is_empty() || file_name.is_empty() || file_name.len() > 255 {
+    if thread_id.is_empty()
+        || thread_id.encode_utf16().count() > 1024
+        || file_name.is_empty()
+        || file_name.encode_utf16().count() > 255
+    {
         return V3Response::error(
             400,
             "invalid_attachment",
@@ -1526,18 +1769,21 @@ fn handle_attachment_upload(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
     if req.body.is_empty() {
         return V3Response::error(400, "empty_attachment", "The attachment is empty.");
     }
-    let store = AttachmentStore::new(base_dir);
-    let b64 = STANDARD.encode(req.body);
-    let mime = req
-        .header("content-type")
-        .unwrap_or("application/octet-stream");
-    match store.put_json(&json!({
-        "name": file_name,
-        "mimeType": mime,
-        "dataBase64": b64,
-    })) {
-        Ok(record) => V3Response::json(200, json!({ "path": record.id })),
-        Err(_) => V3Response::error(400, "invalid_attachment", "Attachment upload failed."),
+    if req.body.len() > SINGLE_REQUEST_ATTACHMENT_BYTES {
+        return V3Response::error(413, "attachment_too_large", "The attachment is too large.");
+    }
+    match save_attachment(
+        &base_dir.join("attachments"),
+        thread_id,
+        file_name,
+        req.body,
+    ) {
+        Ok(path) => V3Response::json(200, json!({ "path": path.to_string_lossy() })),
+        Err(_) => V3Response::error(
+            500,
+            "attachment_storage_error",
+            "Unable to save the attachment.",
+        ),
     }
 }
 
@@ -1553,23 +1799,22 @@ fn handle_attachment_upload_create(
             "Chunked attachment uploads are unavailable.",
         );
     };
-    let mut body = match req.json_body() {
+    let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
     let scope_key = session.map(|s| s.session_id.as_str()).unwrap_or("local");
-    let attachments_dir = base_dir.join("attachments");
-    if let Some(obj) = body.as_object_mut() {
-        obj.insert("scopeKey".to_owned(), json!(scope_key));
-        obj.insert(
-            "attachmentsDir".to_owned(),
-            json!(attachments_dir.to_string_lossy()),
-        );
-    }
+    let params = json!({
+        "scopeKey": scope_key,
+        "attachmentsDir": base_dir.join("attachments").to_string_lossy(),
+        "threadId": body["threadId"],
+        "name": body["name"],
+        "size": body["size"],
+    });
     let reply = {
         let mut uploads = uploads_mutex.lock().unwrap_or_else(|p| p.into_inner());
         uploads
-            .dispatch(base_dir, "host.upload.create", &body)
+            .dispatch(base_dir, "host.upload.create", &params)
             .and_then(resolve_host_reply)
     };
     match reply {
@@ -1653,6 +1898,7 @@ fn handle_attachment_upload_cancel(
             .and_then(resolve_host_reply)
     };
     match reply {
+        Ok(val) if val["cancelled"] == true => V3Response::json(200, json!({ "ok": true })),
         Ok(val) => upload_reply_to_response(val),
         Err(_) => V3Response::error(500, "attachment_store_error", "Upload cancel failed."),
     }
@@ -1693,8 +1939,13 @@ fn handle_schedules_read(ctx: &V3DispatchContext<'_>) -> V3Response {
     }
 }
 
-fn compute_next_schedule_run_at(task: &Map<String, Value>, now: u64) -> Value {
-    crate::durable::compute_next_run_iso(&Value::Object(task.clone()), now)
+fn schedule_error(error: ScheduleError) -> V3Response {
+    let (status, code) = match error {
+        ScheduleError::Invalid(_) => (400, "invalid_schedule"),
+        ScheduleError::NotFound => (404, "schedule_not_found"),
+        ScheduleError::Failed(_) => (500, "schedule_failed"),
+    };
+    V3Response::error(status, code, &error.to_string())
 }
 
 fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1702,187 +1953,47 @@ fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
         Ok(d) => d,
         Err(resp) => return resp,
     };
+    let Some(durable) = ctx.durable else {
+        return V3Response::error(
+            500,
+            "schedules_not_configured",
+            "The host schedule service is not configured.",
+        );
+    };
     let body = match req.json_body() {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let Some(kind) = body.get("kind").and_then(Value::as_str) else {
-        return V3Response::error(
-            400,
-            "invalid_schedule",
-            "Schedule command kind is required.",
-        );
+    let id = || {
+        body.get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| ScheduleError::Invalid("Schedule id is required.".to_owned()))
     };
-    match kind {
-        "delete" => {
-            let Some(id) = body.get("id").and_then(Value::as_str) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
-            };
-            if let Err(msg) = db.delete_schedule(id, ctx.events) {
-                return V3Response::error(400, "invalid_schedule", &msg);
-            }
-            match db.schedules() {
-                Ok(val) => V3Response::json(200, val),
-                Err(_) => {
-                    V3Response::error(500, "database_error", "The host database read failed.")
-                }
-            }
-        }
-        "create" => {
-            let Some(task) = body.get("task").and_then(Value::as_object) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule task is required.");
-            };
-            let mut task_obj = task.clone();
-            let has_id = task_obj
-                .get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty());
-            if !has_id {
-                task_obj.insert("id".to_owned(), json!(uuid::Uuid::new_v4().to_string()));
-            }
-            let now = now_ms();
-            let now_iso_str = format_iso_ms(now);
-            if task_obj.get("createdAt").is_none_or(Value::is_null) {
-                task_obj.insert("createdAt".to_owned(), json!(now_iso_str));
-            }
-            if task_obj.get("updatedAt").is_none_or(Value::is_null) {
-                task_obj.insert("updatedAt".to_owned(), json!(now_iso_str));
-            }
-            if task_obj.get("lastStatus").is_none_or(Value::is_null) {
-                task_obj.insert("lastStatus".to_owned(), json!("never"));
-            }
-            if task_obj.get("nextRunAt").is_none_or(Value::is_null) {
-                let next_run_at = compute_next_schedule_run_at(&task_obj, now);
-                task_obj.insert("nextRunAt".to_owned(), next_run_at);
-            }
-            let task_val = Value::Object(task_obj);
-            let stored = match db.upsert_schedule(&task_val, ctx.events) {
-                Ok(s) => s,
-                Err(msg) => return V3Response::error(400, "invalid_schedule", &msg),
-            };
-            let list = db
-                .schedules()
-                .unwrap_or_else(|_| json!({ "schedules": [] }));
-            let schedules = list.get("schedules").cloned().unwrap_or_else(|| json!([]));
-            V3Response::json(200, json!({ "schedule": stored, "schedules": schedules }))
-        }
-        "update" => {
-            let Some(task) = body.get("task").and_then(Value::as_object) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule task is required.");
-            };
-            let mut task_obj = task.clone();
-            let id = task_obj
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    body.get("id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
-                .map(str::to_owned);
-            let Some(id) = id else {
-                return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
-            };
-            task_obj.insert("id".to_owned(), json!(id));
-
-            let existing = db.schedules().ok().and_then(|val| {
-                val.get("schedules")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| {
-                        arr.iter()
-                            .find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                            .cloned()
-                    })
-            });
-
-            let now = now_ms();
-            let now_iso_str = format_iso_ms(now);
-            if task_obj.get("createdAt").is_none_or(Value::is_null) {
-                let created_at = existing
-                    .as_ref()
-                    .and_then(|e| e.get("createdAt"))
-                    .filter(|v| !v.is_null())
-                    .cloned()
-                    .unwrap_or_else(|| json!(now_iso_str));
-                task_obj.insert("createdAt".to_owned(), created_at);
-            }
-            task_obj.insert("updatedAt".to_owned(), json!(now_iso_str));
-
-            if task_obj.get("lastStatus").is_none_or(Value::is_null) {
-                let last_status = existing
-                    .as_ref()
-                    .and_then(|e| e.get("lastStatus"))
-                    .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-                    .cloned()
-                    .unwrap_or_else(|| json!("never"));
-                task_obj.insert("lastStatus".to_owned(), last_status);
-            }
-            for field in [
-                "lastRunAt",
-                "lastCompletedAt",
-                "lastResult",
-                "lastError",
-                "iterationCount",
-            ] {
-                if !task_obj.contains_key(field)
-                    && let Some(val) = existing.as_ref().and_then(|e| e.get(field))
-                {
-                    task_obj.insert(field.to_owned(), val.clone());
-                }
-            }
-            if task_obj.get("nextRunAt").is_none_or(Value::is_null) {
-                let enabled = task_obj
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let next_run_at = if !enabled {
-                    Value::Null
-                } else {
-                    existing
-                        .as_ref()
-                        .and_then(|e| e.get("nextRunAt"))
-                        .filter(|v| !v.is_null())
-                        .cloned()
-                        .unwrap_or_else(|| compute_next_schedule_run_at(&task_obj, now))
-                };
-                task_obj.insert("nextRunAt".to_owned(), next_run_at);
-            }
-
-            let task_val = Value::Object(task_obj);
-            let stored = match db.upsert_schedule(&task_val, ctx.events) {
-                Ok(s) => s,
-                Err(msg) => return V3Response::error(400, "invalid_schedule", &msg),
-            };
-            let list = db
-                .schedules()
-                .unwrap_or_else(|_| json!({ "schedules": [] }));
-            let schedules = list.get("schedules").cloned().unwrap_or_else(|| json!([]));
-            V3Response::json(200, json!({ "schedule": stored, "schedules": schedules }))
-        }
-        "run-now" | "runNow" => {
-            let Some(id) = body.get("id").and_then(Value::as_str) else {
-                return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
-            };
-            let now = format_iso_ms(now_ms());
-            let _ = db.execute_op(
-                "patch_schedule_runtime",
-                &json!({ "id": id, "patch": { "nextRunAt": now, "updatedAt": now } }),
-            );
-            if let Some(durable) = ctx.durable {
-                let _ = durable.tick_schedules_once(now_ms());
-            }
-            match db.schedules() {
-                Ok(val) => V3Response::json(200, val),
-                Err(_) => {
-                    V3Response::error(500, "database_error", "The host database read failed.")
-                }
-            }
-        }
-        _ => V3Response::error(400, "invalid_schedule", "Unknown schedule command kind."),
+    let outcome = match body.get("kind").and_then(Value::as_str) {
+        Some("create") => durable.create_schedule(&body["task"]).map(Some),
+        Some("update") => id()
+            .and_then(|id| durable.update_schedule(id, &body["task"]))
+            .map(Some),
+        Some("delete") => id()
+            .and_then(|id| durable.delete_schedule(id))
+            .map(|()| None),
+        Some("run") => id().and_then(|id| durable.run_schedule_now(id)).map(Some),
+        _ => Err(ScheduleError::Invalid(
+            "Unknown schedule command kind.".to_owned(),
+        )),
+    };
+    let schedule = match outcome {
+        Ok(schedule) => schedule,
+        Err(error) => return schedule_error(error),
+    };
+    let Ok(mut response) = db.schedules() else {
+        return V3Response::error(500, "database_error", "The host database read failed.");
+    };
+    if let Some(schedule) = schedule {
+        response["schedule"] = schedule;
     }
+    V3Response::json(200, response)
 }
 
 fn handle_schedule_runs_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -1893,7 +2004,7 @@ fn handle_schedule_runs_read(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -
     let Some(id) = req.query_param("id").filter(|s| !s.is_empty()) else {
         return V3Response::error(400, "invalid_schedule", "Schedule id is required.");
     };
-    match db.execute_op("read_schedule_runs", &json!({ "id": id })) {
+    match db.execute_op("read_schedule_runs", &json!({ "scheduleId": id })) {
         Ok(runs) => V3Response::json(200, json!({ "runs": runs })),
         Err(err) => V3Response::error(400, &err.code, &err.message),
     }
@@ -1918,7 +2029,7 @@ fn handle_schedule_run_inbox(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -
     };
     let query = inbox_query_json(req);
     match db.execute_op("read_schedule_inbox", &query) {
-        Ok(val) => V3Response::json(200, val),
+        Ok(runs) => V3Response::json(200, json!({ "runs": runs })),
         Err(err) => V3Response::error(400, &err.code, &err.message),
     }
 }
@@ -1935,29 +2046,21 @@ fn handle_schedule_run_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
     match body.get("kind").and_then(Value::as_str) {
         Some("cancel") => {
             let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-            if let Some(durable) = ctx.durable {
-                match durable.cancel_schedule_run(id) {
-                    Ok(cancelled) => V3Response::json(200, json!({ "cancelled": cancelled })),
-                    Err(msg) => V3Response::error(400, "invalid_schedule", &msg),
-                }
-            } else {
-                let now_iso_str = format_iso_ms(now_ms());
-                let res = db.execute_op(
-                    "update_schedule_run",
-                    &json!({
-                        "id": id,
-                        "patch": {
-                            "status": "cancelled",
-                            "completedAt": now_iso_str,
-                        }
-                    }),
+            let Some(durable) = ctx.durable else {
+                return V3Response::error(
+                    500,
+                    "schedules_not_configured",
+                    "The host schedule service is not configured.",
                 );
-                V3Response::json(200, json!({ "cancelled": res.is_ok() }))
+            };
+            match durable.cancel_schedule_run(id) {
+                Ok(cancelled) => V3Response::json(200, json!({ "cancelled": cancelled })),
+                Err(msg) => V3Response::error(400, "invalid_schedule", &msg),
             }
         }
         Some(_) => {
             let payload = body.get("payload").unwrap_or(&body);
-            match db.execute_op("update_schedule_run_state", payload) {
+            match db.update_schedule_run_state(payload, ctx.events) {
                 Ok(run) => V3Response::json(200, json!({ "run": run })),
                 Err(err) => V3Response::error(400, &err.code, &err.message),
             }
@@ -1968,9 +2071,8 @@ fn handle_schedule_run_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
 
 fn inbox_query_json(req: &V3Request<'_>) -> Value {
     let mut map = Map::new();
-    if let Some(filter) = req.query_param("filter") {
-        map.insert("filter".to_owned(), json!(filter));
-    }
+    let filter = req.query_param("filter").unwrap_or("unread");
+    map.insert("filter".to_owned(), json!(filter));
     if let Some(limit) = req.query_i64("limit") {
         map.insert("limit".to_owned(), json!(limit));
     }
@@ -2021,20 +2123,24 @@ fn handle_pr_watch_check(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let (Some(project_id), Some(pr_number)) = (
+        body["projectId"].as_str().filter(|s| !s.trim().is_empty()),
+        body["prNumber"].as_i64().filter(|n| *n > 0),
+    ) else {
+        return V3Response::error(400, "invalid_request", "Expected a project and PR number.");
+    };
     if let Some(durable) = ctx.durable {
-        if let (Some(project_id), Some(pr_number)) = (
-            body.get("projectId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty()),
-            body.get("prNumber")
-                .and_then(Value::as_i64)
-                .filter(|n| *n > 0),
-        ) {
-            if let Err(err) = durable.check_pr_watch(project_id, pr_number) {
-                return V3Response::error(400, "pr_watch_check_failed", &err);
-            }
-        } else {
-            let _ = durable.tick_pr_watches_once(now_ms());
+        // The wire reply acknowledges a request, including a watch removed
+        // since the client's last read. A missing key must never tick all PRs.
+        if durable
+            .check_existing_pr_watch(project_id, pr_number)
+            .is_err()
+        {
+            return V3Response::error(
+                400,
+                "pr_watch_check_failed",
+                "The host could not check this PR watch.",
+            );
         }
     }
     V3Response::json(200, json!({ "ok": true }))
@@ -2093,7 +2199,26 @@ fn handle_pr_watch_upsert(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    match db.upsert_pr_watch(&body, ctx.events) {
+    pr_watch_saved(db.save_pr_watch(&body, None, ctx.events))
+}
+
+fn handle_pr_watch_scoped_upsert(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+    let body = match req.json_body() {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some(durable) = ctx.durable else {
+        return V3Response::error(
+            501,
+            "forge_watch_scope_unavailable",
+            "Scoped review watches are unavailable on this host. Update the host before enabling automation.",
+        );
+    };
+    pr_watch_saved(durable.save_forge_pr_watch(&body))
+}
+
+fn pr_watch_saved(saved: Result<Value, String>) -> V3Response {
+    match saved {
         Ok(watch) => V3Response::json(200, json!({ "watch": watch })),
         Err(msg) => V3Response::error(400, "invalid_pr_watch", &msg),
     }
@@ -2207,6 +2332,8 @@ fn handle_port_operation(
 const MAX_LOCAL_PROJECT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 fn try_read_local_project_file(payload: &Value) -> Option<Value> {
+    use crate::native_supervisor::git_workspace::{MAX_EDITABLE_FILE_SIZE, is_media_or_pdf_path};
+
     let loc = payload.get("projectLocation")?;
     if loc.get("kind").and_then(Value::as_str) != Some("posix") {
         return None;
@@ -2223,30 +2350,52 @@ fn try_read_local_project_file(payload: &Value) -> Option<Value> {
     if !resolved.starts_with(&root) {
         return None;
     }
+    if is_media_or_pdf_path(req_path) {
+        return None;
+    }
     let file = open_regular_file_nofollow(&resolved).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_LOCAL_PROJECT_FILE_BYTES {
+    if !meta.is_file() {
         return None;
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    file.take(MAX_LOCAL_PROJECT_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_LOCAL_PROJECT_FILE_BYTES {
-        return None;
-    }
-    let content = String::from_utf8(bytes).ok()?;
     let modified_ms = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(0))
-        .unwrap_or(0);
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0);
+    if meta.len() > MAX_EDITABLE_FILE_SIZE as u64 {
+        return Some(json!({
+            "path": req_path,
+            "status": "too_large",
+            "modifiedAtMs": modified_ms,
+            "sizeBytes": meta.len(),
+        }));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(MAX_EDITABLE_FILE_SIZE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_EDITABLE_FILE_SIZE || bytes.contains(&0) {
+        return None;
+    }
+    let has_bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
+    if has_bom {
+        drop(bytes.drain(..3));
+    }
+    let content = String::from_utf8(bytes).ok()?;
+    let line_ending = if content.contains("\r\n") {
+        "crlf"
+    } else {
+        "lf"
+    };
     Some(json!({
         "path": req_path,
         "status": "ready",
         "modifiedAtMs": modified_ms,
         "content": content,
+        "lineEnding": line_ending,
+        "hasBom": has_bom,
     }))
 }
 
@@ -2444,10 +2593,52 @@ fn authorize_project_procedure_payload(
     }
 }
 
+// Resolve each relative path through the same contained read as readProjectFile.
+// A timestamp alone misses edits from tools that preserve the original mtime.
+fn file_revisions(ctx: &V3DispatchContext<'_>, location: &Value, batch: &Value) -> V3Response {
+    let Some(paths) = batch["paths"].as_array().filter(|paths| {
+        batch["version"] == 1
+            && (1..=32).contains(&paths.len())
+            && paths.iter().all(|v| {
+                v.as_str().is_some_and(|s| {
+                    !s.is_empty()
+                        && s.len() <= 4096
+                        && !s.starts_with(['/', '\\'])
+                        && !s.contains(':')
+                        && !s.contains('\0')
+                        && !s.split(['/', '\\']).any(|segment| segment == "..")
+                })
+            })
+    }) else {
+        return V3Response::error(400, "invalid_request", "Invalid file revision batch.");
+    };
+    let names: Vec<&str> = paths.iter().filter_map(Value::as_str).collect();
+    let inside = distro_containment(ctx, location, &names);
+    let revisions: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(at, path)| {
+            if inside.as_ref().is_some_and(|inside| !inside[at]) {
+                return None;
+            }
+            let input = json!({"projectLocation":location,"path":path});
+            let result = try_read_local_project_file(&input)
+                .or_else(|| ctx.call_supervisor("readProjectFile", input).ok())?;
+            let content = result["content"].as_str()?;
+            Some(json!({
+                "path":path, "modifiedAtMs":result["modifiedAtMs"],
+                "sha256":crate::auth::sha256_hex(content),
+            }))
+        })
+        .collect();
+    V3Response::json(200, json!({"result":{"version":1,"revisions":revisions}}))
+}
+
 fn handle_procedure_call(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
     session: Option<&AuthenticatedSession>,
+    versioned: bool,
 ) -> V3Response {
     let body = match req.json_body() {
         Ok(v) => v,
@@ -2476,12 +2667,47 @@ fn handle_procedure_call(
         return resp;
     }
     let mut payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
+    if super::request_schema::check_procedure(procedure, &mut payload).is_err() {
+        return super::malformed_request();
+    }
+    let launch = matches!(procedure, "startThread" | "ensureThreadRunning");
+    if let Err(resp) = super::require_runtime_route(launch.then_some(&payload), versioned) {
+        return resp;
+    }
+    if (launch || procedure == "sendThreadInput")
+        && let Err(resp) = super::require_config_model(&payload, false)
+    {
+        return resp;
+    }
     if super::has_untrusted_launch_overrides(procedure, &payload) {
         return V3Response::error(
             400,
             "invalid_request",
             "Process launch overrides are not allowed.",
         );
+    }
+    if procedure == "ensureThreadRunning" {
+        if crate::native_supervisor::sessions::has_reopen_input_or_switch(&payload) {
+            return V3Response::error(
+                400,
+                "invalid_reopen",
+                "Thread reopen cannot include new input or a provider switch.",
+            );
+        }
+        let Some(id) = payload["threadId"].as_str().filter(|s| !s.is_empty()) else {
+            return V3Response::error(
+                400,
+                "thread_id_required",
+                "Thread reopen requires a thread id.",
+            );
+        };
+        payload = match ctx
+            .require_db()
+            .and_then(|db| super::threads::build_reopen_launch_payload(db, id, &payload))
+        {
+            Ok(saved) => saved,
+            Err(resp) => return resp,
+        };
     }
     if let Err(resp) = authorize_project_procedure_payload(
         ctx,
@@ -2492,115 +2718,362 @@ fn handle_procedure_call(
     ) {
         return resp;
     }
+    if let Some(db) = ctx.db
+        && !session.is_some_and(AuthenticatedSession::is_app_window)
+        && let Err(error) = crate::experiment_guard::check_procedure(db, procedure, &payload)
+    {
+        return V3Response::error(error.status, &error.code, &error.message);
+    }
+    if matches!(
+        procedure,
+        "gitWatchProject" | "gitWatchWorktrees" | "gitUnwatchProject"
+    ) && let Err(resp) = own_project_watch(ctx, session, &mut payload)
+    {
+        return resp;
+    }
+    if procedure == "gitAddWorktree" {
+        place_new_worktree(ctx, &mut payload);
+    }
+    if procedure == "readProjectFile"
+        && let Some(batch) = body.get("fileRevisions")
+    {
+        return file_revisions(ctx, &payload["projectLocation"], batch);
+    }
+    if procedure == "readProjectFile"
+        && let Err(resp) = require_distro_file(
+            ctx,
+            &payload["projectLocation"],
+            payload["path"].as_str().unwrap_or_default(),
+        )
+    {
+        return resp;
+    }
     let cmd_id = match req.command_id() {
-        Ok(id) => id,
+        // An earlier success cannot prove the thread is still loaded.
+        Ok(id) => id.filter(|_| procedure != "ensureThreadRunning"),
         Err(resp) => return resp,
     };
-    if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
-        let digest: String = Sha256::digest(payload.to_string().as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        let principal_id = session.map(|s| json!(s.session_id)).unwrap_or(Value::Null);
-        match db.execute_op(
-            "claim_remote_command",
-            &json!({
-                "commandId": cid,
-                "route": format!("procedure:{procedure}"),
-                "principalId": principal_id,
-                "requestDigest": digest,
-            }),
-        ) {
-            Ok(val) => match val.get("state").and_then(Value::as_str) {
-                Some("claimed") => {}
-                Some("completed") => {
-                    return V3Response::json(
-                        200,
-                        val.get("response").cloned().unwrap_or_else(|| {
-                            if is_void_remote_procedure(procedure) {
-                                json!({})
-                            } else {
-                                json!({ "result": Value::Null })
-                            }
-                        }),
-                    );
-                }
-                Some("in_progress") => {
-                    return V3Response::error(
-                        409,
-                        "command_in_progress",
-                        "This command is already running.",
-                    );
-                }
-                Some("conflict") => {
-                    return V3Response::error(
-                        409,
-                        "command_id_conflict",
-                        "Command ID already used for a different request.",
-                    );
-                }
-                Some("uncertain") => {
-                    return V3Response::error(
-                        409,
-                        "command_outcome_uncertain",
-                        "Previous attempt outcome is uncertain.",
-                    );
-                }
-                Some("failed") => {
-                    return V3Response::error(
-                        409,
-                        "command_failed",
-                        "Previous command execution failed.",
-                    );
-                }
-                _ => {}
-            },
-            Err(err) => return V3Response::error(500, "database_error", &err.message),
-        }
-    }
+    let receipt = match CommandReceipt::claim(
+        ctx.db.zip(cmd_id.as_deref()),
+        &format!("procedure:{procedure}"),
+        session,
+        &payload,
+    ) {
+        Ok(receipt) => receipt,
+        Err(resp) => return resp,
+    };
     if procedure == "readProjectFile"
         && let Some(local) = try_read_local_project_file(&payload)
     {
         let out = json!({ "result": local });
-        if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
-            let _ = db.execute_op(
-                "complete_remote_command",
-                &json!({ "commandId": cid, "response": out }),
-            );
-        }
+        receipt.complete(&out);
         return V3Response::json(200, out);
     }
+    if procedure == "startThread" && !payload["providerSwitch"].is_null() {
+        return super::threads::switch_provider(
+            ctx,
+            &receipt,
+            &payload,
+            |started| json!({ "result": started }),
+        );
+    }
+    // Numbered before Git is asked, so a slow older listing changes nothing.
+    let observed = matches!(procedure, "gitProjectSnapshot" | "gitListWorktrees")
+        .then(|| observe_worktrees(ctx, &payload["projectLocation"]))
+        .flatten();
+    let pr_observed = matches!(
+        procedure,
+        "ghPollPullRequests"
+            | "forgeListPullRequests"
+            | "forgeListPullRequestsInState"
+            | "ghListPullRequests"
+            | "forgeGetPrDetails"
+            | "ghGetPrDetails"
+    )
+    .then(|| payload["projectLocation"].clone());
     match ctx.call_supervisor(procedure, payload) {
         Ok(result) => {
+            if let Some((location, observation)) = observed {
+                repair_worktree_links(ctx, &observation, &location, &result["worktrees"]);
+            }
+            if let Some(location) = pr_observed {
+                sync_thread_pr_snapshots_from_procedure(ctx, &location, &result);
+            }
             let out = if is_void_remote_procedure(procedure) {
                 json!({})
             } else {
                 json!({ "result": result })
             };
-            if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
-                let _ = db.execute_op(
-                    "complete_remote_command",
-                    &json!({ "commandId": cid, "response": out }),
-                );
-            }
+            receipt.complete(&out);
             V3Response::json(200, out)
         }
         Err(resp) => {
-            if let (Some(cid), Some(db)) = (cmd_id.as_deref(), ctx.db) {
-                if procedure == "startThread" && resp.status >= 500 {
-                    let _ = db.execute_op(
-                        "mark_remote_command_uncertain",
-                        &json!({ "commandId": cid }),
-                    );
-                } else {
-                    let _ = db.execute_op(
-                        "fail_remote_command",
-                        &json!({ "commandId": cid, "response": json!({ "status": resp.status }) }),
-                    );
-                }
+            if procedure == "startThread" && resp.status >= 500 {
+                receipt.uncertain();
+            } else {
+                receipt.fail();
             }
             resp
         }
+    }
+}
+
+/// Ties a watch to the client that asked for it and to the project's own
+/// folder. Also ends the watches of sessions that expired or were revoked.
+fn own_project_watch(
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
+    payload: &mut Value,
+) -> Result<(), V3Response> {
+    // The app's window gets a new session on every reconnect, but it does not
+    // register its watches again.
+    const APP_WINDOW: &str = "app-window";
+    if let (Some(auth), Some(native)) = (ctx.auth, ctx.native_supervisor) {
+        native
+            .git_workspace()
+            .retain_watch_owners(|owner| owner == APP_WINDOW || auth.session_exists(owner));
+    }
+    payload["watchOwner"] = match session {
+        Some(session) if !session.is_app_window() => json!(session.session_id),
+        _ => json!(APP_WINDOW),
+    };
+    if payload["projectLocation"].is_null() {
+        return Ok(());
+    }
+    let project = ctx
+        .require_db()?
+        .execute_op("read_project", &json!({ "id": payload["projectId"] }))
+        .map_err(|e| V3Response::error(500, "database_error", &e.message))?;
+    if project.is_null() {
+        return Err(V3Response::error(
+            404,
+            "project_not_found",
+            "Project not found.",
+        ));
+    }
+    payload["projectLocation"] = project["location"].clone();
+    Ok(())
+}
+
+/// Applies the host's worktree folder settings when the client did not choose a
+/// place. Mirrors `resolveWorktreePlacement` in `src/shared/worktree.ts`.
+pub(crate) fn place_new_worktree(ctx: &V3DispatchContext<'_>, payload: &mut Value) {
+    let chosen = |key: &str| payload[key].as_str().is_some_and(|v| !v.trim().is_empty());
+    if chosen("path") || chosen("worktreeRoot") {
+        return;
+    }
+    let location = &payload["projectLocation"];
+    let saved = ctx
+        .settings
+        .and_then(|settings| {
+            settings.persisted_settings_for_keys(&[
+                "worktreeStorageMode",
+                "worktreeBasePath",
+                "wslWorktreeBasePath",
+            ])
+        })
+        .unwrap_or_default();
+    let project = ctx
+        .db
+        .and_then(|db| {
+            db.execute_op("read_project_by_location", &json!({ "location": location }))
+                .ok()
+        })
+        .unwrap_or_default();
+    if let Some((root, omit_repo_dir)) =
+        worktree_placement(&saved, &project["worktreeLocation"], location)
+    {
+        payload["worktreeRoot"] = json!(root);
+        payload["worktreeOmitRepoDir"] = json!(omit_repo_dir);
+    }
+}
+
+/// The worktree root, and whether the project folder already separates it from
+/// other projects. `None` leaves the built-in root.
+pub(crate) fn worktree_placement(
+    settings: &Value,
+    project: &Value,
+    location: &Value,
+) -> Option<(String, bool)> {
+    let wsl = location["kind"] == "wsl";
+    let mode = project["mode"]
+        .as_str()
+        .or(settings["worktreeStorageMode"].as_str());
+    if mode == Some("project-relative") {
+        let base = location[if wsl { "linuxPath" } else { "path" }].as_str()?;
+        let separator = if location["kind"] == "windows" {
+            "\\"
+        } else {
+            "/"
+        };
+        let base = base.trim_end_matches(['/', '\\']);
+        let root = [base, ".poracode", "worktrees"].join(separator);
+        return Some((root, true));
+    }
+    let global = if wsl {
+        "wslWorktreeBasePath"
+    } else {
+        "worktreeBasePath"
+    };
+    [&project["basePath"], &settings[global]]
+        .into_iter()
+        .filter_map(|value| value.as_str().map(str::trim))
+        .find(|path| !path.is_empty())
+        .map(|path| (path.to_owned(), false))
+}
+
+/// The project at `location` and its place in the order of worktree listings.
+fn observe_worktrees(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+) -> Option<(Value, WorktreeObservation)> {
+    let db = ctx.db?;
+    let project = db
+        .execute_op("read_project_by_location", &json!({ "location": location }))
+        .ok()?;
+    let observation = db.begin_worktree_observation(project["id"].as_str()?);
+    Some((location.clone(), observation))
+}
+
+/// A worktree that was moved or renamed outside the app keeps its threads. The
+/// listing just read from Git is the proof of where it is now.
+fn repair_worktree_links(
+    ctx: &V3DispatchContext<'_>,
+    observation: &WorktreeObservation,
+    location: &Value,
+    worktrees: &Value,
+) {
+    let Some(db) = ctx.db.filter(|_| worktrees.is_array()) else {
+        return;
+    };
+    match db.reconcile_worktree_links(observation, location, worktrees) {
+        Ok(Value::Array(ids)) if !ids.is_empty() => {
+            ctx.events
+                .publish(json!({ "type": "remote-threads-changed", "threadIds": ids }));
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!(
+            "poracode-hostd: could not repair worktree links: {}",
+            error.message
+        ),
+    }
+}
+
+fn sync_thread_pr_snapshots_from_procedure(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+    result: &Value,
+) {
+    let Some(db) = ctx.db else {
+        return;
+    };
+    let project = match db.execute_op("read_project_by_location", &json!({ "location": location }))
+    {
+        Ok(project) if !project.is_null() => project,
+        _ => return,
+    };
+    let Some(project_id) = project["id"].as_str().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let mut snapshots = Vec::new();
+    let push_pr = |out: &mut Vec<Value>,
+                   pr: &Value,
+                   details: Option<&Value>,
+                   repository: Option<&str>,
+                   head_branch: Option<&str>,
+                   additions: Option<i64>,
+                   deletions: Option<i64>| {
+        let Some(number) = pr["number"].as_u64().filter(|n| *n > 0) else {
+            return;
+        };
+        let mut snap = json!({
+            "projectId": project_id,
+            "prNumber": number,
+        });
+        if let Some(repo) = repository
+            .or_else(|| pr["source"]["repository"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            snap["repository"] = json!(repo);
+        }
+        if let Some(head) = head_branch
+            .or_else(|| details.and_then(|d| d["headBranch"].as_str()))
+            .filter(|s| !s.is_empty())
+        {
+            snap["headBranch"] = json!(head);
+        }
+        for key in [
+            "baseBranch",
+            "title",
+            "state",
+            "isDraft",
+            "isInMergeQueue",
+            "checksStatus",
+            "reviewDecision",
+            "mergeable",
+            "mergeStateStatus",
+            "updatedAt",
+        ] {
+            if let Some(v) = pr.get(key).filter(|v| !v.is_null()) {
+                snap[key] = v.clone();
+            }
+        }
+        if matches!(pr["state"].as_str(), Some("merged" | "closed")) {
+            snap["isInMergeQueue"] = json!(false);
+            snap["mergeQueue"] = Value::Null;
+        } else if let Some(mq) = pr.get("mergeQueue").filter(|v| v.is_object()) {
+            snap["mergeQueue"] = mq.clone();
+        } else if pr["isInMergeQueue"] == false {
+            snap["mergeQueue"] = Value::Null;
+        }
+        if let Some(add) = additions
+            .or_else(|| details.and_then(|d| d["additions"].as_i64()))
+            .filter(|n| *n >= 0)
+        {
+            snap["additions"] = json!(add);
+        }
+        if let Some(del) = deletions
+            .or_else(|| details.and_then(|d| d["deletions"].as_i64()))
+            .filter(|n| *n >= 0)
+        {
+            snap["deletions"] = json!(del);
+        }
+        out.push(snap);
+    };
+    if let Some(list) = result["pullRequests"].as_array() {
+        for item in list.iter().take(200) {
+            push_pr(
+                &mut snapshots,
+                &item["pr"],
+                None,
+                item["repository"].as_str(),
+                item["headBranch"].as_str(),
+                item["additions"].as_i64(),
+                item["deletions"].as_i64(),
+            );
+        }
+    } else if result["pr"].is_object() {
+        push_pr(
+            &mut snapshots,
+            &result["pr"],
+            result.get("details"),
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+    if snapshots.is_empty() {
+        return;
+    }
+    if let Ok(res) = db.execute_op(
+        "sync_thread_pull_request_snapshots",
+        &json!({ "snapshots": snapshots }),
+    ) && let Some(ids) = res["threadIds"].as_array()
+        && !ids.is_empty()
+    {
+        ctx.events
+            .publish(json!({ "type": "remote-threads-changed", "threadIds": ids }));
     }
 }
 
@@ -2624,6 +3097,8 @@ fn is_void_remote_procedure(name: &str) -> bool {
             | "forgeConvertPrToDraft"
             | "forgeSetPrReaction"
             | "forgeSubmitPrReviewDraft"
+            | "forgeEnqueuePr"
+            | "forgeDequeuePr"
             | "restoreFileCheckpoint"
             | "gitStage"
             | "gitStagePaths"
@@ -2743,6 +3218,7 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
         | "forgeListPrLabelCandidates"
         | "forgeListPrReviewerCandidates"
         | "forgeGetPrCommitDiff"
+        | "forgeGetPrStack"
         | "ghListPullRequests"
         | "ghGetPrChecks"
         | "ghGetPrFiles"
@@ -2863,6 +3339,11 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
         | "forgeConvertPrToDraft"
         | "forgeSetPrReaction"
         | "forgeSubmitPrReviewDraft"
+        | "forgeEnqueuePr"
+        | "forgeDequeuePr"
+        | "forgeLinkPrStack"
+        | "forgeRestackPr"
+        | "forgeMergePrStack"
         | "ghMergePr"
         | "ghClosePr"
         | "ghReopenPr"
@@ -2891,466 +3372,11 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
     }
 }
 
-fn derive_project_location(path: &str) -> Value {
-    if let Some(rest) = path
-        .strip_prefix("\\\\wsl.localhost\\")
-        .or_else(|| path.strip_prefix("\\\\wsl$\\"))
-    {
-        let mut parts = rest.splitn(2, '\\');
-        if let (Some(distro), Some(tail)) = (parts.next(), parts.next())
-            && !distro.is_empty()
-        {
-            let linux_path = format!("/{}", tail.replace('\\', "/"));
-            return json!({
-                "kind": "wsl",
-                "distro": distro,
-                "linuxPath": linux_path,
-                "uncPath": path,
-            });
-        }
-    }
-    let is_windows = (path.len() >= 3
-        && path.as_bytes()[0].is_ascii_alphabetic()
-        && path.as_bytes()[1] == b':'
-        && matches!(path.as_bytes()[2], b'\\' | b'/'))
-        || path.starts_with("\\\\");
-    if is_windows {
-        json!({ "kind": "windows", "path": path })
-    } else {
-        json!({ "kind": "posix", "path": path })
-    }
-}
-
-fn default_project_name_from_path(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(path)
-        .to_owned()
-}
-
-fn read_sanitized_projects(db: &crate::db::EmbeddedDb) -> Result<Vec<Value>, String> {
-    let val = db
-        .execute_op("read_projects", &json!({}))
-        .map_err(|e| e.message)?;
-    let mut projects = val.as_array().cloned().unwrap_or_default();
-    for project in &mut projects {
-        sanitize_remote_project(project);
-    }
-    Ok(projects)
-}
-
-fn read_sanitized_project(db: &crate::db::EmbeddedDb, id: &str) -> Result<Option<Value>, String> {
-    let mut val = db
-        .execute_op("read_project", &json!({ "id": id }))
-        .map_err(|e| e.message)?;
-    if val.is_null() {
-        return Ok(None);
-    }
-    sanitize_remote_project(&mut val);
-    Ok(Some(val))
-}
-
-type ProjectCommandOutcome = Result<(Option<Value>, Option<bool>), (u16, &'static str, String)>;
-
-fn execute_project_command(
-    db: &crate::db::EmbeddedDb,
+fn handle_project_command(
+    req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
-    kind: &str,
-    body: &Value,
-) -> ProjectCommandOutcome {
-    match kind {
-        "add-existing" => {
-            let path = body
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    (
-                        400,
-                        "invalid_project",
-                        "Project path is required.".to_owned(),
-                    )
-                })?;
-            let location = derive_project_location(path);
-            let existing = db
-                .execute_op("read_project_by_location", &json!({ "location": location }))
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if !existing.is_null() {
-                let mut proj = existing;
-                sanitize_remote_project(&mut proj);
-                return Ok((Some(proj), Some(false)));
-            }
-            let id = uuid::Uuid::new_v4().to_string();
-            let name = body
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| default_project_name_from_path(path));
-            let existing_count = read_sanitized_projects(db).map(|v| v.len()).unwrap_or(0);
-            let sort_order = i64::try_from(existing_count).unwrap_or(0);
-            let mut project_obj = Map::new();
-            project_obj.insert("id".to_owned(), json!(id));
-            project_obj.insert("name".to_owned(), json!(name));
-            project_obj.insert("location".to_owned(), location);
-            if let Some(ws) = body.get("workspaceId").and_then(Value::as_str) {
-                project_obj.insert("workspaceId".to_owned(), json!(ws));
-            }
-            project_obj.insert("mcpServers".to_owned(), json!([]));
-            project_obj.insert("disabled".to_owned(), json!(false));
-            project_obj.insert("createdAt".to_owned(), json!(now_iso()));
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": Value::Object(project_obj), "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored = read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, Some(true)))
-        }
-        "create" => {
-            if let Some(project) = body.get("project") {
-                let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
-                let id = project
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                db.execute_op(
-                    "upsert_project",
-                    &json!({ "project": project, "sortOrder": sort_order }),
-                )
-                .map_err(|e| (400, "invalid_project", e.message))?;
-                let stored = if id.is_empty() {
-                    None
-                } else {
-                    read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?
-                };
-                return Ok((stored, Some(true)));
-            }
-            let parent = body
-                .get("parentPath")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| (400, "invalid_project", "parentPath is required.".to_owned()))?;
-            let name = body
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| {
-                    (
-                        400,
-                        "invalid_project",
-                        "Project name is required.".to_owned(),
-                    )
-                })?;
-            let target = Path::new(parent).join(name);
-            if let Err(err) = std::fs::create_dir(&target) {
-                return Err((
-                    400,
-                    "invalid_project",
-                    format!("Cannot create project folder: {err}"),
-                ));
-            }
-            let path_str = target.to_string_lossy().into_owned();
-            let id = uuid::Uuid::new_v4().to_string();
-            let existing_count = read_sanitized_projects(db).map(|v| v.len()).unwrap_or(0);
-            let sort_order = i64::try_from(existing_count).unwrap_or(0);
-            let project_val = json!({
-                "id": id,
-                "name": name,
-                "location": derive_project_location(&path_str),
-                "mcpServers": [],
-                "disabled": false,
-                "createdAt": now_iso(),
-            });
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": project_val, "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored = read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, Some(true)))
-        }
-        "upsert" => {
-            let project = body.get("project").unwrap_or(body);
-            let sort_order = body.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
-            let id = project
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": project, "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored = if id.is_empty() {
-                None
-            } else {
-                read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?
-            };
-            Ok((stored, None))
-        }
-        "clone" => {
-            let parent = body
-                .get("parentPath")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| (400, "invalid_project", "parentPath is required.".to_owned()))?;
-            let name = body
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| {
-                    (
-                        400,
-                        "invalid_project",
-                        "Project name is required.".to_owned(),
-                    )
-                })?;
-            let source = body
-                .get("source")
-                .ok_or_else(|| (400, "invalid_project", "source is required.".to_owned()))?;
-            let cloned = ctx
-                .call_supervisor(
-                    "cloneRepo",
-                    json!({
-                        "parentLocation": derive_project_location(parent),
-                        "name": name,
-                        "source": source,
-                    }),
-                )
-                .map_err(|resp| (resp.status, "invalid_project", "Clone failed.".to_owned()))?;
-            let cloned_path = cloned
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| Path::new(parent).join(name).to_string_lossy().into_owned());
-            let id = uuid::Uuid::new_v4().to_string();
-            let existing_count = read_sanitized_projects(db).map(|v| v.len()).unwrap_or(0);
-            let sort_order = i64::try_from(existing_count).unwrap_or(0);
-            let project_val = json!({
-                "id": id,
-                "name": name,
-                "location": derive_project_location(&cloned_path),
-                "mcpServers": [],
-                "disabled": false,
-                "createdAt": now_iso(),
-            });
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": project_val, "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored = read_sanitized_project(db, &id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, Some(true)))
-        }
-        "update" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let existing = db
-                .execute_op("read_project", &json!({ "id": project_id }))
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if existing.is_null() {
-                return Err((404, "project_not_found", "Project not found.".to_owned()));
-            }
-            let mut updated = existing.clone();
-            if let (Some(target), Some(patch)) = (
-                updated.as_object_mut(),
-                body.get("patch").and_then(Value::as_object),
-            ) {
-                for (k, v) in patch {
-                    if v.is_null() {
-                        target.remove(k);
-                    } else {
-                        target.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-            let sort_order = updated
-                .get("sortOrder")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": updated, "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored =
-                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, None))
-        }
-        "relocate" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let path = body
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    (
-                        400,
-                        "invalid_project",
-                        "Project path is required.".to_owned(),
-                    )
-                })?;
-            let existing = db
-                .execute_op("read_project", &json!({ "id": project_id }))
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if existing.is_null() {
-                return Err((404, "project_not_found", "Project not found.".to_owned()));
-            }
-            let new_loc = derive_project_location(path);
-            if let Some(res) = ctx.call_supervisor_opt(
-                "relocateProjectRuntime",
-                json!({ "projectId": project_id, "location": new_loc }),
-            ) {
-                res.map_err(|resp| {
-                    let message = resp
-                        .error_message()
-                        .unwrap_or_else(|| "Failed to relocate project runtime.".to_owned());
-                    (400, "invalid_project", message)
-                })?;
-            }
-            let mut updated = existing.clone();
-            if let Some(obj) = updated.as_object_mut() {
-                obj.insert("location".to_owned(), new_loc);
-            }
-            let sort_order = updated
-                .get("sortOrder")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            db.execute_op(
-                "upsert_project",
-                &json!({ "project": updated, "sortOrder": sort_order }),
-            )
-            .map_err(|e| (400, "invalid_project", e.message))?;
-            let stored =
-                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, None))
-        }
-        "remove" | "delete" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let existing = db
-                .execute_op("read_project", &json!({ "id": project_id }))
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if existing.is_null() {
-                return Err((404, "project_not_found", "Project not found.".to_owned()));
-            }
-            let op_name = if body.get("reviewToken").is_some() {
-                "delete_project_reviewed"
-            } else {
-                "delete_project"
-            };
-            db.execute_op(op_name, &json!({ "projectId": project_id }))
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            Ok((None, None))
-        }
-        "reorder" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let target_id = body
-                .get("targetProjectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    (
-                        400,
-                        "invalid_project",
-                        "targetProjectId is required.".to_owned(),
-                    )
-                })?;
-            let placement = body
-                .get("placement")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "placement is required.".to_owned()))?;
-            let res = db
-                .execute_op(
-                    "catalog_intent_v2",
-                    &json!({
-                        "kind": "reorder-project",
-                        "projectId": project_id,
-                        "targetProjectId": target_id,
-                        "placement": placement,
-                    }),
-                )
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            let status = res.get("status").and_then(Value::as_str).unwrap_or("");
-            if status.ends_with("_missing") {
-                Err((
-                    404,
-                    "project_not_found",
-                    "Project or target not found.".to_owned(),
-                ))
-            } else {
-                Ok((None, None))
-            }
-        }
-        "set-workspace" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let workspace_id = body.get("workspaceId").cloned().unwrap_or(Value::Null);
-            let res = db
-                .execute_op(
-                    "catalog_intent_v2",
-                    &json!({
-                        "kind": "project-workspace",
-                        "projectId": project_id,
-                        "workspaceId": workspace_id,
-                    }),
-                )
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if res.get("status").and_then(Value::as_str) == Some("missing") {
-                return Err((404, "project_not_found", "Project not found.".to_owned()));
-            }
-            let stored =
-                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, None))
-        }
-        "set-draft-config" => {
-            let project_id = body
-                .get("projectId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| (400, "invalid_project", "projectId is required.".to_owned()))?;
-            let last_draft = body.get("lastDraftConfig").cloned().unwrap_or(Value::Null);
-            let res = db
-                .execute_op(
-                    "catalog_intent_v2",
-                    &json!({
-                        "kind": "project-draft",
-                        "projectId": project_id,
-                        "lastDraftConfig": last_draft,
-                    }),
-                )
-                .map_err(|e| (400, "invalid_project", e.message))?;
-            if res.get("status").and_then(Value::as_str) == Some("missing") {
-                return Err((404, "project_not_found", "Project not found.".to_owned()));
-            }
-            let stored =
-                read_sanitized_project(db, project_id).map_err(|m| (500, "database_error", m))?;
-            Ok((stored, None))
-        }
-        _ => Err((
-            400,
-            "invalid_project",
-            format!("Unsupported project command kind: {kind}"),
-        )),
-    }
-}
-
-fn handle_project_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
         Err(resp) => return resp,
@@ -3375,107 +3401,50 @@ fn handle_project_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
         Ok(None) => None,
         Err(resp) => return resp,
     };
-    if let Some(ref cid) = cmd_id {
-        let digest: String = Sha256::digest(body.to_string().as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        match db.execute_op(
-            "claim_remote_command",
-            &json!({
-                "commandId": cid,
-                "route": req.path,
-                "requestDigest": digest,
-            }),
-        ) {
-            Ok(claim) => match claim.get("state").and_then(Value::as_str) {
-                Some("claimed") => {}
-                Some("completed") => {
-                    return V3Response::json(
-                        200,
-                        claim
-                            .get("response")
-                            .cloned()
-                            .unwrap_or_else(|| json!({ "ok": true })),
-                    );
-                }
-                Some("in_progress") => {
-                    return V3Response::error(
-                        409,
-                        "command_in_progress",
-                        "This command is already running.",
-                    );
-                }
-                Some("conflict") => {
-                    return V3Response::error(
-                        409,
-                        "command_id_conflict",
-                        "Command ID already used for a different request.",
-                    );
-                }
-                Some("uncertain") => {
-                    return V3Response::error(
-                        409,
-                        "command_outcome_uncertain",
-                        "Previous attempt outcome is uncertain.",
-                    );
-                }
-                Some("failed") => {
-                    return V3Response::error(
-                        409,
-                        "command_failed",
-                        "Previous command execution failed.",
-                    );
-                }
-                _ => {}
-            },
-            Err(err) => return V3Response::error(500, "database_error", &err.message),
-        }
-    }
+    let receipt = match CommandReceipt::claim(
+        cmd_id.as_deref().map(|id| (db, id)),
+        req.path,
+        session,
+        &body,
+    ) {
+        Ok(receipt) => receipt,
+        Err(resp) => return resp,
+    };
 
-    let op_res = execute_project_command(db, ctx, kind, &body);
-
-    match op_res {
-        Ok((project, created)) => {
-            let all_projects = read_sanitized_projects(db).unwrap_or_default();
-            let mut out = Map::new();
-            if bounded {
-                out.insert("ok".to_owned(), json!(true));
+    let supervisor = |method: &str, payload: Value| {
+        ctx.call_supervisor_opt(method, payload)
+            .map(|reply| reply.map_err(V3Response::into_command_error))
+    };
+    let commands = ProjectCommands::new(db, ctx.events, &supervisor);
+    let result = match commands.run(&body) {
+        Ok(result) => result,
+        Err(error) => {
+            if commands.effect_started() {
+                receipt.uncertain();
             } else {
-                out.insert("projects".to_owned(), Value::Array(all_projects.clone()));
+                receipt.fail();
             }
-            if let Some(proj) = project {
-                out.insert("project".to_owned(), proj);
-            }
-            if let Some(flag) = created {
-                out.insert("created".to_owned(), json!(flag));
-            }
-            let response = Value::Object(out);
-            if let Some(ref cid) = cmd_id {
-                let _ = db.execute_op(
-                    "complete_remote_command",
-                    &json!({ "commandId": cid, "response": response }),
-                );
-            }
-            ctx.events.publish(json!({
-                "type": "remote-projects-changed",
-                "projects": all_projects,
-            }));
-            V3Response::json(200, response)
+            return V3Response::error(error.status, &error.code, &error.message);
         }
-        Err((status, code, msg)) => {
-            if let Some(ref cid) = cmd_id {
-                let _ = db.execute_op(
-                    "fail_remote_command",
-                    &json!({
-                        "commandId": cid,
-                        "response": json!({ "error": { "code": code, "message": msg } }),
-                    }),
-                );
-            }
-            V3Response::error(status, code, &msg)
-        }
+    };
+    let projects = match publish_projects_changed(db, ctx.events) {
+        Ok(projects) => projects,
+        Err(message) => return V3Response::error(500, "database_error", &message),
+    };
+    let mut response = if bounded {
+        json!({ "ok": true })
+    } else {
+        json!({ "projects": projects })
+    };
+    if let Some(mut project) = result.project {
+        sanitize_remote_project(&mut project);
+        response["project"] = project;
     }
+    if let Some(created) = result.created {
+        response["created"] = json!(created);
+    }
+    receipt.complete(&response);
+    V3Response::json(200, response)
 }
 
 fn handle_project_settings(
@@ -3546,7 +3515,7 @@ fn handle_push_register(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3R
             return V3Response::error(400, "invalid_push_registration", &err);
         }
     } else {
-        let _ = db.execute_op(
+        if let Err(err) = db.execute_op(
             "set_state",
             &json!({
                 "key": format!(
@@ -3555,7 +3524,9 @@ fn handle_push_register(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3R
                 ),
                 "value": body.to_string(),
             }),
-        );
+        ) {
+            return V3Response::error(500, "database_error", &err.message);
+        }
     }
     if let Some(ver) = body.pointer("/routing/version").cloned() {
         V3Response::json(200, json!({ "ok": true, "routing": { "version": ver } }))
@@ -3600,10 +3571,12 @@ fn handle_push_unregister(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V
             return V3Response::error(400, "invalid_push_unregister", &err);
         }
     } else {
-        let _ = db.execute_op(
+        if let Err(err) = db.execute_op(
             "set_state",
             &json!({ "key": format!("push-reg:{device_id}"), "value": Value::Null }),
-        );
+        ) {
+            return V3Response::error(500, "database_error", &err.message);
+        }
     }
     V3Response::json(200, json!({ "ok": true }))
 }
@@ -3642,1144 +3615,4 @@ fn format_iso_ms(epoch_ms: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used, clippy::unwrap_used)]
-
-    use super::*;
-    use crate::auth::{AuthStore, OPERATOR_SCOPES};
-    use crate::db::EmbeddedDb;
-    use crate::events::EventBus;
-    use crate::http_v3::{
-        REMOTE_COMMAND_ID_HEADER, REMOTE_PROTOCOL_VERSION_HEADER, dispatch_v3_api,
-    };
-
-    #[test]
-    fn project_commands_reorder_via_catalog_intent_and_read_local_large_file() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
-        let auth = AuthStore::open(&tmp.path().join("auth.json"));
-        let events = EventBus::new();
-
-        let (pairing, _, _) = auth
-            .mint_pairing_with_options(
-                crate::auth::PairingOptions {
-                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
-                    label: None,
-                    ttl_ms: crate::auth::PAIRING_TTL_MS,
-                    ephemeral: false,
-                    session_ttl_ms: None,
-                },
-                false,
-            )
-            .expect("mint");
-        let token = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange")["accessToken"]
-            .as_str()
-            .expect("token")
-            .to_owned();
-
-        let repo_a = tmp.path().join("repo-a");
-        let repo_b = tmp.path().join("repo-b");
-        std::fs::create_dir_all(&repo_a).expect("mkdir a");
-        std::fs::create_dir_all(&repo_b).expect("mkdir b");
-        let large_bytes = vec![b'x'; 20 * 1024 * 1024];
-        std::fs::write(repo_a.join("big.txt"), &large_bytes).expect("write big file");
-
-        db.upsert_project(
-            &json!({
-                "id": "p1",
-                "name": "A",
-                "location": { "kind": "posix", "path": repo_a.to_string_lossy() },
-                "createdAt": "2026-01-01T00:00:00.000Z"
-            }),
-            0,
-            &events,
-        )
-        .expect("p1");
-        db.upsert_project(
-            &json!({
-                "id": "p2",
-                "name": "B",
-                "location": { "kind": "posix", "path": repo_b.to_string_lossy() },
-                "createdAt": "2026-01-01T00:00:00.000Z"
-            }),
-            1,
-            &events,
-        )
-        .expect("p2");
-
-        let ctx = V3DispatchContext {
-            owner_generation: "gen-1",
-            desktop_id: "desk-1",
-            host_label: "Host",
-            host_mode: "desktop",
-            app_version: "1.0.0",
-            http_base_url: "http://127.0.0.1:8080",
-            ws_base_url: "ws://127.0.0.1:8080/ws",
-            direct_loopback_peer: true,
-            forwards: None,
-            environments: None,
-            db: Some(&db),
-            auth: Some(&auth),
-            events: &events,
-            native_supervisor: None,
-            supervisor_bridge: None,
-            supervisor_sessions: None,
-            provider_dispatcher: None,
-            settings: None,
-            base_dir: None,
-            durable: None,
-            uploads: None,
-            local_images: None,
-            image_store: None,
-            child_media: None,
-            uptime_ms: 0,
-            requests_total: 0,
-            ws_active: 0,
-            helpers: None,
-            service_support: None,
-            native_requests: None,
-            host_capabilities: None,
-            computer_use: None,
-        };
-
-        let (_, rx) = events.subscribe();
-        let headers = vec![
-            ("authorization".to_owned(), format!("Bearer {token}")),
-            (
-                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                crate::REMOTE_PROTOCOL_VERSION.to_string(),
-            ),
-            (REMOTE_COMMAND_ID_HEADER.to_owned(), "reorder-1".to_owned()),
-        ];
-        let reorder_body = serde_json::to_vec(&json!({
-            "kind": "reorder",
-            "projectId": "p2",
-            "targetProjectId": "p1",
-            "placement": "before"
-        }))
-        .expect("body");
-        let resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/projects/command",
-                query: &[],
-                headers: &headers,
-                body: &reorder_body,
-            },
-            &ctx,
-        )
-        .expect("matched reorder");
-        assert_eq!(resp.status, 200);
-        let parsed: Value = serde_json::from_slice(&resp.body).expect("json");
-        assert_eq!(parsed["ok"], json!(true));
-        let mut saw_projects_changed = false;
-        while let Ok((_, raw)) = rx.try_recv() {
-            if raw.contains("remote-projects-changed") {
-                saw_projects_changed = true;
-            }
-        }
-        assert!(saw_projects_changed);
-
-        // Local 20 MiB readProjectFile succeeds directly without supervisor bridge.
-        let proc_headers = vec![
-            ("authorization".to_owned(), format!("Bearer {token}")),
-            (
-                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                crate::REMOTE_PROTOCOL_VERSION.to_string(),
-            ),
-        ];
-        let proc_body = serde_json::to_vec(&json!({
-            "procedure": "readProjectFile",
-            "payload": {
-                "projectLocation": { "kind": "posix", "path": repo_a.to_string_lossy() },
-                "path": "big.txt"
-            }
-        }))
-        .expect("proc body");
-        let file_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/git/call",
-                query: &[],
-                headers: &proc_headers,
-                body: &proc_body,
-            },
-            &ctx,
-        )
-        .expect("matched proc");
-        assert_eq!(file_resp.status, 200);
-        let file_json: Value = serde_json::from_slice(&file_resp.body).expect("file json");
-        assert_eq!(
-            file_json["result"]["content"].as_str().map(str::len),
-            Some(20 * 1024 * 1024)
-        );
-    }
-
-    #[test]
-    fn schedules_command_create_without_id_update_and_delete() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
-        let auth = AuthStore::open(&tmp.path().join("auth.json"));
-        let events = EventBus::new();
-
-        let (pairing, _, _) = auth
-            .mint_pairing_with_options(
-                crate::auth::PairingOptions {
-                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
-                    label: None,
-                    ttl_ms: crate::auth::PAIRING_TTL_MS,
-                    ephemeral: false,
-                    session_ttl_ms: None,
-                },
-                false,
-            )
-            .expect("mint");
-        let token = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange")["accessToken"]
-            .as_str()
-            .expect("token")
-            .to_owned();
-
-        let ctx = V3DispatchContext {
-            owner_generation: "gen-1",
-            desktop_id: "desk-1",
-            host_label: "Host",
-            host_mode: "desktop",
-            app_version: "1.0.0",
-            http_base_url: "http://127.0.0.1:8080",
-            ws_base_url: "ws://127.0.0.1:8080/ws",
-            direct_loopback_peer: true,
-            forwards: None,
-            environments: None,
-            db: Some(&db),
-            auth: Some(&auth),
-            events: &events,
-            native_supervisor: None,
-            supervisor_bridge: None,
-            supervisor_sessions: None,
-            provider_dispatcher: None,
-            settings: None,
-            base_dir: None,
-            durable: None,
-            uploads: None,
-            local_images: None,
-            image_store: None,
-            child_media: None,
-            uptime_ms: 0,
-            requests_total: 0,
-            ws_active: 0,
-            helpers: None,
-            service_support: None,
-            native_requests: None,
-            host_capabilities: None,
-            computer_use: None,
-        };
-
-        let headers = vec![
-            ("authorization".to_owned(), format!("Bearer {token}")),
-            (
-                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                crate::REMOTE_PROTOCOL_VERSION.to_string(),
-            ),
-        ];
-
-        // 1. Create schedule with no id -> server assigns UUID, timestamps, nextRunAt
-        let create_body = serde_json::to_vec(&json!({
-            "kind": "create",
-            "task": {
-                "name": "Morning check",
-                "prompt": "Summarize overnight changes",
-                "agentKind": "codex",
-                "config": { "model": "gpt-5" },
-                "recurrence": { "kind": "interval", "everyMinutes": 30 },
-                "enabled": true
-            }
-        }))
-        .expect("create body");
-        let create_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/schedules/command",
-                query: &[],
-                headers: &headers,
-                body: &create_body,
-            },
-            &ctx,
-        )
-        .expect("matched create");
-        assert_eq!(create_resp.status, 200);
-        let created_json: Value = serde_json::from_slice(&create_resp.body).expect("create json");
-        let created_id = created_json["schedule"]["id"]
-            .as_str()
-            .expect("created id")
-            .to_owned();
-        assert!(!created_id.is_empty());
-        assert!(uuid::Uuid::parse_str(&created_id).is_ok());
-        let created_at = created_json["schedule"]["createdAt"]
-            .as_str()
-            .expect("createdAt")
-            .to_owned();
-        assert!(!created_at.is_empty());
-        assert!(created_json["schedule"]["nextRunAt"].is_string());
-        assert_eq!(created_json["schedule"]["lastStatus"], "never");
-        assert!(
-            !created_json["schedule"]
-                .as_object()
-                .expect("schedule obj")
-                .contains_key("projectId"),
-            "device schedule must omit projectId when unset"
-        );
-        assert_eq!(created_json["schedules"].as_array().map(Vec::len), Some(1));
-
-        // 2. Update schedule with id at top level and enabled: false -> preserves createdAt
-        let update_body = serde_json::to_vec(&json!({
-            "kind": "update",
-            "id": created_id,
-            "task": {
-                "name": "Morning check",
-                "prompt": "Summarize overnight changes",
-                "agentKind": "codex",
-                "config": { "model": "gpt-5" },
-                "recurrence": { "kind": "interval", "everyMinutes": 30 },
-                "enabled": false
-            }
-        }))
-        .expect("update body");
-        let update_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/schedules/command",
-                query: &[],
-                headers: &headers,
-                body: &update_body,
-            },
-            &ctx,
-        )
-        .expect("matched update");
-        assert_eq!(update_resp.status, 200);
-        let updated_json: Value = serde_json::from_slice(&update_resp.body).expect("update json");
-        assert_eq!(updated_json["schedule"]["id"], created_id);
-        assert_eq!(updated_json["schedule"]["enabled"], false);
-        assert_eq!(updated_json["schedule"]["createdAt"], created_at);
-        assert_eq!(updated_json["schedule"]["lastStatus"], "never");
-
-        // 3. Delete schedule
-        let delete_body = serde_json::to_vec(&json!({
-            "kind": "delete",
-            "id": created_id
-        }))
-        .expect("delete body");
-        let delete_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/schedules/command",
-                query: &[],
-                headers: &headers,
-                body: &delete_body,
-            },
-            &ctx,
-        )
-        .expect("matched delete");
-        assert_eq!(delete_resp.status, 200);
-        let deleted_json: Value = serde_json::from_slice(&delete_resp.body).expect("delete json");
-        assert_eq!(deleted_json["schedules"].as_array().map(Vec::len), Some(0));
-    }
-
-    #[test]
-    fn image_tickets_reject_revoked_sessions_and_reuse() {
-        let tmp = tempfile::tempdir().unwrap();
-        let auth = crate::auth::AuthStore::open(&tmp.path().join("auth.json"));
-        let (pairing, _, _) = auth
-            .mint_pairing_with_options(
-                crate::auth::PairingOptions {
-                    scopes: crate::auth::OPERATOR_SCOPES
-                        .iter()
-                        .map(|s| (*s).to_owned())
-                        .collect(),
-                    label: None,
-                    ttl_ms: crate::auth::PAIRING_TTL_MS,
-                    ephemeral: false,
-                    session_ttl_ms: None,
-                },
-                false,
-            )
-            .unwrap();
-        let grant = auth.exchange_pairing(&pairing, None, None).unwrap();
-        let session = grant["sessionId"].as_str().unwrap();
-        let first = issue_image_ticket("image.png", session).unwrap();
-        let second = issue_image_ticket("image.png", session).unwrap();
-        let ticket = first["ticket"].as_str().unwrap();
-        assert_eq!(
-            consume_image_ticket(ticket, "image.png", Some(&auth)).unwrap(),
-            session
-        );
-        assert!(consume_image_ticket(ticket, "image.png", Some(&auth)).is_err());
-        assert!(auth.revoke_session(session).unwrap());
-        assert!(
-            consume_image_ticket(second["ticket"].as_str().unwrap(), "image.png", Some(&auth))
-                .is_err()
-        );
-    }
-    #[test]
-    fn file_media_ticket_range_renew_release_lifecycle() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
-        let auth = AuthStore::open(&tmp.path().join("auth.json"));
-        let events = EventBus::new();
-
-        let (pairing, _, _) = auth
-            .mint_pairing_with_options(
-                crate::auth::PairingOptions {
-                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
-                    label: None,
-                    ttl_ms: crate::auth::PAIRING_TTL_MS,
-                    ephemeral: false,
-                    session_ttl_ms: None,
-                },
-                false,
-            )
-            .expect("mint");
-        let token = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange")["accessToken"]
-            .as_str()
-            .expect("token")
-            .to_owned();
-
-        let media_dir = tmp.path().join("media-proj");
-        std::fs::create_dir_all(&media_dir).expect("mkdir media-proj");
-        let wav_bytes: Vec<u8> = (0u8..64).collect();
-        std::fs::write(media_dir.join("tone.wav"), &wav_bytes).expect("write wav");
-        db.upsert_project(
-            &json!({
-                "id": "p-media",
-                "name": "Media",
-                "location": { "kind": "posix", "path": media_dir.to_string_lossy() },
-                "createdAt": "2026-01-01T00:00:00.000Z"
-            }),
-            0,
-            &events,
-        )
-        .expect("register media project");
-
-        let ctx = V3DispatchContext {
-            owner_generation: "gen-1",
-            desktop_id: "desk-1",
-            host_label: "Host",
-            host_mode: "desktop",
-            app_version: "1.0.0",
-            http_base_url: "http://127.0.0.1:8080",
-            ws_base_url: "ws://127.0.0.1:8080/ws",
-            direct_loopback_peer: true,
-            forwards: None,
-            environments: None,
-            db: Some(&db),
-            auth: Some(&auth),
-            events: &events,
-            native_supervisor: None,
-            supervisor_bridge: None,
-            supervisor_sessions: None,
-            provider_dispatcher: None,
-            settings: None,
-            base_dir: None,
-            durable: None,
-            uploads: None,
-            local_images: None,
-            image_store: None,
-            child_media: None,
-            uptime_ms: 0,
-            requests_total: 0,
-            ws_active: 0,
-            helpers: None,
-            service_support: None,
-            native_requests: None,
-            host_capabilities: None,
-            computer_use: None,
-        };
-
-        let auth_headers = vec![("authorization".to_owned(), format!("Bearer {token}"))];
-
-        // Escape attempt with .. must be rejected.
-        let escape_body = serde_json::to_vec(&json!({
-            "access": "project",
-            "projectLocation": { "kind": "posix", "path": media_dir.to_string_lossy() },
-            "path": "../secret.wav"
-        }))
-        .expect("escape body");
-        let escape_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/files/media-ticket",
-                query: &[],
-                headers: &auth_headers,
-                body: &escape_body,
-            },
-            &ctx,
-        )
-        .expect("matched escape");
-        assert_eq!(escape_resp.status, 403);
-
-        // 1. Issue media ticket
-        let ticket_body = serde_json::to_vec(&json!({
-            "access": "project",
-            "projectLocation": { "kind": "posix", "path": media_dir.to_string_lossy() },
-            "path": "tone.wav"
-        }))
-        .expect("ticket body");
-        let ticket_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/files/media-ticket",
-                query: &[],
-                headers: &auth_headers,
-                body: &ticket_body,
-            },
-            &ctx,
-        )
-        .expect("matched media-ticket");
-        assert_eq!(ticket_resp.status, 200);
-        let ticket_json: Value = serde_json::from_slice(&ticket_resp.body).expect("ticket json");
-        let ticket = ticket_json["ticket"].as_str().expect("ticket").to_owned();
-        assert!(ticket.starts_with("pc_media_"));
-        assert_eq!(ticket.len(), 52);
-        assert_eq!(ticket_json["sizeBytes"], 64);
-        assert_eq!(ticket_json["contentType"], "audio/wav");
-        assert!(ticket_json["expiresAt"].is_string());
-        assert!(ticket_json["modifiedAtMs"].is_number());
-
-        // 2. GET /api/files/media?ticket=... WITHOUT Authorization header -> 200 full body
-        let query = vec![("ticket".to_owned(), ticket.clone())];
-        let full_resp = dispatch_v3_api(
-            &V3Request {
-                method: "GET",
-                path: "/api/files/media",
-                query: &query,
-                headers: &[],
-                body: &[],
-            },
-            &ctx,
-        )
-        .expect("matched media full");
-        assert_eq!(full_resp.status, 200);
-        assert_eq!(full_resp.content_type, "audio/wav");
-        assert!(full_resp.body.is_empty());
-        let mut full_bytes = Vec::new();
-        std::io::Read::read_to_end(
-            &mut full_resp.file.as_ref().unwrap().as_ref(),
-            &mut full_bytes,
-        )
-        .unwrap();
-        assert_eq!(full_bytes, wav_bytes);
-        assert_eq!(full_resp.cache_control.as_deref(), Some("no-store"));
-        assert!(
-            full_resp
-                .headers
-                .iter()
-                .any(|(k, v)| k == "accept-ranges" && v == "bytes")
-        );
-        assert!(
-            full_resp
-                .headers
-                .iter()
-                .any(|(k, v)| k == "x-content-type-options" && v == "nosniff")
-        );
-
-        // 3. GET /api/files/media?ticket=... with Range: bytes=8-15 -> 206 Partial Content
-        let range_headers = vec![("range".to_owned(), "bytes=8-15".to_owned())];
-        let range_resp = dispatch_v3_api(
-            &V3Request {
-                method: "GET",
-                path: "/api/files/media",
-                query: &query,
-                headers: &range_headers,
-                body: &[],
-            },
-            &ctx,
-        )
-        .expect("matched media range");
-        assert_eq!(range_resp.status, 206);
-        assert_eq!(range_resp.content_type, "audio/wav");
-        assert!(range_resp.body.is_empty());
-        let mut range_bytes = Vec::new();
-        std::io::Read::read_to_end(
-            &mut range_resp.file.as_ref().unwrap().as_ref().take(8),
-            &mut range_bytes,
-        )
-        .unwrap();
-        assert_eq!(range_bytes, wav_bytes[8..=15]);
-        assert!(
-            range_resp
-                .headers
-                .iter()
-                .any(|(k, v)| k == "content-range" && v == "bytes 8-15/64")
-        );
-        assert!(
-            range_resp
-                .headers
-                .iter()
-                .any(|(k, v)| k == "accept-ranges" && v == "bytes")
-        );
-
-        // 4. Bad range -> 416 Range Not Satisfiable
-        let bad_range_headers = vec![("range".to_owned(), "bytes=100-200".to_owned())];
-        let bad_range_resp = dispatch_v3_api(
-            &V3Request {
-                method: "GET",
-                path: "/api/files/media",
-                query: &query,
-                headers: &bad_range_headers,
-                body: &[],
-            },
-            &ctx,
-        )
-        .expect("matched media bad range");
-        assert_eq!(bad_range_resp.status, 416);
-        assert!(
-            bad_range_resp
-                .headers
-                .iter()
-                .any(|(k, v)| k == "content-range" && v == "bytes */64")
-        );
-
-        // 5. Renew media ticket
-        let renew_body = serde_json::to_vec(&json!({ "ticket": ticket })).expect("renew body");
-        let renew_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/files/media-renew",
-                query: &[],
-                headers: &auth_headers,
-                body: &renew_body,
-            },
-            &ctx,
-        )
-        .expect("matched media-renew");
-        assert_eq!(renew_resp.status, 200);
-        let renew_json: Value = serde_json::from_slice(&renew_resp.body).expect("renew json");
-        assert_eq!(renew_json["ticket"], ticket);
-        assert_eq!(renew_json["sizeBytes"], 64);
-        assert_eq!(renew_json["contentType"], "audio/wav");
-
-        // 6. Release media ticket
-        let release_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/files/media-release",
-                query: &[],
-                headers: &auth_headers,
-                body: &renew_body,
-            },
-            &ctx,
-        )
-        .expect("matched media-release");
-        assert_eq!(release_resp.status, 200);
-        let release_json: Value = serde_json::from_slice(&release_resp.body).expect("release json");
-        assert_eq!(release_json["ok"], true);
-
-        // 7. Rejected after release
-        let after_release_resp = dispatch_v3_api(
-            &V3Request {
-                method: "GET",
-                path: "/api/files/media",
-                query: &query,
-                headers: &[],
-                body: &[],
-            },
-            &ctx,
-        )
-        .expect("matched media after release");
-        assert_eq!(after_release_resp.status, 401);
-
-        let renew_after_release = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/files/media-renew",
-                query: &[],
-                headers: &auth_headers,
-                body: &renew_body,
-            },
-            &ctx,
-        )
-        .expect("matched renew after release");
-        assert_eq!(renew_after_release.status, 404);
-    }
-
-    #[test]
-    fn void_remote_procedures_omit_result_field_on_wire() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let skills_root = tmp.path().join("home").join(".claude").join("skills");
-        let skill_dir = skills_root.join("sample-skill");
-        std::fs::create_dir_all(&skill_dir).expect("mkdir skill");
-        std::fs::write(
-            skill_dir.join("SKILL.md"),
-            "---\nname: sample-skill\ndescription: demo\n---\nBody\n",
-        )
-        .expect("write skill");
-
-        let db = std::sync::Arc::new(
-            EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("open db"),
-        );
-        let auth = AuthStore::open(&tmp.path().join("auth.json"));
-        let events = std::sync::Arc::new(EventBus::new());
-        let scrollback = std::sync::Arc::new(
-            crate::scrollback::TerminalScrollbackPersistence::with_defaults(std::sync::Arc::clone(
-                &db,
-            )),
-        );
-        let sessions = std::sync::Arc::new(poracode_supervisor::SupervisorSessionRegistry::new());
-        let supervisor =
-            std::sync::Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
-                tmp.path().join("home"),
-                std::sync::Arc::clone(&db),
-                std::sync::Arc::clone(&events),
-                scrollback,
-                sessions,
-            ));
-
-        let (pairing, _, _) = auth
-            .mint_pairing_with_options(
-                crate::auth::PairingOptions {
-                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
-                    label: None,
-                    ttl_ms: crate::auth::PAIRING_TTL_MS,
-                    ephemeral: false,
-                    session_ttl_ms: None,
-                },
-                false,
-            )
-            .expect("mint");
-        let token = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange")["accessToken"]
-            .as_str()
-            .expect("token")
-            .to_owned();
-
-        let ctx = V3DispatchContext {
-            owner_generation: "gen-1",
-            desktop_id: "desk-1",
-            host_label: "Host",
-            host_mode: "desktop",
-            app_version: "1.0.0",
-            http_base_url: "http://127.0.0.1:8080",
-            ws_base_url: "ws://127.0.0.1:8080/ws",
-            direct_loopback_peer: true,
-            forwards: None,
-            environments: None,
-            db: Some(db.as_ref()),
-            auth: Some(&auth),
-            events: events.as_ref(),
-            native_supervisor: Some(&supervisor),
-            supervisor_bridge: None,
-            supervisor_sessions: None,
-            provider_dispatcher: None,
-            settings: None,
-            base_dir: None,
-            durable: None,
-            uploads: None,
-            local_images: None,
-            image_store: None,
-            child_media: None,
-            uptime_ms: 0,
-            requests_total: 0,
-            ws_active: 0,
-            helpers: None,
-            service_support: None,
-            native_requests: None,
-            host_capabilities: None,
-            computer_use: None,
-        };
-
-        let headers = vec![
-            ("authorization".to_owned(), format!("Bearer {token}")),
-            (
-                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                crate::REMOTE_PROTOCOL_VERSION.to_string(),
-            ),
-        ];
-
-        assert!(is_void_remote_procedure("setSkillEnabled"));
-        assert!(is_void_remote_procedure("deleteSkill"));
-        assert!(!is_void_remote_procedure("scanSkills"));
-
-        // Non-void procedure returns { result: ... }
-        let scan_body = serde_json::to_vec(&json!({
-            "procedure": "scanSkills",
-            "payload": {}
-        }))
-        .expect("scan body");
-        let scan_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/git/call",
-                query: &[],
-                headers: &headers,
-                body: &scan_body,
-            },
-            &ctx,
-        )
-        .expect("matched scan");
-        assert_eq!(scan_resp.status, 200);
-        let scan_json: Value = serde_json::from_slice(&scan_resp.body).expect("scan json");
-        assert!(scan_json.as_object().expect("obj").contains_key("result"));
-
-        // Void procedure `setSkillEnabled` returns {} without "result" key
-        let toggle_body = serde_json::to_vec(&json!({
-            "procedure": "setSkillEnabled",
-            "payload": {
-                "absolutePath": skill_dir.to_string_lossy(),
-                "enabled": false
-            }
-        }))
-        .expect("toggle body");
-        let toggle_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/git/call",
-                query: &[],
-                headers: &headers,
-                body: &toggle_body,
-            },
-            &ctx,
-        )
-        .expect("matched setSkillEnabled");
-        assert_eq!(toggle_resp.status, 200);
-        let toggle_json: Value = serde_json::from_slice(&toggle_resp.body).expect("toggle json");
-        assert_eq!(toggle_json, json!({}));
-        assert!(!toggle_json.as_object().expect("obj").contains_key("result"));
-    }
-
-    #[test]
-    fn session_read_only_caller_is_blocked_from_external_media_unregistered_projects_and_symlinks()
-    {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
-        let auth = AuthStore::open(&tmp.path().join("auth.json"));
-        let events = EventBus::new();
-
-        let (pairing, _, _) = auth
-            .mint_pairing_with_options(
-                crate::auth::PairingOptions {
-                    scopes: vec!["session:read".to_owned()],
-                    label: None,
-                    ttl_ms: crate::auth::PAIRING_TTL_MS,
-                    ephemeral: false,
-                    session_ttl_ms: None,
-                },
-                false,
-            )
-            .expect("mint");
-        let read_token = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange")["accessToken"]
-            .as_str()
-            .expect("token")
-            .to_owned();
-
-        let secret_dir = tmp.path().join("unregistered-dir");
-        std::fs::create_dir_all(&secret_dir).expect("mkdir secret");
-        std::fs::write(secret_dir.join("note.txt"), b"secret").expect("write txt");
-        std::fs::write(secret_dir.join("tone.wav"), b"RIFF").expect("write wav");
-
-        let home_dir = tmp.path().join("home-dir");
-        std::fs::create_dir_all(&home_dir).expect("mkdir home");
-        std::fs::write(home_dir.join("home.txt"), b"home").expect("write home txt");
-        db.upsert_project(
-            &json!({
-                "id": crate::db::HOME_PROJECT_ID,
-                "name": "Home",
-                "location": { "kind": "posix", "path": home_dir.to_string_lossy() },
-                "createdAt": "2026-01-01T00:00:00.000Z"
-            }),
-            0,
-            &events,
-        )
-        .expect("register home project");
-
-        let ctx = V3DispatchContext {
-            owner_generation: "gen-1",
-            desktop_id: "desk-1",
-            host_label: "Host",
-            host_mode: "desktop",
-            app_version: "1.0.0",
-            http_base_url: "http://127.0.0.1:8080",
-            ws_base_url: "ws://127.0.0.1:8080/ws",
-            direct_loopback_peer: true,
-            forwards: None,
-            environments: None,
-            db: Some(&db),
-            auth: Some(&auth),
-            events: &events,
-            native_supervisor: None,
-            supervisor_bridge: None,
-            supervisor_sessions: None,
-            provider_dispatcher: None,
-            settings: None,
-            base_dir: None,
-            durable: None,
-            uploads: None,
-            local_images: None,
-            image_store: None,
-            child_media: None,
-            uptime_ms: 0,
-            requests_total: 0,
-            ws_active: 0,
-            helpers: None,
-            service_support: None,
-            native_requests: None,
-            host_capabilities: None,
-            computer_use: None,
-        };
-        let headers = vec![("authorization".to_owned(), format!("Bearer {read_token}"))];
-
-        let ext_body = serde_json::to_vec(&json!({
-            "access": "external",
-            "path": secret_dir.join("tone.wav").to_string_lossy(),
-        }))
-        .expect("ext body");
-        let ext_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/files/media-ticket",
-                query: &[],
-                headers: &headers,
-                body: &ext_body,
-            },
-            &ctx,
-        )
-        .expect("matched ext");
-        assert_eq!(ext_resp.status, 403);
-
-        let unreg_media_body = serde_json::to_vec(&json!({
-            "access": "project",
-            "projectLocation": { "kind": "posix", "path": secret_dir.to_string_lossy() },
-            "path": "tone.wav",
-        }))
-        .expect("unreg media");
-        let unreg_media_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/files/media-ticket",
-                query: &[],
-                headers: &headers,
-                body: &unreg_media_body,
-            },
-            &ctx,
-        )
-        .expect("matched unreg media");
-        assert_eq!(unreg_media_resp.status, 403);
-
-        let unreg_proc_body = serde_json::to_vec(&json!({
-            "procedure": "readProjectFile",
-            "payload": {
-                "projectLocation": { "kind": "posix", "path": secret_dir.to_string_lossy() },
-                "path": "note.txt",
-            }
-        }))
-        .expect("unreg proc");
-        let unreg_proc_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/git/call",
-                query: &[],
-                headers: &headers,
-                body: &unreg_proc_body,
-            },
-            &ctx,
-        )
-        .expect("matched unreg proc");
-        assert_eq!(unreg_proc_resp.status, 403);
-
-        let home_proc_body = serde_json::to_vec(&json!({
-            "procedure": "readProjectFile",
-            "payload": {
-                "projectLocation": { "kind": "posix", "path": home_dir.to_string_lossy() },
-                "path": "home.txt",
-            }
-        }))
-        .expect("home proc");
-        let home_proc_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/git/call",
-                query: &[],
-                headers: &headers,
-                body: &home_proc_body,
-            },
-            &ctx,
-        )
-        .expect("matched home proc");
-        assert_eq!(home_proc_resp.status, 403);
-
-        let rel_img = read_local_image_fallback(Path::new("relative.png"));
-        assert_eq!(rel_img.status, 403);
-
-        #[cfg(unix)]
-        {
-            let target_png = secret_dir.join("real.png");
-            std::fs::write(&target_png, b"pngdata").expect("write png");
-            let link_png = secret_dir.join("link.png");
-            std::os::unix::fs::symlink(&target_png, &link_png).expect("symlink png");
-            let link_resp = read_local_image_fallback(&link_png);
-            assert_eq!(link_resp.status, 403);
-        }
-    }
-
-    #[test]
-    fn push_config_register_and_unregister_use_vapid_and_managed_push() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
-        let auth = AuthStore::open(&dir.path().join("auth.json"));
-        let (pairing, _, _) = auth
-            .mint_pairing_with_options(
-                crate::auth::PairingOptions {
-                    scopes: vec!["session:operate".to_owned()],
-                    label: None,
-                    ttl_ms: crate::auth::PAIRING_TTL_MS,
-                    ephemeral: false,
-                    session_ttl_ms: None,
-                },
-                false,
-            )
-            .expect("mint");
-        let token = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange")["accessToken"]
-            .as_str()
-            .expect("token")
-            .to_owned();
-        let events = EventBus::new();
-        let headers = vec![
-            ("authorization".to_owned(), format!("Bearer {token}")),
-            (
-                crate::http_v3::REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                crate::REMOTE_PROTOCOL_VERSION.to_string(),
-            ),
-        ];
-        let ctx = V3DispatchContext {
-            owner_generation: "gen-1",
-            desktop_id: "desk-1",
-            host_label: "Test",
-            host_mode: "desktop",
-            app_version: "1.0.0",
-            http_base_url: "http://127.0.0.1:8080",
-            ws_base_url: "ws://127.0.0.1:8080/ws",
-            direct_loopback_peer: true,
-            forwards: None,
-            environments: None,
-            db: Some(&db),
-            auth: Some(&auth),
-            events: &events,
-            native_supervisor: None,
-            supervisor_bridge: None,
-            supervisor_sessions: None,
-            provider_dispatcher: None,
-            settings: None,
-            base_dir: Some(dir.path()),
-            durable: None,
-            uploads: None,
-            local_images: None,
-            image_store: None,
-            child_media: None,
-            uptime_ms: 0,
-            requests_total: 0,
-            ws_active: 0,
-            helpers: None,
-            service_support: None,
-            native_requests: None,
-            host_capabilities: None,
-            computer_use: None,
-        };
-
-        let cfg = dispatch_v3_api(
-            &V3Request {
-                method: "GET",
-                path: "/api/push/config",
-                query: &[],
-                headers: &headers,
-                body: &[],
-            },
-            &ctx,
-        )
-        .expect("push-config");
-        assert_eq!(cfg.status, 200);
-        let cfg_json: Value = serde_json::from_slice(&cfg.body).expect("json");
-        assert!(!cfg_json["publicKey"].as_str().unwrap_or("").is_empty());
-
-        let reg_body = serde_json::to_vec(&json!({
-            "deviceId": "web-device-1234",
-            "platform": "web",
-            "webPushSubscription": {
-                "endpoint": "https://push.example/send/1",
-                "expirationTime": Value::Null,
-                "keys": {
-                    "p256dh": "BTestKey",
-                    "auth": "TestAuth",
-                }
-            },
-            "webAppBasePath": "/",
-        }))
-        .expect("body");
-        let reg_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/push/register",
-                query: &[],
-                headers: &headers,
-                body: &reg_body,
-            },
-            &ctx,
-        )
-        .expect("register");
-        assert_eq!(reg_resp.status, 200);
-        let list =
-            crate::managed_push::dispatch(dir.path(), "host.push.list", &json!({})).expect("list");
-        assert_eq!(list.as_array().expect("arr").len(), 1);
-
-        let wrong_body = serde_json::to_vec(&json!({
-            "deviceId": "ios-device-1234",
-            "platform": "ios",
-            "deviceToken": "tok-1",
-            "activityTokens": {},
-            "routing": {
-                "version": 1,
-                "clientConnectionId": "abcdefab-1234-4123-8123-123456789abc",
-                "desktopId": "wrong-desktop",
-            }
-        }))
-        .expect("wrong body");
-        let wrong_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/push/register",
-                query: &[],
-                headers: &headers,
-                body: &wrong_body,
-            },
-            &ctx,
-        )
-        .expect("mismatch");
-        assert_eq!(wrong_resp.status, 409);
-
-        let unreg_body =
-            serde_json::to_vec(&json!({ "deviceId": "web-device-1234" })).expect("unreg");
-        let unreg_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/push/unregister",
-                query: &[],
-                headers: &headers,
-                body: &unreg_body,
-            },
-            &ctx,
-        )
-        .expect("unregister");
-        assert_eq!(unreg_resp.status, 200);
-        let list_after = crate::managed_push::dispatch(dir.path(), "host.push.list", &json!({}))
-            .expect("list after");
-        assert_eq!(list_after.as_array().expect("arr").len(), 0);
-    }
-}
+mod tests;

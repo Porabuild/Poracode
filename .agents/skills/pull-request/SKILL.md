@@ -15,7 +15,7 @@ for operations the tools do not expose, when needed, then refresh with `gh_get_p
 (`include: []` returns only the checkout's status). Inspect schemas on older hosts. Reuse an existing PR for this branch/base. A `syncWarning` requires a readback, not repeating publication.
 
 1. Confirm the work is committed on a non-`master` branch (see the `commit` skill) and the tree has nothing that belongs in this PR left unstaged.
-2. Follow the repository's integration rule in `AGENTS.md`. Run the `verify` skill's applicable gate for the branch, including committed changes. Reuse a completed check only for unchanged inputs, commands, environment and toolchain.
+2. Follow the repository's integration rule in `AGENTS.md`. Run the `verify` skill's fast local gate (`bun run check:changed`) for the branch, including committed changes, and reuse a completed pass (`--reuse-passed`) only for unchanged inputs, commands, environment, and toolchain. List CI-owned full-suite and cross-OS checks under `How verified`.
 3. If `src/renderer` strings changed, confirm they are localized and all 12 non-English catalogs are filled (`.agents/docs/i18n.md`). If persisted state, caches, manifests, protocols, or deployed helpers changed, complete the audit in `.agents/docs/versioning.md`.
 4. Choose the screenshot level and capture only what it calls for (below).
 5. Push the verified branch with `git push -u origin HEAD`. If a conflict or direct-merge rule requires integrating the base, merge `origin/<base>` and repeat invalidated checks before pushing. Leave a queue-managed branch alone when only the base has advanced.

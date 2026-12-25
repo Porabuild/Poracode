@@ -13,6 +13,7 @@ use crate::protocol::{
     framing, v3,
 };
 use crate::recovery::{RecoverySnapshot, SnapshotBinding};
+use crate::stderr_tail::reply_fields;
 use crate::store::{FinalDisposition, Readoption, Store, StoreOpenError};
 use crate::terminal_events::{TerminalOsc, TerminalRules, live_frames};
 use execution::{Controller, Event, EventKind};
@@ -28,6 +29,7 @@ use uuid::Uuid;
 use workers::{Control, WriteItem, join_finished, pipe_writer_thread};
 
 const DRAIN_LIMIT: Duration = Duration::from_secs(5);
+const IDLE_RECONNECT_GRACE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(5);
 const MAX_DEFERRED_ACTIONS: usize = 4096;
 const MAX_DEFERRED_REFUSALS: usize = 4096;
@@ -977,6 +979,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 && matches!(&event, Control::Request(request) if matches!(request.as_ref(),
                     Request::Start { .. } | Request::Readopt { .. } | Request::Renew(_)
                     | Request::OutputAck { .. } | Request::CollectFinal { .. } | Request::Action { .. }
+                    | Request::StderrTake { .. }
                 ))
             {
                 recovery = None;
@@ -988,6 +991,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 ) || active.is_none() && matches!(request.as_ref(),
                     Request::Start { .. } | Request::Readopt { .. } | Request::Renew(_)
                     | Request::OutputAck { .. } | Request::CollectFinal { .. } | Request::Action { .. }
+                    | Request::StderrTake { .. }
                 ));
             if forbidden {
                 recovery_failed = true;
@@ -1520,6 +1524,39 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                         .is_err();
                                 }
                             }
+                            Request::StderrTake { execution, take_id } => {
+                                let _gate =
+                                    authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                                if current_connection.is_none_or(|id| {
+                                    active_connection.load(Ordering::Acquire) != id
+                                }) {
+                                    continue;
+                                }
+                                // Like an acknowledgement, a stale request is
+                                // never an error: only the live owner gets the
+                                // text, anyone else an empty tail.
+                                let bytes = controllers
+                                    .get(&execution.generation_id.to_ascii_lowercase())
+                                    .filter(|controller| {
+                                        same_live(&controller.execution, &execution)
+                                            && active.is_some()
+                                            && !controller.orphaned
+                                            && controller.owner_connection.load(Ordering::Acquire)
+                                                == current_connection.unwrap_or(0)
+                                            && Instant::now() < controller.lease_deadline
+                                    })
+                                    .map(|controller| controller.stderr_tail.take())
+                                    .unwrap_or_default();
+                                if pending.len() < 16 {
+                                    invalid = queue(
+                                        &mut pending,
+                                        &identity,
+                                        "stderr",
+                                        merge(execution.fields(), reply_fields(take_id, &bytes)),
+                                    )
+                                    .is_err();
+                                }
+                            }
                             Request::OutputAck {
                                 execution,
                                 committed_high_water_byte,
@@ -2040,6 +2077,8 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                     }
                 }
                 if output.len() > 0 && !ending {
+                    // This record can only be replayed or acknowledged from here on.
+                    output.compact();
                     finals.insert(
                         id.clone(),
                         FinalRecord {
@@ -2242,6 +2281,27 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                     Some(at) => pipe_rx
                         .recv_timeout(at.saturating_duration_since(Instant::now()))
                         .ok(),
+                    // No controller lease or recovery deadline remains. Keep uncollected
+                    // terminal output available, but don't hold an empty store forever.
+                    None if current_connection.is_none() && finals.is_empty() => {
+                        match pipe_rx.recv_timeout(IDLE_RECONNECT_GRACE) {
+                            Ok(event) => Some(event),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                // Serialize with the pipe handshake so a newly authenticated
+                                // connection wins even if its Connected event is still queued.
+                                let _gate =
+                                    authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                                if active_connection.load(Ordering::Acquire) == 0 {
+                                    listener_stop.store(true, Ordering::Release);
+                                    listener_cancel.signal();
+                                    ending = true;
+                                    deadline = Some(Instant::now() + DRAIN_LIMIT);
+                                }
+                                None
+                            }
+                        }
+                    }
                     None => pipe_rx.recv().ok(),
                 };
             }
@@ -2251,13 +2311,23 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
     }
 }
 
+/// The unit tests link as a windowed program, like the executor, and so own no
+/// console. A console child would open one, which Windows hands to the user's
+/// default terminal: a window that takes the focus on every test run.
+#[cfg(test)]
+fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new(program);
+    command.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+    command
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::protocol::{Execution, Start};
     use std::os::windows::io::AsRawHandle;
-    use std::process::Command;
     use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -2518,7 +2588,7 @@ mod tests {
             let dir = CrashDir(
                 std::env::temp_dir().join(format!("execd-crash-window-{}", Uuid::new_v4())),
             );
-            let output = Command::new(std::env::current_exe().unwrap())
+            let output = hidden_command(std::env::current_exe().unwrap())
                 .args(["--exact", "windows_runtime::tests::abrupt_crash_without_started_identity_remains_unresolved", "--nocapture"])
                 .env("PORACODE_EXECD_CRASH_WINDOW", phase).env("PORACODE_EXECD_CRASH_DIR", &dir.0).output().unwrap();
             assert_eq!(
@@ -2605,7 +2675,7 @@ mod tests {
         store
             .admit(&authority, &execution, "scope", &job, 80, 24)
             .unwrap();
-        let mut process = Command::new("cmd.exe")
+        let mut process = hidden_command("cmd.exe")
             .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
             .spawn()
             .unwrap();
@@ -2633,10 +2703,14 @@ mod tests {
             .unwrap();
         process.kill().unwrap();
         process.wait().unwrap();
+        // This executor still owns the worker, whatever the kernel says.
         classify(&store, &HashSet::from([id.clone()])).unwrap();
-        assert_eq!(store.records().unwrap()[0].state, "unresolved");
+        let record = &store.records().unwrap()[0];
+        assert_eq!((record.state.as_str(), record.proof), ("unresolved", false));
+        // The worker ended with it, so a replacement needs only the kernel's proof.
         classify(&store, &HashSet::new()).unwrap();
-        assert_eq!(store.records().unwrap()[0].state, "unresolved");
+        let record = &store.records().unwrap()[0];
+        assert_eq!((record.state.as_str(), record.proof), ("retired", true));
         drop(store);
         std::fs::remove_dir_all(path).unwrap();
     }

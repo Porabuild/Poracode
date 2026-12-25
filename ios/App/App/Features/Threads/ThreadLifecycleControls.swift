@@ -93,7 +93,7 @@ struct ThreadLifecyclePrimaryActionsContent: View {
       if actions.contains(.pin) {
         Button(
           thread.isStarred ? ThreadLifecycleStrings.unpin : ThreadLifecycleStrings.pin,
-          systemImage: thread.isStarred ? "star.slash" : "star"
+          systemImage: thread.isStarred ? "pin.slash" : "pin"
         ) {
           perform(.setPinned(!thread.isStarred))
         }

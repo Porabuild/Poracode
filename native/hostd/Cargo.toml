@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "poracode-hostd"
+
+[features]
+windows-desktop = []
 
 [lib]
 name = "poracode_hostd"
@@ -14,12 +18,21 @@ path = "src/lib.rs"
 name = "poracode-hostd"
 path = "src/main.rs"
 
+[[bin]]
+name = "poracode-profile-owner"
+required-features = ["windows-desktop"]
+
+[[bin]]
+name = "poracode-shell-listener"
+required-features = ["windows-desktop"]
+
 [dependencies]
 socket2 = "0.6.7"
 base64.workspace = true
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 fast_image_resize = "6"
-flate2 = "1"
+flate2.workspace = true
 brotli = "9"
 tar = "0.4"
 hyper = { version = "1", features = ["http1", "server", "client"] }
@@ -44,13 +57,18 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 form_urlencoded = "1"
 getrandom = "0.4"
 tempfile = "3"
+poracode-chrome-native-host = { path = "../chrome-native-host" }
 poracode-custody = { path = "../crates/poracode-custody" }
 poracode-framing = { path = "../crates/poracode-framing" }
 poracode-hello = { path = "../crates/poracode-hello" }
 poracode-hostdb-writer = { path = "../hostdb-writer" }
+poracode-mcp-relay = { path = "../mcp-relay" }
 poracode-paths = { path = "../crates/poracode-paths" }
 poracode-supervisor = { path = "../crates/poracode-supervisor" }
+poracode-watch = { path = "../crates/poracode-watch" }
 notify = "=9.0.0"
+regex = "1"
+jiff = { version = "1", features = ["tzdb-bundle-always"] }
 rusqlite = { workspace = true, features = ["backup", "functions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -80,7 +98,12 @@ libc = "0.2"
 poracode-terminal = { version = "0.1.0", path = "../crates/poracode-terminal" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+] }
 windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Security",
@@ -94,6 +117,7 @@ windows = { workspace = true, features = [
 ] }
 
 [build-dependencies]
+serde_json = "1"
 poracode-winres = { version = "0.1.0", path = "../crates/poracode-winres" }
 
 [lints]

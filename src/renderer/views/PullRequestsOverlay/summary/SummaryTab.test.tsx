@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { makeTestDetails, makeTestPrData, renderInPrDetail } from "../testing/prDetailTestScope";
+import { useGitStore } from "@/renderer/state/gitStore";
+import { usePanelStore } from "@/renderer/state/panelStore";
+import {
+  TEST_CACHE_KEY,
+  makeTestDetails,
+  makeTestPrData,
+  renderInPrDetail,
+} from "../testing/prDetailTestScope";
 import { SummaryTab } from "./SummaryTab";
 
 vi.mock("@/renderer/bridge", () => ({ readBridge: () => ({}), isRemoteSession: () => false }));
@@ -28,6 +35,7 @@ const details = makeTestDetails({
 
 describe("SummaryTab", () => {
   it("shows the description, activity, composer and every rail section", () => {
+    useGitStore.setState({ prStacks: {} });
     renderInPrDetail(<SummaryTab />, {}, { details });
 
     expect(screen.getByText("Describes the change")).toBeInTheDocument();
@@ -61,6 +69,102 @@ describe("SummaryTab", () => {
     expect(screen.getByText("Merge conflicts must be resolved.")).toBeInTheDocument();
   });
 
+  it("shows merge queue removal notices when ejected and not queued", () => {
+    const { unmount } = renderInPrDetail(
+      <SummaryTab />,
+      {},
+      {
+        details: makeTestDetails({
+          ...details,
+          isInMergeQueue: false,
+          mergeQueueRemoval: {
+            id: "rem-1",
+            reason: "checks-failed",
+            removedAt: "2026-10-01T00:00:00Z",
+          },
+        }),
+      },
+    );
+    expect(screen.getByText("Removed from merge queue: checks failed")).toBeInTheDocument();
+    unmount();
+
+    renderInPrDetail(
+      <SummaryTab />,
+      {},
+      {
+        details: makeTestDetails({
+          ...details,
+          isInMergeQueue: false,
+          mergeQueueRemoval: {
+            id: "rem-2",
+            reason: "merge-conflict",
+            removedAt: "2026-10-01T00:00:00Z",
+          },
+        }),
+      },
+    );
+    expect(screen.getByText("Removed from merge queue: merge conflict")).toBeInTheDocument();
+  });
+
+  it("opens a stack layer in a row of its own, not the row of the checked-out branch", () => {
+    useGitStore.setState({
+      prStacks: {
+        [TEST_CACHE_KEY]: {
+          kind: "derived",
+          base: "main",
+          layers: [
+            {
+              number: 41,
+              title: "Lower",
+              state: "open",
+              isDraft: false,
+              headBranch: "feat-1",
+              baseBranch: "main",
+            },
+            {
+              number: 42,
+              title: "Upper",
+              state: "open",
+              isDraft: false,
+              headBranch: "feat-2",
+              baseBranch: "feat-1",
+            },
+          ],
+        },
+      },
+    });
+    renderInPrDetail(<SummaryTab />, { worktreePath: "/wt/stack" }, { details });
+
+    expect(screen.getByText("Stacked pull requests")).toBeInTheDocument();
+    expect(screen.getByText("Lower")).toBeInTheDocument();
+    expect(screen.getByText("Upper")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /#41/ }));
+    expect(usePanelStore.getState().prReviewContext).toEqual({
+      projectId: "project-1",
+      prNumber: 41,
+      prKey: "__review:project-1#41",
+      skipLocalSync: true,
+    });
+    useGitStore.setState({ prStacks: {} });
+  });
+
+  it("renders hyphenated awaiting-checks merge queue state copy", () => {
+    renderInPrDetail(
+      <SummaryTab />,
+      {},
+      {
+        details: makeTestDetails({
+          ...details,
+          isInMergeQueue: true,
+          mergeQueue: { state: "awaiting-checks", position: 1, estimatedTimeToMerge: 240 },
+        }),
+      },
+    );
+
+    expect(screen.getByText("Waiting for merge queue checks.")).toBeInTheDocument();
+    expect(screen.getByText("ETA 4m")).toBeInTheDocument();
+  });
+
   it("shows a loader until the review's content arrives", () => {
     const { container } = renderInPrDetail(
       <SummaryTab />,
@@ -82,7 +186,7 @@ describe("SummaryTab", () => {
     renderInPrDetail(<SummaryTab />, { readOnly: true }, { details });
 
     expect(screen.queryByRole("button", { name: "Edit description" })).not.toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "Write a comment" })).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "Write a comment" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Comment" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Request a reviewer" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Remove alice" })).toBeDisabled();

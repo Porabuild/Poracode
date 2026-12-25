@@ -72,15 +72,6 @@ pub(super) fn list(
         if name == ".git" {
             continue;
         }
-        // Contained directory links resolve to directory handles; escaping
-        // links and links to files degrade to plain file entries, matching
-        // the canonical implementation's classification.
-        let child_directory = match entry.kind {
-            EntryKind::Directory | EntryKind::Symlink => directory
-                .open_child_dir(&name, LinkPolicy::FollowContained)
-                .ok(),
-            EntryKind::File | EntryKind::Other => None,
-        };
         let path = if directory_path.is_empty() {
             name.clone()
         } else {
@@ -90,31 +81,32 @@ pub(super) fn list(
             NativeProjectTreeEntry {
                 path,
                 name,
-                entry_type: if child_directory.is_some() {
-                    "directory"
-                } else {
-                    "file"
-                }
-                .into(),
-                has_children: child_directory.as_ref().map(|_| false),
+                entry_type: "file".into(),
+                has_children: None,
             },
-            child_directory,
+            entry.kind,
         ));
     }
     let mut directories: Vec<_> = entries
         .iter_mut()
-        .filter(|(_, path)| path.is_some())
+        .filter(|(_, kind)| matches!(kind, EntryKind::Directory | EntryKind::Symlink))
         .collect();
     if !directories.is_empty() {
         let chunk_size = directories.len().div_ceil(MAX_CHILD_WORKERS);
         thread::scope(|scope| -> io::Result<()> {
+            let directory = &directory;
             for chunk in directories.chunks_mut(chunk_size) {
-                thread::Builder::new().spawn_scoped(scope, || {
-                    for (entry, path) in chunk {
+                thread::Builder::new().spawn_scoped(scope, move || {
+                    for (entry, _) in chunk {
                         if start.elapsed() >= timeout {
                             break;
                         }
-                        entry.has_children = path.as_ref().map(visible_children);
+                        if let Ok(child) =
+                            directory.open_child_dir(&entry.name, LinkPolicy::FollowContained)
+                        {
+                            entry.entry_type = "directory".into();
+                            entry.has_children = Some(visible_children(&child));
+                        }
                     }
                 })?;
             }
@@ -135,6 +127,30 @@ pub(super) fn list(
 #[allow(clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_child_directories_and_visible_children() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        for name in ["empty", "git-only", "visible"] {
+            std::fs::create_dir(root.path().join(name))?;
+        }
+        std::fs::create_dir(root.path().join("git-only/.git"))?;
+        std::fs::write(root.path().join("visible/file"), "content")?;
+        std::fs::write(root.path().join("plain"), "content")?;
+        let entries = list(&root.path().to_string_lossy(), "", 10_000)?;
+        let entry = |name: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .ok_or_else(|| io::Error::other("missing entry"))
+        };
+        assert_eq!(entry("empty")?.has_children, Some(false));
+        assert_eq!(entry("git-only")?.has_children, Some(false));
+        assert_eq!(entry("visible")?.has_children, Some(true));
+        assert_eq!(entry("plain")?.entry_type, "file");
+        assert_eq!(entry("plain")?.has_children, None);
+        Ok(())
+    }
 
     #[test]
     fn rejects_traversal_before_accessing_root() {

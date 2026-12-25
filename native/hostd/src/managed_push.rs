@@ -31,34 +31,34 @@ impl Store {
             registrations: BTreeMap::new(),
             writable: false,
         };
+        // A damaged file starts over: devices register again on their own.
+        let empty = || Self {
+            registrations: BTreeMap::new(),
+            writable: true,
+        };
         match path.symlink_metadata() {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Self {
-                    registrations: BTreeMap::new(),
-                    writable: true,
-                };
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return empty(),
             Ok(meta) if meta.is_file() => (),
             _ => return unavailable(),
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(bytes) = std::fs::read(&path) else {
             return unavailable();
         };
-        let Ok(raw) = serde_json::from_str::<Value>(&text) else {
-            return unavailable();
+        let Ok(raw) = serde_json::from_slice::<Value>(&bytes) else {
+            return empty();
         };
         let version = raw.get("formatVersion").and_then(Value::as_u64);
         if raw.get("formatVersion").is_some() && !matches!(version, Some(1 | 2)) {
             return unavailable();
         }
         let Some(items) = raw.get("registrations").and_then(Value::as_array) else {
-            return unavailable();
+            return empty();
         };
         if items
             .iter()
             .any(|item| !valid_stored(item, version.unwrap_or(0)))
         {
-            return unavailable();
+            return empty();
         }
         let mut registrations = BTreeMap::new();
         for item in items {
@@ -85,7 +85,7 @@ impl Store {
 
     fn persist(&self, root: &Path) -> Result<(), String> {
         if !self.writable {
-            return Err("push registration file is malformed or uses a newer format".into());
+            return Err("push registration file is unreadable or uses a newer format".into());
         }
         let path = file_path(root);
         let file = json!({
@@ -124,7 +124,7 @@ fn project_fields(value: &Value) -> Value {
 fn routing(value: &Value) -> Option<&Value> {
     value.get("routing").filter(|r| r.is_object())
 }
-fn identity(value: &Value) -> String {
+pub(crate) fn identity(value: &Value) -> String {
     if let Some(route) = routing(value) {
         let id = route
             .get("clientConnectionId")
@@ -313,7 +313,7 @@ fn matches_token(current: &Value, sent: &Value, reference: &Value) -> bool {
 pub fn dispatch(root: &Path, op: &str, params: &Value) -> Result<Value, String> {
     let mut store = Store::open(root);
     if op != "host.push.list" && !store.writable {
-        return Err("push registration file is malformed or uses a newer format".into());
+        return Err("push registration file is unreadable or uses a newer format".into());
     }
     match op {
         "host.push.list" => Ok(store.rows()),
@@ -496,7 +496,7 @@ mod tests {
         }
     }
     #[test]
-    fn activity_ids_are_literal_and_unreadable_bytes_are_preserved() {
+    fn activity_ids_are_literal() {
         let d = tempdir().unwrap();
         let incoming =
             json!({"platform":"ios","deviceId":"device-1","activityTokens":{"a/~":"token"}});
@@ -513,16 +513,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rows, json!([]));
-        std::fs::write(file_path(d.path()), [255]).unwrap();
-        assert!(
-            dispatch(
+    }
+    #[test]
+    fn a_damaged_file_is_replaced_by_the_next_registration() {
+        let incoming = json!({"platform":"ios","deviceId":"device-1","deviceToken":"token"});
+        for damaged in [
+            &[255_u8][..],
+            b"",
+            b"{ truncated",
+            b"[]",
+            br#"{"formatVersion":2}"#,
+            br#"{"formatVersion":2,"registrations":[{"deviceId":""}]}"#,
+        ] {
+            let d = tempdir().unwrap();
+            std::fs::write(file_path(d.path()), damaged).unwrap();
+            assert_eq!(
+                dispatch(d.path(), "host.push.list", &json!({})).unwrap(),
+                json!([])
+            );
+            // Reading alone leaves the file as it was.
+            assert_eq!(std::fs::read(file_path(d.path())).unwrap(), damaged);
+            let rows = dispatch(
                 d.path(),
                 "host.push.upsert",
-                &json!({"registration":incoming})
+                &json!({"registration":incoming}),
             )
-            .is_err()
-        );
-        assert_eq!(std::fs::read(file_path(d.path())).unwrap(), [255]);
+            .unwrap();
+            assert_eq!(rows[0]["deviceToken"], "token", "{damaged:?}");
+            assert_eq!(
+                dispatch(d.path(), "host.push.list", &json!({})).unwrap(),
+                rows
+            );
+        }
+        // Something that cannot be read at all is left alone.
+        let d = tempdir().unwrap();
+        std::fs::create_dir(file_path(d.path())).unwrap();
+        dispatch(
+            d.path(),
+            "host.push.upsert",
+            &json!({"registration":incoming}),
+        )
+        .unwrap_err();
     }
     use super::*;
     use tempfile::tempdir;

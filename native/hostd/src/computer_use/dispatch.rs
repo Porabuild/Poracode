@@ -135,6 +135,15 @@ impl ComputerUseVisionStore {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         inner.next_id = inner.next_id.wrapping_add(1);
         let entry_id = inner.next_id;
+        // Keep the last frame until this action has its own, so the preview
+        // does not go blank between actions.
+        let (image, captured_at) = inner
+            .entries
+            .get(thread_id)
+            .filter(|last| now.saturating_sub(last.state.updated_at) <= VISION_IDLE_EXPIRY_MS)
+            .map_or((None, None), |last| {
+                (last.state.image.clone(), last.state.captured_at)
+            });
         let entry = VisionEntry {
             id: entry_id,
             state_rev: 0,
@@ -143,8 +152,8 @@ impl ComputerUseVisionStore {
                 status: "running",
                 updated_at: now,
                 target,
-                image: None,
-                captured_at: None,
+                image,
+                captured_at,
             },
             capture,
             pending: None,
@@ -182,12 +191,6 @@ impl ComputerUseVisionStore {
         if entry.id != entry_id {
             return;
         }
-        if let Some(ref next_target) = target
-            && entry.state.target.as_ref() != Some(next_target)
-        {
-            entry.state.image = None;
-            entry.state.captured_at = None;
-        }
         entry.state.status = if failed { "error" } else { "idle" };
         entry.state.updated_at = now;
         if let Some(next_target) = target {
@@ -210,8 +213,11 @@ impl ComputerUseVisionStore {
         };
         entry.id = next_id;
         entry.state_rev = 0;
+        // The time says when the surface last acted, which picks the preview.
+        if entry.state.status == "running" {
+            entry.state.updated_at = now;
+        }
         entry.state.status = "idle";
-        entry.state.updated_at = now;
         entry.capture = None;
         entry.pending = None;
     }
@@ -250,7 +256,6 @@ impl ComputerUseVisionStore {
                 signal: Arc<(Mutex<bool>, Condvar)>,
             },
             Wait {
-                entry_id: u64,
                 signal: Arc<(Mutex<bool>, Condvar)>,
             },
             Ready(Value),
@@ -289,24 +294,20 @@ impl ComputerUseVisionStore {
                     CaptureStep::Ready(entry_mut.state.to_json(preview))
                 }
             } else if preview && let Some(signal) = entry.pending.clone() {
-                CaptureStep::Wait {
-                    entry_id: entry.id,
-                    signal,
-                }
+                CaptureStep::Wait { signal }
             } else {
                 CaptureStep::Ready(entry.state.to_json(preview))
             }
         };
 
-        let expected_id = match step {
+        match step {
             CaptureStep::Ready(val) => return Some(val),
-            CaptureStep::Wait { entry_id, signal } => {
+            CaptureStep::Wait { signal } => {
                 let (lock, cvar) = &*signal;
                 let mut done = lock.lock().unwrap_or_else(|p| p.into_inner());
                 while !*done {
                     done = cvar.wait(done).unwrap_or_else(|p| p.into_inner());
                 }
-                entry_id
             }
             CaptureStep::Start {
                 entry_id,
@@ -329,7 +330,12 @@ impl ComputerUseVisionStore {
                                 .image
                                 .as_deref()
                                 .is_none_or(is_valid_vision_image_data_url);
-                            if valid_image {
+                            // An unchanged picture keeps its state, so watchers
+                            // are not sent it again.
+                            let unchanged = frame.image.is_some()
+                                && frame.image == entry.state.image
+                                && (frame.target.is_none() || frame.target == entry.state.target);
+                            if valid_image && !unchanged {
                                 if let Some(image) = frame.image {
                                     entry.state.image = Some(image);
                                 }
@@ -345,16 +351,12 @@ impl ComputerUseVisionStore {
                 let mut done = lock.lock().unwrap_or_else(|p| p.into_inner());
                 *done = true;
                 cvar.notify_all();
-                entry_id
             }
-        };
+        }
 
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        // An action that began during the capture may have replaced the entry.
         let entry = inner.entries.get(thread_id)?;
-        if entry.id != expected_id {
-            drop(inner);
-            return self.read(thread_id, false, streaming);
-        }
         Some(entry.state.to_json(preview))
     }
 }
@@ -1761,16 +1763,81 @@ mod tests {
         assert_eq!(meta["status"], "idle");
         assert!(meta.get("image").is_none());
 
-        // Stop clears capture fn so advancing clock does not capture again
-        store.stop("t1");
+        // Stop clears capture fn so advancing clock does not capture again.
+        // A finished action keeps its time: it did not act again.
         now.fetch_add(2_000, Ordering::SeqCst);
+        store.stop("t1");
         let after_stop = store.read("t1", true, false).expect("idle after stop");
         assert_eq!(after_stop["status"], "idle");
+        assert_eq!(after_stop["updatedAt"], meta["updatedAt"]);
         assert_eq!(capture_count.load(Ordering::SeqCst), 2);
 
         // Idle expiry after 5 minutes
         now.fetch_add(5 * 60_000 + 1, Ordering::SeqCst);
         assert!(store.read("t1", true, false).is_none());
+    }
+
+    #[test]
+    fn vision_store_reports_an_unchanged_picture_once() {
+        let now = Arc::new(AtomicU64::new(10_000));
+        let clock = Arc::clone(&now);
+        let store = Arc::new(ComputerUseVisionStore::with_clock(Arc::new(move || {
+            clock.load(Ordering::SeqCst)
+        })));
+        let image = Arc::new(Mutex::new("data:image/jpeg;base64,b25l".to_owned()));
+        let shown = Arc::clone(&image);
+        let capture: VisionCaptureFn = Arc::new(move || {
+            Some(VisionFrame {
+                image: Some(shown.lock().unwrap().clone()),
+                target: None,
+            })
+        });
+        drop(store.begin("t", "click", None, Some(capture)));
+        let first = store.read("t", true, true);
+        now.fetch_add(100, Ordering::SeqCst);
+        assert_eq!(store.read("t", true, true), first);
+        *image.lock().unwrap() = "data:image/jpeg;base64,dHdv".to_owned();
+        now.fetch_add(100, Ordering::SeqCst);
+        assert_ne!(store.read("t", true, true), first);
+    }
+
+    #[test]
+    fn vision_store_keeps_the_last_frame_between_actions() {
+        const IMAGE: &str = "data:image/jpeg;base64,aGVsbG8=";
+        let now = Arc::new(AtomicU64::new(10_000));
+        let clock = Arc::clone(&now);
+        let store = Arc::new(ComputerUseVisionStore::with_clock(Arc::new(move || {
+            clock.load(Ordering::SeqCst)
+        })));
+        let capture: VisionCaptureFn = Arc::new(|| {
+            Some(VisionFrame {
+                image: Some(IMAGE.to_owned()),
+                target: None,
+            })
+        });
+        let first = store.begin("t", "click", Some("One".to_owned()), Some(capture));
+        let _ = store.read("t", true, false);
+        first.finish(false, Some("Two".to_owned()), None);
+        let moved = store.read("t", true, false).expect("finished entry");
+        assert_eq!(moved["target"], "Two");
+        assert_eq!(moved["image"], IMAGE);
+
+        // An action that begins during a capture still reports the last frame.
+        let weak = Arc::downgrade(&store);
+        let interrupted: VisionCaptureFn = Arc::new(move || {
+            let store = weak.upgrade()?;
+            drop(store.begin("t", "type", None, None));
+            None
+        });
+        drop(store.begin("t", "scroll", None, Some(interrupted)));
+        let next = store.read("t", true, false).expect("next entry");
+        assert_eq!(next["toolName"], "type");
+        assert_eq!(next["image"], IMAGE);
+
+        now.fetch_add(VISION_IDLE_EXPIRY_MS + 1, Ordering::SeqCst);
+        drop(store.begin("t", "click", None, None));
+        let expired = store.read("t", true, false).expect("fresh entry");
+        assert!(expired.get("image").is_none());
     }
 
     #[test]

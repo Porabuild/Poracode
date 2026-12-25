@@ -402,6 +402,143 @@ describe("Git preview", () => {
     useGitStore.setState({ statuses: {} });
     expectOnlyHeader(renderPreview("git").container, "Git");
   });
+
+  it("shows merge queue position, ejection alert, stack chip, and linked PR rows", () => {
+    const links = [
+      {
+        projectId: project.id,
+        repository: "owner/repo",
+        number: 42,
+        url: "https://example.test/pr/42",
+        source: "created" as const,
+        title: "Primary queued PR",
+        state: "open" as const,
+        isDraft: false,
+        isInMergeQueue: true,
+        mergeQueue: { state: "awaiting-checks" as const, position: 1 },
+        stack: { kind: "native" as const, number: 4, position: 2, size: 3, base: "main" },
+        linkedAt: "2026-10-19",
+        updatedAt: "2026-10-19",
+      },
+      {
+        projectId: project.id,
+        repository: "owner/repo",
+        number: 43,
+        url: "https://example.test/pr/43",
+        source: "manual" as const,
+        title: "Follow-up layer",
+        state: "open" as const,
+        isDraft: false,
+        isInMergeQueue: true,
+        mergeQueue: { state: "queued" as const, position: 2 },
+        stack: { kind: "native" as const, number: 4, position: 3, size: 3, base: "main" },
+        linkedAt: "2026-10-19",
+        updatedAt: "2026-10-19",
+      },
+      {
+        projectId: project.id,
+        repository: "owner/repo",
+        number: 44,
+        url: "https://example.test/pr/44",
+        source: "manual" as const,
+        title: "Third linked PR",
+        state: "merged" as const,
+        isDraft: false,
+        linkedAt: "2026-10-19",
+        updatedAt: "2026-10-19",
+      },
+      {
+        projectId: project.id,
+        repository: "owner/repo",
+        number: 45,
+        url: "https://example.test/pr/45",
+        source: "manual" as const,
+        title: "Fourth linked PR",
+        state: "open" as const,
+        isDraft: false,
+        linkedAt: "2026-10-19",
+        updatedAt: "2026-10-19",
+      },
+      {
+        projectId: project.id,
+        repository: "owner/repo",
+        number: 46,
+        url: "https://example.test/pr/46",
+        source: "manual" as const,
+        title: "Fifth linked PR",
+        state: "open" as const,
+        isDraft: false,
+        linkedAt: "2026-10-19",
+        updatedAt: "2026-10-19",
+      },
+    ];
+    useAppStore.setState({ threads: [{ ...thread, pullRequests: links }] });
+    useGitStore.setState({
+      worktreeStatuses: { [WORKTREE]: gitStatus() },
+      prData: {
+        [WORKTREE]: {
+          number: 42,
+          state: "open",
+          title: "Primary queued PR",
+          url: "https://example.test/pr/42",
+          baseBranch: "main",
+          isDraft: false,
+          isInMergeQueue: true,
+          mergeQueue: { state: "awaiting-checks", position: 1 },
+          stack: { kind: "native", number: 4, position: 2, size: 3, base: "main" },
+          updatedAt: "2026-10-19",
+        },
+      },
+      prDetails: {
+        [`${project.id}#42`]: {
+          headBranch: "feature/rail",
+          isInMergeQueue: true,
+          mergeQueue: { state: "awaiting-checks", position: 1 },
+        } as never,
+      },
+    });
+    const first = renderPreview("git", WORKTREE);
+    expect(rowValue("Pull request")).toHaveTextContent("#42 Queued #12/3");
+    expect(rowValue("Pull requests")).toHaveTextContent("4");
+    expect(screen.getByText("+1 more")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Follow-up layer/ }));
+    expect(usePanelStore.getState().prReviewContext).toEqual({
+      projectId: project.id,
+      prNumber: 43,
+      prKey: `__review:${project.id}#43`,
+      skipLocalSync: true,
+    });
+    first.unmount();
+
+    // Ejected state when no longer queued
+    useGitStore.setState({
+      prData: {
+        [WORKTREE]: {
+          number: 42,
+          state: "open",
+          title: "Primary ejected PR",
+          url: "https://example.test/pr/42",
+          baseBranch: "main",
+          isDraft: false,
+          isInMergeQueue: false,
+          updatedAt: "2026-10-19",
+        },
+      },
+      prDetails: {
+        [`${project.id}#42`]: {
+          headBranch: "feature/rail",
+          isInMergeQueue: false,
+          mergeQueueRemoval: {
+            id: "rm-1",
+            removedAt: "2026-10-19T00:00:00.000Z",
+            reason: "checks-failed",
+          },
+        } as never,
+      },
+    });
+    renderPreview("git", WORKTREE);
+    expect(screen.getByText("Removed from merge queue: checks failed")).toBeInTheDocument();
+  });
 });
 
 describe("Files preview", () => {

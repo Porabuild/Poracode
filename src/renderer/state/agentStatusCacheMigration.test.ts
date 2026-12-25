@@ -5,6 +5,76 @@ import { migrateAgentStatusCache } from "./agentStatusCacheMigration";
 import { makeStatus } from "./agentStatusesStore.testFixtures";
 
 describe("migrateAgentStatusCache", () => {
+  it("re-probes Antigravity rows saved before dynamic model and thinking discovery", () => {
+    const stale = makeStatus({ kind: "antigravity", version: "1.6.3" });
+    const other = makeStatus({ kind: "codex" });
+    const state = { agentStatuses: [stale, other] };
+    expect(migrateAgentStatusCache(state, 93).agentStatuses).toEqual([other]);
+    expect(migrateAgentStatusCache(state, 94).agentStatuses).toEqual([other]);
+    expect(migrateAgentStatusCache(state, 95).agentStatuses).toEqual([stale, other]);
+  });
+
+  it("refreshes stale login commands and CLI versions without resetting other agents", () => {
+    const login = makeStatus({ kind: "antigravity", loginCommand: "agy", authState: "unknown" });
+    const version = makeStatus({ kind: "copilot", version: "1.0.129." });
+    const other = makeStatus({ kind: "codex" });
+    const state = { agentStatuses: [login, version, other] };
+    expect(migrateAgentStatusCache(state, 89)).toMatchObject({
+      agentStatuses: [other],
+      hasCompletedDiscovery: true,
+    });
+  });
+
+  it.each([88, 89, 91])(
+    "re-probes stale Grok and Qwen profiles from v%i without losing discovery history",
+    (version) => {
+      const grok = makeStatus({ kind: "grok:work" });
+      const qwen = makeStatus({ kind: "qwen" });
+      const other = makeStatus();
+      const state = {
+        agentStatuses: [grok, qwen, other],
+        wslAgentStatuses: [{ ...grok, envKind: "wsl" as const, envDistro: "Ubuntu" }],
+      };
+      expect(migrateAgentStatusCache(state, version)).toMatchObject({
+        agentStatuses: [other],
+        wslAgentStatuses: [],
+        hasCompletedDiscovery: true,
+      });
+      expect(migrateAgentStatusCache(state, 92)).toMatchObject(state);
+    },
+  );
+
+  it("re-probes v90 devin entries on v91 migration while keeping other providers", () => {
+    const devin = makeStatus({ kind: "devin", label: "Devin" });
+    const devinProfile = makeStatus({ kind: "devin:work", label: "Devin Work" });
+    const codex = makeStatus({ kind: "codex", label: "Codex" });
+    const copilot = makeStatus({ kind: "copilot", label: "GitHub Copilot" });
+    const state = {
+      agentStatuses: [devin, devinProfile, codex, copilot],
+      wslAgentStatuses: [{ ...devin, envKind: "wsl" as const, envDistro: "Ubuntu" }],
+    };
+    expect(migrateAgentStatusCache(state, 90)).toMatchObject({
+      agentStatuses: [codex, copilot],
+      wslAgentStatuses: [],
+      hasCompletedDiscovery: true,
+    });
+    expect(migrateAgentStatusCache(state, 91)).toMatchObject({
+      agentStatuses: [devin, devinProfile, codex, copilot],
+      wslAgentStatuses: [{ ...devin, envKind: "wsl", envDistro: "Ubuntu" }],
+    });
+  });
+
+  it("re-probes v92 Claude rows that offer no read-only workspace", () => {
+    const claude = makeStatus({ kind: "claude" });
+    const other = makeStatus();
+    const state = { agentStatuses: [claude, other] };
+    expect(migrateAgentStatusCache(state, 92)).toMatchObject({
+      agentStatuses: [other],
+      hasCompletedDiscovery: true,
+    });
+    expect(migrateAgentStatusCache(state, 93).agentStatuses).toEqual([claude, other]);
+  });
+
   it.each([36, 37, 43])(
     "invalidates v%i catalogs that omitted confirmed empty effort ladders",
     (version) => {
@@ -679,6 +749,28 @@ describe("migrateAgentStatusCache", () => {
       hasCompletedDiscovery: true,
       agentStatuses: keptKinds,
       wslAgentStatuses: keptWsl,
+      windowsLoaded: false,
+      wslLoaded: false,
+    });
+  });
+
+  it("re-probes v94 antigravity rows on v95 migration while keeping other providers", () => {
+    const staleAntigravity = makeStatus({ kind: "antigravity", label: "Antigravity" });
+    const keptClaude = makeStatus({ kind: "claude", label: "Claude" });
+    const previous = {
+      agentStatuses: [staleAntigravity, keptClaude],
+      wslAgentStatuses: [
+        { ...staleAntigravity, envKind: "wsl" as const, envDistro: "Ubuntu" },
+        { ...keptClaude, envKind: "wsl" as const, envDistro: "Ubuntu" },
+      ],
+      windowsLoaded: true,
+      wslLoaded: true,
+    };
+    expect(migrateAgentStatusCache(previous, 94)).toEqual({
+      ...previous,
+      hasCompletedDiscovery: true,
+      agentStatuses: [keptClaude],
+      wslAgentStatuses: [{ ...keptClaude, envKind: "wsl", envDistro: "Ubuntu" }],
       windowsLoaded: false,
       wslLoaded: false,
     });

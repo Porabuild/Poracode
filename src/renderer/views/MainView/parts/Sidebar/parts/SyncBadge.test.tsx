@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
-import type { GitStatusResult, Project } from "@/shared/contracts";
+import type { GitStatusResult, Project, Thread } from "@/shared/contracts";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { resetGitReviewActionStore } from "@/renderer/state/gitReviewActionStore";
@@ -10,7 +10,7 @@ import { SyncBadge } from "./SyncBadge";
 
 const bridgeMock = vi.hoisted(() => ({
   gitPull: vi.fn<() => Promise<void>>(),
-  gitPush: vi.fn<() => Promise<void>>(),
+  gitPush: vi.fn<(input: unknown) => Promise<void>>(),
   gitSync: vi.fn<() => Promise<void>>(),
   getGitStatus: vi.fn<() => Promise<GitStatusResult>>(),
 }));
@@ -93,6 +93,32 @@ describe("SyncBadge", () => {
     await waitFor(() => {
       expect(toastMock.danger).toHaveBeenCalledWith("remote rejected");
     });
+  });
+
+  it("pushes the branch the worktree is on now, not the one its thread started with", async () => {
+    const worktreePath = "/repo/wt";
+    useAppStore.setState({
+      threads: [
+        { id: "t1", projectId: project.id, worktreePath, worktreeBranch: "old-branch" } as Thread,
+      ],
+    });
+    useGitStore.setState({
+      worktreeStatuses: {
+        [worktreePath]: makeStatus({ branch: "new-branch", ahead: 1, behind: 0 }),
+      },
+      worktrees: {
+        [project.id]: [{ path: worktreePath, branch: "new-branch", commit: "abc", isMain: false }],
+      },
+    });
+
+    render(<SyncBadge projectId={project.id} worktreePath={worktreePath} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Push/ }));
+
+    await waitFor(() =>
+      expect(bridgeMock.gitPush).toHaveBeenCalledWith(
+        expect.objectContaining({ branch: "new-branch" }),
+      ),
+    );
   });
 
   it("shares in-flight state across duplicate project badges", async () => {

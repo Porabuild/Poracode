@@ -36,9 +36,11 @@ process.once("exit", () => {
   }
 });
 
-function compilerArtifact(args) {
+function compilerArtifact(args, { env }) {
+  const targetDirectory = args[args.indexOf("--target-dir") + 1];
+  assert.equal(env.CARGO_BUILD_BUILD_DIR, targetDirectory, "no reused intermediates");
   return join(
-    args[args.indexOf("--target-dir") + 1],
+    targetDirectory,
     args[args.indexOf("--target") + 1],
     "launcher",
     "poracode-service-launcher.exe",
@@ -67,7 +69,7 @@ function fakeCompiler(command, args, options) {
   bytes.writeUInt16LE(240, 84);
   bytes.writeUInt16LE(0x20b, 88);
   bytes.writeUInt16LE(2, 156);
-  const compiled = compilerArtifact(args);
+  const compiled = compilerArtifact(args, options);
   mkdirSync(dirname(compiled), { recursive: true });
   writeFileSync(compiled, bytes);
 }
@@ -173,7 +175,7 @@ if (process.platform === "win32") {
               const result = fakeCompiler(command, args, options);
               if (command === "cargo") {
                 targetDirectory = args[args.indexOf("--target-dir") + 1];
-                const file = compilerArtifact(args);
+                const file = compilerArtifact(args, options);
                 const bytes = readFileSync(file);
                 bytes[511] = 1;
                 writeFileSync(file, bytes);
@@ -249,7 +251,8 @@ if (process.platform === "win32") {
           outDir,
           run: (command, args, options) => {
             const value = fakeCompiler(command, args, options);
-            if (command === "cargo") writeFileSync(compilerArtifact(args), "not a GUI executable");
+            if (command === "cargo")
+              writeFileSync(compilerArtifact(args, options), "not a GUI executable");
             return value;
           },
         }),
@@ -302,7 +305,7 @@ if (process.platform === "win32") {
     });
     return { own, prefix, profile, nonce, child, closed };
   }
-  await test("future manifest refuses before compiler or staged-file replacement", () => {
+  await test("future manifest refuses before compiler or staged-file replacement", (t) => {
     const future = join(root, "future");
     mkdirSync(future);
     const path = join(future, "manifest.json"),
@@ -321,17 +324,22 @@ if (process.platform === "win32") {
     );
     assert.equal(compiled, false);
     assert.equal(readFileSync(path, "utf8"), before);
-    const alias = join(root, "checkout alias");
-    symlinkSync(process.cwd(), alias, "junction");
+    const alias = join(root, "scripts alias");
+    symlinkSync(resolve("scripts"), alias, "junction");
+    t.after(() => unlinkSync(alias));
+    assert(
+      !root.startsWith(realpathSync.native(alias) + sep),
+      "The alias must not loop back to the fixture.",
+    );
     const command = spawnSync(
       process.execPath,
-      [join(alias, "scripts", "prepare-service-launcher.mjs"), "--out-dir", future],
+      [join(alias, "prepare-service-launcher.mjs"), "--out-dir", future],
       { windowsHide: true, encoding: "utf8" },
     );
     assert.notEqual(
       command.status,
       0,
-      "The CLI must execute its refusal through an aliased checkout.",
+      "The CLI must execute its refusal through an aliased scripts directory.",
     );
     assert.match(command.stderr, /formatVersion/);
     assert.equal(readFileSync(path, "utf8"), before);

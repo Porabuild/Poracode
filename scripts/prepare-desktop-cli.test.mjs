@@ -58,7 +58,7 @@ void test("Windows packaging requires the exact helper for every selected archit
   bytes.writeUInt16LE(240, 84);
   bytes.writeUInt16LE(0x20b, 88);
   bytes.writeUInt16LE(2, 156);
-  writeFileSync(join(ownerRoot, "win32-x64/pty-job-owner-v1.exe"), bytes);
+  writeFileSync(join(ownerRoot, "win32-x64/poracode-pty-job-owner.exe"), bytes);
   const manifest = {
     formatVersion: 1,
     protocolVersion: 1,
@@ -66,7 +66,7 @@ void test("Windows packaging requires the exact helper for every selected archit
     sourceSha256: "a".repeat(64),
     targets: {
       "win32-x64": {
-        relativePath: "win32-x64/pty-job-owner-v1.exe",
+        relativePath: "win32-x64/poracode-pty-job-owner.exe",
         bytes: bytes.length,
         sha256: createHash("sha256").update(bytes).digest("hex"),
       },
@@ -80,9 +80,9 @@ void test("Windows packaging requires the exact helper for every selected archit
   mkdirSync(join(ownerRoot, "win32-arm64"));
   const arm = Buffer.from(bytes);
   arm.writeUInt16LE(0xaa64, 68);
-  writeFileSync(join(ownerRoot, "win32-arm64/pty-job-owner-v1.exe"), arm);
+  writeFileSync(join(ownerRoot, "win32-arm64/poracode-pty-job-owner.exe"), arm);
   manifest.targets["win32-arm64"] = {
-    relativePath: "win32-arm64/pty-job-owner-v1.exe",
+    relativePath: "win32-arm64/poracode-pty-job-owner.exe",
     bytes: arm.length,
     sha256: createHash("sha256").update(arm).digest("hex"),
   };
@@ -629,6 +629,11 @@ await test("packages real Sentry-injected bytes from the existing runtime manife
     sha256: createHash("sha256").update(moduleCode).digest("hex"),
   });
   writeFileSync(manifestPath, JSON.stringify(before));
+  // Injection only covers code with a source map beside it, as in a release build.
+  for (const { path } of before.files) {
+    const map = { version: 3, sources: ["source.ts"], names: [], mappings: "AAAA" };
+    writeFileSync(join(input.main, `${path}.map`), JSON.stringify(map));
+  }
   const options = {
     stageRoot: join(input.root, "injected-stage"),
     mainBundleDir: input.main,
@@ -638,13 +643,15 @@ await test("packages real Sentry-injected bytes from the existing runtime manife
   const inject = () =>
     execFileSync(
       process.execPath,
-      [
-        join(repoRoot, "node_modules/@sentry/cli/bin/sentry-cli"),
-        "sourcemaps",
-        "inject",
-        input.main,
-      ],
-      { stdio: "pipe" },
+      [join(repoRoot, "node_modules/@sentry/cli/dist/bin.cjs"), "sourcemap", "inject", input.main],
+      {
+        stdio: "pipe",
+        env: {
+          ...process.env,
+          SENTRY_CLI_NO_TELEMETRY: "1",
+          SENTRY_CONFIG_DIR: join(input.root, "sentry-config"),
+        },
+      },
     );
   transformRuntimeClosure(input.main, () => {
     inject();

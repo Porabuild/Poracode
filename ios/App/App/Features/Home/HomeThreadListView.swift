@@ -26,7 +26,7 @@ struct HomeThreadListView<Footer: View>: View {
   var body: some View {
     ScrollView {
       LazyVStack(spacing: 7) {
-        threadRows(entries)
+        threadRows(entries, gapBefore: HomeThreadListPresentation.pinnedGapEntryID(in: entries))
         if completedCount > 0 {
           DisclosureGroup(isExpanded: $isCompletedSectionExpanded) {
             threadRows(completedEntries)
@@ -52,13 +52,16 @@ struct HomeThreadListView<Footer: View>: View {
     .background(listBackground ?? palette.background)
   }
 
-  private func threadRows(_ entries: [HomeThreadListEntry]) -> some View {
+  private func threadRows(_ entries: [HomeThreadListEntry], gapBefore gapEntryID: String? = nil) -> some View {
     ForEach(entries) { entry in
-      switch entry {
-      case .thread(let item): threadButton(item, grouped: false)
-      case .worktree(let group): worktreeSection(group)
-      case .conversation(let group): conversationSection(group)
+      Group {
+        switch entry {
+        case .thread(let item): threadButton(item, grouped: false)
+        case .worktree(let group): worktreeSection(group)
+        case .conversation(let group): conversationSection(group)
+        }
       }
+      .padding(.top, entry.id == gapEntryID ? 16 : 0)
     }
   }
 

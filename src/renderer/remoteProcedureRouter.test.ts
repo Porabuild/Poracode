@@ -1060,6 +1060,30 @@ describe("remote procedure routing registry", () => {
     },
   );
 
+  it("uses the paired socket for checkout watches and never mutates the desktop watch", async () => {
+    const setGitWatch = vi.fn<NonNullable<RemoteProcedureHost["setGitWatch"]>>();
+    registerRemoteProcedureHost({ ...host, setGitWatch });
+    await remoteResult(
+      decide("gitWatchProject", {
+        projectId: "projected-project",
+        projectLocation: remoteLocation,
+      }),
+    );
+    await remoteResult(
+      decide("gitWatchWorktrees", {
+        projectId: "projected-project",
+        worktreePaths: ["/repo/topic"],
+      }),
+    );
+    await remoteResult(decide("gitUnwatchProject", { projectId: "projected-project" }));
+    expect(setGitWatch.mock.calls).toEqual([
+      ["d1", "remote-project", []],
+      ["d1", "remote-project", ["/repo/topic"]],
+      ["d1", "remote-project", null],
+    ]);
+    expect(callRemoteProcedure).not.toHaveBeenCalled();
+  });
+
   it("sends the host's project id with a location-owned project watch", async () => {
     await remoteResult(
       decide("gitWatchProject", {

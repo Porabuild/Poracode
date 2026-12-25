@@ -10,11 +10,7 @@ import { ProcessCleanup } from "./harness/processCleanup.ts";
 import { startRealHost, type RealHostHandle } from "./harness/realHost.ts";
 import { findRepoRoot } from "./harness/paths.ts";
 import { ProfileClient } from "./helpers/concurrencyProfileClient.ts";
-import {
-  acquireDeviceCredential,
-  allocateLoopbackPort,
-  closeProfileClients,
-} from "./helpers/profileClientFactory.ts";
+import { acquireDeviceCredential, closeProfileClients } from "./helpers/profileClientFactory.ts";
 import { ConstrainedTcpProxy } from "./helpers/constrainedTcpProxy.ts";
 import { expectOk } from "./helpers/sharedHostWorkload.ts";
 import { writeExperimentArtifact } from "./helpers/experimentArtifacts.ts";
@@ -51,7 +47,7 @@ it("installs a full-window v2 baseline through a 32 kbps / 1.5 s RTT link", asyn
   let proxy: ConstrainedTcpProxy | undefined;
   try {
     host = await startRealHost({
-      port: await allocateLoopbackPort(),
+      port: 0,
       cleanup,
       baseDirRoot: join(repoRoot, "tmp", ".tmp", "cursor-sync-v2-qa"),
     });
@@ -238,7 +234,7 @@ it("serves a resuming v2 client only the uncovered suffix on a real host", async
   let host: RealHostHandle | undefined;
   try {
     host = await startRealHost({
-      port: await allocateLoopbackPort(),
+      port: 0,
       cleanup,
       baseDirRoot: join(repoRoot, "tmp", ".tmp", "cursor-sync-v2-qa"),
     });
@@ -255,24 +251,32 @@ it("serves a resuming v2 client only the uncovered suffix on a real host", async
     });
     expectOk(started.status, "terminal start", started.body);
     expect((await healthy.watchTerminalReliable(shellId, "healthy-watch")).status).toBe("ready");
-    const write = async (label: string) => {
+    const write = async (label: "FIRST" | "SECOND") => {
+      // Make both spans substantial and the retained one larger. Shell echo
+      // and prompt redraws alone can produce more bytes after the disconnect.
+      const units = label === "FIRST" ? 32_768 : 4096;
+      // Another knock may already be queued when the client sees the marker.
+      // Emit each payload once, even if the PTY drains that knock after detach.
+      const sent = `cursorSyncSent${label}`;
       const result = await healthy.fetchJson("write", `/api/threads/${shellId}/terminal/write`, {
         method: "POST",
         body: {
           data:
             process.platform === "win32"
-              ? `[Console]::WriteLine(('RESUME-{0}-OK' -f '${label}'))\r`
-              : `printf 'RESUME-%s-OK\\n' '${label}'\r`,
+              ? `if (-not $${sent}) { [Console]::WriteLine(('x' * ${units})); [Console]::WriteLine(('RESUME-{0}-OK' -f '${label}')); $${sent}=1 }\r`
+              : `if [ -z "$${sent}" ]; then printf '%0${units}d\\nRESUME-%s-OK\\n' 0 '${label}'; ${sent}=1; fi\r`,
         },
       });
       expectOk(result.status, "terminal write", result.body);
     };
     // Writes racing prompt/direnv activity can be echoed without executing;
     // keep knocking until this marker's output provably landed.
-    const writeUntilSeen = async (label: string) => {
+    const writeUntilSeen = async (label: "FIRST" | "SECOND") => {
       await expect
         .poll(
           async () => {
+            const text = healthy.terminalState("healthy-watch")?.assembledText ?? "";
+            if (text.includes(`RESUME-${label}-OK`)) return text;
             await write(label);
             return healthy.terminalState("healthy-watch")?.assembledText ?? "";
           },
@@ -305,29 +309,29 @@ it("serves a resuming v2 client only the uncovered suffix on a real host", async
       )
       .toContain("WARM-go-OK");
 
-    const chunksSeen: Array<{ resumeServed: boolean; units: number }> = [];
+    const chunksSeen: Array<{ resumeServed: boolean; fromCursor: number; data: string }> = [];
     const errors: unknown[] = [];
     let installed = 0;
-    let sender: ((message: unknown) => boolean) | null = null;
+    let resumeCursor: number | undefined;
     const attach = (ws: WebSocket) => {
       ws.on("message", (raw) => {
         const parsed = remoteWebSocketServerMessageSchema.safeParse(JSON.parse(raw.toString()));
         if (!parsed.success) return;
         const message = parsed.data;
         if (message.type === "terminal-watch-baseline-chunk") {
-          chunksSeen.push({
-            resumeServed: message.cursorSync.resumeServed,
-            units: message.cursorSync.data.length,
-          });
+          chunksSeen.push(message.cursorSync);
         }
         feed.handleServerMessage(message);
       });
-      sender = (message: unknown) => {
-        if (ws.readyState !== WebSocket.OPEN) return false;
-        ws.send(JSON.stringify(message));
-        return true;
-      };
-      feed.setSender(sender as never, { cursorSyncVersion: 2 });
+      feed.setSender(
+        (message) => {
+          if (ws.readyState !== WebSocket.OPEN) return false;
+          if (message.type === "terminal-watch") resumeCursor = message.cursorSync?.resume?.cursor;
+          ws.send(JSON.stringify(message));
+          return true;
+        },
+        { cursorSyncVersion: 2 },
+      );
     };
 
     feed.watch(shellId, {
@@ -346,7 +350,8 @@ it("serves a resuming v2 client only the uncovered suffix on a real host", async
     await expect.poll(() => installed, { timeout: 20_000 }).toBe(1);
     expect(chunksSeen.every((c) => !c.resumeServed)).toBe(true);
     const coldChunks = chunksSeen.length;
-    const coldUnits = chunksSeen.reduce((total, c) => total + c.units, 0);
+    const cold = chunksSeen.map((c) => c.data).join("");
+    expect(cold).toContain("RESUME-FIRST-OK");
 
     // Detach, produce new bytes, reattach: the resume presents the cache
     // cursor and the server serves only the suffix.
@@ -360,16 +365,18 @@ it("serves a resuming v2 client only the uncovered suffix on a real host", async
     await expect.poll(() => installed, { timeout: 20_000 }).toBe(2);
     expect(errors).toEqual([]);
     expect(chunksSeen.every((c) => c.resumeServed)).toBe(true);
-    // The suffix must be strictly smaller than a cold re-download of the
-    // same window — resume honored the presented cursor. (Retries from the
-    // knocking writer and prompt redraws are part of that suffix.)
-    expect(chunksSeen.reduce((total, c) => total + c.units, 0)).toBeLessThan(coldUnits);
+    const suffix = chunksSeen.map((c) => c.data).join("");
+    expect(resumeCursor).toBeDefined();
+    expect(chunksSeen[0]?.fromCursor).toBe(resumeCursor);
+    expect(suffix).not.toContain("RESUME-FIRST-OK");
+    expect(suffix).toContain("RESUME-SECOND-OK");
+    expect(suffix.length).toBeLessThan(cold.length);
     expect(healthy.terminalState("healthy-watch")!.assembledText).toContain("RESUME-FIRST-OK");
     expect(healthy.terminalState("healthy-watch")!.assembledText).toContain("RESUME-SECOND-OK");
     writeExperimentArtifact(repoRoot, "cursor-sync-v2-resume.json", {
       coldBaselineChunks: coldChunks,
       resumeChunks: chunksSeen.length,
-      resumeUnits: chunksSeen.reduce((total, c) => total + c.units, 0),
+      resumeUnits: suffix.length,
       installed,
       watchErrors: errors.length,
       scope: "Real host + real PTY; reconnecting v2 client receives only the uncovered suffix.",
@@ -398,7 +405,7 @@ it("delivers the app heartbeat mid-baseline through the 32 kbps link", async () 
   let proxy: ConstrainedTcpProxy | undefined;
   try {
     host = await startRealHost({
-      port: await allocateLoopbackPort(),
+      port: 0,
       cleanup,
       baseDirRoot: join(repoRoot, "tmp", ".tmp", "cursor-sync-v2-qa"),
     });

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   GhListPullRequestsPayload,
@@ -24,7 +24,7 @@ vi.mock("@/renderer/bridge", () => ({
   readBridge: () => bridge,
 }));
 
-import { usePullRequestListData } from "./usePullRequestListData";
+import { resetPullRequestListCache, usePullRequestListData } from "./usePullRequestListData";
 
 function project(id: string, remoteServerId?: string): Project {
   return {
@@ -83,6 +83,7 @@ function runtime(status: RemoteServerRuntime["status"]): RemoteServerRuntime {
 
 describe("usePullRequestListData", () => {
   beforeEach(() => {
+    resetPullRequestListCache();
     bridge.ghListPullRequests.mockReset().mockResolvedValue({ pullRequests: [] });
     bridge.forgeListPullRequestsInState.mockReset().mockResolvedValue({ pullRequests: [] });
     useGitStore.setState({ statuses: {}, worktrees: {}, prData: {} });
@@ -101,6 +102,82 @@ describe("usePullRequestListData", () => {
     expect(result.current.projects.map((item) => item.id).toSorted()).toEqual(["local", "online"]);
     expect(bridge.ghListPullRequests).toHaveBeenCalledTimes(2);
     expect(result.current.failures).toEqual([]);
+  });
+
+  describe("reopening the page", () => {
+    function pendingList() {
+      let resolve!: (result: GhListPullRequestsResult) => void;
+      bridge.ghListPullRequests.mockImplementationOnce(
+        () => new Promise((done) => (resolve = done)),
+      );
+      return (result: GhListPullRequestsResult) => act(async () => resolve(result));
+    }
+    const numbers = (hook: { current: ReturnType<typeof usePullRequestListData> }) =>
+      hook.current.entries.map((entry) => entry.summary.pr.number);
+
+    beforeEach(() => useAppStore.setState({ projects: [project("local")] }));
+
+    it("shows the last rows on the first frame and replaces them when the refetch lands", async () => {
+      bridge.ghListPullRequests.mockResolvedValueOnce({
+        pullRequests: [summary(42)],
+        viewerLogin: "viewer",
+      });
+      const first = renderHook(() => usePullRequestListData({ state: "open" }));
+      await waitFor(() => expect(first.result.current.loading).toBe(false));
+      first.unmount();
+
+      const answer = pendingList();
+      const { result } = renderHook(() => usePullRequestListData({ state: "open" }));
+      expect(numbers(result)).toEqual([42]);
+      expect(result.current.accountKey(result.current.entries[0]!)).toBeTruthy();
+      expect(result.current).toMatchObject({ loading: true, loadingRows: false });
+
+      await answer({ pullRequests: [summary(43)] });
+      expect(numbers(result)).toEqual([43]);
+      expect(result.current.loading).toBe(false);
+    });
+
+    it("keeps an answer that lands after the page closed", async () => {
+      const answer = pendingList();
+      const first = renderHook(() => usePullRequestListData({ state: "open" }));
+      expect(first.result.current.loadingRows).toBe(true);
+      first.unmount();
+      await answer({ pullRequests: [summary(42)] });
+
+      pendingList();
+      const { result } = renderHook(() => usePullRequestListData({ state: "open" }));
+      expect(numbers(result)).toEqual([42]);
+    });
+
+    it("keeps the later request's answer when an earlier one lands after it", async () => {
+      const now = vi.spyOn(Date, "now");
+      now.mockReturnValue(1_000);
+      const answerEarlier = pendingList();
+      renderHook(() => usePullRequestListData({ state: "open" })).unmount();
+      now.mockReturnValue(2_000);
+      const answerLater = pendingList();
+      renderHook(() => usePullRequestListData({ state: "open" })).unmount();
+      now.mockReturnValue(3_000);
+      await answerLater({ pullRequests: [summary(43)] });
+      await answerEarlier({ pullRequests: [summary(42)] });
+
+      pendingList();
+      const { result } = renderHook(() => usePullRequestListData({ state: "open" }));
+      expect(numbers(result)).toEqual([43]);
+      now.mockRestore();
+    });
+
+    it("does not reuse rows of another state", async () => {
+      bridge.ghListPullRequests.mockResolvedValueOnce({ pullRequests: [summary(42)] });
+      const first = renderHook(() => usePullRequestListData({ state: "open" }));
+      await waitFor(() => expect(first.result.current.loading).toBe(false));
+      first.unmount();
+
+      bridge.forgeListPullRequestsInState.mockReturnValue(new Promise(() => {}));
+      const { result } = renderHook(() => usePullRequestListData({ state: "merged" }));
+      expect(numbers(result)).toEqual([]);
+      expect(result.current.loadingRows).toBe(true);
+    });
   });
 
   it("projects a successful local state change into the stale open-list snapshot", async () => {

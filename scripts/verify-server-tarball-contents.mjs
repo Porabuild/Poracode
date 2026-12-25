@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SIDECAR_RUNTIME_PACKAGES } from "./assemble-server-tarball.mjs";
 import { readServerNativeOverlay } from "./server-native-overlay.mjs";
 import { resolveTar, tarCommand } from "./server-host-tools.mjs";
 
@@ -14,6 +15,9 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
   const required = new Set([
     "npm-shrinkwrap.json",
     "lib/sidecarEntry.cjs",
+    ...Object.entries(SIDECAR_RUNTIME_PACKAGES).flatMap(([name, files]) =>
+      files.map((file) => `lib/node_modules/${name}/${file}`),
+    ),
     "renderer/index.html",
     "native-overlay/overlay.json",
     "resources/wsl-helpers/pi-mcp-extension.mjs",
@@ -26,7 +30,7 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
       required.add("resources/service-launcher/manifest.json");
       required.add(`resources/service-launcher/${target}/service-launcher-v1.exe`);
       required.add("resources/pty-job-owner/manifest.json");
-      required.add(`resources/pty-job-owner/${target}/pty-job-owner-v1.exe`);
+      required.add(`resources/pty-job-owner/${target}/poracode-pty-job-owner.exe`);
     }
     required.add("resources/execd/manifest.json");
     required.add(`resources/execd/${target}/execd-v1${target.startsWith("win32-") ? ".exe" : ""}`);

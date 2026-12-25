@@ -32,6 +32,12 @@ import {
 import { forgetHistoryBaselines } from "@/renderer/state/historyBaselines";
 import { purgeRecentHistoryForConnection } from "@/renderer/browser/recentHistoryCache";
 import { refreshSlashCommandCatalogs } from "./slashCommandCatalogs";
+import {
+  beginBoundedCatalogAttempt,
+  boundedCatalogRemovalMark,
+  installBoundedCatalogShellPage,
+  noteBoundedCatalogLegacy,
+} from "./catalog/boundedCatalogController";
 import { syncRemoteGitSummaries } from "./gitSummaries";
 import { replaceCachedProjects } from "./projectCache";
 import { syncRemoteGitStateSnapshot } from "./gitState";
@@ -217,9 +223,14 @@ export function createPairingActions(deps: PairingActionDeps) {
     });
     const client = factory(normalized, tokenResult.accessToken);
     if (input.certFingerprint) client.setCertFingerprintPin(input.certFingerprint);
-    const [environment, snapshot, agentStatuses] = await Promise.all([
+    const removalMark = boundedCatalogRemovalMark();
+    const [environment, shell, agentStatuses, hostCapabilities] = await Promise.all([
       client.environment(),
-      client.snapshot({ threadListPageLimit: REMOTE_SHELL_THREAD_PAGE_LIMIT }),
+      client.boundedShellSnapshot({
+        order: "manual",
+        threadLimit: REMOTE_SHELL_THREAD_PAGE_LIMIT,
+        summaries: false,
+      }),
       client
         .agentStatuses({ omitSlashCommands: true })
         .then((statuses) =>
@@ -227,7 +238,12 @@ export function createPairingActions(deps: PairingActionDeps) {
             client.agentSlashCommands(kind).then((result) => result.commands),
           ),
         ),
+      client.describeHost().catch(() => undefined),
     ]);
+    const snapshot =
+      shell.negotiation === "bounded"
+        ? shell.page
+        : await client.snapshot({ threadListPageLimit: REMOTE_SHELL_THREAD_PAGE_LIMIT });
     // v2 connection key: direct/ssh records keep `connectionId === desktopId`,
     // so persisted vault keys, pins, and projections stay byte-identical.
     const connectionId = environment.desktopId;
@@ -268,7 +284,8 @@ export function createPairingActions(deps: PairingActionDeps) {
     disposeEnvironmentParentSession(connectionId);
     disposeDirectImageSession(connectionId);
     const incarnation = acquireConnectionIncarnation(connectionId);
-    let record: RemoteServerRecord = {
+    const record: RemoteServerRecord = {
+      ...(hostCapabilities ? { hostCapabilities } : {}),
       connectionId,
       desktopId: environment.desktopId,
       // Every fresh authorization gets its own cache identity.
@@ -290,12 +307,6 @@ export function createPairingActions(deps: PairingActionDeps) {
       ...(environment.hostMode ? { hostMode: environment.hostMode } : {}),
       transport: input.transport,
     };
-    try {
-      const hostCapabilities = await client.describeHost();
-      record = { ...record, hostCapabilities };
-    } catch {
-      // Fail closed: pairing still succeeds without a describe.
-    }
     const pendingRuntime = {
       status: "connecting" as const,
       projects: snapshot.projects,
@@ -368,21 +379,24 @@ export function createPairingActions(deps: PairingActionDeps) {
         [connectionId]: pendingRuntime,
       },
     }));
-    syncRemoteAppRows(connectionId, snapshot.projects, snapshot.threads);
-    if (snapshot.gitSummariesByThread) {
-      syncRemoteGitSummaries(connectionId, snapshot.gitSummariesByThread);
-    }
-    if (snapshot.gitState) syncRemoteGitStateSnapshot(connectionId, snapshot.gitState);
     setRemoteServerSnapshotSeq(connectionId, snapshot.snapshotSeq, snapshot.snapshotEpoch);
     // Pairing overwrites the seq baseline; stale per-thread marks from a
     // previous pairing of the same host must not refuse this snapshot.
     clearRemoteThreadAppliedSeqs(connectionId);
+    if (shell.negotiation === "bounded") {
+      beginBoundedCatalogAttempt(connectionId);
+      installBoundedCatalogShellPage(connectionId, shell.page, removalMark);
+    } else {
+      noteBoundedCatalogLegacy(connectionId);
+      syncRemoteAppRows(connectionId, snapshot.projects, snapshot.threads);
+    }
+    if (snapshot.gitSummariesByThread) {
+      syncRemoteGitSummaries(connectionId, snapshot.gitSummariesByThread);
+    }
+    if (snapshot.gitState) syncRemoteGitStateSnapshot(connectionId, snapshot.gitState);
     forgetHistoryBaselines(remoteServerHostSession(connectionId));
     syncDesktopBrowserBridgeClient(get());
     await startRemoteServerEventStream(record, terminalCapabilitiesFromEnvironment(environment));
-    if (snapshot.threadsNextCursor) {
-      void get().refreshServer(connectionId, { includeAgentStatuses: false });
-    }
     checkHostUpdateInBackground(record);
     return record;
   };

@@ -57,4 +57,5 @@
     <string name="workspace_pr_search_placeholder">プルリクエストを絞り込み…</string>
     <string name="workspace_workflow_pin">ワークフローをピン留め</string>
     <string name="workspace_workflow_unpin">ピン留めを解除</string>
+    <string name="workspace_pr_filter_queued">キュー待ち</string>
 </resources>

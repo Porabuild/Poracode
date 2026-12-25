@@ -1,5 +1,7 @@
 # Migration Engine Replication Specification (Slice 5a)
 
+> Historical record. Paths named below may no longer exist.
+
 Measured classification of the `state.sqlite` schema lineage to bound the Rust migration-engine port required before any Phase 5 writer transfer.
 
 ## Base schema (schema 1)

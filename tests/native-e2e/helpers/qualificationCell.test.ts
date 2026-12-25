@@ -209,6 +209,8 @@ describe("parseQualificationCellSpec", () => {
           maxRendererRssMb: 1200,
           maxRendererHeapGrowthMbPerMin: 0.5,
           maxNodeHostsRssMb: 800,
+          maxSettledBackendGrowthMb: 128,
+          maxProcessTreeCpuPercent: 400,
         },
         retentionScenarios: {
           r1StreamPastCap: true,
@@ -221,6 +223,8 @@ describe("parseQualificationCellSpec", () => {
       maxRendererRssMb: 1200,
       maxRendererHeapGrowthMbPerMin: 0.5,
       maxNodeHostsRssMb: 800,
+      maxSettledBackendGrowthMb: 128,
+      maxProcessTreeCpuPercent: 400,
     });
     expect(spec?.retentionScenarios).toEqual({
       r1StreamPastCap: true,
@@ -640,6 +644,43 @@ describe("seedQualificationFixture over the host bridge", () => {
       visibleTerminal: true,
     }),
   })!;
+
+  it("counts inactive catalog rows across host pages and rejects an underfilled fixture", async () => {
+    const pages: unknown[] = [];
+    const rows = new Map<string, Thread>();
+    const cdp = stubCdp(async (procedure, payload) => {
+      if (procedure === "dbGetProjects") {
+        return [{ id: "smoke-project", location: { kind: "posix", path: "/tmp/v2q-project" } }];
+      }
+      if (procedure === "dbUpsertThread") {
+        const thread = persistedThreadSchema.parse(payload);
+        rows.set(thread.id, thread);
+        return;
+      }
+      if (procedure === "dbGetThreadsPage") {
+        pages.push(payload);
+        if (!(payload as { cursor?: string }).cursor) {
+          return { threads: [...rows.values()], nextCursor: "catalog" };
+        }
+        return {
+          threads: [{ id: "v2q-inactive-1", projectId: "smoke-project", status: "inactive" }],
+          nextCursor: null,
+        };
+      }
+      if (procedure === "dbGetThreadRuntimeItems") return [];
+      throw new Error(`unexpected procedure ${procedure}`);
+    });
+    const fixture = await seedQualificationFixture({ cdp, spec: { ...spec, catalogThreads: 1 } });
+    expect(pages).toEqual([
+      { projectId: "smoke-project", limit: 200 },
+      { projectId: "smoke-project", limit: 200, cursor: "catalog" },
+    ]);
+    expect(fixture.catalogThreadCount).toBe(1);
+    expect(fixture.hostReadBack.pagesScanned).toBe(2);
+    await expect(
+      seedQualificationFixture({ cdp, spec: { ...spec, catalogThreads: 2 } }),
+    ).rejects.toThrow("Expected 2 inactive catalog threads, found 1");
+  });
 
   it("writes through the authenticated bridge and verifies host read-back", async () => {
     const calls: Array<{ procedure: string; payload: unknown }> = [];

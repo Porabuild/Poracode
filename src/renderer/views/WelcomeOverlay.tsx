@@ -14,6 +14,7 @@ import {
   WELCOME_SEEN_STORAGE_KEY,
 } from "@/renderer/state/welcomeGateStore";
 import { writeStoredBoolean } from "@/renderer/utils/localStorage";
+import { nativeTitlebarHeight } from "@/renderer/components/layout/sidebarChrome";
 import { BrandWordmark } from "@/renderer/components/common/BrandWordmark";
 import { WelcomeAppIcon } from "@/renderer/components/common/WelcomeAppIcon";
 import { CreateProjectMenu } from "@/renderer/views/MainView/parts/CreateProject/CreateProjectMenu";
@@ -178,7 +179,7 @@ export function WelcomeOverlay() {
       {isBrowserClientRuntime() ? null : (
         <div
           className="poracode-overlay-header relative z-10 flex shrink-0 items-center px-2"
-          style={{ height: "env(titlebar-area-height, 32px)" }}
+          style={{ height: nativeTitlebarHeight() }}
         />
       )}
 

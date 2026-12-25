@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import hostSettingsKeys from "../../native/hostd/src/shared_settings_keys.json";
 import {
   defaultSharedSettings,
   normalizeKeepAwakeConditions,
@@ -9,8 +10,10 @@ import {
   normalizeThreadDocksOrder,
   reorderVisibleThreadDocks,
   sharedSettingsSchema,
+  stripChangesThreadDock,
   stripSplitAgentThreadDocks,
   threadDocksOrderRequiresV5,
+  threadDocksOrderRequiresV6,
 } from "./settings";
 import { QWEN_RETIRED_PREVIEW_MODEL_ID } from "./agents/qwenModels";
 import { MAX_CREW_ROLE_PARALLEL, MAX_CREW_ROLES, MAX_SAVED_CREWS } from "./crew";
@@ -342,9 +345,14 @@ describe("shared settings defaults", () => {
     expect(normalizeSharedSettings(prior)).toMatchObject({
       ...prior,
       remoteAccessLanEnabled: false,
+      remoteAccessLanAllowed: true,
     });
     expect(normalizeSharedSettings({ ...prior, remoteAccessLanEnabled: true })).toMatchObject({
       remoteAccessLanEnabled: true,
+    });
+    expect(normalizeSharedSettings({ ...prior, remoteAccessLanAllowed: false })).toMatchObject({
+      remoteAccessEnabled: true,
+      remoteAccessLanAllowed: false,
     });
   });
 
@@ -479,12 +487,13 @@ describe("shared settings defaults", () => {
       "crossagents",
       "workflows",
       "backgroundTasks",
-      "images",
-      "files",
-      "artifacts",
+      "changes",
       "info",
       "context",
       "usage",
+      "images",
+      "files",
+      "artifacts",
     ]);
     expect(
       reorderVisibleThreadDocks(
@@ -518,6 +527,7 @@ describe("shared settings defaults", () => {
       "goal",
       "backgroundTasks",
       "vision",
+      "changes",
       "info",
       "context",
       "usage",
@@ -540,10 +550,76 @@ describe("shared settings defaults", () => {
       "goal",
       "backgroundTasks",
       "vision",
+      "changes",
       "info",
       "plan",
       "context",
     ]);
+  });
+
+  describe("thread dock default order upgrade", () => {
+    const retiredDefault = [
+      "vision",
+      "goal",
+      "plan",
+      "agents",
+      "crossagents",
+      "workflows",
+      "backgroundTasks",
+      "images",
+      "files",
+      "artifacts",
+      "changes",
+      "info",
+      "context",
+      "usage",
+    ];
+
+    it.each([
+      ["the last default", retiredDefault],
+      [
+        "its stripped V3 disk form",
+        retiredDefault.filter((kind) => !["crossagents", "workflows", "changes"].includes(kind)),
+      ],
+      ["the first four-dock default", ["goal", "plan", "agents", "backgroundTasks"]],
+      ["the first five-dock default", ["goal", "plan", "agents", "backgroundTasks", "images"]],
+      [
+        "a default saved before vision existed",
+        ["goal", "plan", "agents", "backgroundTasks", "images", "context", "usage"],
+      ],
+      [
+        "an older default a later app appended vision to",
+        ["goal", "plan", "agents", "backgroundTasks", "images", "context", "usage", "vision"],
+      ],
+      [
+        "an older default a later app inserted vision into",
+        ["goal", "plan", "agents", "backgroundTasks", "vision", "images", "context", "usage"],
+      ],
+    ])("moves %s to the current default", (_label, threadDocksOrder) => {
+      expect(normalizeSharedSettings({ threadDocksOrder }).threadDocksOrder).toEqual(
+        defaultSharedSettings.threadDocksOrder,
+      );
+    });
+
+    it("keeps an arranged order, including one that matches a retired default", () => {
+      expect(
+        normalizeSharedSettings({
+          threadDocksOrder: retiredDefault,
+          threadDocksOrderCustomized: true,
+        }).threadDocksOrder,
+      ).toEqual(retiredDefault);
+      const arranged = ["usage", ...retiredDefault.filter((kind) => kind !== "usage")];
+      expect(normalizeSharedSettings({ threadDocksOrder: arranged }).threadDocksOrder).toEqual(
+        arranged,
+      );
+    });
+
+    it("keeps the default readable by apps that only know V3 documents", () => {
+      const order = defaultSharedSettings.threadDocksOrder;
+      expect(threadDocksOrderRequiresV5(order)).toBe(false);
+      expect(threadDocksOrderRequiresV6(order)).toBe(false);
+      expect(normalizeThreadDocksOrder(stripSplitAgentThreadDocks(order))).toEqual(order);
+    });
   });
 
   describe("normalizeThreadDocksOrder", () => {
@@ -571,6 +647,7 @@ describe("shared settings defaults", () => {
         "images",
         "files",
         "artifacts",
+        "changes",
         "info",
         "context",
         "usage",
@@ -592,6 +669,7 @@ describe("shared settings defaults", () => {
         "crossagents",
         "workflows",
         "backgroundTasks",
+        "changes",
         "info",
         "context",
       ]);
@@ -602,6 +680,7 @@ describe("shared settings defaults", () => {
       expect(normalizeThreadDocksOrder(["artifacts", "info", "context", "images"])).toEqual([
         "files",
         "artifacts",
+        "changes",
         "info",
         "context",
         "images",
@@ -622,6 +701,7 @@ describe("shared settings defaults", () => {
         normalizeThreadDocksOrder(["artifacts", "info", "files", "context", "images"]),
       ).toEqual([
         "artifacts",
+        "changes",
         "info",
         "files",
         "context",
@@ -663,6 +743,7 @@ describe("shared settings defaults", () => {
         "images",
         "files",
         "artifacts",
+        "changes",
         "info",
         "context",
         "usage",
@@ -678,12 +759,30 @@ describe("shared settings defaults", () => {
         "images",
         "files",
         "artifacts",
+        "changes",
         "info",
         "workflows",
         "context",
         "usage",
       ] as const;
       expect(normalizeThreadDocksOrder(custom)).toEqual([...custom]);
+
+      const legacyV5 = [
+        "crossagents",
+        "vision",
+        "goal",
+        "plan",
+        "agents",
+        "backgroundTasks",
+        "images",
+        "files",
+        "artifacts",
+        "info",
+        "workflows",
+        "context",
+        "usage",
+      ] as const;
+      expect(normalizeThreadDocksOrder(legacyV5)).toEqual([...custom]);
     });
   });
 
@@ -767,20 +866,48 @@ describe("shared settings defaults", () => {
     });
   });
 
+  describe("threadDocksOrderRequiresV6", () => {
+    it("returns false only when changes immediately precedes info", () => {
+      expect(threadDocksOrderRequiresV6(defaultSharedSettings.threadDocksOrder)).toBe(false);
+      expect(threadDocksOrderRequiresV6(["plan", "info", "context"])).toBe(false);
+      expect(threadDocksOrderRequiresV6(["changes", "vision", "info", "context"])).toBe(true);
+    });
+  });
+
+  describe("stripChangesThreadDock", () => {
+    it("normalizes and strips changes for V5 disk serialization", () => {
+      expect(stripChangesThreadDock(["plan", "agents", "info"])).toEqual([
+        "plan",
+        "agents",
+        "crossagents",
+        "workflows",
+        "info",
+        "vision",
+        "goal",
+        "backgroundTasks",
+        "context",
+        "usage",
+        "images",
+        "files",
+        "artifacts",
+      ]);
+    });
+  });
+
   describe("stripSplitAgentThreadDocks", () => {
-    it("normalizes and strips crossagents and workflows for V3/V4 disk serialization", () => {
+    it("normalizes and strips crossagents, workflows, and changes for V3/V4 disk serialization", () => {
       expect(stripSplitAgentThreadDocks(["plan", "agents"])).toEqual([
         "plan",
         "agents",
         "vision",
         "goal",
         "backgroundTasks",
-        "images",
-        "files",
-        "artifacts",
         "info",
         "context",
         "usage",
+        "images",
+        "files",
+        "artifacts",
       ]);
     });
   });
@@ -1746,5 +1873,11 @@ describe("opencode2 -> opencode settings migration", () => {
       model: "gemini-3.5-flash",
       effort: "Medium",
     });
+  });
+});
+
+describe("host settings keys", () => {
+  it("lists every shared setting, so the host can refuse unknown ones", () => {
+    expect(hostSettingsKeys).toEqual(Object.keys(sharedSettingsSchema.shape).sort());
   });
 });

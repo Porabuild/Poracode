@@ -396,7 +396,6 @@ internal class ProjectedModelFamilies private constructor(
                 return null
             }
             val selectorOptions = family.selectors.associate { it.id to it.options.map { o -> o.id } }
-            if (selectorOptions.isEmpty()) return null
 
             val byTuple = hashSetOf<String>()
             val memberIds = hashSetOf<String>()

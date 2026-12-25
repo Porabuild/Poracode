@@ -14,6 +14,15 @@ export function resolveSmokeRoot() {
   return resolve(process.env.PORACODE_SMOKE_ROOT ?? join(homedir(), ".poracode-smoke"));
 }
 
+// Editor media fixtures may only write to their managed session's artifacts.
+export function integrationOutputDirectory(session, requested) {
+  if (requested != null) return resolve(String(requested));
+  if (session?.outDir && resolve(session.outDir) === resolve(session.root, "artifacts")) {
+    return resolve(session.outDir);
+  }
+  return join(homedir(), ".poracode-smoke", `integration-${Date.now()}`);
+}
+
 export function resolveSessionFile(value) {
   const path = resolve(value);
   return path.toLowerCase().endsWith(".json") ? path : join(path, "session.json");

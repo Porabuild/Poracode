@@ -53,14 +53,16 @@
 #[path = "environment_media_grants.rs"]
 pub(crate) mod environment_media_grants;
 mod forward;
+mod principal;
 mod transport;
 pub(crate) use transport::{Connection, wait_socket};
 
+use crate::socket::PrivateClone as _;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 #[cfg(test)]
 use std::net::TcpStream;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -81,6 +83,7 @@ use crate::attachments::{AttachmentError, AttachmentStore};
 use crate::auth::{AuthStore, parse_bearer};
 use crate::db::{EmbeddedDb, ProjectNotesSave, SingleHistoryItem};
 use crate::events::EventBus;
+use crate::remote_trust::RemoteTrust;
 use crate::static_web::{StaticOutcome, StaticWeb, is_reserved, normalized_path};
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
@@ -88,7 +91,10 @@ use crate::supervisor_bridge::SupervisorBridgeClient;
 const MAX_HANDLERS: usize = 128;
 const MAX_IDLE_HTTP: usize = 16;
 const MAX_REQUESTS_PER_CONNECTION: usize = 100;
-const HTTP_IDLE_MS: i32 = 5_000;
+/// Longer than the desktop bridge pools a socket, so it does not send a request
+/// as the host closes.
+const HTTP_IDLE_MS: i32 = 65_000;
+const _: () = assert!(HTTP_IDLE_MS as u64 > crate::remote_http_bridge::FREE_SOCKET_IDLE_MS);
 /// Max concurrent upgraded WebSocket connections; long-lived upgrades must
 /// not be able to exhaust `MAX_HANDLERS` and starve the HTTP API.
 pub(crate) const MAX_WS_HANDLERS: u64 = 64;
@@ -96,11 +102,21 @@ pub(crate) const MAX_WS_HANDLERS: u64 = 64;
 const MAX_HEAD_BYTES: usize = 128 * 1024;
 /// Max request body bytes buffered for ordinary JSON payloads. Attachment
 /// uploads get [`crate::attachments::MAX_UPLOAD_BODY_BYTES`] instead; see
-/// [`head_allows_large_body`].
+/// [`large_body_limit`].
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
+/// For output that a client is waiting on. Level 1 of the zlib-rs backend is
+/// faster still, but its output is up to 30% larger.
+pub(crate) const LIVE_COMPRESSION: flate2::Compression = flate2::Compression::new(2);
+
+/// Longest the rest of a refused request is read and dropped.
+const REFUSED_DRAIN_DEADLINE: Duration = Duration::from_secs(2);
+/// Total budget for the body of an upload route (Node's `requestTimeout`); a
+/// slow link needs it. A stall longer than [`REQUEST_READ_DEADLINE`] still ends
+/// the request.
+const UPLOAD_READ_DEADLINE: Duration = Duration::from_secs(300);
 
 /// Standalone control servers may run without writable profile storage.
 fn read_or_create_identity(base_dir: &Path, default_label: &str) -> (String, String) {
@@ -145,13 +161,13 @@ pub struct ServerState {
     uploads: Option<Arc<Mutex<crate::managed_upload::Uploads>>>,
     local_images: Option<Arc<Mutex<crate::local_image::LocalImages>>>,
     image_store: Option<Arc<Mutex<crate::image_store::ImageStore>>>,
-    child_media: Option<Arc<Mutex<crate::child_media::ChildMedia>>>,
     app_controls: Option<Arc<crate::app_controls::AppControlsMcpServer>>,
     computer_use: Option<Arc<crate::computer_use::ComputerUseService>>,
     hook_secret: Option<String>,
     ws_active: Arc<AtomicU64>,
     ws_revocations: crate::ws::WsRevocationRegistry,
     ws_wakers: crate::ws::WsShutdownWakers,
+    principal_work: Arc<principal::PrincipalWork>,
     events: Arc<EventBus>,
     listen: Option<SocketAddr>,
     base_dir: Option<PathBuf>,
@@ -163,6 +179,7 @@ pub struct ServerState {
     app_version: String,
     tls_enabled: bool,
     advertised_http_base_url: Mutex<Option<String>>,
+    trust: Mutex<RemoteTrust>,
     service_support: Option<Arc<crate::desktop_ipc::service_rpc::EmbeddedServiceSupport>>,
     native_requests: Option<Arc<crate::desktop_ipc::protocol::NativeRequestManager>>,
     host_capabilities: Arc<Mutex<Option<Value>>>,
@@ -199,13 +216,13 @@ impl ServerState {
             uploads: None,
             local_images: None,
             image_store: None,
-            child_media: None,
             app_controls: None,
             computer_use: None,
             hook_secret: None,
             ws_active: Arc::new(AtomicU64::new(0)),
             ws_revocations: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             ws_wakers: Arc::new(std::sync::Mutex::new(Vec::new())),
+            principal_work: Arc::default(),
             events: Arc::new(EventBus::new()),
             listen: None,
             base_dir: None,
@@ -217,6 +234,7 @@ impl ServerState {
             app_version: crate::HELPER_VERSION.to_owned(),
             tls_enabled: false,
             advertised_http_base_url: Mutex::new(None),
+            trust: Mutex::new(RemoteTrust::from_env()),
             service_support: None,
             native_requests: None,
             host_capabilities: Arc::new(Mutex::new(None)),
@@ -262,6 +280,39 @@ impl ServerState {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = normalized;
     }
 
+    fn trust(&self) -> std::sync::MutexGuard<'_, RemoteTrust> {
+        self.trust
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Change what this listener trusts beyond loopback.
+    pub(crate) fn update_trust(&self, update: impl FnOnce(&mut RemoteTrust)) {
+        update(&mut self.trust());
+    }
+
+    /// The refusal for a `Host` this listener does not answer to. Unbound
+    /// state has no port to compare against and serves no socket.
+    fn host_refusal(&self, request: &Request, peer: SocketAddr) -> Option<Response> {
+        let port = self.listen?.port();
+        let trust = self.trust();
+        if request
+            .header("host")
+            .is_some_and(|host| trust.admits_host(host, port, peer.ip().is_loopback()))
+        {
+            return None;
+        }
+        Some(if trust.endpoint_pending() {
+            endpoint_pending_response()
+        } else {
+            Response::error_with_message(
+                403,
+                "host_not_allowed",
+                "Request host is not allowed for this server.",
+            )
+        })
+    }
+
     /// Attach desktop service support (update status cache, window presence).
     pub fn with_service_support(
         mut self,
@@ -276,6 +327,7 @@ impl ServerState {
         mut self,
         native_requests: Arc<crate::desktop_ipc::protocol::NativeRequestManager>,
     ) -> Self {
+        self.events.relay.attach_desktop(&native_requests);
         self.native_requests = Some(native_requests);
         self
     }
@@ -362,7 +414,6 @@ impl ServerState {
             uploads: self.uploads.as_deref(),
             local_images: self.local_images.as_deref(),
             image_store: self.image_store.as_deref(),
-            child_media: self.child_media.as_deref(),
             uptime_ms: self.uptime_ms(),
             requests_total: self.requests_total(),
             ws_active: self.ws_active(),
@@ -377,11 +428,6 @@ impl ServerState {
     /// Session ids currently holding at least one live WebSocket connection.
     pub fn connected_session_ids(&self) -> HashSet<String> {
         crate::ws::connected_session_ids(&self.ws_revocations)
-    }
-
-    /// Access the live WebSocket revocation registry for session teardowns.
-    pub(crate) fn ws_revocations(&self) -> &crate::ws::WsRevocationRegistry {
-        &self.ws_revocations
     }
 
     /// The persisted descriptor `(desktopId, label)`, resolved once per process.
@@ -445,6 +491,7 @@ impl ServerState {
 
     /// Attach the remote-access auth store (`/oauth/token`, bearers, tickets).
     pub fn with_auth(mut self, auth: Arc<AuthStore>) -> Self {
+        self.ws_revocations = Arc::clone(auth.connections());
         self.auth = Some(auth);
         self
     }
@@ -544,12 +591,10 @@ impl ServerState {
         uploads: Arc<Mutex<crate::managed_upload::Uploads>>,
         local_images: Arc<Mutex<crate::local_image::LocalImages>>,
         image_store: Arc<Mutex<crate::image_store::ImageStore>>,
-        child_media: Arc<Mutex<crate::child_media::ChildMedia>>,
     ) -> Self {
         self.uploads = Some(uploads);
         self.local_images = Some(local_images);
         self.image_store = Some(image_store);
-        self.child_media = Some(child_media);
         self
     }
 
@@ -650,6 +695,8 @@ impl HandlerSlots {
 /// A bound HTTP listener with a bounded number of connection handlers.
 pub struct HttpServer {
     listener: TcpListener,
+    /// Loopback address of a wildcard bind's port (see [`loopback_guard`]).
+    guard: Option<(TcpListener, Arc<crate::shutdown::ListenerStop>)>,
     slots: Arc<HandlerSlots>,
     state: Arc<ServerState>,
     shutdown: Arc<AtomicBool>,
@@ -676,6 +723,31 @@ fn plaintext_bind_host(host: &str, lan_acknowledged: bool) -> std::io::Result<&s
     ))
 }
 
+/// Windows and macOS let another process bind `127.0.0.1:P` beside our
+/// `0.0.0.0:P`, and the narrower bind then receives this host's own renderer
+/// traffic, bearer included. Holding the loopback address makes that bind fail.
+/// Best effort: Linux already refuses it, and an earlier holder keeps it.
+fn loopback_guard(bound: SocketAddr) -> Option<TcpListener> {
+    let loopback = match bound.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::from(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::from(Ipv6Addr::LOCALHOST),
+        _ => return None,
+    };
+    TcpListener::bind((loopback, bound.port()))
+        .inspect_err(|error| {
+            if !matches!(
+                error.kind(),
+                std::io::ErrorKind::AddrInUse | std::io::ErrorKind::AddrNotAvailable
+            ) {
+                eprintln!(
+                    "poracode-hostd: could not reserve {loopback}:{}: {error}",
+                    bound.port()
+                );
+            }
+        })
+        .ok()
+}
+
 impl HttpServer {
     /// Bind `host:port` (port 0 picks a free port; read it back with
     /// [`HttpServer::local_addr`]).
@@ -687,20 +759,48 @@ impl HttpServer {
     pub fn bind_with_tls(
         host: &str,
         port: u16,
-        mut state: ServerState,
+        state: ServerState,
         tls: Option<Arc<rustls::ServerConfig>>,
     ) -> std::io::Result<Self> {
+        let acknowledged = std::env::var("PORACODE_ALLOW_PLAINTEXT_LAN").as_deref() == Ok("1");
+        Self::bind_listener(host, port, state, tls, acknowledged)
+    }
+
+    /// The desktop's Remote Access and LAN switches are its explicit opt-in.
+    /// Standalone and helper listeners must always use bind_with_tls.
+    pub(crate) fn bind_desktop_remote_access(
+        host: &str,
+        port: u16,
+        state: ServerState,
+        tls: Option<Arc<rustls::ServerConfig>>,
+    ) -> std::io::Result<Self> {
+        if state.host_mode != "desktop" || state.auth.is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Desktop remote access requires an authenticated desktop server",
+            ));
+        }
+        Self::bind_listener(host, port, state, tls, true)
+    }
+
+    fn bind_listener(
+        host: &str,
+        port: u16,
+        mut state: ServerState,
+        tls: Option<Arc<rustls::ServerConfig>>,
+        lan_acknowledged: bool,
+    ) -> std::io::Result<Self> {
         let host = if tls.is_none() {
-            plaintext_bind_host(
-                host,
-                std::env::var("PORACODE_ALLOW_PLAINTEXT_LAN").as_deref() == Ok("1"),
-            )?
+            plaintext_bind_host(host, lan_acknowledged)?
         } else {
             host
         };
         let listener = TcpListener::bind((host, port))?;
         let address = listener.local_addr()?;
         state.listen = Some(address);
+        state.update_trust(|trust| {
+            *trust = RemoteTrust::for_listener(host, address.port(), tls.is_some());
+        });
         if let Some(auth) = &state.auth {
             let registry = crate::forward_registry::ForwardRegistry::new(Arc::clone(auth), address)
                 .map_err(std::io::Error::other)?;
@@ -720,9 +820,17 @@ impl HttpServer {
         if tls.is_some() {
             state.tls_enabled = true;
         }
+        let guard = match loopback_guard(address) {
+            Some(guard) => {
+                let stop = crate::shutdown::ListenerStop::new(&guard)?;
+                Some((guard, stop))
+            }
+            None => None,
+        };
         Ok(HttpServer {
             slots: Arc::new(HandlerSlots::new(&listener)?),
             listener,
+            guard,
             state: Arc::new(state),
             shutdown: Arc::new(AtomicBool::new(false)),
             tls,
@@ -731,6 +839,17 @@ impl HttpServer {
 
     pub fn forwards(&self) -> Option<Arc<crate::forward_registry::ForwardRegistry>> {
         self.state.forwards.clone()
+    }
+
+    /// Proxies whose forwarding headers name the visitor, comma separated.
+    pub fn trust_proxies(&self, list: &str) {
+        self.state.update_trust(|trust| trust.set_proxy_list(list));
+    }
+
+    /// The relay serves this host's web app and forwards its visitors' `Origin`.
+    pub fn trust_relay_origin(&self, public_url: &str) {
+        self.state
+            .update_trust(|trust| trust.set_relay_public_url(public_url));
     }
 
     /// Private marker for the in-process relay adapter.
@@ -779,12 +898,18 @@ impl HttpServer {
                     slots.freed.notify_all();
                 }
                 slots.stop.trigger();
+                if let Some((_, stop)) = &self.guard {
+                    stop.trigger();
+                }
                 crate::ws::wake_all_ws(&ws_wakers);
                 if let Some(registry) = &self.state.forwards {
                     registry.shutdown();
                 }
             });
-            self.accept_loop(shutdown, signal);
+            if let Some((guard, stop)) = &self.guard {
+                scope.spawn(move || self.accept_loop(guard, stop, shutdown, signal));
+            }
+            self.accept_loop(&self.listener, &slots.stop, shutdown, signal);
             // If `accept_loop` returns early on a fatal socket error, ensure the
             // scoped watcher unblocks instead of hanging `thread::scope`.
             signal.trigger();
@@ -792,7 +917,13 @@ impl HttpServer {
         self.state.environments.shutdown();
     }
 
-    fn accept_loop(&self, shutdown: &AtomicBool, signal: &crate::shutdown::ShutdownSignal) {
+    fn accept_loop(
+        &self,
+        listener: &TcpListener,
+        stop: &crate::shutdown::ListenerStop,
+        shutdown: &AtomicBool,
+        signal: &crate::shutdown::ShutdownSignal,
+    ) {
         let slots = &self.slots;
         let mut backoff = crate::shutdown::AcceptBackoff::default();
         loop {
@@ -800,7 +931,7 @@ impl HttpServer {
                 self.shutdown.store(true, Ordering::SeqCst);
                 return;
             }
-            let error = match slots.stop.accept(&self.listener) {
+            let error = match stop.accept(listener) {
                 Ok(None) => return,
                 Ok(Some((stream, peer))) => {
                     let _ = stream.set_nodelay(true);
@@ -935,7 +1066,7 @@ struct Response {
     status: u16,
     content_type: String,
     body: Vec<u8>,
-    file: Option<std::sync::Arc<std::fs::File>>,
+    file: Option<std::sync::Arc<crate::http_v3::ResponseFile>>,
     content_length: Option<usize>,
     cache_control: Option<Box<str>>,
     headers: Vec<(String, String)>,
@@ -1077,36 +1208,42 @@ fn handle_connection(
         if shutdown.load(Ordering::Acquire) {
             return;
         }
-        let (head, body, leftover, reusable) =
-            match read_request_head(&mut stream, REQUEST_READ_DEADLINE, Some(&slots.stop.wake)) {
-                HeadRead::Complete(head, body, leftover, reusable) => {
-                    (head, body, leftover, reusable)
-                }
-                HeadRead::Oversized => {
-                    let response = Response::error(431, "request_head_too_large");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                HeadRead::BodyTooLarge => {
-                    let response = Response::error(413, "request_body_too_large");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                HeadRead::Malformed => {
-                    let response = Response::error(400, "malformed_request");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                HeadRead::TimedOut if shutdown.load(Ordering::Acquire) => return,
-                HeadRead::TimedOut => {
-                    let response = Response::error(408, "request_timeout");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                // A truncated head/body never becomes a request: close without a
-                // response rather than dispatch bytes we did not fully receive.
-                HeadRead::Incomplete => return,
-            };
+        let (head, body, leftover, reusable) = match read_request_head(
+            &mut stream,
+            REQUEST_READ_DEADLINE,
+            Some(&slots.stop.wake),
+            &|head| admit_large_body(head, &state),
+        ) {
+            HeadRead::Complete(head, body, leftover, reusable) => (head, body, leftover, reusable),
+            HeadRead::Oversized => {
+                let response = Response::error(431, "request_head_too_large");
+                refuse_unread(&mut stream, &response, "GET", &slots.stop.wake);
+                return;
+            }
+            HeadRead::BodyTooLarge => {
+                let response = Response::error(413, "request_body_too_large");
+                refuse_unread(&mut stream, &response, "GET", &slots.stop.wake);
+                return;
+            }
+            HeadRead::Refused(response) => {
+                refuse_unread(&mut stream, &response, "POST", &slots.stop.wake);
+                return;
+            }
+            HeadRead::Malformed => {
+                let response = Response::error(400, "malformed_request");
+                refuse_unread(&mut stream, &response, "GET", &slots.stop.wake);
+                return;
+            }
+            HeadRead::TimedOut if shutdown.load(Ordering::Acquire) => return,
+            HeadRead::TimedOut => {
+                let response = Response::error(408, "request_timeout");
+                write_response(&mut stream, &response, "GET");
+                return;
+            }
+            // A truncated head/body never becomes a request: close without a
+            // response rather than dispatch bytes we did not fully receive.
+            HeadRead::Incomplete => return,
+        };
         if shutdown.load(Ordering::Acquire) {
             return;
         }
@@ -1192,7 +1329,7 @@ fn handle_connection(
                     return;
                 };
                 let mut cors = Response::json(200, Value::Null);
-                let (_, origin) = evaluate_cors_origin(&request, peer);
+                let (_, origin) = evaluate_cors_origin(&request, peer, &state);
                 apply_cors_headers(&mut cors, origin.as_deref(), false);
                 drop((request.raw_target, request.path, request.query));
                 if let Err(response) = crate::environment_proxy::stream_media_request(
@@ -1335,7 +1472,7 @@ fn normalize_etag_token(raw: &str) -> &str {
     without_weak.trim().trim_matches('"')
 }
 
-fn if_none_match_matches(header: Option<&str>, etag: &str) -> bool {
+pub(crate) fn if_none_match_matches(header: Option<&str>, etag: &str) -> bool {
     let Some(header) = header else {
         return false;
     };
@@ -1346,7 +1483,7 @@ fn if_none_match_matches(header: Option<&str>, etag: &str) -> bool {
     })
 }
 
-fn sha256_hex_digest(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex_digest(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
@@ -1357,7 +1494,7 @@ fn sha256_hex_digest(bytes: &[u8]) -> String {
 }
 
 fn finalize_http_response(request: &Request, response: &mut Response) {
-    if response.status != 200 || response.content_length.is_some() {
+    if response.status != 200 || !response.reusable_body() {
         return;
     }
 
@@ -1381,6 +1518,7 @@ fn finalize_http_response(request: &Request, response: &mut Response) {
         if if_none_match_matches(request.header("if-none-match"), &etag) {
             response.status = 304;
             response.body.clear();
+            response.content_length = None;
             response
                 .headers
                 .retain(|(name, _)| !name.eq_ignore_ascii_case("content-encoding"));
@@ -1398,10 +1536,14 @@ fn finalize_http_response(request: &Request, response: &mut Response) {
         && !has_content_encoding
         && accepts_gzip(request.header("accept-encoding"))
     {
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), LIVE_COMPRESSION);
         if encoder.write_all(&response.body).is_ok()
             && let Ok(compressed) = encoder.finish()
+            && compressed.len() < response.body.len()
         {
+            // Bounded JSON was budgeted before encoding. Only shrink it, and
+            // advertise the actual wire length on persistent connections.
+            response.content_length = None;
             response.body = compressed;
             response
                 .headers
@@ -1423,6 +1565,28 @@ fn finalize_http_response(request: &Request, response: &mut Response) {
 
 fn write_response(stream: &mut Connection, response: &Response, method: &str) {
     let _ = send_response(stream, response, method, false);
+}
+
+/// Answers a request whose rest was not read. Closing a socket with unread data
+/// resets it, and the peer may lose the answer, so the rest is read and dropped
+/// for up to [`REFUSED_DRAIN_DEADLINE`].
+fn refuse_unread(
+    stream: &mut Connection,
+    response: &Response,
+    method: &str,
+    wake: &crate::ws::WsWake,
+) {
+    write_response(stream, response, method);
+    let _ = stream.close_http();
+    let _ = stream.socket().shutdown(std::net::Shutdown::Write);
+    let deadline = Instant::now() + REFUSED_DRAIN_DEADLINE;
+    let mut rest = [0u8; 8192];
+    while Instant::now() < deadline
+        && matches!(
+            read_step(stream, &mut rest, deadline, Some(wake)),
+            ReadStep::Data(1..)
+        )
+    {}
 }
 
 fn send_response(
@@ -1470,8 +1634,13 @@ fn send_response(
         && method != "HEAD"
         && let Some(file) = &response.file
     {
-        let mut reader = file.as_ref().take(content_length as u64);
-        std::io::copy(&mut reader, stream)?;
+        let mut reader = (&file.file).take(content_length as u64);
+        match &file.guard {
+            None => {
+                std::io::copy(&mut reader, stream)?;
+            }
+            Some(guard) => stream_guarded(stream, &mut reader, guard)?,
+        }
     } else if !no_content && method != "HEAD" && !response.body.is_empty() {
         stream.write_all(&response.body)?;
     }
@@ -1479,6 +1648,26 @@ fn send_response(
         stream.flush()
     } else {
         stream.close_http()
+    }
+}
+
+/// Copy until the file ends or its grant does. Revocation shuts the socket
+/// down, which also unblocks a write to a stalled reader.
+fn stream_guarded(
+    stream: &mut Connection,
+    reader: &mut impl Read,
+    guard: &crate::http_v3::MediaStreamGuard,
+) -> std::io::Result<()> {
+    let _socket = guard.lifetime.register_socket(stream.socket())?;
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        if crate::auth::now_ms() >= guard.deadline_ms.load(Ordering::Acquire) {
+            return Err(std::io::Error::other("media grant expired"));
+        }
+        match reader.read(&mut chunk)? {
+            0 => return Ok(()),
+            count => stream.write_all(&chunk[..count])?,
+        }
     }
 }
 
@@ -1499,6 +1688,7 @@ fn reason_for(status: u16) -> &'static str {
         408 => "Request Timeout",
         413 => "Payload Too Large",
         416 => "Range Not Satisfiable",
+        422 => "Unprocessable Entity",
         426 => "Upgrade Required",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
@@ -1516,6 +1706,8 @@ enum HeadRead {
     Oversized,
     /// `Content-Length` exceeded `MAX_BODY_BYTES`; answered with 413.
     BodyTooLarge,
+    /// The caller may not send a body this large; answered before reading it.
+    Refused(Box<Response>),
     /// The terminated head was not a plausible HTTP/1.x request or carried an
     /// unparseable `Content-Length`; answered with 400.
     Malformed,
@@ -1554,14 +1746,18 @@ fn read_step(
 }
 
 /// Read a request head (up to `\r\n\r\n`) plus exactly `Content-Length`
-/// body bytes within a total wall-clock `deadline`. Extra bytes past the body
+/// body bytes within a total wall-clock `deadline`; an upload body instead has
+/// [`UPLOAD_READ_DEADLINE`] and `deadline` as its longest stall. Extra bytes past the body
 /// (pipelined WS frames) are returned as `leftover` for the upgrade handler.
 fn read_request_head(
     stream: &mut Connection,
     deadline: Duration,
     wake: Option<&crate::ws::WsWake>,
+    admit_large_body: &dyn Fn(&[u8]) -> Result<(), Response>,
 ) -> HeadRead {
-    let deadline = Instant::now() + deadline;
+    let stall = deadline;
+    let started = Instant::now();
+    let deadline = started + stall;
     let mut data: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 8192];
     let head_end = loop {
@@ -1585,16 +1781,23 @@ fn read_request_head(
     let Some((content_length, reusable)) = request_framing(&head) else {
         return HeadRead::Malformed;
     };
-    let body_limit = if head_allows_large_body(&head) {
-        crate::attachments::MAX_UPLOAD_BODY_BYTES
-    } else {
-        MAX_BODY_BYTES
-    };
-    if content_length > body_limit {
+    let large = large_body_limit(&head);
+    if content_length > large.unwrap_or(MAX_BODY_BYTES) {
         return HeadRead::BodyTooLarge;
     }
+    // Buffering more than an ordinary body takes a token first.
+    if content_length > MAX_BODY_BYTES
+        && let Err(response) = admit_large_body(&head)
+    {
+        return HeadRead::Refused(Box::new(response));
+    }
     while data.len() < content_length {
-        match read_step(stream, &mut buffer, deadline, wake) {
+        let step_deadline = if large.is_some() {
+            (Instant::now() + stall).min(started + UPLOAD_READ_DEADLINE)
+        } else {
+            deadline
+        };
+        match read_step(stream, &mut buffer, step_deadline, wake) {
             ReadStep::Data(0) => return HeadRead::Incomplete,
             ReadStep::Data(count) => data.extend_from_slice(&buffer[..count]),
             ReadStep::Timeout => return HeadRead::TimedOut,
@@ -1607,26 +1810,48 @@ fn read_request_head(
     HeadRead::Complete(head, body, leftover, reusable)
 }
 
-/// Attachment uploads are the one route allowed a body larger than
-/// [`MAX_BODY_BYTES`]: only an exact `POST /api/v1/attachments` request line
-/// gets the base64-expanded cap, so every other route keeps the small limit.
-fn head_allows_large_body(head: &[u8]) -> bool {
+/// Attachment, transfer and settings writes are the routes allowed a body
+/// larger than [`MAX_BODY_BYTES`]: only their exact `POST` request lines get
+/// the larger cap, so every other route keeps the small limit.
+fn large_body_limit(head: &[u8]) -> Option<usize> {
     let text = String::from_utf8_lossy(head);
-    let Some(request_line) = text.lines().next() else {
-        return false;
-    };
-    let mut parts = request_line.split_whitespace();
-    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
-        return false;
-    };
+    let mut parts = text.lines().next()?.split_whitespace();
+    let (method, target) = (parts.next()?, parts.next()?);
     if method != "POST" {
-        return false;
+        return None;
     }
-    let path = normalized_path(target.split_once('?').map_or(target, |(path, _)| path));
-    path == "/api/v1/attachments"
+    // A write forwarded to a child environment gets the cap the child applies.
+    let proxied = match crate::environment_proxy::parse_proxy_target(target) {
+        Ok(Some(proxy)) => Some(proxy.raw_child_path),
+        _ => None,
+    };
+    let path = normalized_path(
+        proxied
+            .as_deref()
+            .unwrap_or_else(|| target.split_once('?').map_or(target, |(path, _)| path)),
+    );
+    if path == "/api/settings" {
+        return Some(crate::settings_authority::MAX_SETTINGS_TRANSACTION_BYTES);
+    }
+    (path == "/api/v1/attachments"
         || path == "/api/files/attachment"
         || (path.starts_with("/api/files/attachment-uploads/") && path.ends_with("/chunk"))
-        || (path.starts_with("/api/thread-transfers/") && path.ends_with("/package"))
+        || (path.starts_with("/api/thread-transfers/") && path.ends_with("/package")))
+    .then_some(crate::attachments::MAX_UPLOAD_BODY_BYTES)
+}
+
+/// Every route that may take a large body writes, so it needs what its handler
+/// will ask of the same bearer.
+fn admit_large_body(head: &[u8], state: &ServerState) -> Result<(), Response> {
+    let request = parse_request(head, Vec::new());
+    // A proxied request names this host's bearer in its own header; the other
+    // one belongs to the child.
+    if let Ok(Some(_)) = crate::environment_proxy::parse_proxy_target(&request.raw_target) {
+        return require_environment_parent(&request, state)
+            .map(drop)
+            .map_err(environment_parent_error);
+    }
+    require_api_scopes(&request, state, &["session:operate"])
 }
 
 fn http_token(byte: u8) -> bool {
@@ -1786,7 +2011,7 @@ fn parse_request(head: &[u8], body: Vec<u8>) -> Request {
 /// Percent-decode one path/query component (`%XX` bytes; `+` is a space
 /// only in query components). Returns `None` on malformed escapes or
 /// non-UTF-8 output.
-fn percent_decode(input: &str, plus_as_space: bool) -> Option<String> {
+pub(crate) fn percent_decode(input: &str, plus_as_space: bool) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -1836,20 +2061,28 @@ fn push_header_if_absent(headers: &mut Vec<(String, String)>, name: &str, value:
     }
 }
 
-fn evaluate_cors_origin(request: &Request, peer: SocketAddr) -> (bool, Option<String>) {
+fn evaluate_cors_origin(
+    request: &Request,
+    peer: SocketAddr,
+    state: &ServerState,
+) -> (bool, Option<String>) {
     let raw_origin = request.header("origin").unwrap_or("").trim();
     if raw_origin.is_empty() {
         return (true, None);
     }
-    if is_direct_loopback(request, peer) && raw_origin.eq_ignore_ascii_case("file://") {
+    if is_direct_loopback(request, peer, state) {
         // Packaged Electron renders from file:// against the local loopback listener only.
-        return (true, Some("file://".to_owned()));
+        if raw_origin.eq_ignore_ascii_case("file://") {
+            return (true, Some("file://".to_owned()));
+        }
+        // The companion extension pairs through the local Chrome bridge.
+        if state.trust().is_extension_origin(raw_origin) {
+            return (true, Some(raw_origin.to_owned()));
+        }
     }
     let Some(origin) = crate::managed_routes::normalize_origin(raw_origin) else {
         return (false, None);
     };
-    let chrome_extension =
-        is_direct_loopback(request, peer) && origin.starts_with("chrome-extension://");
     let is_http = origin.starts_with("http://") || origin.starts_with("https://");
     let loopback = is_http
         && crate::managed_routes::origin_host(&origin)
@@ -1858,18 +2091,23 @@ fn evaluate_cors_origin(request: &Request, peer: SocketAddr) -> (bool, Option<St
         origin.as_str(),
         "capacitor://localhost" | "ionic://localhost" | "http://localhost" | "https://localhost"
     );
-    let same_host = is_http
-        && request.header("host").is_some_and(|host| {
-            let host_norm = host.trim().to_ascii_lowercase();
-            !host_norm.is_empty()
-                && (origin == format!("http://{host_norm}")
-                    || origin == format!("https://{host_norm}"))
-        });
-    if chrome_extension || loopback || native_webview || same_host {
+    if loopback || native_webview || state.trust().admits_origin(&origin) {
         (true, Some(origin))
     } else {
         (false, None)
     }
+}
+
+fn endpoint_pending_response() -> Response {
+    let mut response = Response::error_with_message(
+        503,
+        "host_starting",
+        "The remote access endpoint is still starting. Retry shortly.",
+    );
+    response
+        .headers
+        .push(("Retry-After".to_owned(), "1".to_owned()));
+    response
 }
 
 fn apply_cors_headers(
@@ -1925,10 +2163,13 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
         return ws_dispatch(request, peer, state);
     }
 
-    let (origin_allowed, cors_origin) = evaluate_cors_origin(request, peer);
+    let (origin_allowed, cors_origin) = evaluate_cors_origin(request, peer, state);
     if !origin_allowed {
-        let mut response =
-            Response::error_with_message(403, "origin_not_allowed", "Origin is not allowed.");
+        let mut response = if state.trust().endpoint_pending() {
+            endpoint_pending_response()
+        } else {
+            Response::error_with_message(403, "origin_not_allowed", "Origin is not allowed.")
+        };
         apply_cors_headers(&mut response, None, false);
         return Dispatch::Respond(response);
     }
@@ -1943,6 +2184,11 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
             headers: Vec::new(),
         };
         apply_cors_headers(&mut response, cors_origin.as_deref(), true);
+        return Dispatch::Respond(response);
+    }
+
+    if let Some(mut response) = state.host_refusal(request, peer) {
+        apply_cors_headers(&mut response, cors_origin.as_deref(), false);
         return Dispatch::Respond(response);
     }
 
@@ -1967,6 +2213,14 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
             request.to_mut().headers[index].1 = format!("Bearer {raw}");
         }
     }
+    // Held while the host works on the request.
+    let _lease = match principal::admit(&request, state) {
+        Ok(lease) => lease,
+        Err(mut response) => {
+            apply_cors_headers(&mut response, cors_origin.as_deref(), false);
+            return Dispatch::Respond(response);
+        }
+    };
     match dispatch_inner(&request, peer, state) {
         Dispatch::Respond(mut response) => {
             apply_cors_headers(&mut response, cors_origin.as_deref(), false);
@@ -1997,7 +2251,7 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         return Dispatch::Respond(Response::json(200, state.environment_descriptor()));
     }
     if method == "GET" && route_path == "/metrics" {
-        if !is_direct_loopback(request, peer) {
+        if !is_direct_loopback(request, peer, state) {
             return Dispatch::Respond(Response::error(403, "metrics_loopback_only"));
         }
         let schema_version = state.schema_version();
@@ -2063,7 +2317,7 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
             &host_label,
             &http_base_url,
             &ws_base_url,
-            is_direct_loopback(request, peer),
+            is_direct_loopback(request, peer, state),
         );
         let v3_req = crate::http_v3::V3Request {
             method,
@@ -2078,6 +2332,10 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
     }
     if let Some(dispatch) = environment_media_dispatch(request, state) {
         return dispatch;
+    }
+    // Before the web client's fallback, which would answer it with the app.
+    if method == "GET" && path == crate::mcp_app_sandbox::PATH {
+        return Dispatch::Respond(mcp_app_sandbox_response(request));
     }
     if route_path == "/v1/agent-event" {
         return Dispatch::Respond(agent_event_ingress(request, peer, state));
@@ -2097,9 +2355,26 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         && let Some(web) = &state.web
         && !is_reserved(route_path)
     {
-        return Dispatch::Respond(static_response(web, method, path));
+        return Dispatch::Respond(static_response(web, request));
     }
     Dispatch::Respond(Response::error(404, "not_found"))
+}
+
+fn mcp_app_sandbox_response(request: &Request) -> Response {
+    let policy = request
+        .query
+        .iter()
+        .find(|(name, _)| name == "csp")
+        .map(|(_, value)| value.as_str());
+    Response {
+        status: 200,
+        content_type: "text/html; charset=utf-8".to_owned(),
+        body: crate::mcp_app_sandbox::page().into_bytes(),
+        file: None,
+        content_length: None,
+        cache_control: Some("no-store".into()),
+        headers: crate::mcp_app_sandbox::headers(policy),
+    }
 }
 
 fn parse_thread_item_interests_param(raw: &str) -> Option<Vec<String>> {
@@ -2120,15 +2395,38 @@ fn parse_thread_item_interests_param(raw: &str) -> Option<Vec<String>> {
     )
 }
 
+/// Whether `peer` is this computer as the relay adapter reaches it: over
+/// loopback, or from the listener's own address when it is bound to one. Another
+/// machine cannot connect from that address. This only limits who may present
+/// the per-listener marker; it is not authentication.
+fn is_local_dispatch_peer(peer: SocketAddr, state: &ServerState) -> bool {
+    let ip = peer.ip().to_canonical();
+    ip.is_loopback()
+        || state
+            .listen
+            .is_some_and(|listen| listen.ip().to_canonical() == ip)
+}
+
 fn is_relay_hop(request: &Request, peer: SocketAddr, state: &ServerState) -> bool {
-    peer.ip().is_loopback()
+    is_local_dispatch_peer(peer, state)
         && request
             .header("x-poracode-relay-request")
             .is_some_and(|marker| secret_matches(marker, &state.relay_hop))
 }
 
-fn is_direct_loopback(request: &Request, peer: SocketAddr) -> bool {
-    peer.ip().is_loopback() && request.header("x-poracode-relay-request").is_none()
+/// A loopback socket with nobody behind it. The relay adapter, a tunnel and a
+/// same-machine reverse proxy all dial from loopback for a remote visitor.
+fn is_direct_loopback(request: &Request, peer: SocketAddr, state: &ServerState) -> bool {
+    peer.ip().is_loopback()
+        && [
+            "x-poracode-relay-request",
+            "x-forwarded-for",
+            "forwarded",
+            "x-real-ip",
+        ]
+        .iter()
+        .all(|name| request.header(name).is_none())
+        && !state.trust().is_trusted_proxy(peer.ip())
 }
 
 fn register_proxy(
@@ -2137,8 +2435,13 @@ fn register_proxy(
     stream: &Connection,
     shutdown: &AtomicBool,
 ) -> Option<(crate::ws::WsRevocation, crate::ws::WsShutdownGuard)> {
-    let wake = crate::ws::WsWakeSender::Disconnect(Arc::new(stream.socket().try_clone().ok()?));
-    let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, principal.to_owned());
+    let wake =
+        crate::ws::WsWakeSender::Disconnect(Arc::new(stream.socket().try_clone_private().ok()?));
+    let revocation = crate::ws::WsRevocation::try_register(
+        &state.ws_revocations,
+        principal.to_owned(),
+        principal::MAX_SOCKETS_PER_PRINCIPAL,
+    )?;
     revocation.set_wake(wake.clone());
     let guard = crate::ws::WsShutdownGuard::register(Some(&state.ws_wakers), wake);
     // Close the race between ticket consumption and installing the wake handles.
@@ -2380,21 +2683,20 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         .map(str::to_owned)
         .filter(|epoch| !epoch.is_empty());
     let strict_epoch = request.query_param("eventEpoch") == Some("v1");
-    let declared_epoch = if strict_epoch {
-        raw_declared_epoch
-    } else {
-        state
-            .events
-            .claim_ws_session_epoch(&session_id, raw_declared_epoch)
+    let Some(revocation) = crate::ws::WsRevocation::try_register(
+        &state.ws_revocations,
+        session_id.clone(),
+        principal::MAX_SOCKETS_PER_PRINCIPAL,
+    ) else {
+        return Dispatch::Respond(principal::busy());
     };
-    let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, session_id.clone());
     // A revocation racing the handshake may have flipped latches before this
     // one existed; re-checking the store after registration closes that window.
     if !auth.session_exists(&session_id) {
         crate::ws::revoke_ws_session(&state.ws_revocations, &session_id);
     }
-    let desktop_internal =
-        request.query_param("desktopInternal") == Some("1") && is_direct_loopback(request, peer);
+    let desktop_internal = request.query_param("desktopInternal") == Some("1")
+        && is_direct_loopback(request, peer, state);
     let last_desktop_seq = if desktop_internal {
         parse_cursor("lastDesktopSeq").or_else(|| parse_cursor("desktopSeq"))
     } else {
@@ -2406,6 +2708,31 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         .and_then(parse_thread_item_interests_param);
     let scopes: std::collections::HashSet<String> =
         auth.session_scopes(&session_id).into_iter().collect();
+    // A bare ticket always resumes the public snapshot sequence, even on
+    // loopback. Only a local operator can explicitly request raw mutations.
+    let local_admin = request.header("x-poracode-local-events") == Some("v1")
+        && is_direct_loopback(request, peer, state)
+        && request.header("origin").is_none()
+        && crate::auth::OPERATOR_SCOPES
+            .iter()
+            .all(|scope| scopes.contains(*scope))
+        && [
+            "desktopInternal",
+            "eventEpoch",
+            "catalogChanges",
+            "threadItemInterests",
+            "notices",
+            "crossHostReadRelay",
+        ]
+        .iter()
+        .all(|key| request.query_param(key).is_none());
+    let declared_epoch = if strict_epoch {
+        raw_declared_epoch
+    } else {
+        state
+            .events
+            .claim_stream_epoch(&session_id, raw_declared_epoch, !local_admin)
+    };
     let permessage_deflate_header =
         negotiate_permessage_deflate(request.header("sec-websocket-extensions"));
     Dispatch::Upgrade {
@@ -2417,6 +2744,23 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         last_desktop_seq,
         revocation,
         options: crate::ws::WsConnectionOptions {
+            local_admin,
+            relay_nonce: request
+                .query_param("crossHostReadRelay")
+                .and_then(|v| v.strip_prefix("v1."))
+                .filter(|s| crate::cross_host::valid_nonce(s))
+                .map(str::to_owned),
+            session_live: Some(Arc::new({
+                let auth = Arc::clone(auth);
+                move || auth.session_exists(&session_id)
+            })),
+            heartbeat_interval: None,
+            native_request: state.native_requests.clone().map(|mgr| {
+                Arc::new(move |op: &str, body| {
+                    mgr.request_operation(op, body).map_err(|e| e.to_string())
+                }) as crate::ws::NativeRequest
+            }),
+            computer_use: state.computer_use.clone(),
             desktop_internal,
             notices_capable: request.query_param("notices") == Some("v1"),
             notice_db: state.db.clone(),
@@ -2502,10 +2846,14 @@ fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Resp
             .header("x-forwarded-for")
             .unwrap_or("relay:legacy")
             .to_owned()
-    } else if peer.ip().is_loopback() {
-        "direct:loopback".to_owned()
     } else {
-        peer.ip().to_string()
+        forwarded_visitor(request, peer, state).unwrap_or_else(|| {
+            if peer.ip().is_loopback() {
+                "direct:loopback".to_owned()
+            } else {
+                peer.ip().to_string()
+            }
+        })
     };
     let admitted = {
         let mut limits = state
@@ -2573,6 +2921,21 @@ fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Resp
         }
     }
     Response::json(200, result)
+}
+
+/// The rate-limit identity a trusted proxy vouches for.
+fn forwarded_visitor(request: &Request, peer: SocketAddr, state: &ServerState) -> Option<String> {
+    let trust = state.trust();
+    if !trust.is_trusted_proxy(peer.ip()) {
+        return None;
+    }
+    let hops: Vec<&str> = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "x-forwarded-for")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    trust.forwarded_client(&hops.join(","))
 }
 
 /// Validate the optional pairing-exchange `client` field against the
@@ -2652,7 +3015,7 @@ fn agent_event_ingress(request: &Request, peer: SocketAddr, state: &ServerState)
     let Some(secret) = &state.hook_secret else {
         return Response::error(404, "not_found");
     };
-    if !is_direct_loopback(request, peer) {
+    if !is_direct_loopback(request, peer, state) {
         return Response::error(403, "forbidden");
     }
     if request.method != "POST" {
@@ -2894,7 +3257,6 @@ fn is_legacy_non_v1_api_route(method: &str, route_path: &str) -> bool {
             | ("GET", ["api", "settings"])
             | ("GET", ["api", "schedules"])
             | ("GET", ["api", "pr-watches"])
-            | ("GET", ["api", "search", "conversations"])
             | ("GET", ["api", "threads", _, "items"])
             | ("GET", ["api", "threads", _, "history", "item", _])
             | ("GET", ["api", "threads", _, "history", "turns"])
@@ -2953,6 +3315,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                     Err(response) => return environment_parent_error(response),
                 }
             };
+            let (parent_http, parent_ws) = state.descriptor_urls();
             return crate::environment_proxy::proxy_http_request(
                 base_dir,
                 Some(&state.environments),
@@ -2962,6 +3325,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                 request.body.clone(),
                 child_authorization,
                 media_identity.as_ref(),
+                (&parent_http, &parent_ws),
             )
             .into();
         }
@@ -2985,7 +3349,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             &host_label,
             &http_base_url,
             &ws_base_url,
-            is_direct_loopback(request, peer),
+            is_direct_loopback(request, peer, state),
         );
         let v3_req = crate::http_v3::V3Request {
             method,
@@ -2998,11 +3362,11 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             return resp.into();
         }
     }
-    // Authenticated supervisor RPC: a POST command, so it needs
-    // `session:operate` like the other command routes. It is served without
+    // Authenticated supervisor RPC: it reaches every supervisor method, so it
+    // needs every scope those methods need on their own routes. It is served without
     // an embedded database (the host may route everything to a supervisor).
     if method == "POST" && normalized_path(path) == "/api/v1/supervisor/rpc" {
-        if let Err(response) = require_api_scopes(request, state, &["session:operate"]) {
+        if let Err(response) = require_api_scopes(request, state, &crate::auth::OPERATOR_SCOPES) {
             return response;
         }
         return supervisor_rpc(request, state);
@@ -3052,8 +3416,8 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
         return Response::error(500, "database_not_configured");
     };
     // Stateful v1 mutation routes are backed by the writer ops and publish
-    // their live events under the writer lock. Every one requires
-    // `session:operate`, including POST and DELETE.
+    // their live events under the writer lock. Project rows require
+    // `projects:manage`; every other one requires `session:operate`.
     match (method, segments.as_slice()) {
         ("PUT", ["api", "v1", "projects", project_id, "notes"]) => {
             return match require_api_scopes(request, state, &["session:operate"]) {
@@ -3062,13 +3426,13 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             };
         }
         ("POST", ["api", "v1", "projects"]) => {
-            return match require_api_scopes(request, state, &["session:operate"]) {
+            return match require_api_scopes(request, state, &["projects:manage"]) {
                 Ok(()) => post_v1_project(request, state, db),
                 Err(response) => response,
             };
         }
         ("DELETE", ["api", "v1", "projects", project_id]) => {
-            return match require_api_scopes(request, state, &["session:operate"]) {
+            return match require_api_scopes(request, state, &["projects:manage"]) {
                 Ok(()) => delete_v1_project(state, db, project_id),
                 Err(response) => response,
             };
@@ -3167,7 +3531,12 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
     }
 
     let result: Result<Value, String> = match (method, segments.as_slice()) {
-        ("GET", ["api", "projects"]) => db.projects().map(|rows| json!({ "projects": rows })),
+        ("GET", ["api", "projects"]) => db.projects().map(|mut rows| {
+            for row in rows.as_array_mut().into_iter().flatten() {
+                crate::http_v3::session::sanitize_remote_project(row);
+            }
+            json!({ "projects": rows })
+        }),
         ("GET", ["api", "threads"]) => {
             let (http_base_url, ws_base_url) = state.descriptor_urls();
             let (desktop_id, host_label) = state.resolve_identity();
@@ -3209,24 +3578,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
         }
         ("GET", ["api", "settings"]) => {
             crate::settings_authority::read_compat_settings_doc(state.settings.as_deref(), Some(db))
-                .map(|mut doc| {
-                    if let Some(root_settings) = doc.get_mut("settings").filter(|v| v.is_object()) {
-                        *root_settings = crate::app_controls::redact_shared_settings(root_settings);
-                    }
-                    if let Some(shared) = doc
-                        .pointer_mut("/settings/shared-settings")
-                        .filter(|v| v.is_object())
-                    {
-                        *shared = crate::app_controls::redact_shared_settings(shared);
-                    }
-                    if let Some(app_shared) = doc
-                        .pointer_mut("/appState/shared-settings")
-                        .filter(|v| v.is_object())
-                    {
-                        *app_shared = crate::app_controls::redact_shared_settings(app_shared);
-                    }
-                    doc
-                })
+                .map(|doc| crate::settings_authority::remote_settings_document(&doc))
         }
         ("GET", ["api", "schedules"]) => db.schedules(),
         ("GET", ["api", "pr-watches"]) => db.pr_watches(),
@@ -3237,13 +3589,6 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                 .query_i64("todayIndex")
                 .unwrap_or_else(|| current_day_index(offset));
             db.usage_summary(offset, today_index)
-        }
-        ("GET", ["api", "search", "conversations"]) => {
-            let query = request.query_param("q").unwrap_or("").trim();
-            if query.is_empty() {
-                return Response::error(400, "invalid_search_query");
-            }
-            db.search_conversations(query)
         }
 
         ("GET", ["api", "threads", thread_id, "items"]) => match db.thread_items(thread_id) {
@@ -3301,7 +3646,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                 &host_label,
                 &http_base_url,
                 &ws_base_url,
-                is_direct_loopback(request, peer),
+                is_direct_loopback(request, peer, state),
             );
             let v3_req = crate::http_v3::V3Request {
                 method,
@@ -3588,11 +3933,14 @@ fn supervisor_rpc(request: &Request, state: &ServerState) -> Response {
         {
             Response::error(503, "supervisor_bridge_not_configured")
         }
-        Err(error) => Response::error_with_message(
-            502,
-            "supervisor_bridge_error",
-            &format!("Supervisor request failed: {error}"),
-        ),
+        Err(error) => {
+            // The detail can name host paths or tool output: keep it here.
+            eprintln!(
+                "[poracode-hostd] supervisor request {method} failed: {}",
+                crate::http_v3::public_errors::loggable(&error.to_string())
+            );
+            Response::error(502, "supervisor_bridge_error")
+        }
     }
 }
 
@@ -3659,18 +4007,18 @@ fn put_settings(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Resp
         state.settings.as_deref(),
         Some(db),
         &state.events,
-        &patch,
+        &crate::settings_authority::remote_settings_patch(&patch),
         expected,
         true,
         true,
     ) {
         Ok((merged, version)) => {
-            let redacted = crate::app_controls::redact_shared_settings(&merged);
+            let view = crate::settings_authority::remote_settings_view(&merged);
             Response::json(
                 200,
                 json!({
-                    "settings": redacted,
-                    "sharedSettings": redacted,
+                    "settings": view,
+                    "sharedSettings": view,
                     "version": version,
                     "settingsVersion": version,
                 }),
@@ -4202,7 +4550,6 @@ fn delete_v1_auth_session(state: &ServerState, session_id: &str) -> Response {
         Err(error) => return Response::from_auth(error),
     };
     if revoked {
-        crate::ws::revoke_ws_session(&state.ws_revocations, session_id);
         state.events.publish(json!({
             "type": "auth-session-revoked",
             "kind": "auth-session-revoked",
@@ -4223,20 +4570,46 @@ fn now_iso() -> String {
     poracode_hostdb_writer::writer::format_iso8601(i64::try_from(ms).unwrap_or(i64::MAX))
 }
 
-fn static_response(web: &StaticWeb, method: &str, path: &str) -> Response {
-    match web.serve(method, path) {
+fn static_response(web: &StaticWeb, request: &Request) -> Response {
+    if request.method == "GET" && crate::managed_static::is_legacy_client_path(&request.path) {
+        let query = request
+            .raw_target
+            .split_once('?')
+            .map_or("", |(_, query)| query);
+        let search = if query.is_empty() { "" } else { "?" };
+        return Response {
+            status: 308,
+            content_type: "text/plain; charset=utf-8".to_owned(),
+            body: Vec::new(),
+            file: None,
+            content_length: None,
+            cache_control: None,
+            headers: vec![("location".to_owned(), format!("/{search}{query}"))],
+        };
+    }
+    let outcome = web.serve(
+        &request.method,
+        &request.path,
+        request.header("range"),
+        request.header("accept-encoding"),
+        request.header("accept"),
+    );
+    match outcome {
         StaticOutcome::Found {
+            status,
             content_type,
+            cache_control,
+            headers,
             body,
             content_length,
         } => Response {
-            status: 200,
+            status,
             content_type,
             body,
             file: None,
             content_length: Some(content_length),
-            cache_control: None,
-            headers: Vec::new(),
+            cache_control: Some(cache_control.into()),
+            headers,
         },
         StaticOutcome::Forbidden => Response::error(403, "forbidden"),
         StaticOutcome::NotFound => Response::error(404, "not_found"),
@@ -4245,2429 +4618,4 @@ fn static_response(web: &StaticWeb, method: &str, path: &str) -> Response {
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic, clippy::assertions_on_constants)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn relay_requests_never_receive_direct_loopback_privileges() {
-        let peer: SocketAddr = "127.0.0.1:12345".parse().expect("peer");
-        let mut request = v1_request("GET", "/ws", "token");
-        assert!(is_direct_loopback(&request, peer));
-        request
-            .headers
-            .push(("x-poracode-relay-request".into(), "1".into()));
-        assert!(!is_direct_loopback(&request, peer));
-        assert!(
-            matches!(ws_dispatch(&request, peer, &state()), Dispatch::Respond(response) if response.status == 403)
-        );
-        request.headers.pop();
-        let remote: SocketAddr = "192.0.2.1:12345".parse().expect("peer");
-        assert!(!is_direct_loopback(&request, remote));
-    }
-    fn state() -> ServerState {
-        ServerState::new("owner-gen".to_owned(), json!({}))
-    }
-
-    #[test]
-    fn project_notes_storage_failures_are_sanitized() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("state.sqlite");
-        let db = EmbeddedDb::open(&path).expect("open db");
-        db.execute_op(
-            "upsert_project",
-            &json!({"project":{"id":"p1","name":"P","location":{"kind":"posix","path":"/tmp/p1"},"createdAt":"2026-01-01T00:00:00.000Z"},"sortOrder":0}),
-        ).expect("project");
-        let external = rusqlite::Connection::open(path).expect("external db");
-        external.execute_batch(
-            "CREATE TRIGGER deny_notes BEFORE INSERT ON project_notes BEGIN SELECT RAISE(ABORT, 'private storage detail'); END;"
-        ).expect("deny notes");
-        let state = state();
-        for (path, body, guarded) in [
-            (
-                "/api/projects/p1/notes",
-                json!({"replacement":{"doc":"text","todos":[]}}),
-                true,
-            ),
-            (
-                "/api/v1/projects/p1/notes",
-                json!({"replacement":{"doc":"text","todos":[]}}),
-                true,
-            ),
-            (
-                "/api/v1/projects/p1/notes",
-                json!({"doc":"text","todos":[]}),
-                false,
-            ),
-        ] {
-            let request = request_with_body("PUT", path, "", body);
-            let response = if path.starts_with("/api/v1/") {
-                put_v1_project_notes(&request, &state, &db, "p1")
-            } else {
-                put_project_notes(&request, &state, &db, "p1")
-            };
-            assert_eq!(response.status, 500);
-            let body: Value = serde_json::from_slice(&response.body).expect("response");
-            assert_eq!(body["error"]["code"], "database_error");
-            assert!(!body.to_string().contains("private storage detail"));
-            let missing = if guarded {
-                put_project_notes(&request, &state, &db, "missing")
-            } else {
-                put_v1_project_notes(&request, &state, &db, "missing")
-            };
-            assert_eq!(missing.status, 404);
-        }
-        let invalid = request_with_body("PUT", "/api/projects/p1/notes", "", json!({}));
-        assert_eq!(put_project_notes(&invalid, &state, &db, "p1").status, 400);
-        assert_eq!(
-            put_v1_project_notes(&invalid, &state, &db, "p1").status,
-            400
-        );
-        assert_eq!(state.events.current_seq(), 0);
-    }
-
-    fn state_with_auth() -> (ServerState, Arc<AuthStore>, String) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
-        let grant = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange");
-        let access = grant["accessToken"].as_str().expect("access").to_owned();
-        let state =
-            ServerState::new("owner-gen".to_owned(), json!({})).with_auth(Arc::clone(&auth));
-        // Leak the tempdir so the auth file stays valid for the test.
-        std::mem::forget(dir);
-        (state, auth, access)
-    }
-
-    fn v1_request(method: &str, path: &str, access: &str) -> Request {
-        Request {
-            method: method.to_owned(),
-            raw_target: path.to_owned(),
-            path: path.to_owned(),
-            query: Vec::new(),
-            headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
-            body: hyper::body::Bytes::from_static(b"{}"),
-        }
-    }
-
-    fn request_with_body(method: &str, path: &str, access: &str, body: Value) -> Request {
-        Request {
-            method: method.to_owned(),
-            raw_target: path.to_owned(),
-            path: path.to_owned(),
-            query: Vec::new(),
-            headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
-            body: body.to_string().into_bytes().into(),
-        }
-    }
-
-    fn request_with_query(
-        method: &str,
-        path: &str,
-        access: &str,
-        query: &[(&str, &str)],
-    ) -> Request {
-        let query_str = query
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("&");
-        let raw_target = if query_str.is_empty() {
-            path.to_owned()
-        } else {
-            format!("{path}?{query_str}")
-        };
-        Request {
-            method: method.to_owned(),
-            raw_target,
-            path: path.to_owned(),
-            query: query
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-                .collect(),
-            headers: vec![("authorization".to_owned(), format!("Bearer {access}"))],
-            body: hyper::body::Bytes::from_static(b"{}"),
-        }
-    }
-
-    fn ingress_request(secret: Option<&str>, method: &str, body: Vec<u8>) -> Request {
-        Request {
-            method: method.to_owned(),
-            raw_target: "/v1/agent-event".to_owned(),
-            path: "/v1/agent-event".to_owned(),
-            query: Vec::new(),
-            headers: secret
-                .map(|secret| ("authorization".to_owned(), format!("Bearer {secret}")))
-                .into_iter()
-                .collect(),
-            body: body.into(),
-        }
-    }
-
-    fn loopback_peer() -> SocketAddr {
-        "127.0.0.1:50123".parse().expect("loopback peer")
-    }
-
-    fn next_event(receiver: &std::sync::mpsc::Receiver<(u64, String)>) -> Value {
-        let frame = receiver.recv().expect("event frame");
-        serde_json::from_str(&frame.1).expect("event frame JSON")
-    }
-
-    #[test]
-    fn v1_mutations_require_operate_scope_even_for_post_and_delete() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
-        let grant = auth
-            .exchange_pairing(&pairing, Some(&["session:read".to_owned()]), None)
-            .expect("read-only exchange");
-        let read_access = grant["accessToken"].as_str().expect("access").to_owned();
-        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
-        let state = ServerState::new("owner-gen".to_owned(), json!({}))
-            .with_db(db)
-            .with_auth(auth);
-        for (method, path) in [
-            ("PUT", "/api/v1/projects/p1/notes"),
-            ("POST", "/api/v1/projects"),
-            ("DELETE", "/api/v1/projects/p1"),
-            ("POST", "/api/v1/threads"),
-            ("PATCH", "/api/v1/threads/t1"),
-            ("DELETE", "/api/v1/threads/t1"),
-            ("POST", "/api/v1/threads/t1/runtime-events"),
-            ("DELETE", "/api/v1/auth/sessions/session-1"),
-            ("POST", "/api/v1/schedules"),
-            ("DELETE", "/api/v1/schedules/s1"),
-            ("POST", "/api/v1/pr-watches"),
-            ("DELETE", "/api/v1/pr-watches/p1:1"),
-            ("POST", "/api/v1/memory/entries"),
-            ("DELETE", "/api/v1/memory/entries/m1"),
-            ("POST", "/api/v1/usage/events"),
-        ] {
-            let response = api_dispatch(&v1_request(method, path, &read_access), &state);
-            assert_eq!(response.status, 403, "{method} {path}");
-            let body: Value = serde_json::from_slice(&response.body).expect("error body");
-            assert_eq!(body["error"]["code"], json!("missing_scope"), "{body}");
-        }
-    }
-
-    #[test]
-    fn v1_project_and_thread_mutations_round_trip_and_publish_events() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
-        let grant = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange");
-        let access = grant["accessToken"].as_str().expect("access").to_owned();
-        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
-        let state = ServerState::new("owner-gen".to_owned(), json!({}))
-            .with_db(db)
-            .with_auth(auth);
-        let (_id, events) = state.events().subscribe();
-
-        let project = json!({
-            "id": "p1",
-            "name": "Project One",
-            "location": {"kind": "posix", "path": "/tmp/p1"},
-            "createdAt": "2026-01-01T00:00:00.000Z"
-        });
-        let response = api_dispatch(
-            &request_with_body(
-                "POST",
-                "/api/v1/projects",
-                &access,
-                json!({ "project": project }),
-            ),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("project body");
-        assert_eq!(body["project"]["id"], json!("p1"), "{body}");
-        assert_eq!(body["project"]["name"], json!("Project One"), "{body}");
-        let frame = next_event(&events);
-        assert_eq!(frame["event"]["type"], json!("project-upserted"), "{frame}");
-        assert_eq!(frame["event"]["kind"], json!("project-upserted"), "{frame}");
-        assert_eq!(frame["event"]["project"]["id"], json!("p1"), "{frame}");
-
-        let thread = json!({
-            "id": "t1",
-            "projectId": "p1",
-            "title": "Thread One",
-            "agentKind": "claude",
-            "config": {"model": "m"},
-            "status": "inactive",
-            "attention": "none",
-            "createdAt": "2026-01-01T00:00:00.000Z",
-            "updatedAt": "2026-01-01T00:00:00.000Z"
-        });
-        let response = api_dispatch(
-            &request_with_body(
-                "POST",
-                "/api/v1/threads",
-                &access,
-                json!({ "thread": thread }),
-            ),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let frame = next_event(&events);
-        assert_eq!(frame["event"]["type"], json!("thread-upserted"), "{frame}");
-        assert_eq!(
-            frame["event"]["thread"]["title"],
-            json!("Thread One"),
-            "{frame}"
-        );
-
-        let response = api_dispatch(
-            &request_with_body(
-                "PATCH",
-                "/api/v1/threads/t1",
-                &access,
-                json!({
-                    "title": "Renamed",
-                    "done": false,
-                    "starred": true,
-                    "updatedAt": "2026-01-02T00:00:00.000Z"
-                }),
-            ),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("thread body");
-        assert_eq!(body["thread"]["title"], json!("Renamed"), "{body}");
-        assert_eq!(body["thread"]["starred"], json!(1), "{body}");
-        let frame = next_event(&events);
-        assert_eq!(
-            frame["event"]["type"],
-            json!("thread-metadata-updated"),
-            "{frame}"
-        );
-        assert_eq!(
-            frame["event"]["thread"]["title"],
-            json!("Renamed"),
-            "{frame}"
-        );
-
-        // Reject a mixed invalid patch atomically, without publishing.
-        let invalid = api_dispatch(
-            &request_with_body(
-                "PATCH",
-                "/api/v1/threads/t1",
-                &access,
-                json!({"title":"Rejected","starred":"false"}),
-            ),
-            &state,
-        );
-        assert_eq!(invalid.status, 400);
-        let rename = api_dispatch(
-            &request_with_body(
-                "PATCH",
-                "/api/v1/threads/t1",
-                &access,
-                json!({"update":{"title":"Only the title"}}),
-            ),
-            &state,
-        );
-        assert_eq!(rename.status, 200);
-        let frame = next_event(&events);
-        let saved = &frame["event"]["thread"];
-        assert_eq!(saved["title"], "Only the title");
-        assert_eq!(saved["starred"], 1);
-        assert_eq!(saved["updatedAt"], "2026-01-02T00:00:00.000Z");
-
-        let response = api_dispatch(
-            &request_with_body("DELETE", "/api/v1/threads/t1", &access, json!({})),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("thread delete body");
-        assert_eq!(body["deleted"], json!(true), "{body}");
-        let frame = next_event(&events);
-        assert_eq!(frame["event"]["type"], json!("thread-deleted"), "{frame}");
-        assert_eq!(frame["event"]["threadId"], json!("t1"), "{frame}");
-
-        // A second delete is a no-op: no row, no event, still 200.
-        let seq = state.events().current_seq();
-        let response = api_dispatch(
-            &request_with_body("DELETE", "/api/v1/threads/t1", &access, json!({})),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("thread delete body");
-        assert_eq!(body["deleted"], json!(false), "{body}");
-        assert_eq!(state.events().current_seq(), seq);
-
-        let response = api_dispatch(
-            &request_with_body("DELETE", "/api/v1/projects/p1", &access, json!({})),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("project delete body");
-        assert_eq!(body["deleted"], json!(true), "{body}");
-        let frame = next_event(&events);
-        assert_eq!(frame["event"]["type"], json!("project-deleted"), "{frame}");
-        assert_eq!(frame["event"]["projectId"], json!("p1"), "{frame}");
-
-        // Missing ids are refused before any writer dispatch.
-        let response = api_dispatch(
-            &request_with_body("POST", "/api/v1/projects", &access, json!({"project": {}})),
-            &state,
-        );
-        assert_eq!(response.status, 400);
-        let response = api_dispatch(
-            &request_with_body(
-                "PATCH",
-                "/api/v1/threads/t1",
-                &access,
-                json!({"update": {}}),
-            ),
-            &state,
-        );
-        assert_eq!(response.status, 400);
-        let response = api_dispatch(
-            &request_with_body(
-                "PATCH",
-                "/api/v1/threads/missing",
-                &access,
-                json!({"title": "x", "updatedAt": "2026-01-02T00:00:00.000Z"}),
-            ),
-            &state,
-        );
-        assert_eq!(response.status, 404);
-    }
-
-    #[test]
-    fn v1_memory_and_usage_routes_round_trip_and_publish_events() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
-        let grant = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange");
-        let access = grant["accessToken"].as_str().expect("access").to_owned();
-        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
-        let state = ServerState::new("owner-gen".to_owned(), json!({}))
-            .with_db(db)
-            .with_auth(auth);
-        let (_id, events) = state.events().subscribe();
-
-        let unauthenticated = Request {
-            method: "GET".to_owned(),
-            raw_target: "/api/v1/memory/entries".to_owned(),
-            path: "/api/v1/memory/entries".to_owned(),
-            query: Vec::new(),
-            headers: Vec::new(),
-            body: hyper::body::Bytes::new(),
-        };
-        assert_eq!(api_dispatch(&unauthenticated, &state).status, 401);
-
-        let entry = json!({
-            "id": "m-old",
-            "scope": "global",
-            "projectId": null,
-            "repoKey": null,
-            "category": "fact",
-            "summary": "Older entry",
-            "body": "old body",
-            "confidence": 0.5,
-            "polarity": "positive",
-            "quote": null,
-            "lockedByUser": false,
-            "pinned": false,
-            "archived": false,
-            "usageCount": 0,
-            "lastUsedAt": null,
-            "createdAt": "2026-01-01T00:00:00.000Z",
-            "updatedAt": "2026-01-01T00:00:00.000Z",
-            "source": "manual"
-        });
-        let response = api_dispatch(
-            &request_with_body(
-                "POST",
-                "/api/v1/memory/entries",
-                &access,
-                json!({ "entry": entry }),
-            ),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("entry body");
-        assert_eq!(body["entry"]["id"], json!("m-old"), "{body}");
-        assert_eq!(body["entry"]["summary"], json!("Older entry"), "{body}");
-        let frame = next_event(&events);
-        assert_eq!(
-            frame["event"]["type"],
-            json!("memory-entry-upserted"),
-            "{frame}"
-        );
-        assert_eq!(frame["event"]["entry"]["id"], json!("m-old"), "{frame}");
-
-        // The flat body shape is accepted, and the newer entry sorts first.
-        let response = api_dispatch(
-            &request_with_body(
-                "POST",
-                "/api/v1/memory/entries",
-                &access,
-                json!({
-                    "id": "m-new",
-                    "scope": "global",
-                    "category": "fact",
-                    "summary": "Newer entry",
-                    "body": "new body",
-                    "confidence": 0.9,
-                    "polarity": "positive",
-                    "updatedAt": "2026-02-01T00:00:00.000Z",
-                    "createdAt": "2026-02-01T00:00:00.000Z",
-                    "source": "manual"
-                }),
-            ),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let _ = next_event(&events);
-        let response = api_dispatch(
-            &v1_request("GET", "/api/v1/memory/entries", &access),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("entries body");
-        assert_eq!(body["count"], json!(2), "{body}");
-        assert_eq!(body["entries"][0]["id"], json!("m-new"), "{body}");
-        assert_eq!(body["entries"][1]["id"], json!("m-old"), "{body}");
-
-        let response = api_dispatch(
-            &request_with_body("DELETE", "/api/v1/memory/entries/m-new", &access, json!({})),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("delete body");
-        assert_eq!(body["deleted"], json!(true), "{body}");
-        let frame = next_event(&events);
-        assert_eq!(
-            frame["event"]["type"],
-            json!("memory-entry-deleted"),
-            "{frame}"
-        );
-        assert_eq!(frame["event"]["entryId"], json!("m-new"), "{frame}");
-
-        // Idempotent delete: no row, no event, still 200.
-        let seq = state.events().current_seq();
-        let response = api_dispatch(
-            &request_with_body("DELETE", "/api/v1/memory/entries/m-new", &access, json!({})),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("delete body");
-        assert_eq!(body["deleted"], json!(false), "{body}");
-        assert_eq!(state.events().current_seq(), seq);
-
-        let response = api_dispatch(
-            &request_with_body(
-                "POST",
-                "/api/v1/usage/events",
-                &access,
-                json!({
-                    "events": [
-                        {"ts": 1_700_000_000_000i64, "kind": "turn", "provider": "claude", "value": 1},
-                        {"ts": 1_700_000_100_000i64, "kind": "tokens_v2", "provider": "claude", "model": "m", "value": 120}
-                    ]
-                }),
-            ),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("usage body");
-        assert_eq!(body["count"], json!(2), "{body}");
-        let frame = next_event(&events);
-        assert_eq!(
-            frame["event"]["type"],
-            json!("usage-events-appended"),
-            "{frame}"
-        );
-        assert_eq!(frame["event"]["count"], json!(2), "{frame}");
-
-        let response = api_dispatch(
-            &request_with_query(
-                "GET",
-                "/api/v1/usage/summary",
-                &access,
-                &[("offset", "0"), ("todayIndex", "20000")],
-            ),
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("summary body");
-        assert_eq!(body["offset"], json!(0), "{body}");
-        assert_eq!(body["todayIndex"], json!(20000), "{body}");
-        assert_eq!(body["coreRollup"]["offset"], json!(0), "{body}");
-        assert_eq!(body["coreRollup"]["lastRowId"], json!(2), "{body}");
-        assert_eq!(
-            body["tokenRollup"]["scanTodayIndex"],
-            json!(20000),
-            "{body}"
-        );
-
-        // Without query params the route derives the current local day.
-        let response = api_dispatch(&v1_request("GET", "/api/v1/usage/summary", &access), &state);
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("summary body");
-        assert!(
-            body["todayIndex"]
-                .as_i64()
-                .is_some_and(|index| index > 20_000),
-            "{body}"
-        );
-
-        // Malformed write bodies are refused before the writer dispatch.
-        let response = api_dispatch(
-            &request_with_body(
-                "POST",
-                "/api/v1/memory/entries",
-                &access,
-                json!({"entry": {}}),
-            ),
-            &state,
-        );
-        assert_eq!(response.status, 400);
-        let body: Value = serde_json::from_slice(&response.body).expect("error body");
-        assert_eq!(
-            body["error"]["code"],
-            json!("invalid_memory_entry"),
-            "{body}"
-        );
-        let response = api_dispatch(
-            &request_with_body(
-                "POST",
-                "/api/v1/usage/events",
-                &access,
-                json!({"events": "nope"}),
-            ),
-            &state,
-        );
-        assert_eq!(response.status, 400);
-        let body: Value = serde_json::from_slice(&response.body).expect("error body");
-        assert_eq!(
-            body["error"]["code"],
-            json!("invalid_usage_events"),
-            "{body}"
-        );
-    }
-
-    #[test]
-    fn agent_event_ingress_validates_auth_size_schema_and_protocol_then_publishes() {
-        let state = ServerState::new("owner-gen".to_owned(), json!({}))
-            .with_hook_secret("hook-secret".to_owned());
-        let (_id, events) = state.events().subscribe();
-        let peer = loopback_peer();
-        let valid = json!({
-            "protocolVersion": 1,
-            "agentKind": "claude",
-            "pluginVersion": "1.0.0",
-            "threadId": "t1",
-            "ts": 1_700_000_000_000u64,
-            "intent": "session.turn_started"
-        });
-
-        // Disabled ingress answers like an unknown route.
-        let disabled = ServerState::new("owner-gen".to_owned(), json!({}));
-        let response = agent_event_ingress(
-            &ingress_request(Some("hook-secret"), "POST", valid.to_string().into_bytes()),
-            peer,
-            &disabled,
-        );
-        assert_eq!(response.status, 404);
-
-        // Loopback only, POST only, and a valid bearer secret.
-        let remote_peer: SocketAddr = "192.0.2.10:50123".parse().expect("remote peer");
-        let response = agent_event_ingress(
-            &ingress_request(Some("hook-secret"), "POST", valid.to_string().into_bytes()),
-            remote_peer,
-            &state,
-        );
-        assert_eq!(response.status, 403);
-        let response = agent_event_ingress(
-            &ingress_request(Some("hook-secret"), "GET", Vec::new()),
-            peer,
-            &state,
-        );
-        assert_eq!(response.status, 405);
-        for secret in [None, Some("wrong-secret")] {
-            let response = agent_event_ingress(
-                &ingress_request(secret, "POST", valid.to_string().into_bytes()),
-                peer,
-                &state,
-            );
-            assert_eq!(response.status, 401, "secret {secret:?}");
-            let body: Value = serde_json::from_slice(&response.body).expect("auth body");
-            assert_eq!(body["error"], json!("unauthorized"));
-        }
-
-        // Malformed JSON, schema failures, an older protocol, and oversized
-        // bodies never reach the bus.
-        let response = agent_event_ingress(
-            &ingress_request(Some("hook-secret"), "POST", b"{oops".to_vec()),
-            peer,
-            &state,
-        );
-        assert_eq!(response.status, 400);
-        let body: Value = serde_json::from_slice(&response.body).expect("json body");
-        assert_eq!(body["error"], json!("invalid_json"));
-
-        let unroutable = json!({
-            "protocolVersion": 1,
-            "agentKind": "claude",
-            "pluginVersion": "1.0.0",
-            "ts": 1,
-            "intent": "session.turn_started"
-        });
-        let response = agent_event_ingress(
-            &ingress_request(
-                Some("hook-secret"),
-                "POST",
-                unroutable.to_string().into_bytes(),
-            ),
-            peer,
-            &state,
-        );
-        assert_eq!(response.status, 400);
-        let body: Value = serde_json::from_slice(&response.body).expect("schema body");
-        assert_eq!(body["error"], json!("invalid_envelope"));
-        assert!(
-            body["issues"]
-                .as_array()
-                .expect("issues")
-                .iter()
-                .any(|issue| issue
-                    .as_str()
-                    .is_some_and(|text| text.contains("threadId or sessionId"))),
-            "{body}"
-        );
-
-        let mut legacy = valid.clone();
-        legacy["protocolVersion"] = json!(0);
-        let response = agent_event_ingress(
-            &ingress_request(Some("hook-secret"), "POST", legacy.to_string().into_bytes()),
-            peer,
-            &state,
-        );
-        assert_eq!(response.status, 426);
-        let body: Value = serde_json::from_slice(&response.body).expect("protocol body");
-        assert_eq!(body["error"], json!("upgrade_required"));
-        assert_eq!(body["supportedProtocol"], json!(1));
-        assert_eq!(body["minProtocol"], json!(1));
-
-        let oversized = vec![b'x'; poracode_supervisor::hook_coordinator::MAX_BODY_BYTES + 1];
-        let response = agent_event_ingress(
-            &ingress_request(Some("hook-secret"), "POST", oversized),
-            peer,
-            &state,
-        );
-        assert_eq!(response.status, 413);
-        let body: Value = serde_json::from_slice(&response.body).expect("size body");
-        assert_eq!(body["error"], json!("payload_too_large"));
-        assert_eq!(state.events().current_seq(), 0);
-
-        // A valid in-window envelope is accepted and published exactly once,
-        // carrying the coordinator's normalized transition.
-        let response = agent_event_ingress(
-            &ingress_request(Some("hook-secret"), "POST", valid.to_string().into_bytes()),
-            peer,
-            &state,
-        );
-        assert_eq!(response.status, 202);
-        let body: Value = serde_json::from_slice(&response.body).expect("accept body");
-        assert_eq!(body["ok"], json!(true));
-        assert_eq!(state.events().current_seq(), 1);
-        let frame = next_event(&events);
-        assert_eq!(frame["event"]["type"], json!("agent-event"), "{frame}");
-        assert_eq!(frame["event"]["event"]["threadId"], json!("t1"), "{frame}");
-        assert_eq!(
-            frame["event"]["event"]["intent"],
-            json!("session.turn_started"),
-            "{frame}"
-        );
-        assert_eq!(frame["event"]["status"], json!("working"), "{frame}");
-        assert_eq!(frame["event"]["attention"], json!("working"), "{frame}");
-
-        // `sessionId` alone satisfies routing, and the normalized transition
-        // follows the intent table (`turn_finished` -> idle/none).
-        let session_only = json!({
-            "protocolVersion": 1,
-            "agentKind": "codex",
-            "pluginVersion": "1.0.0",
-            "sessionId": "s1",
-            "ts": 2,
-            "intent": "session.turn_finished"
-        });
-        let response = agent_event_ingress(
-            &ingress_request(
-                Some("hook-secret"),
-                "POST",
-                session_only.to_string().into_bytes(),
-            ),
-            peer,
-            &state,
-        );
-        assert_eq!(response.status, 202);
-        assert_eq!(state.events().current_seq(), 2);
-        let frame = next_event(&events);
-        assert_eq!(frame["event"]["status"], json!("idle"), "{frame}");
-        assert_eq!(frame["event"]["attention"], json!("none"), "{frame}");
-
-        // A newer protocol is accepted with a downgraded 200 acknowledgement
-        // and still applies its transition.
-        let mut future = session_only.clone();
-        future["protocolVersion"] = json!(2);
-        future["intent"] = json!("session.needs_approval");
-        let response = agent_event_ingress(
-            &ingress_request(Some("hook-secret"), "POST", future.to_string().into_bytes()),
-            peer,
-            &state,
-        );
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("downgraded body");
-        assert_eq!(body["ok"], json!(true));
-        assert_eq!(body["downgraded"], json!(true));
-        assert_eq!(body["supportedProtocol"], json!(1));
-        assert_eq!(state.events().current_seq(), 3);
-        let frame = next_event(&events);
-        assert_eq!(frame["event"]["status"], json!("needs_approval"), "{frame}");
-        assert_eq!(
-            frame["event"]["attention"],
-            json!("needs_approval"),
-            "{frame}"
-        );
-
-        // `session.started` is bookkeeping: it is acknowledged and published
-        // without a status/attention transition.
-        let mut started = valid.clone();
-        started["intent"] = json!("session.started");
-        let response = agent_event_ingress(
-            &ingress_request(
-                Some("hook-secret"),
-                "POST",
-                started.to_string().into_bytes(),
-            ),
-            peer,
-            &state,
-        );
-        assert_eq!(response.status, 202);
-        assert_eq!(state.events().current_seq(), 4);
-        let frame = next_event(&events);
-        assert_eq!(
-            frame["event"]["event"]["intent"],
-            json!("session.started"),
-            "{frame}"
-        );
-        assert!(frame["event"].get("status").is_none(), "{frame}");
-        assert!(frame["event"].get("attention").is_none(), "{frame}");
-    }
-
-    fn ws_request(ticket: &str, omit: &[&str]) -> Request {
-        let headers = [
-            ("upgrade", "websocket"),
-            ("connection", "Upgrade"),
-            ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
-            ("sec-websocket-version", "13"),
-        ];
-        let head_lines: Vec<String> = headers
-            .iter()
-            .filter(|(name, _)| !omit.contains(name))
-            .map(|(name, value)| format!("{}: {value}", name.to_ascii_lowercase()))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|line| {
-                // Canonical capitalization for the handshake headers.
-                line.replace("upgrade:", "Upgrade:")
-                    .replace("connection:", "Connection:")
-                    .replace("sec-websocket-key:", "Sec-WebSocket-Key:")
-                    .replace("sec-websocket-version:", "Sec-WebSocket-Version:")
-            })
-            .collect();
-        let head = format!(
-            "GET /ws?ticket={ticket} HTTP/1.1\r\nHost: localhost\r\n{}\r\n\r\n",
-            head_lines.join("\r\n")
-        );
-        parse_request(head.as_bytes(), Vec::new())
-    }
-
-    fn dispatch_ws(state: &ServerState, request: &Request) -> Dispatch {
-        ws_dispatch(request, loopback_peer(), state)
-    }
-
-    fn dispatch_line(line: &str, peer: SocketAddr) -> Response {
-        let head = format!("{line}\r\nHost: localhost\r\n\r\n");
-        let request = parse_request(head.as_bytes(), Vec::new());
-        match dispatch(&request, peer, &state()) {
-            Dispatch::Respond(response) => response,
-            _ => Response::error(500, "unexpected_upgrade"),
-        }
-    }
-
-    fn body_text(response: &Response) -> String {
-        String::from_utf8_lossy(&response.body).into_owned()
-    }
-
-    fn error_code(response: &Response) -> String {
-        let body: Value = serde_json::from_slice(&response.body).expect("error JSON");
-        assert!(body["error"].is_object(), "{body}");
-        body["error"]["code"]
-            .as_str()
-            .expect("error code")
-            .to_owned()
-    }
-
-    #[test]
-    fn metrics_is_loopback_only() {
-        let remote = SocketAddr::from(([192, 0, 2, 1], 4242));
-        let response = dispatch_line("GET /metrics HTTP/1.1", remote);
-        assert_eq!(response.status, 403);
-        assert_eq!(error_code(&response), "metrics_loopback_only");
-        let body: Value = serde_json::from_slice(&response.body).expect("error JSON");
-        assert!(
-            body["error"]["message"]
-                .as_str()
-                .is_some_and(|message| !message.is_empty()),
-            "{body}"
-        );
-    }
-
-    #[test]
-    fn metrics_serves_loopback_peers() {
-        let loopback = SocketAddr::from(([127, 0, 0, 1], 4242));
-        let response = dispatch_line("GET /metrics HTTP/1.1", loopback);
-        assert_eq!(response.status, 200);
-        let body = body_text(&response);
-        assert!(body.contains("\"ok\":true"), "{body}");
-        assert!(body.contains("\"ownerGeneration\":\"owner-gen\""), "{body}");
-        assert!(body.contains("\"uptimeMs\":"), "{body}");
-        assert!(body.contains("\"requestsTotal\":"), "{body}");
-        assert!(body.contains("\"schemaVersion\":"), "{body}");
-        assert!(body.contains("\"websocketConnections\":"), "{body}");
-    }
-
-    #[test]
-    fn healthz_is_public_and_unknown_routes_are_404() {
-        let remote = SocketAddr::from(([192, 0, 2, 1], 4242));
-        let response = dispatch_line("GET /healthz HTTP/1.1", remote);
-        assert_eq!(response.status, 200);
-        assert_eq!(body_text(&response), json!({ "ok": true }).to_string());
-
-        let response = dispatch_line("GET /nope HTTP/1.1", remote);
-        assert_eq!(response.status, 404);
-        assert_eq!(error_code(&response), "not_found");
-        assert_eq!(
-            body_text(&response),
-            json!({ "error": { "code": "not_found", "message": "Not found." } }).to_string()
-        );
-    }
-
-    #[test]
-    fn unauthenticated_api_is_401() {
-        // No auth store attached: the API surface refuses closed.
-        let loopback = SocketAddr::from(([127, 0, 0, 1], 4242));
-        let response = dispatch_line("GET /api/projects HTTP/1.1", loopback);
-        assert_eq!(response.status, 503);
-    }
-
-    #[test]
-    fn supervisor_rpc_requires_operate_auth_and_a_configured_bridge() {
-        let (state, _auth, access) = state_with_auth();
-        let authorized = |body: &str| {
-            let head = format!(
-                "POST /api/v1/supervisor/rpc HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nContent-Length: {}\r\n\r\n",
-                body.len()
-            );
-            parse_request(head.as_bytes(), body.as_bytes().to_vec())
-        };
-
-        // Without a configured bridge the authenticated route is 503.
-        let request = authorized(r#"{"method":"getResourceAdmissionStatus"}"#);
-        let response = api_dispatch(&request, &state);
-        assert_eq!(response.status, 503);
-        assert_eq!(error_code(&response), "supervisor_bridge_not_configured");
-
-        // A malformed method is refused before the bridge lookup.
-        let request = authorized(r#"{"method":""}"#);
-        let response = api_dispatch(&request, &state);
-        assert_eq!(response.status, 400);
-        assert_eq!(error_code(&response), "invalid_request");
-
-        // No bearer: the same 401 as every other /api/* route.
-        let request = parse_request(
-            b"POST /api/v1/supervisor/rpc HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
-            b"{}".to_vec(),
-        );
-        let response = api_dispatch(&request, &state);
-        assert_eq!(response.status, 401);
-        assert_eq!(error_code(&response), "invalid_access_token");
-    }
-
-    #[test]
-    fn percent_decoding_handles_traversal_segments() {
-        assert_eq!(
-            percent_decode("/%2e%2e/secret", false),
-            Some("/../secret".to_owned())
-        );
-        assert_eq!(percent_decode("/a+b", true), Some("/a b".to_owned()));
-        assert_eq!(percent_decode("/a+b", false), Some("/a+b".to_owned()));
-        assert_eq!(percent_decode("/%zz", false), None);
-    }
-
-    #[test]
-    fn relayed_upgrade_requires_the_host_hop_and_a_single_use_remote_ticket() {
-        let (state, auth, access) = state_with_auth();
-        let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
-        let mut request = ws_request(&ticket, &[]);
-        request.query.push(("desktopInternal".into(), "1".into()));
-        request.query.push(("lastDesktopSeq".into(), "30".into()));
-        request
-            .headers
-            .push(("x-poracode-relay-request".into(), "forged".into()));
-        assert!(
-            matches!(dispatch_ws(&state, &request), Dispatch::Respond(response) if response.status == 403)
-        );
-        request.headers.pop();
-        request
-            .headers
-            .push(("x-poracode-relay-request".into(), state.relay_hop.clone()));
-        assert!(
-            matches!(dispatch_ws(&state, &request), Dispatch::Upgrade { options, last_desktop_seq: None, .. } if !options.desktop_internal)
-        );
-        assert!(
-            matches!(dispatch_ws(&state, &request), Dispatch::Respond(response) if response.status == 401)
-        );
-    }
-
-    #[test]
-    fn ws_validation_precedes_ticket_consumption() {
-        let (state, auth, access) = state_with_auth();
-        let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
-
-        // Missing Sec-WebSocket-Key: 400, and the ticket must survive.
-        let malformed = ws_request(&ticket, &["sec-websocket-key"]);
-        match dispatch_ws(&state, &malformed) {
-            Dispatch::Respond(response) => {
-                assert_eq!(response.status, 400);
-                assert_eq!(error_code(&response), "missing_websocket_key");
-            }
-            _ => panic!("malformed upgrade must not upgrade"),
-        }
-        // The same ticket still works with a well-formed request.
-        let well_formed = ws_request(&ticket, &[]);
-        match dispatch_ws(&state, &well_formed) {
-            Dispatch::Upgrade { key, .. } => assert_eq!(key, "dGhlIHNhbXBsZSBub25jZQ=="),
-            Dispatch::Respond(response) => {
-                panic!(
-                    "expected upgrade, got {} {}",
-                    response.status,
-                    body_text(&response)
-                );
-            }
-            _ => panic!("expected /ws upgrade variant"),
-        }
-        // And it is now consumed (single-use).
-        let replay = ws_request(&ticket, &[]);
-        match dispatch_ws(&state, &replay) {
-            Dispatch::Respond(response) => assert_eq!(response.status, 401),
-            _ => panic!("replayed ticket must not upgrade"),
-        }
-    }
-
-    #[test]
-    fn ws_missing_upgrade_headers_are_400() {
-        let (state, _, access) = state_with_auth();
-        let ticket = {
-            let auth = state.auth.clone().expect("auth attached");
-            auth.issue_ws_ticket(&access).expect("ticket").0
-        };
-        for omit in [
-            &["upgrade"][..],
-            &["connection"][..],
-            &["sec-websocket-version"][..],
-        ] {
-            let request = ws_request(&ticket, omit);
-            match dispatch_ws(&state, &request) {
-                Dispatch::Respond(response) => assert_eq!(response.status, 400, "{omit:?}"),
-                _ => panic!("missing {omit:?} header must not upgrade"),
-            }
-        }
-    }
-
-    #[test]
-    fn ws_at_capacity_refuses_503_without_consuming_ticket() {
-        let (state, auth, access) = state_with_auth();
-        let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
-        state.ws_active.store(MAX_WS_HANDLERS, Ordering::SeqCst);
-        let full = ws_request(&ticket, &[]);
-        match dispatch_ws(&state, &full) {
-            Dispatch::Respond(response) => {
-                assert_eq!(response.status, 503);
-                assert_eq!(error_code(&response), "ws_capacity");
-            }
-            _ => panic!("at-capacity upgrade must be refused"),
-        }
-        // Ticket survived: dropping back under the cap lets it upgrade.
-        state.ws_active.store(0, Ordering::SeqCst);
-        match dispatch_ws(&state, &full) {
-            Dispatch::Upgrade { .. } => {}
-            Dispatch::Respond(response) => {
-                panic!(
-                    "expected upgrade under cap, got {} {}",
-                    response.status,
-                    body_text(&response)
-                );
-            }
-            _ => panic!("expected /ws upgrade variant"),
-        }
-    }
-
-    #[test]
-    fn ws_capacity_is_reserved_atomically_and_released_on_drop() {
-        let (state, auth, access) = state_with_auth();
-        let mut upgrades = Vec::new();
-        for _ in 0..MAX_WS_HANDLERS {
-            let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
-            let request = ws_request(&ticket, &[]);
-            match dispatch_ws(&state, &request) {
-                Dispatch::Upgrade { reservation, .. } => upgrades.push(reservation),
-                Dispatch::Respond(response) => {
-                    panic!(
-                        "expected upgrade, got {} {}",
-                        response.status,
-                        body_text(&response)
-                    );
-                }
-                _ => panic!("expected /ws upgrade variant"),
-            }
-        }
-        assert_eq!(state.ws_active(), MAX_WS_HANDLERS);
-        let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
-        let extra = ws_request(&ticket, &[]);
-        match dispatch_ws(&state, &extra) {
-            Dispatch::Respond(response) => {
-                assert_eq!(response.status, 503);
-                assert_eq!(error_code(&response), "ws_capacity");
-            }
-            _ => panic!("over-cap upgrade must be refused"),
-        }
-        // The refused attempt did not consume its ticket: releasing one slot
-        // lets the same request upgrade.
-        drop(upgrades.pop());
-        assert_eq!(state.ws_active(), MAX_WS_HANDLERS - 1);
-        match dispatch_ws(&state, &extra) {
-            Dispatch::Upgrade { .. } => {}
-            Dispatch::Respond(response) => {
-                panic!(
-                    "expected upgrade after release, got {} {}",
-                    response.status,
-                    body_text(&response)
-                );
-            }
-            _ => panic!("expected /ws upgrade variant"),
-        }
-    }
-
-    #[test]
-    fn ws_bearer_without_ticket_is_rejected() {
-        let (state, _, access) = state_with_auth();
-        let head = format!(
-            "GET /ws HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
-        );
-        let request = parse_request(head.as_bytes(), Vec::new());
-        match dispatch_ws(&state, &request) {
-            Dispatch::Respond(response) => {
-                assert_eq!(response.status, 401);
-                assert_eq!(error_code(&response), "invalid_websocket_ticket");
-            }
-            _ => panic!("bearer token alone must not authorize /ws upgrade"),
-        }
-    }
-
-    #[test]
-    fn ws_revoked_session_invalidates_ticket_and_sets_ws_revocation_latch() {
-        let (state, auth, access) = state_with_auth();
-        let session_id = auth
-            .authenticate(&access, &["session:read"])
-            .expect("session")
-            .session_id;
-        let (live_ticket, _) = auth.issue_ws_ticket(&access).expect("live ticket");
-        let (pending_ticket, _) = auth.issue_ws_ticket(&access).expect("pending ticket");
-
-        let revocation = match dispatch_ws(&state, &ws_request(&live_ticket, &[])) {
-            Dispatch::Upgrade { revocation, .. } => revocation,
-            Dispatch::Respond(response) => {
-                panic!(
-                    "expected upgrade, got {} {}",
-                    response.status,
-                    body_text(&response)
-                );
-            }
-            _ => panic!("expected /ws upgrade variant"),
-        };
-        assert!(!revocation.is_revoked());
-
-        let revoke_req = v1_request(
-            "DELETE",
-            &format!("/api/v1/auth/sessions/{session_id}"),
-            &access,
-        );
-        let revoke_res = api_dispatch(&revoke_req, &state);
-        assert_eq!(revoke_res.status, 200);
-        assert!(revocation.is_revoked());
-
-        match dispatch_ws(&state, &ws_request(&pending_ticket, &[])) {
-            Dispatch::Respond(response) => {
-                assert_eq!(response.status, 401);
-                assert_eq!(error_code(&response), "invalid_websocket_ticket");
-            }
-            _ => panic!("revoked session ticket must not upgrade"),
-        }
-    }
-
-    /// Read one request from a loopback peer that writes `data` and (optionally)
-    /// half-closes so EOF is observable.
-    fn read_from_peer(data: &[u8], deadline: Duration, shutdown_write: bool) -> HeadRead {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let mut client = std::net::TcpStream::connect(addr).expect("connect");
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            read_request_head(&mut Connection::from(stream), deadline, None)
-        });
-        client.write_all(data).expect("write request");
-        if shutdown_write {
-            client
-                .shutdown(std::net::Shutdown::Write)
-                .expect("shutdown write");
-        }
-        let result = server.join().expect("reader thread");
-        drop(client);
-        result
-    }
-
-    #[test]
-    fn oversized_head_is_oversized_not_dispatched() {
-        let oversized = "x".repeat(MAX_HEAD_BYTES + 16);
-        match read_from_peer(oversized.as_bytes(), Duration::from_secs(5), false) {
-            HeadRead::Oversized => {}
-            _ => assert!(false, "oversized head must not be dispatched"),
-        }
-    }
-
-    #[test]
-    fn dropping_an_unstarted_http_worker_releases_its_permit() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let slots = Arc::new(HandlerSlots::new(&listener).expect("slots"));
-        let shutdown = AtomicBool::new(false);
-        let permit = slots.acquire(&shutdown).expect("available capacity");
-        let worker = move || drop(permit);
-        assert_eq!(*slots.active.lock().expect("active"), 1);
-        drop(worker);
-        assert_eq!(*slots.active.lock().expect("active"), 0);
-        shutdown.store(true, Ordering::Release);
-        assert!(slots.acquire(&shutdown).is_none());
-    }
-
-    #[test]
-    fn bounded_catalog_responses_reuse_only_fully_buffered_json() {
-        use crate::http_v3::session::map_catalog_read_result;
-
-        let shell = json!({"jsonPrefix": "{\"projects\":[]", "contentHash": "abc"});
-        for result in [
-            map_catalog_read_result(shell.clone(), true, None),
-            map_catalog_read_result(shell, true, Some("\"abc\"")),
-            map_catalog_read_result(json!("{\"projects\":[]}"), false, None),
-        ] {
-            let mut response = Response::from(result);
-            assert_eq!(response.content_length, Some(response.body.len()));
-            assert!(response.reusable_body());
-            response.content_length = Some(response.body.len() + 1);
-            assert!(!response.reusable_body());
-        }
-        assert!(!Response::attachment("image/png", vec![0]).reusable_body());
-    }
-
-    #[test]
-    fn shutdown_closes_partial_requests_and_idle_keepalive() {
-        let state = ServerState::new("shutdown-test".to_owned(), json!({"ok": true}));
-        let server = HttpServer::bind("127.0.0.1", 0, state).expect("bind");
-        let addr = server.local_addr().expect("address");
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let signal = Arc::new(crate::shutdown::ShutdownSignal::new());
-        let server_shutdown = Arc::clone(&shutdown);
-        let server_signal = Arc::clone(&signal);
-        let worker = std::thread::spawn(move || {
-            server.serve_with_signal(&server_shutdown, &server_signal);
-        });
-
-        let mut partial = TcpStream::connect(addr).expect("connect partial");
-        partial
-            .write_all(b"POST /api HTTP/1.1\r\nHost: localhost\r\nContent-Length: 32\r\n\r\nshort")
-            .expect("send partial body");
-        let mut idle = TcpStream::connect(addr).expect("connect idle");
-        idle.set_read_timeout(Some(Duration::from_secs(3)))
-            .expect("timeout");
-        idle.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .expect("send health request");
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            let mut byte = [0];
-            idle.read_exact(&mut byte).expect("response head");
-            head.push(byte[0]);
-        }
-        let head = String::from_utf8(head).expect("response UTF-8");
-        assert!(head.starts_with("HTTP/1.1 200"));
-        assert!(
-            head.to_ascii_lowercase()
-                .contains("connection: keep-alive\r\n")
-        );
-        let mut body = [0; 11];
-        idle.read_exact(&mut body).expect("health body");
-        assert_eq!(&body, b"{\"ok\":true}");
-
-        shutdown.store(true, Ordering::Release);
-        signal.trigger();
-        for stream in [&mut partial, &mut idle] {
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .expect("timeout");
-            let mut byte = [0];
-            match stream.read(&mut byte) {
-                Ok(0) => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
-                    ) => {}
-                result => panic!("connection must close promptly on shutdown: {result:?}"),
-            }
-        }
-        worker.join().expect("server shutdown");
-    }
-
-    #[test]
-    fn truncated_head_or_body_is_incomplete() {
-        let partial_head = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n";
-        assert!(
-            matches!(
-                read_from_peer(partial_head, Duration::from_secs(2), true),
-                HeadRead::Incomplete
-            ),
-            "partial head must not dispatch"
-        );
-        let truncated_body = b"POST /oauth/token HTTP/1.1\r\nContent-Length: 32\r\n\r\nshort";
-        assert!(
-            matches!(
-                read_from_peer(truncated_body, Duration::from_secs(2), true),
-                HeadRead::Incomplete
-            ),
-            "truncated body must not dispatch"
-        );
-    }
-
-    #[test]
-    fn malformed_head_is_rejected() {
-        assert!(matches!(
-            read_from_peer(b"garbage\r\n\r\n", Duration::from_secs(2), true),
-            HeadRead::Malformed
-        ));
-        let bad_length = b"POST /oauth/token HTTP/1.1\r\nContent-Length: nope\r\n\r\n";
-        assert!(matches!(
-            read_from_peer(bad_length, Duration::from_secs(2), true),
-            HeadRead::Malformed
-        ));
-    }
-
-    #[test]
-    fn ambiguous_request_framing_is_rejected_before_dispatch() {
-        for head in [
-            "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n",
-            "POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n",
-            "POST / HTTP/1.1\r\nContent-Length: 1, 2\r\n\r\n",
-            "POST / HTTP/1.1\r\nContent-Length: +1\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: one\r\nHost: two\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost : localhost\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: localhost\r\n folded\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: localhost\nInjected: value\r\n\r\n",
-        ] {
-            assert!(
-                matches!(
-                    read_from_peer(head.as_bytes(), Duration::from_secs(2), false),
-                    HeadRead::Malformed
-                ),
-                "{head:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn reuse_requires_http11_origin_form_and_safe_connection_headers() {
-        for head in [
-            "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n",
-            "POST /api HTTP/1.1\r\nHost: [::1]:8080\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\n",
-        ] {
-            assert!(
-                matches!(request_framing(head.as_bytes()), Some((_, true))),
-                "{head:?}"
-            );
-        }
-        for head in [
-            "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n",
-            "GET / HTTP/1.1\r\n\r\n",
-            "GET http://localhost/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive, close\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: localhost:bad\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n",
-        ] {
-            assert!(
-                !matches!(request_framing(head.as_bytes()), Some((_, true))),
-                "{head:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn oversized_body_is_rejected_before_reading_it() {
-        let head = format!(
-            "POST /oauth/token HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
-            MAX_BODY_BYTES + 1
-        );
-        assert!(matches!(
-            read_from_peer(head.as_bytes(), Duration::from_secs(2), false),
-            HeadRead::BodyTooLarge
-        ));
-    }
-
-    #[test]
-    fn slow_drip_head_hits_the_total_deadline() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let mut client = std::net::TcpStream::connect(addr).expect("connect");
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            read_request_head(
-                &mut Connection::from(stream),
-                Duration::from_millis(150),
-                None,
-            )
-        });
-        let request = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n";
-        let writer = std::thread::spawn(move || {
-            for byte in request {
-                if client.write_all(&[*byte]).is_err() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        });
-        match server.join().expect("reader thread") {
-            HeadRead::TimedOut => {}
-            _ => assert!(false, "slow-drip head must time out"),
-        }
-        let _ = writer.join();
-    }
-
-    #[test]
-    fn desktop_id_identity_file_is_created_reused_and_repaired() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base = dir.path().join("host-root");
-        let first = read_or_create_desktop_id(&base);
-        assert!(!first.is_empty());
-        let path = base.join("remote-access-identity.json");
-        let persisted: Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).expect("identity file"))
-                .expect("identity JSON");
-        assert_eq!(persisted["desktopId"], json!(first));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path)
-                .expect("identity metadata")
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        // Reuse: a second read returns the same id untouched.
-        assert_eq!(read_or_create_desktop_id(&base), first);
-        // Corrupt content is replaced with a fresh identity.
-        std::fs::write(&path, "not json").expect("corrupt identity");
-        let repaired = read_or_create_desktop_id(&base);
-        assert_ne!(repaired, first);
-        assert_eq!(read_or_create_desktop_id(&base), repaired);
-    }
-
-    #[test]
-    fn malformed_expected_version_is_rejected_not_ignored() {
-        let wrap = |value: Value| {
-            let mut map = serde_json::Map::new();
-            map.insert("expectedVersion".to_owned(), value);
-            expected_version(&map)
-        };
-        assert_eq!(wrap(json!(2)), Ok(Some(2)));
-        assert_eq!(wrap(json!("3")), Ok(Some(3)));
-        assert_eq!(wrap(Value::Null), Ok(None));
-        assert_eq!(expected_version(&serde_json::Map::new()), Ok(None));
-        for malformed in [
-            json!(true),
-            json!(1.5),
-            json!(-1),
-            json!([1]),
-            json!({"v": 1}),
-            json!("soon"),
-            json!("-2"),
-        ] {
-            assert_eq!(wrap(malformed), Err(()));
-        }
-    }
-
-    #[test]
-    fn relay_binding_protects_pairing_refresh_and_ticket_exchange() {
-        let dir = tempfile::tempdir().expect("temporary auth directory");
-        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
-        let state = state().with_auth(auth).with_relay_binding(Some(
-            crate::relay_binding::RelayBinding::new("server", "fixture").expect("create binding"),
-        ));
-        let send = |path: &str, body: Value, token: &str, hop: Option<&str>| {
-            let mut request = request_with_body("POST", path, token, body);
-            if let Some(marker) = hop {
-                request
-                    .headers
-                    .push(("x-poracode-relay-request".into(), marker.into()));
-            }
-            let Dispatch::Respond(response) = dispatch(&request, loopback_peer(), &state) else {
-                panic!("expected response");
-            };
-            response
-        };
-        let hop = Some(state.relay_hop.as_str());
-        let response = send(
-            "/oauth/token/",
-            json!({"grantType":"pairing-token","credential":pairing}),
-            "",
-            hop,
-        );
-        assert_eq!(response.status, 200);
-        let grant: Value = serde_json::from_slice(&response.body).expect("pairing grant");
-        let access = grant["accessToken"].as_str().expect("access token");
-        let refresh = grant["refreshToken"].as_str().expect("refresh token");
-        assert!(access.starts_with("lcb1_") && refresh.starts_with("lcb1_"));
-        let ticket = "/api/auth/websocket-ticket";
-        assert_eq!(send(ticket, json!({}), access, None).status, 401);
-        assert_eq!(send(ticket, json!({}), access, Some("forged")).status, 403);
-        assert_eq!(send(ticket, json!({}), access, hop).status, 200);
-        let rotate = json!({"grantType":"refresh_token","refresh_token":refresh});
-        assert_eq!(send("/oauth/token", rotate.clone(), "", None).status, 401);
-        let response = send("/oauth/token", rotate, "", hop);
-        assert_eq!(response.status, 200);
-        let rotated: Value = serde_json::from_slice(&response.body).expect("rotation grant");
-        for key in ["accessToken", "refreshToken"] {
-            assert!(
-                rotated[key]
-                    .as_str()
-                    .expect("rotated token")
-                    .starts_with("lcb1_")
-            );
-        }
-        assert_eq!(
-            send(
-                ticket,
-                json!({}),
-                rotated["accessToken"]
-                    .as_str()
-                    .expect("rotated access token"),
-                hop
-            )
-            .status,
-            200
-        );
-    }
-
-    #[test]
-    fn oauth_token_validates_pairing_client_metadata_before_burning_the_credential() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
-        let state = ServerState::new("owner-gen".to_owned(), json!({})).with_auth(auth);
-        let exchange = |client: Value| {
-            let request = request_with_body(
-                "POST",
-                "/oauth/token",
-                "",
-                json!({
-                    "grantType": "pairing-token",
-                    "credential": pairing,
-                    "client": client,
-                }),
-            );
-            match dispatch(&request, loopback_peer(), &state) {
-                Dispatch::Respond(response) => response,
-                _ => Response::error(500, "unexpected_upgrade"),
-            }
-        };
-
-        // Every non-conforming shape is refused before the single-use
-        // credential is consumed.
-        for client in [
-            json!("Mac"),
-            Value::Null,
-            json!([1]),
-            json!({"label": ""}),
-            json!({"label": 7}),
-            json!({"deviceType": "toaster"}),
-            json!({"deviceType": null}),
-            json!({"os": ""}),
-            json!({"os": true}),
-        ] {
-            let response = exchange(client.clone());
-            assert_eq!(response.status, 400, "{client}");
-            assert_eq!(error_code(&response), "invalid_request", "{client}");
-        }
-
-        // The credential survived those refusals; a conforming value is
-        // accepted and unknown keys are stripped like the schema's parse.
-        let response = exchange(json!({
-            "label": "Studio Mac",
-            "deviceType": "desktop",
-            "os": "macOS",
-            "trackpad": true,
-        }));
-        assert_eq!(response.status, 200, "{}", body_text(&response));
-        let grant: Value = serde_json::from_slice(&response.body).expect("grant JSON");
-        assert!(grant["sessionId"].is_string(), "{grant}");
-
-        let response = list_v1_auth_sessions(&state);
-        assert_eq!(response.status, 200);
-        let body: Value = serde_json::from_slice(&response.body).expect("sessions JSON");
-        assert_eq!(
-            body["sessions"][0]["client"],
-            json!({"label": "Studio Mac", "deviceType": "desktop", "os": "macOS"}),
-            "{body}"
-        );
-        // An absent `client` stays optional.
-        let (second_pairing, _, _) = {
-            let auth = state.auth.clone().expect("auth attached");
-            auth.mint_pairing().expect("mint second pairing")
-        };
-        let request = request_with_body(
-            "POST",
-            "/oauth/token",
-            "",
-            json!({ "grantType": "pairing-token", "credential": second_pairing }),
-        );
-        let response = match dispatch(&request, loopback_peer(), &state) {
-            Dispatch::Respond(response) => response,
-            _ => Response::error(500, "unexpected_upgrade"),
-        };
-        assert_eq!(response.status, 200, "{}", body_text(&response));
-    }
-
-    #[test]
-    fn supervisor_sessions_route_lists_live_sessions_and_requires_auth() {
-        let (state, _auth, access) = state_with_auth();
-        let sessions = Arc::new(SupervisorSessionRegistry::new());
-        sessions
-            .register(poracode_supervisor::SupervisorSessionRegistration {
-                thread_id: "thread-1".to_owned(),
-                provider_id: "claude".to_owned(),
-                instance_id: Some("work".to_owned()),
-                runtime_lane: RuntimeLane::NodeSidecar,
-                generation: poracode_custody::ExecutionGeneration([7; 16]),
-                started_at_ms: 1_000,
-            })
-            .expect("register session");
-        let state = state.with_supervisor_sessions(sessions);
-
-        let unauthenticated = Request {
-            method: "GET".to_owned(),
-            raw_target: "/api/v1/supervisor/sessions".to_owned(),
-            path: "/api/v1/supervisor/sessions".to_owned(),
-            query: Vec::new(),
-            headers: Vec::new(),
-            body: hyper::body::Bytes::new(),
-        };
-        assert_eq!(api_dispatch(&unauthenticated, &state).status, 401);
-
-        let response = api_dispatch(
-            &v1_request("GET", "/api/v1/supervisor/sessions", &access),
-            &state,
-        );
-        assert_eq!(response.status, 200, "{}", body_text(&response));
-        let body: Value = serde_json::from_slice(&response.body).expect("sessions JSON");
-        assert_eq!(body["sessions"].as_array().map(Vec::len), Some(1), "{body}");
-        assert_eq!(body["sessions"][0]["threadId"], json!("thread-1"), "{body}");
-        assert_eq!(body["sessions"][0]["providerId"], json!("claude"), "{body}");
-        assert_eq!(body["sessions"][0]["instanceId"], json!("work"), "{body}");
-        assert_eq!(
-            body["sessions"][0]["runtimeLane"],
-            json!("node_sidecar"),
-            "{body}"
-        );
-        assert_eq!(
-            body["sessions"][0]["generation"],
-            json!("07070707070707070707070707070707"),
-            "{body}"
-        );
-        assert_eq!(body["sessions"][0]["status"], json!("launching"), "{body}");
-        assert_eq!(body["sessions"][0]["attention"], json!("none"), "{body}");
-        assert_eq!(body["sessions"][0]["startedAtMs"], json!(1_000), "{body}");
-
-        // Without an attached registry the route is unavailable, not empty.
-        let (bare, _bare_auth, bare_access) = state_with_auth();
-        let response = api_dispatch(
-            &v1_request("GET", "/api/v1/supervisor/sessions", &bare_access),
-            &bare,
-        );
-        assert_eq!(response.status, 503);
-        assert_eq!(error_code(&response), "supervisor_sessions_not_configured");
-    }
-
-    #[test]
-    fn supervisor_plan_route_resolves_class1_class2_and_class3_providers() {
-        let manifests = json!([{
-            "id": "qwen",
-            "displayName": "Qwen Code",
-            "binary": "qwen",
-            "acpArgs": ["--acp"],
-            "supportsMcp": true,
-            "supportsSteering": false,
-            "supportsSessionResume": true,
-            "hookSupported": false
-        }]);
-        let dispatcher = ProviderRuntimeDispatcher::from_manifests_json(&manifests.to_string())
-            .expect("dispatch");
-        let (state, _auth, access) = state_with_auth();
-        let state = state.with_provider_dispatcher(Arc::new(dispatcher));
-        let plan_for = |provider_id: &str| {
-            api_dispatch(
-                &v1_request(
-                    "GET",
-                    &format!("/api/v1/supervisor/providers/{provider_id}/plan"),
-                    &access,
-                ),
-                &state,
-            )
-        };
-
-        let response = plan_for("codex");
-        assert_eq!(response.status, 200, "{}", body_text(&response));
-        let body: Value = serde_json::from_slice(&response.body).expect("plan JSON");
-        assert_eq!(body["plan"]["providerId"], json!("codex"), "{body}");
-        assert_eq!(body["plan"]["class"], json!("class2_native"), "{body}");
-        assert_eq!(body["plan"]["lane"], json!("codex_json_rpc"), "{body}");
-        assert_eq!(body["plan"]["manifest"], Value::Null, "{body}");
-
-        let response = plan_for("claude:work");
-        assert_eq!(response.status, 200, "{}", body_text(&response));
-        let body: Value = serde_json::from_slice(&response.body).expect("plan JSON");
-        assert_eq!(
-            body["plan"]["class"],
-            json!("class3_node_sidecar"),
-            "{body}"
-        );
-        assert_eq!(body["plan"]["lane"], json!("node_sidecar"), "{body}");
-        assert_eq!(body["plan"]["instanceId"], json!("work"), "{body}");
-
-        let response = plan_for("qwen");
-        assert_eq!(response.status, 200, "{}", body_text(&response));
-        let body: Value = serde_json::from_slice(&response.body).expect("plan JSON");
-        assert_eq!(body["plan"]["class"], json!("class1_acp"), "{body}");
-        assert_eq!(body["plan"]["lane"], json!("acp"), "{body}");
-        assert_eq!(body["plan"]["manifest"]["id"], json!("qwen"), "{body}");
-        assert_eq!(
-            body["plan"]["manifest"]["supportsSteering"],
-            json!(false),
-            "{body}"
-        );
-
-        let response = plan_for("not-a-provider");
-        assert_eq!(response.status, 404);
-        assert_eq!(error_code(&response), "provider_not_found");
-
-        let response = plan_for(" ");
-        assert_eq!(response.status, 400);
-        assert_eq!(error_code(&response), "invalid_provider_id");
-    }
-
-    #[test]
-    fn wake_addr_translates_unspecified_bind_addresses_to_loopback() {
-        let v4_any: SocketAddr = "0.0.0.0:4321".parse().expect("v4 any");
-        assert_eq!(
-            crate::shutdown::wake_addr_for(v4_any),
-            "127.0.0.1:4321".parse().expect("v4 loopback")
-        );
-        let v6_any: SocketAddr = "[::]:4321".parse().expect("v6 any");
-        assert_eq!(
-            crate::shutdown::wake_addr_for(v6_any),
-            "[::1]:4321".parse().expect("v6 loopback")
-        );
-        let explicit: SocketAddr = "127.0.0.1:4321".parse().expect("v4 explicit");
-        assert_eq!(crate::shutdown::wake_addr_for(explicit), explicit);
-    }
-
-    #[test]
-    fn identity_label_missing_protocol_version_and_oauth_rate_limit_parity() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(
-            dir.path().join("remote-access-identity.json"),
-            r#"{"desktopId":"srv-custom","label":"Relay Test Server"}"#,
-        )
-        .expect("write identity");
-        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
-        let exchanged = auth
-            .exchange_pairing(&pairing, Some(&["projects:manage".to_owned()]), None)
-            .expect("exchange");
-        let access_token = exchanged["accessToken"]
-            .as_str()
-            .expect("access token")
-            .to_owned();
-        let state = ServerState::new("owner-gen".to_owned(), json!({}))
-            .with_base_dir(dir.path().to_path_buf())
-            .with_auth(auth);
-
-        let desc = state.environment_descriptor();
-        assert_eq!(desc["desktopId"], json!("srv-custom"));
-        assert_eq!(desc["label"], json!("Relay Test Server"));
-
-        let missing_header_req = Request {
-            method: "POST".to_owned(),
-            raw_target: "/api/projects/command".to_owned(),
-            path: "/api/projects/command".to_owned(),
-            query: Vec::new(),
-            headers: vec![
-                ("authorization".to_owned(), format!("Bearer {access_token}")),
-                ("content-type".to_owned(), "application/json".to_owned()),
-            ],
-            body: hyper::body::Bytes::from_static(br#"{"command":{"action":"upsert","project":{"id":"p1","name":"P1","location":{"kind":"posix","path":"/tmp/p1"}}}}"#),
-        };
-        let missing_resp = match dispatch(&missing_header_req, loopback_peer(), &state) {
-            Dispatch::Respond(r) => r,
-            _ => Response::error(500, "unexpected_upgrade"),
-        };
-        assert_eq!(missing_resp.status, 409, "{}", body_text(&missing_resp));
-        assert_eq!(error_code(&missing_resp), "protocol_version_mismatch");
-
-        for attempt in 0..20 {
-            let mut req = request_with_body(
-                "POST",
-                "/oauth/token",
-                "",
-                json!({ "grantType": "pairing-token", "credential": format!("bad-{attempt}") }),
-            );
-            req.headers
-                .push(("x-poracode-relay-request".into(), state.relay_hop.clone()));
-            req.headers
-                .push(("x-forwarded-for".to_owned(), "relay:visitor-1".to_owned()));
-            let resp = match dispatch(&req, loopback_peer(), &state) {
-                Dispatch::Respond(r) => r,
-                _ => Response::error(500, "unexpected_upgrade"),
-            };
-            assert_eq!(resp.status, 401, "attempt {attempt}: {}", body_text(&resp));
-        }
-        let mut blocked_req = request_with_body(
-            "POST",
-            "/oauth/token",
-            "",
-            json!({ "grantType": "pairing-token", "credential": "bad-20" }),
-        );
-        blocked_req
-            .headers
-            .push(("x-poracode-relay-request".into(), state.relay_hop.clone()));
-        blocked_req
-            .headers
-            .push(("x-forwarded-for".to_owned(), "relay:visitor-1".to_owned()));
-        let blocked_resp = match dispatch(&blocked_req, loopback_peer(), &state) {
-            Dispatch::Respond(r) => r,
-            _ => Response::error(500, "unexpected_upgrade"),
-        };
-        assert_eq!(blocked_resp.status, 429, "{}", body_text(&blocked_resp));
-        assert_eq!(error_code(&blocked_resp), "rate_limited");
-        for (marker, identity) in [
-            (state.relay_hop.as_str(), "relay:visitor-2"),
-            ("forged", "relay:visitor-1"),
-        ] {
-            let mut other = request_with_body(
-                "POST",
-                "/oauth/token",
-                "",
-                json!({
-                    "grantType": "pairing-token", "credential": "invalid",
-                }),
-            );
-            other
-                .headers
-                .push(("x-poracode-relay-request".into(), marker.into()));
-            other
-                .headers
-                .push(("x-forwarded-for".into(), identity.into()));
-            assert_eq!(oauth_token(&other, loopback_peer(), &state).status, 401);
-        }
-    }
-
-    #[test]
-    fn cors_preflight_and_origin_policy() {
-        let state = ServerState::new("owner-gen".to_owned(), json!({}));
-        let header_value = |resp: &Response, name: &str| -> Option<String> {
-            resp.headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v.clone())
-        };
-
-        let preflight = Request {
-            method: "OPTIONS".to_owned(),
-            raw_target: "/oauth/token".to_owned(),
-            path: "/oauth/token".to_owned(),
-            query: Vec::new(),
-            headers: vec![
-                ("origin".to_owned(), "http://127.0.0.1:64145".to_owned()),
-                ("host".to_owned(), "127.0.0.1:49200".to_owned()),
-            ],
-            body: hyper::body::Bytes::new(),
-        };
-        let Dispatch::Respond(preflight_resp) = dispatch(&preflight, loopback_peer(), &state)
-        else {
-            panic!("unexpected upgrade");
-        };
-        assert_eq!(preflight_resp.status, 204);
-        assert_eq!(
-            header_value(&preflight_resp, "access-control-allow-origin").as_deref(),
-            Some("http://127.0.0.1:64145")
-        );
-        assert_eq!(
-            header_value(&preflight_resp, "access-control-max-age").as_deref(),
-            Some("600")
-        );
-        let allow_headers =
-            header_value(&preflight_resp, "access-control-allow-headers").expect("allow-headers");
-        assert!(allow_headers.contains("authorization"));
-        assert!(allow_headers.contains("x-poracode-protocol-version"));
-        assert!(allow_headers.contains("x-poracode-command-id"));
-
-        let get_req = Request {
-            method: "GET".to_owned(),
-            raw_target: "/healthz".to_owned(),
-            path: "/healthz".to_owned(),
-            query: Vec::new(),
-            headers: vec![("origin".to_owned(), "http://127.0.0.1:64145".to_owned())],
-            body: hyper::body::Bytes::new(),
-        };
-        let Dispatch::Respond(get_resp) = dispatch(&get_req, loopback_peer(), &state) else {
-            panic!("unexpected upgrade");
-        };
-        assert_eq!(get_resp.status, 200);
-        assert_eq!(
-            header_value(&get_resp, "access-control-allow-origin").as_deref(),
-            Some("http://127.0.0.1:64145")
-        );
-        assert_eq!(header_value(&get_resp, "vary").as_deref(), Some("Origin"));
-
-        let evil_req = Request {
-            method: "GET".to_owned(),
-            raw_target: "/healthz".to_owned(),
-            path: "/healthz".to_owned(),
-            query: Vec::new(),
-            headers: vec![("origin".to_owned(), "https://evil.example".to_owned())],
-            body: hyper::body::Bytes::new(),
-        };
-        let Dispatch::Respond(evil_resp) = dispatch(&evil_req, loopback_peer(), &state) else {
-            panic!("unexpected upgrade");
-        };
-        assert_eq!(evil_resp.status, 403);
-        assert_eq!(error_code(&evil_resp), "origin_not_allowed");
-        assert_eq!(
-            header_value(&evil_resp, "access-control-allow-origin"),
-            None
-        );
-
-        let packaged_req = Request {
-            method: "GET".to_owned(),
-            raw_target: "/healthz".to_owned(),
-            path: "/healthz".to_owned(),
-            query: Vec::new(),
-            headers: vec![("origin".to_owned(), "file://".to_owned())],
-            body: hyper::body::Bytes::new(),
-        };
-        let Dispatch::Respond(packaged_loopback) = dispatch(&packaged_req, loopback_peer(), &state)
-        else {
-            panic!("unexpected upgrade");
-        };
-        assert_eq!(packaged_loopback.status, 200);
-        assert_eq!(
-            header_value(&packaged_loopback, "access-control-allow-origin").as_deref(),
-            Some("file://")
-        );
-
-        let remote_peer: SocketAddr = "198.51.100.12:44321".parse().expect("remote peer");
-        let Dispatch::Respond(packaged_remote) = dispatch(&packaged_req, remote_peer, &state)
-        else {
-            panic!("unexpected upgrade");
-        };
-        assert_eq!(packaged_remote.status, 403);
-        assert_eq!(error_code(&packaged_remote), "origin_not_allowed");
-        assert_eq!(
-            header_value(&packaged_remote, "access-control-allow-origin"),
-            None
-        );
-
-        let null_req = Request {
-            method: "GET".to_owned(),
-            raw_target: "/healthz".to_owned(),
-            path: "/healthz".to_owned(),
-            query: Vec::new(),
-            headers: vec![("origin".to_owned(), "null".to_owned())],
-            body: hyper::body::Bytes::new(),
-        };
-        let Dispatch::Respond(null_resp) = dispatch(&null_req, loopback_peer(), &state) else {
-            panic!("unexpected upgrade");
-        };
-        assert_eq!(null_resp.status, 403);
-        assert_eq!(error_code(&null_resp), "origin_not_allowed");
-    }
-
-    #[test]
-    fn plaintext_bind_requires_lan_acknowledgement() {
-        for host in [
-            "localhost",
-            "127.0.0.2",
-            "::1",
-            "[::1]",
-            "100.64.0.1",
-            "100.127.255.254",
-        ] {
-            assert!(plaintext_bind_host(host, false).is_ok(), "{host}");
-        }
-        for host in [
-            "0.0.0.0",
-            "::",
-            "192.168.1.1",
-            "100.63.255.255",
-            "100.128.0.1",
-            "127.example.org",
-            "example.org",
-        ] {
-            assert!(plaintext_bind_host(host, false).is_err(), "{host}");
-            assert!(plaintext_bind_host(host, true).is_ok(), "{host}");
-        }
-    }
-
-    #[test]
-    fn http_compression_and_etag_conditional_304() {
-        let header_val = |resp: &Response, name: &str| -> Option<String> {
-            resp.headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v.clone())
-        };
-        let payload = json!({ "items": vec!["hello world ".repeat(16); 32] });
-        let body_bytes = serde_json::to_vec(&payload).expect("serialize payload");
-
-        let plain_req = Request {
-            method: "GET".to_owned(),
-            raw_target: "/api/threads/t1/history/items".to_owned(),
-            path: "/api/threads/t1/history/items".to_owned(),
-            query: Vec::new(),
-            headers: vec![("accept-encoding".to_owned(), "identity".to_owned())],
-            body: hyper::body::Bytes::new(),
-        };
-        let mut plain_resp = Response::json(200, payload.clone());
-        finalize_http_response(&plain_req, &mut plain_resp);
-        assert_eq!(plain_resp.status, 200);
-        assert_eq!(header_val(&plain_resp, "content-encoding"), None);
-        assert_eq!(plain_resp.body, body_bytes);
-        let etag = header_val(&plain_resp, "etag").expect("etag header");
-
-        let gzip_req = Request {
-            method: "GET".to_owned(),
-            raw_target: "/api/threads/t1/history/items".to_owned(),
-            path: "/api/threads/t1/history/items".to_owned(),
-            query: Vec::new(),
-            headers: vec![("accept-encoding".to_owned(), "deflate, gzip".to_owned())],
-            body: hyper::body::Bytes::new(),
-        };
-        let mut gzip_resp = Response::json(200, payload.clone());
-        finalize_http_response(&gzip_req, &mut gzip_resp);
-        assert_eq!(gzip_resp.status, 200);
-        assert_eq!(
-            header_val(&gzip_resp, "content-encoding").as_deref(),
-            Some("gzip")
-        );
-        assert_eq!(
-            header_val(&gzip_resp, "etag").as_deref(),
-            Some(etag.as_str())
-        );
-        assert!(gzip_resp.body.len() < body_bytes.len());
-        let mut decoder = flate2::read::GzDecoder::new(&gzip_resp.body[..]);
-        let mut decoded = Vec::new();
-        std::io::Read::read_to_end(&mut decoder, &mut decoded).expect("gunzip");
-        assert_eq!(decoded, body_bytes);
-
-        let cached_req = Request {
-            method: "GET".to_owned(),
-            raw_target: "/api/threads/t1/history/items".to_owned(),
-            path: "/api/threads/t1/history/items".to_owned(),
-            query: Vec::new(),
-            headers: vec![
-                ("accept-encoding".to_owned(), "gzip".to_owned()),
-                ("if-none-match".to_owned(), etag.clone()),
-            ],
-            body: hyper::body::Bytes::new(),
-        };
-        let mut cached_resp = Response::json(200, payload);
-        finalize_http_response(&cached_req, &mut cached_resp);
-        assert_eq!(cached_resp.status, 304);
-        assert!(cached_resp.body.is_empty());
-        assert_eq!(header_val(&cached_resp, "content-encoding"), None);
-        assert_eq!(
-            header_val(&cached_resp, "etag").as_deref(),
-            Some(etag.as_str())
-        );
-    }
-
-    #[test]
-    fn metrics_includes_host_resource_admission_only_when_supervisor_is_attached() {
-        let req = Request {
-            method: "GET".to_owned(),
-            raw_target: "/metrics".to_owned(),
-            path: "/metrics".to_owned(),
-            query: Vec::new(),
-            headers: Vec::new(),
-            body: hyper::body::Bytes::new(),
-        };
-        let without_sup = state();
-        let Dispatch::Respond(resp_without) = dispatch(&req, loopback_peer(), &without_sup) else {
-            panic!("expected direct /metrics response");
-        };
-        assert_eq!(resp_without.status, 200);
-        let body_without: Value = serde_json::from_slice(&resp_without.body).expect("json without");
-        assert!(body_without.get("hostResourceAdmission").is_none());
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
-        let events = Arc::new(EventBus::new());
-        let scrollback = Arc::new(
-            crate::scrollback::TerminalScrollbackPersistence::with_defaults(Arc::clone(&db)),
-        );
-        let sessions = Arc::new(SupervisorSessionRegistry::new());
-        let native = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
-            dir.path().join("home"),
-            Arc::clone(&db),
-            Arc::clone(&events),
-            scrollback,
-            sessions,
-        ));
-        let with_sup = state().with_native_supervisor(native);
-        let Dispatch::Respond(resp_with) = dispatch(&req, loopback_peer(), &with_sup) else {
-            panic!("expected direct /metrics response");
-        };
-        assert_eq!(resp_with.status, 200);
-        let body_with: Value = serde_json::from_slice(&resp_with.body).expect("json with");
-        assert!(body_with["hostResourceAdmission"]["gitProcesses"]["short"]["limit"].is_u64());
-        assert!(body_with["hostResourceAdmission"]["gitProcesses"]["environments"].is_object());
-    }
-
-    #[test]
-    fn metrics_includes_process_and_remote_sections_and_legacy_settings_redacts_secrets() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
-        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let events = Arc::new(EventBus::new());
-        let settings = Arc::new(
-            crate::settings_authority::SettingsAuthority::open_with_legacy_db(
-                dir.path(),
-                Some(&db),
-            )
-            .expect("settings"),
-        );
-        let (pairing, _, _) = auth.mint_pairing().expect("pairing");
-        let token = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange")["accessToken"]
-            .as_str()
-            .expect("token")
-            .to_owned();
-
-        let state = ServerState::new("gen-metrics".to_owned(), json!({ "ok": true }))
-            .with_db(Arc::clone(&db))
-            .with_auth(Arc::clone(&auth))
-            .with_events(Arc::clone(&events))
-            .with_settings(Arc::clone(&settings));
-
-        let req = Request {
-            method: "GET".to_owned(),
-            raw_target: "/metrics".to_owned(),
-            path: "/metrics".to_owned(),
-            query: Vec::new(),
-            headers: Vec::new(),
-            body: hyper::body::Bytes::new(),
-        };
-        let Dispatch::Respond(metrics_resp) = dispatch(&req, loopback_peer(), &state) else {
-            panic!("expected direct /metrics response");
-        };
-        assert_eq!(metrics_resp.status, 200);
-        let metrics: Value = serde_json::from_slice(&metrics_resp.body).expect("metrics JSON");
-        assert!(metrics["process"]["uptimeSeconds"].is_u64());
-        assert!(metrics["process"]["rssBytes"].is_u64());
-        assert_eq!(metrics["process"]["heapUsedBytes"], json!(0));
-        assert!(metrics["remote"]["activeWebSocketClients"].is_u64());
-        assert!(metrics["remote"]["eventBufferEntries"].is_u64());
-        assert!(metrics["remote"]["lastEventSeq"].is_u64());
-
-        // Seed an MCP server secret and verify both legacy settings responses redact it.
-        crate::settings_authority::write_compat_settings_patch(
-            Some(&settings),
-            Some(&db),
-            &events,
-            &json!({
-                "mcpServers": [{
-                    "id": "srv1",
-                    "name": "srv1",
-                    "transport": {
-                        "type": "http",
-                        "url": "https://example.com/mcp",
-                        "headers": { "Authorization": "Bearer super-secret-token" }
-                    }
-                }]
-            }),
-            None,
-            true,
-            false,
-        )
-        .expect("seed settings");
-
-        let legacy_req = Request {
-            method: "GET".to_owned(),
-            raw_target: "/api/settings".to_owned(),
-            path: "/api/settings".to_owned(),
-            query: Vec::new(),
-            headers: vec![("authorization".to_owned(), format!("Bearer {token}"))],
-            body: hyper::body::Bytes::new(),
-        };
-        let Dispatch::Respond(legacy_resp) = dispatch(&legacy_req, loopback_peer(), &state) else {
-            panic!("expected legacy settings response");
-        };
-        assert_eq!(legacy_resp.status, 200);
-        let raw = String::from_utf8_lossy(&legacy_resp.body);
-        assert!(!raw.contains("super-secret-token"));
-        let put = Request {
-            method: "PUT".to_owned(),
-            body: hyper::body::Bytes::from_static(br#"{"themeMode":"dark"}"#),
-            ..legacy_req
-        };
-        let response = put_settings(&put, &state, &db);
-        assert_eq!(response.status, 200);
-        assert!(!String::from_utf8_lossy(&response.body).contains("super-secret-token"));
-        assert!(settings.read_full().expect("settings").settings["mcpServers"][0]["transport"]["headers"]["Authorization"].is_string());
-    }
-
-    #[test]
-    fn environment_parent_authorization_is_separate_and_never_forwarded() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let (pairing, _, _) = auth.mint_pairing().expect("mint");
-        let access = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange")["accessToken"]
-            .as_str()
-            .expect("access token")
-            .to_owned();
-        let state = ServerState::new("gen-env-auth".to_owned(), json!({}))
-            .with_auth(auth)
-            .with_base_dir(dir.path().to_path_buf());
-        let request = |headers: &str| {
-            parse_request(
-                format!("GET /api/environments/env-1/proxy/api/snapshot HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n").as_bytes(),
-                Vec::new(),
-            )
-        };
-        let explicit = request(&format!(
-            "X-Poracode-Environment-Authorization: bEaReR {access}\r\nAuthorization: Bearer child-token\r\n"
-        ));
-        assert_eq!(
-            require_environment_parent(&explicit, &state).ok().flatten(),
-            Some("Bearer child-token")
-        );
-        let parent_only = request(&format!(
-            "X-Poracode-Environment-Authorization: Bearer {access}\r\n"
-        ));
-        assert!(matches!(
-            require_environment_parent(&parent_only, &state),
-            Ok(None)
-        ));
-        let legacy = request(&format!("Authorization: Bearer {access}\r\n"));
-        let Dispatch::Respond(denied) = dispatch(&legacy, loopback_peer(), &state) else {
-            panic!("expected missing parent credential");
-        };
-        assert_eq!(denied.status, 401);
-        assert_eq!(error_code(&denied), "missing_environment_authorization");
-        for headers in [
-            format!("X-Poracode-Environment-Authorization: Bearer {access}\r\nAuthorization: Bearer {access}\r\n"),
-            format!("X-Poracode-Environment-Authorization: Bearer {access}\r\nX-Poracode-Environment-Authorization: Bearer {access}\r\n"),
-            format!("X-Poracode-Environment-Authorization: Bearer {access}\r\nAuthorization: Bearer a\r\nAuthorization: Bearer b\r\n"),
-            "X-Poracode-Environment-Authorization: Bearer invalid\r\nAuthorization: Bearer child-token\r\n".to_owned(),
-            "Authorization: Bearer invalid\r\n".to_owned(),
-        ] {
-            assert!(require_environment_parent(&request(&headers), &state).is_err());
-        }
-        let outside = parse_request(
-            b"GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\nX-Poracode-Environment-Authorization: Bearer invalid\r\n\r\n",
-            Vec::new(),
-        );
-        assert!(
-            matches!(dispatch(&outside, loopback_peer(), &state), Dispatch::Respond(response) if response.status == 403)
-        );
-    }
-
-    #[test]
-    fn legacy_environment_proxy_rejects_http_and_ws_without_dialing() {
-        use std::io::{Read as _, Write as _};
-        use std::net::{Shutdown, TcpListener, TcpStream};
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind upstream");
-        let up_addr = listener.local_addr().expect("addr");
-        listener
-            .set_nonblocking(true)
-            .expect("nonblocking upstream");
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let (pairing, _, _) = auth.mint_pairing().expect("mint");
-        let access = auth.exchange_pairing(&pairing, None, None).expect("ex")["accessToken"]
-            .as_str()
-            .expect("tok")
-            .to_owned();
-        let state = ServerState::new("gen-proxy-e2e".to_owned(), json!({ "ok": true }))
-            .with_auth(Arc::clone(&auth))
-            .with_base_dir(dir.path().to_path_buf());
-
-        let create_body = serde_json::to_vec(&json!({
-            "id": "env-e2e",
-            "label": "E2E",
-            "baseUrl": format!("http://{up_addr}"),
-            "childToken": "child-tok",
-        }))
-        .expect("json");
-        let create_head = format!(
-            "POST /api/environments HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nContent-Type: application/json\r\nx-poracode-protocol-version: {}\r\nContent-Length: {}\r\n\r\n",
-            crate::REMOTE_PROTOCOL_VERSION,
-            create_body.len()
-        );
-        let create_req = parse_request(create_head.as_bytes(), create_body);
-        let Dispatch::Respond(create_resp) = dispatch(&create_req, loopback_peer(), &state) else {
-            panic!("expected create response");
-        };
-        assert_eq!(create_resp.status, 400, "{}", body_text(&create_resp));
-        std::fs::write(
-            dir.path().join("remote-environments.json"),
-            serde_json::to_vec(&json!({
-                "formatVersion": 1,
-                "environments": {"env-e2e": {
-                    "id": "env-e2e", "baseUrl": format!("http://{up_addr}"), "childToken": "child-tok",
-                }}
-            })).expect("encode host endpoint"),
-        ).expect("stage host endpoint");
-
-        // Traversal attempt using encoded dot segments returns 400 before auth/proxying.
-        let trav_req = parse_request(
-            format!(
-                "PUT /api/environments/env-e2e/proxy/%2e%2e/secret HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\n\r\n"
-            )
-            .as_bytes(),
-            Vec::new(),
-        );
-        let Dispatch::Respond(trav_resp) = dispatch(&trav_req, loopback_peer(), &state) else {
-            panic!("expected 400 traversal response");
-        };
-        assert_eq!(trav_resp.status, 400);
-        assert_eq!(error_code(&trav_resp), "invalid_environment_proxy_path");
-
-        // A stored endpoint is not proof of a live verified SSH connection.
-        let put_req = parse_request(
-            format!(
-                "PUT /api/environments/env-e2e/proxy/v1/echo?x=1 HTTP/1.1\r\nHost: localhost\r\nX-Poracode-Environment-Authorization: Bearer {access}\r\n\r\n"
-            )
-            .as_bytes(),
-            Vec::new(),
-        );
-        let Dispatch::Respond(put_resp) = dispatch(&put_req, loopback_peer(), &state) else {
-            panic!("expected proxy response");
-        };
-        assert_eq!(put_resp.status, 503, "{}", body_text(&put_resp));
-        assert_eq!(error_code(&put_resp), "environment_disconnected");
-        assert!(!body_text(&put_resp).contains("child-tok"));
-        assert_eq!(
-            listener.accept().expect_err("no HTTP dial").kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-
-        // The live WebSocket endpoint must also refuse the stored endpoint.
-        let server = Arc::new(HttpServer::bind("127.0.0.1", 0, state).expect("bind http server"));
-        let addr = server.local_addr().expect("addr");
-        let srv_shutdown = Arc::new(AtomicBool::new(false));
-        let srv_signal = Arc::new(crate::shutdown::ShutdownSignal::new());
-        let srv_bg = Arc::clone(&server);
-        let sh_bg = Arc::clone(&srv_shutdown);
-        let sig_bg = Arc::clone(&srv_signal);
-        let srv_thread = std::thread::spawn(move || srv_bg.serve_with_signal(&sh_bg, &sig_bg));
-
-        let mut cli = TcpStream::connect(addr).expect("connect server");
-        cli.set_read_timeout(Some(Duration::from_secs(3)))
-            .expect("timeout");
-        let session = auth
-            .authenticate(&access, crate::http_v3::ENV_USE)
-            .expect("environment session");
-        let scopes = crate::http_v3::ENV_USE
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>();
-        let (ticket, _) = auth
-            .issue_environment_ws_ticket(&access, "env-e2e", &scopes, crate::auth::WS_TICKET_TTL_MS)
-            .expect("environment ticket");
-        let upgrade_req = format!(
-            "GET /api/environments/env-e2e/proxy/ws?ticket=child&parentTicket={ticket}&stream=1 HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
-        );
-        for malformed in [
-            upgrade_req.replace("parentTicket=", "unexpected="),
-            upgrade_req.replace("parentTicket=", "parentTicket=bad&parentTicket="),
-            upgrade_req.replace(
-                "Upgrade: websocket",
-                "X-Poracode-Relay-Request: forged\r\nUpgrade: websocket",
-            ),
-        ] {
-            let Dispatch::Respond(response) = dispatch(
-                &parse_request(malformed.as_bytes(), Vec::new()),
-                loopback_peer(),
-                server.state(),
-            ) else {
-                panic!("invalid upgrade accepted")
-            };
-            assert!(matches!(response.status, 401 | 403));
-        }
-        cli.write_all(upgrade_req.as_bytes())
-            .expect("send ws upgrade");
-        cli.flush().expect("flush");
-        let mut head_buf = Vec::new();
-        let mut b = [0u8; 1];
-        while !head_buf.ends_with(b"\r\n\r\n") {
-            cli.read_exact(&mut b).expect("read head byte");
-            head_buf.push(b[0]);
-        }
-        let head_str = String::from_utf8_lossy(&head_buf);
-        assert!(head_str.starts_with("HTTP/1.1 503"), "{head_str}");
-        assert!(!head_str.contains("child-tok"));
-        assert_eq!(
-            listener.accept().expect_err("no WebSocket dial").kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        assert!(auth.revoke_session(&session.session_id).expect("revoke"));
-        let _ = cli.shutdown(Shutdown::Both);
-        srv_shutdown.store(true, Ordering::Release);
-        srv_signal.trigger();
-        let _ = srv_thread.join();
-    }
-}
+mod tests;

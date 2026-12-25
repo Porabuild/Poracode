@@ -8,10 +8,13 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -20,8 +23,27 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// Optional so isolated temp-dir unit tests that copy only this driver keep working.
+const heavyGateUrl = new URL("../heavy-run-gate.mjs", import.meta.url);
+const heavyGate = existsSync(heavyGateUrl) ? await import(heavyGateUrl.href) : null;
+
+const seedUrl = new URL("./native-build-seed.mjs", import.meta.url);
+const buildSeed = existsSync(seedUrl) ? await import(seedUrl.href) : null;
+
+const cacheUrl = new URL("./native-artifact-cache.mjs", import.meta.url);
+const artifactCache = existsSync(cacheUrl) ? await import(cacheUrl.href) : null;
+
+export function nativeCargoEnv(env = process.env) {
+  return heavyGate ? heavyGate.localCargoEnv(env) : env;
+}
+
+export function withNativeBuildGateSync(fn, options = {}) {
+  if (!heavyGate) return fn({});
+  return heavyGate.withHeavyGateSync(fn, options);
+}
 
 export const NATIVE_HELPER_TARGETS = {
   win: [
@@ -115,6 +137,7 @@ export function nativeSourceFingerprint(
   additionalFiles = [],
   targetDirectory = join(workspaceRoot, "target"),
   env = process.env,
+  sourceDirectories = [workspaceRoot],
 ) {
   const digest = createHash("sha256");
   const targetPath = existsSync(targetDirectory)
@@ -130,6 +153,8 @@ export function nativeSourceFingerprint(
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     )) {
       const path = join(directory, entry.name);
+      // The standalone quality workspace and its fuzz corpus never ship.
+      if (directory === workspaceRoot && entry.isDirectory() && entry.name === "quality") continue;
       if (
         (entry.isDirectory() || entry.isSymbolicLink()) &&
         (realpathSync.native(path) === targetPath ||
@@ -145,32 +170,143 @@ export function nativeSourceFingerprint(
       }
     }
   };
-  visit(workspaceRoot);
+  for (const directory of sourceDirectories) visit(directory);
   for (const path of additionalFiles) {
     addFile(relative(workspaceRoot, path).split(sep).join("/"), path);
   }
   return digest.digest("hex");
 }
 
+export const WINDOWS_HOSTD_ROLES = ["poracode-profile-owner", "poracode-shell-listener"];
+
+export function helperBinaries(binaryName, targetId) {
+  return binaryName === "poracode-hostd" && targetId.startsWith("win32-")
+    ? [binaryName, ...WINDOWS_HOSTD_ROLES]
+    : [binaryName];
+}
+
+/** Files outside `native/` that hostd compiles in, through build.rs or include_str!. */
 export function hostdScriptInputs(repoRoot) {
   return [
+    join(repoRoot, "package.json"),
+    join(repoRoot, "resources/plugins/computer-use/plugin.json"),
+    join(repoRoot, "src/shared/scheduleTimeZones.ts"),
     join(repoRoot, "src/shared/sshRemoteShell.ts"),
     join(repoRoot, "src/shared/sshRemoteScripts.ts"),
     join(repoRoot, "src/shared/remote/protocol/core.ts"),
+    join(repoRoot, "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json"),
+    join(repoRoot, "protocol/remote/v3/generated/ir.json"),
   ];
 }
 
+/** Test, benchmark and example targets never reach a staged helper. */
+const UNSHIPPED_CRATE_DIRECTORIES = new Set(["target", "tests", "benches", "examples"]);
+
+/**
+ * The files Cargo reads for one helper: its crate, the local crates it links or
+ * builds with, and the workspace settings. Returns null when `cargo metadata`
+ * did not describe the crate; callers then hash the whole workspace.
+ */
+export function helperSourceInputs(nativeRoot, packages, binaryName) {
+  const byName = new Map((packages ?? []).map((pkg) => [pkg.name, pkg]));
+  if (!byName.has(binaryName)) return null;
+  const directories = new Set();
+  const pending = [binaryName];
+  const visited = new Set();
+  while (pending.length > 0) {
+    const name = pending.pop();
+    if (visited.has(name)) continue;
+    visited.add(name);
+    const pkg = byName.get(name);
+    if (!pkg) return null;
+    directories.add(dirname(pkg.manifest_path));
+    for (const dependency of pkg.dependencies)
+      if (dependency.path && dependency.kind !== "dev") pending.push(dependency.name);
+  }
+  const files = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    ".cargo/config.toml",
+    // Batch builds take the static CRT setting from here for every crate.
+    "hostd/.cargo/config.toml",
+  ]
+    .map((path) => join(nativeRoot, path))
+    .filter((path) => existsSync(path));
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) visit(path);
+      else if (entry.isFile()) files.push(path);
+      else throw new Error(`Unexpected non-file native workspace input: ${path}`);
+    }
+  };
+  for (const directory of directories)
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isFile()) files.push(path);
+      else if (!UNSHIPPED_CRATE_DIRECTORIES.has(entry.name)) visit(path);
+    }
+  return [...new Set(files)].sort();
+}
+
+/** Identity of a staged helper. Prebuilt and locally built binaries must agree on it. */
+export function helperFingerprint({
+  repoRoot,
+  scriptName,
+  binaryName,
+  targetDirectory,
+  packages,
+  env = process.env,
+}) {
+  const nativeRoot = join(repoRoot, "native");
+  const extra = [
+    join(repoRoot, "scripts", "lib", "native-helper-prepare.mjs"),
+    join(repoRoot, "scripts", `${scriptName}.mjs`),
+    ...(scriptName === "prepare-hostd" ? hostdScriptInputs(repoRoot) : []),
+  ];
+  const inputs = helperSourceInputs(nativeRoot, packages, binaryName);
+  return inputs
+    ? nativeSourceFingerprint(nativeRoot, [...inputs, ...extra], targetDirectory, env, [])
+    : nativeSourceFingerprint(nativeRoot, extra, targetDirectory, env);
+}
+
 function helperSourceFingerprint(ctx, targetDirectory, env = process.env) {
-  return nativeSourceFingerprint(
-    join(ctx.repoRoot, "native"),
-    [
-      fileURLToPath(import.meta.url),
-      join(ctx.repoRoot, "scripts", `${ctx.scriptName}.mjs`),
-      ...(ctx.scriptName === "prepare-hostd" ? hostdScriptInputs(ctx.repoRoot) : []),
-    ],
-    targetDirectory,
-    env,
+  return helperFingerprint({ ...ctx, targetDirectory, env });
+}
+
+/**
+ * Checkout files that Cargo recorded for a binary but the fingerprint does not
+ * cover. A build with any of these must not be shared: another worktree could
+ * hold different content under the same key.
+ */
+export function undeclaredBuildInputs(ctx, binaryPath) {
+  const nativeRoot = join(ctx.repoRoot, "native");
+  const inputs = helperSourceInputs(nativeRoot, ctx.packages, ctx.binaryName);
+  const depInfo = binaryPath.replace(/\.exe$/u, "") + ".d";
+  if (!inputs || !existsSync(depInfo)) return ["(Cargo dependency information is missing)"];
+  const identity = (path) => (process.platform === "win32" ? path.toLowerCase() : path);
+  const declared = new Set(
+    [...inputs, ...(ctx.scriptName === "prepare-hostd" ? hostdScriptInputs(ctx.repoRoot) : [])].map(
+      (path) => identity(resolve(path)),
+    ),
   );
+  const root = identity(resolve(ctx.repoRoot) + sep);
+  const target = identity(resolve(ctx.targetDirectory) + sep);
+  const undeclared = new Set();
+  for (const line of readFileSync(depInfo, "utf8").split(/\r?\n/u)) {
+    const separator = line.indexOf(": ");
+    if (separator < 0) continue;
+    for (const match of line.slice(separator + 2).matchAll(/(?:\\ |[^ ])+/gu)) {
+      const path = resolve(nativeRoot, match[0].replaceAll("\\ ", " "));
+      const key = identity(path);
+      if (!key.startsWith(root) || key.startsWith(target) || declared.has(key)) continue;
+      // Build scripts may watch their whole crate directory.
+      if (existsSync(path) && statSync(path).isDirectory()) continue;
+      undeclared.add(path);
+    }
+  }
+  return [...undeclared];
 }
 
 export function withTemporaryCargoTarget(repoRoot, prefix, build) {
@@ -195,6 +331,46 @@ export function withTemporaryCargoTarget(repoRoot, prefix, build) {
   }
   if (failed) throw failure;
   return result;
+}
+
+/**
+ * Shared-cache access for the launcher scripts, which compile in a temporary
+ * directory and would otherwise start from nothing in every checkout. A restored
+ * binary still passes through the caller's own checks. Inactive unless `enabled`.
+ */
+export function launcherBuilds({ repoRoot, name, sourceSha256, enabled, env = process.env }) {
+  const cache = enabled
+    ? (artifactCache?.openNativeArtifactCache(repoRoot, { env }) ?? null)
+    : null;
+  const key = (target) => [name, sourceSha256, target];
+  const compiledHere = [];
+  const has = (target, file) => Boolean(cache?.lookup(key(target), [file]));
+  return {
+    has,
+    /** Copies a shared build to `compiled`; false means the caller must compile it. */
+    restore(target, compiled) {
+      const cached = cache?.lookup(key(target), [basename(compiled)]);
+      if (!cached) return false;
+      mkdirSync(dirname(compiled), { recursive: true });
+      copyFileSync(cached[0], compiled);
+      return true;
+    },
+    /** Restores every `[target, path]` pair, or copies nothing. */
+    restoreAll(pairs) {
+      return (
+        pairs.every(([target, path]) => has(target, basename(path))) &&
+        pairs.every((pair) => this.restore(...pair))
+      );
+    },
+    /** Records a compiler output for `share`. */
+    compiled: (target, compiled) => void compiledHere.push({ target, compiled }),
+    /** Publishes the validated targets this process compiled. */
+    share(targets) {
+      if (!cache) return;
+      for (const { target, compiled } of compiledHere)
+        if (targets.includes(target)) cache.store(key(target), [compiled]);
+    },
+  };
 }
 
 function cleanPackage(ctx, triple) {
@@ -225,15 +401,12 @@ function cleanPackage(ctx, triple) {
     if (pkg.source === null && !local.includes(pkg.name)) local.push(pkg.name);
     pending.push(...node.dependencies);
   }
-  run(ctx.crateRoot, "cargo", [
-    "clean",
-    ...local.flatMap((id) => ["--package", id]),
-    "--target",
-    triple,
-  ]);
+  // Keep the other profiles warm and avoid deleting live Windows test executables.
+  const clean = ["clean", "--profile", ctx.profile, ...local.flatMap((id) => ["--package", id])];
+  run(ctx.crateRoot, "cargo", [...clean, "--target", triple]);
   // Build scripts and build dependencies are compiled for the host, even for
   // an explicit cross target, and have a separate set of Cargo outputs.
-  run(ctx.crateRoot, "cargo", ["clean", ...local.flatMap((id) => ["--package", id])]);
+  run(ctx.crateRoot, "cargo", clean);
 }
 
 export function stagedBinary(resourcesRoot, binaryName, id) {
@@ -244,7 +417,8 @@ export function stagedBinary(resourcesRoot, binaryName, id) {
   );
 }
 
-export function cargoTargetDirectory(crateRoot) {
+/** Output directory and local packages, without resolving the dependency graph. */
+export function cargoWorkspace(crateRoot) {
   const metadata = JSON.parse(
     run(crateRoot, "cargo", ["metadata", "--format-version", "1", "--no-deps"], {
       capture: true,
@@ -253,7 +427,7 @@ export function cargoTargetDirectory(crateRoot) {
   if (typeof metadata.target_directory !== "string") {
     throw new Error("Cargo metadata did not report target_directory");
   }
-  return metadata.target_directory;
+  return { targetDirectory: metadata.target_directory, packages: metadata.packages };
 }
 
 export function builtBinary(targetDirectory, triple, profile, binaryName, extension = "") {
@@ -267,16 +441,35 @@ export function builtBinary(targetDirectory, triple, profile, binaryName, extens
 
 const ALLOWED_OVERRIDE_PROFILES = new Set(["release", "ci-release"]);
 
-export function resolveCargoProfile(baseProfile, env = process.env) {
+export function resolveCargoProfile(baseProfile, env = process.env, { hostOnly = false } = {}) {
   if (baseProfile !== "release") return baseProfile;
   const override = env.PORACODE_NATIVE_CARGO_PROFILE?.trim();
-  if (!override) return baseProfile;
-  if (!ALLOWED_OVERRIDE_PROFILES.has(override)) {
-    throw new Error(
-      `Unsupported PORACODE_NATIVE_CARGO_PROFILE "${override}". Expected one of: ${[...ALLOWED_OVERRIDE_PROFILES].join(", ")}.`,
-    );
+  if (override) {
+    if (!ALLOWED_OVERRIDE_PROFILES.has(override)) {
+      throw new Error(
+        `Unsupported PORACODE_NATIVE_CARGO_PROFILE "${override}". Expected one of: ${[...ALLOWED_OVERRIDE_PROFILES].join(", ")}.`,
+      );
+    }
+    return override;
   }
-  return override;
+  // Local host-only helper builds default to ci-release (no ThinLTO, fast
+  // codegen) so dev/smoke/check loops do not burn minutes of CPU. Packaging,
+  // CI, and explicit PORACODE_NATIVE_CARGO_PROFILE=release retain full release.
+  if (hostOnly && !env.CI && env.PORACODE_RELEASE_BUILD !== "1") {
+    return "ci-release";
+  }
+  return baseProfile;
+}
+
+/**
+ * Fast local builds keep workspace outputs: `native/.cargo/config.toml` gives
+ * each checkout private intermediates, so Cargo's own freshness check is
+ * reliable and cleaning would discard the incremental cache.
+ */
+export function shouldSkipClean(env, profile) {
+  const explicit = env.PORACODE_NATIVE_SKIP_CLEAN?.trim();
+  if (explicit) return explicit === "1";
+  return (profile === "ci-release" || profile === "dev") && !env.CI;
 }
 
 function freshnessPath(targetDirectory, destination) {
@@ -301,7 +494,7 @@ export function isCurrent(
       record.fingerprint === fingerprint &&
       record.profile === profile &&
       Boolean(record.macHostArchOnly) === Boolean(macHostArchOnly) &&
-      record.binarySha256 === createHash("sha256").update(readFileSync(path)).digest("hex")
+      record.binarySha256 === binarySha256(path)
     );
   } catch {
     return false;
@@ -324,17 +517,38 @@ export function recordFreshness(
       fingerprint,
       profile,
       ...(macHostArchOnly ? { macHostArchOnly: true } : {}),
-      binarySha256: createHash("sha256").update(readFileSync(destination)).digest("hex"),
+      binarySha256: binarySha256(destination),
     }),
   );
 }
 
+export function binarySha256(path) {
+  const digest = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(256 * 1024);
+  const fd = openSync(path, "r");
+  try {
+    for (let count; (count = readSync(fd, buffer)) > 0;) {
+      digest.update(buffer.subarray(0, count));
+    }
+    return digest.digest("hex");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function copyBuiltBinary(source, destination) {
-  if (!existsSync(source) || statSync(source).size === 0) {
+  const size = statSync(source, { throwIfNoEntry: false })?.size;
+  if (!size) {
     throw new Error(`Cargo did not produce ${source}`);
   }
   mkdirSync(dirname(destination), { recursive: true });
-  copyFileSync(source, destination);
+  // Windows locks running executables. A rebuilt helper can still be byte-identical.
+  if (
+    statSync(destination, { throwIfNoEntry: false })?.size !== size ||
+    binarySha256(source) !== binarySha256(destination)
+  ) {
+    copyFileSync(source, destination);
+  }
   if (process.platform !== "win32") chmodSync(destination, 0o755);
 }
 
@@ -363,12 +577,16 @@ export function prepareWindowsOrLinux(
   fingerprint,
   force,
   targetDirectory,
-  { skipClean = process.env.PORACODE_NATIVE_SKIP_CLEAN === "1", env = process.env } = {},
+  { skipClean = false, env = process.env } = {},
 ) {
   let built = false;
   for (const target of targets) {
-    const destination = stagedBinary(ctx.resourcesRoot, ctx.binaryName, target.id);
-    if (!force && isCurrent(destination, fingerprint, targetDirectory, ctx.profile)) {
+    const binaries = helperBinaries(ctx.binaryName, target.id);
+    const destinations = binaries.map((name) => stagedBinary(ctx.resourcesRoot, name, target.id));
+    if (
+      !force &&
+      destinations.every((path) => isCurrent(path, fingerprint, targetDirectory, ctx.profile))
+    ) {
       console.log(`[${ctx.scriptName}] ${target.id} is current, skipping`);
       continue;
     }
@@ -377,25 +595,39 @@ export function prepareWindowsOrLinux(
     run(
       ctx.crateRoot,
       "cargo",
-      ["build", "--profile", ctx.profile, "--locked", "--target", target.triple],
-      { env: cargoBuildEnv(platform, target, env) },
-    );
-    copyBuiltBinary(
-      builtBinary(
-        targetDirectory,
-        target.triple,
+      [
+        "build",
+        "--profile",
         ctx.profile,
-        ctx.binaryName,
-        platform === "win" ? ".exe" : "",
-      ),
-      destination,
+        "--locked",
+        "--target",
+        target.triple,
+        ...(platform === "win" && ctx.binaryName === "poracode-hostd"
+          ? ["--features", "windows-desktop"]
+          : []),
+      ],
+      { env: nativeCargoEnv(cargoBuildEnv(platform, target, env)) },
     );
+    for (const [index, binary] of binaries.entries()) {
+      copyBuiltBinary(
+        builtBinary(
+          targetDirectory,
+          target.triple,
+          ctx.profile,
+          binary,
+          platform === "win" ? ".exe" : "",
+        ),
+        destinations[index],
+      );
+    }
     if (helperSourceFingerprint(ctx, targetDirectory, env) !== fingerprint)
       throw new Error(
         "Native workspace inputs changed during the helper build; rerun preparation.",
       );
-    recordFreshness(destination, fingerprint, targetDirectory, ctx.profile);
-    console.log(`[${ctx.scriptName}] staged ${target.id} -> ${destination}`);
+    for (const destination of destinations) {
+      recordFreshness(destination, fingerprint, targetDirectory, ctx.profile);
+      console.log(`[${ctx.scriptName}] staged ${target.id} -> ${destination}`);
+    }
     built = true;
   }
   return built;
@@ -414,7 +646,7 @@ export function prepareMac(
   {
     hostArch = process.arch,
     macHostArchOnly = process.env.PORACODE_MAC_HOST_ARCH_ONLY === "1",
-    skipClean = process.env.PORACODE_NATIVE_SKIP_CLEAN === "1",
+    skipClean = false,
     env = process.env,
   } = {},
 ) {
@@ -436,7 +668,7 @@ export function prepareMac(
       ctx.crateRoot,
       "cargo",
       ["build", "--profile", ctx.profile, "--locked", "--target", triple],
-      { env },
+      { env: nativeCargoEnv(env) },
     );
   }
   mkdirSync(dirname(destination), { recursive: true });
@@ -560,9 +792,11 @@ export function verifyRequested(ctx, spec, expectedVersion, manifest, targets) {
     if (!manifest.targets.includes(target.id)) {
       throw new Error(`${ctx.label} target is missing from manifest: ${target.id}`);
     }
-    const path = stagedBinary(ctx.resourcesRoot, ctx.binaryName, target.id);
-    if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size === 0) {
-      throw new Error(`${ctx.label} binary is missing or empty: ${path}`);
+    for (const binary of helperBinaries(ctx.binaryName, target.id)) {
+      const path = stagedBinary(ctx.resourcesRoot, binary, target.id);
+      if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size === 0) {
+        throw new Error(`${ctx.label} binary is missing or empty: ${path}`);
+      }
     }
   }
 }
@@ -574,7 +808,10 @@ export function verifyRequested(ctx, spec, expectedVersion, manifest, targets) {
  */
 export function runNativeHelperPrepare(spec, io = {}) {
   const options = parseArgs(io.argv ?? process.argv.slice(2), spec.extraFlags ?? {});
-  const profile = resolveCargoProfile(spec.cargoProfile(options), io.env ?? process.env);
+  const baseEnv = io.env ?? process.env;
+  const profile = resolveCargoProfile(spec.cargoProfile(options), baseEnv, {
+    hostOnly: options.hostOnly,
+  });
   const resourcesRoot = spec.resourcesRoot(options);
   const ctx = {
     repoRoot: spec.repoRoot,
@@ -627,27 +864,81 @@ export function runNativeHelperPrepare(spec, io = {}) {
     return;
   }
 
-  if (!commandExists("cargo") || !commandExists("rustup")) {
+  // A batch passes the workspace it already queried, which also proves the toolchain.
+  if (!io.workspace && (!commandExists("cargo") || !commandExists("rustup"))) {
     throw new Error("Rust cargo/rustup is required to build " + spec.binaryName);
   }
 
-  const env = io.env ?? process.env;
-  const targetDirectory = cargoTargetDirectory(spec.crateRoot);
+  const env = baseEnv;
+  const { targetDirectory, packages } = io.workspace ?? cargoWorkspace(spec.crateRoot);
+  Object.assign(ctx, { targetDirectory, packages });
   const fingerprint = helperSourceFingerprint(ctx, targetDirectory, env);
-  const skipClean = env.PORACODE_NATIVE_SKIP_CLEAN === "1";
-  const macHostArchOnly = env.PORACODE_MAC_HOST_ARCH_ONLY === "1";
-  const built =
+  const skipClean = shouldSkipClean(env, profile);
+  const macHostArchOnly = platform === "mac" && env.PORACODE_MAC_HOST_ARCH_ONLY === "1";
+  const destinations = targets.map((target) =>
+    helperBinaries(ctx.binaryName, target.id).map((name) =>
+      stagedBinary(ctx.resourcesRoot, name, target.id),
+    ),
+  );
+  const current = () =>
+    destinations.every((paths) =>
+      paths.every((path) =>
+        isCurrent(path, fingerprint, targetDirectory, ctx.profile, { macHostArchOnly }),
+      ),
+    );
+  // Shipping profiles always compile here. Development profiles may reuse a
+  // binary that another worktree or smoke session built from the same inputs.
+  const cache =
+    options.force || profile === "release"
+      ? null
+      : (artifactCache?.openNativeArtifactCache(spec.repoRoot, { env }) ?? null);
+  const cacheKey = (target) => [
+    spec.scriptName,
+    fingerprint,
+    profile,
+    target.id,
+    macHostArchOnly ? hostArch : "",
+  ];
+  let allCurrent = !options.force && current();
+  if (!allCurrent && cache) {
+    const cached = targets.map((target, index) =>
+      cache.lookup(
+        cacheKey(target),
+        destinations[index].map((path) => basename(path)),
+      ),
+    );
+    if (cached.every(Boolean)) {
+      for (const [index, paths] of destinations.entries())
+        for (const [file, path] of paths.entries()) {
+          copyBuiltBinary(cached[index][file], path);
+          recordFreshness(path, fingerprint, targetDirectory, ctx.profile, { macHostArchOnly });
+        }
+      console.log(`[${spec.scriptName}] reused a build shared by another checkout`);
+      allCurrent = current();
+    }
+  }
+  const runPrepareBuild = (buildEnv) =>
     platform === "mac"
       ? prepareMac(ctx, fingerprint, options.force, targetDirectory, {
           hostArch,
           macHostArchOnly,
           skipClean,
-          env,
+          env: buildEnv,
         })
       : prepareWindowsOrLinux(ctx, platform, targets, fingerprint, options.force, targetDirectory, {
           skipClean,
-          env,
+          env: buildEnv,
         });
+  // Avoid queuing on the heavy gate when every requested target is already up to date.
+  const built = allCurrent
+    ? runPrepareBuild(env)
+    : withNativeBuildGateSync(
+        (gateEnv) => {
+          seedBuild(spec.repoRoot, env);
+          return runPrepareBuild(nativeCargoEnv({ ...env, ...gateEnv }));
+        },
+        { command: spec.scriptName, cwd: spec.repoRoot, env },
+      );
   const executable = runnableBinary(ctx, platform);
   if (!executable || !existsSync(executable)) {
     throw new Error(
@@ -662,6 +953,54 @@ export function runNativeHelperPrepare(spec, io = {}) {
     built,
   );
   verifyRequested(ctx, spec, expectedVersion, manifest, targets);
+  if (built && cache && ownsCargoTarget(spec.repoRoot, targetDirectory)) {
+    const triples =
+      platform === "mac"
+        ? macBuildTriples(hostArch, macHostArchOnly)
+        : targets.map((target) => target.triple);
+    shareBuild(ctx, { triples, targets, destinations, cache, cacheKey });
+  }
+}
+
+/**
+ * Cargo compares relative paths and file times, so in a target directory that
+ * several source trees write to, another tree's crate can look up to date. That
+ * includes smoke snapshots, which all build in their checkout. A build from one
+ * stays private instead of spreading through the shared cache.
+ */
+export function ownsCargoTarget(repoRoot, targetDirectory) {
+  const local = relative(join(repoRoot, "native"), targetDirectory);
+  return local !== "" && !local.startsWith("..") && !isAbsolute(local);
+}
+
+/** Warms a new build directory. A smoke snapshot names the checkout it builds in. */
+function seedBuild(repoRoot, env) {
+  const checkout = env.PORACODE_NATIVE_SEED_ROOT?.trim();
+  const nativeRoot = checkout || join(repoRoot, "native");
+  // The checkout comes first: creating `target/smoke` would hide that it is new.
+  buildSeed?.seedNativeBuild(nativeRoot, { env });
+  if (!checkout || !env.CARGO_BUILD_BUILD_DIR) return;
+  const directory = relative(nativeRoot, env.CARGO_BUILD_BUILD_DIR);
+  if (!directory.startsWith("..") && !isAbsolute(directory))
+    buildSeed?.seedNativeBuild(nativeRoot, { directory, env });
+}
+
+/** Publishes a build that passed its handshake for other checkouts to reuse. */
+function shareBuild(ctx, { triples, targets, destinations, cache, cacheKey }) {
+  const undeclared = triples.flatMap((triple) =>
+    undeclaredBuildInputs(
+      ctx,
+      builtBinary(ctx.targetDirectory, triple, ctx.profile, ctx.binaryName),
+    ),
+  );
+  if (undeclared.length > 0) {
+    console.warn(
+      `[${ctx.scriptName}] build not shared; add these inputs to its fingerprint: ${[...new Set(undeclared)].join(", ")}`,
+    );
+    return;
+  }
+  for (const [index, target] of targets.entries())
+    cache.store(cacheKey(target), destinations[index]);
 }
 
 /** True when this module is the process entry point (not a test import). */

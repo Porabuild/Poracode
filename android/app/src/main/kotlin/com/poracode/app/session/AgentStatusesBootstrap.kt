@@ -33,14 +33,17 @@ private const val MAX_BASE_ATTEMPTS = 2
  * reports that recovery is required. The bootstrap then retries once with a
  * fresh boundary and fetch; after that it stops (bounded recovery loop) and
  * live transitions apply directly until the next authoritative pass.
+ *
+ * A failed fetch seeds null lists: the boundary closes, but a host that could
+ * not be read is never recorded as a host without agents.
  */
 class AgentStatusesBootstrap(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher,
     private val begin: () -> Long,
     private val seed: (
-        native: List<AgentStatusEntry>,
-        wsl: List<AgentStatusEntry>,
+        native: List<AgentStatusEntry>?,
+        wsl: List<AgentStatusEntry>?,
         generation: Long,
     ) -> HostStateCache.AgentBaseInstall,
 ) {
@@ -55,7 +58,7 @@ class AgentStatusesBootstrap(
                     withTimeout(BASE_TIMEOUT_MS) { client.agentStatuses() }
                 }
             }.getOrNull()
-            val install = seed(base?.native.orEmpty(), base?.wsl.orEmpty(), generation)
+            val install = seed(base?.native, base?.wsl, generation)
             if (install.stale) return@launch
             if (install.requiresAuthoritativeRecovery && attempt < MAX_BASE_ATTEMPTS) {
                 attempt(client, attempt = attempt + 1, generation = begin())

@@ -26,7 +26,7 @@ pub(crate) fn list(conn: &Connection) -> OpResult<Value> {
     Ok(Value::Array(entries))
 }
 
-fn get(conn: &Connection, id: &str) -> OpResult<Option<ScheduleRow>> {
+pub(super) fn get(conn: &Connection, id: &str) -> OpResult<Option<ScheduleRow>> {
     conn.prepare_cached(&format!("{SCHEDULE_SELECT} WHERE id=?"))
         .map_err(sql_failed)?
         .query_row([id], read_schedule_row)

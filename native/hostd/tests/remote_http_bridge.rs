@@ -1145,13 +1145,8 @@ async fn cancels_aborts_window_and_times_out_stalled_requests() -> TestResult {
     })
     .await?;
 
-    let mut harness = BridgeHarness::start(BridgeConfig {
-        timeout_ms: 80,
-        ..BridgeConfig::default()
-    })
-    .await?;
-
-    // Cancel after head.
+    // Cancel after head. The short limit below must not end this one first.
+    let mut harness = BridgeHarness::start(BridgeConfig::default()).await?;
     let cancel_id = new_id();
     harness
         .send_json(json!({
@@ -1191,7 +1186,18 @@ async fn cancels_aborts_window_and_times_out_stalled_requests() -> TestResult {
         }
     }
 
+    let stats = harness.query_stats(1, 3).await?;
+    assert_eq!(stats.active_requests, 0);
+    assert_eq!(stats.cancelled_requests, 1);
+    assert_eq!(stats.timed_out_requests, 0);
+    harness.shutdown().await;
+
     // Timeout before head.
+    let mut harness = BridgeHarness::start(BridgeConfig {
+        timeout_ms: 80,
+        ..BridgeConfig::default()
+    })
+    .await?;
     let timeout_id = new_id();
     harness
         .send_json(json!({
@@ -1240,7 +1246,7 @@ async fn cancels_aborts_window_and_times_out_stalled_requests() -> TestResult {
     assert_eq!(closed_count.load(Ordering::SeqCst), 2);
     let stats = harness.query_stats(1, 3).await?;
     assert_eq!(stats.active_requests, 0);
-    assert_eq!(stats.cancelled_requests, 1);
+    assert_eq!(stats.cancelled_requests, 0);
     assert_eq!(stats.timed_out_requests, 1);
 
     harness.shutdown().await;

@@ -1,10 +1,11 @@
 import { useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import { msg } from "@lingui/core/macro";
-import type { PrData, PrMergeMethod, ProjectLocation } from "@/shared/contracts";
+import type { PrData, PrMergeMethod, PrStackHeadPin, ProjectLocation } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
 import { i18n } from "@/renderer/i18n/i18n";
+import { runGitSyncCommand, showGitActionError } from "@/renderer/actions/gitCommandRunner";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { refreshSinglePr } from "@/renderer/state/gitRefresh";
@@ -31,7 +32,19 @@ export interface UsePrWriteActionsArgs {
 }
 
 /** Which PR write action is currently in flight, so only its button shows a spinner. */
-export type PrWriteAction = "merge" | "close" | "reopen" | "ready" | "draft" | "update" | "edit";
+export type PrWriteAction =
+  | "merge"
+  | "enqueue"
+  | "dequeue"
+  | "close"
+  | "reopen"
+  | "ready"
+  | "draft"
+  | "update"
+  | "edit"
+  | "link-stack"
+  | "restack"
+  | "merge-stack";
 
 export interface UsePrWriteActionsResult {
   prLoading: boolean;
@@ -39,6 +52,15 @@ export interface UsePrWriteActionsResult {
   /** True while an on-demand PR refresh is in flight (independent of `prLoading`). */
   isRefreshing: boolean;
   handleMergePr: (method: PrMergeMethod, admin?: boolean) => Promise<void>;
+  handleEnqueuePr: () => Promise<void>;
+  handleDequeuePr: () => Promise<void>;
+  handleLinkPrStack: () => Promise<void>;
+  handleRestackPr: (expectedLayers: PrStackHeadPin[], targetBaseBranch?: string) => Promise<void>;
+  handleMergePrStack: (
+    expectedLayers: PrStackHeadPin[],
+    method: PrMergeMethod,
+    stackNumber?: number,
+  ) => Promise<void>;
   handleClosePr: () => Promise<void>;
   handleMarkPrReady: () => Promise<void>;
   handleReopenPr: () => Promise<void>;
@@ -387,11 +409,221 @@ export function usePrWriteActions(args: UsePrWriteActionsArgs): UsePrWriteAction
     }
   }
 
+  async function handleEnqueuePr(): Promise<void> {
+    const prData = getCurrentPrData();
+    if (!prData) return;
+    const generation = beginAction("enqueue");
+    try {
+      const client = reviewClient(prData.source);
+      await client.enqueue({
+        projectLocation,
+        prNumber: prData.number,
+        ...(prData.headSha ? { expectedHeadSha: prData.headSha } : {}),
+      });
+      if (getCurrentPrData() !== prData) return;
+      if (prKey) {
+        useGitStore.getState().setPrData(prKey, {
+          ...prData,
+          isMergeQueueEnabled: true,
+          isInMergeQueue: true,
+        });
+      }
+      if (projectId) {
+        const detailsKey = `${projectId}#${prData.number}`;
+        const existing = useGitStore.getState().prDetails[detailsKey];
+        if (existing) {
+          useGitStore.getState().setPrDetails(detailsKey, {
+            ...existing,
+            isMergeQueueEnabled: true,
+            isInMergeQueue: true,
+          });
+        }
+      }
+      toast.success(i18n._(msg`Added pull request #${prData.number} to the merge queue.`));
+      onRefresh();
+    } catch (err) {
+      if (getCurrentPrData() !== prData) return;
+      toast.danger(friendlyError(err));
+    } finally {
+      finishAction(generation);
+    }
+  }
+
+  async function handleDequeuePr(): Promise<void> {
+    const prData = getCurrentPrData();
+    if (!prData) return;
+    const generation = beginAction("dequeue");
+    try {
+      const client = reviewClient(prData.source);
+      await client.dequeue({ projectLocation, prNumber: prData.number });
+      if (getCurrentPrData() !== prData) return;
+      if (prKey) {
+        const { mergeQueue: _, ...rest } = prData;
+        useGitStore.getState().setPrData(prKey, { ...rest, isInMergeQueue: false });
+      }
+      if (projectId) {
+        const detailsKey = `${projectId}#${prData.number}`;
+        const existing = useGitStore.getState().prDetails[detailsKey];
+        if (existing) {
+          const { mergeQueue: _, ...rest } = existing;
+          useGitStore.getState().setPrDetails(detailsKey, { ...rest, isInMergeQueue: false });
+        }
+      }
+      toast.info(i18n._(msg`Removed pull request #${prData.number} from the merge queue.`));
+      onRefresh();
+    } catch (err) {
+      if (getCurrentPrData() !== prData) return;
+      toast.danger(friendlyError(err));
+    } finally {
+      finishAction(generation);
+    }
+  }
+
+  async function handleLinkPrStack(): Promise<void> {
+    const prData = getCurrentPrData();
+    if (!prData) return;
+    const generation = beginAction("link-stack");
+    try {
+      const result = await reviewClient(prData.source).linkStack({
+        projectLocation,
+        prNumber: prData.number,
+      });
+      if (getCurrentPrData() !== prData) return;
+      if (projectId) {
+        useGitStore.getState().setPrStack(`${projectId}#${prData.number}`, result.stack);
+      }
+      if (result.stack) {
+        toast.success(i18n._(msg`Linked pull request stack.`));
+      } else {
+        toast.info(i18n._(msg`Native stacks are unavailable for this repository.`));
+      }
+      onRefresh();
+    } catch (err) {
+      if (getCurrentPrData() !== prData) return;
+      toast.danger(friendlyError(err));
+    } finally {
+      finishAction(generation);
+    }
+  }
+
+  /**
+   * Moves the checkout onto its branch after the host rewrote it; a later sync
+   * would otherwise merge the old commits back. Leaves other branches alone.
+   */
+  async function followRestackedBranch(layers: readonly PrStackHeadPin[]): Promise<void> {
+    if (skipLocalSync) return;
+    const checkout = { projectLocation: localSyncLocation ?? projectLocation, remote: "origin" };
+    try {
+      await readBridge().gitFetch({ ...checkout, prune: false });
+      const status = await readBridge().getGitStatus({
+        projectLocation: checkout.projectLocation,
+        detail: "summary",
+      });
+      const isLayer = layers.some((layer) => status.tracking === `origin/${layer.headBranch}`);
+      if (!isLayer || status.behind === 0) return;
+      await runGitSyncCommand({ command: "pullRebase", ...checkout });
+    } catch (error) {
+      showGitActionError(error, {
+        logPrefix: "[git] pull after restack failed",
+        onStashAndPull: async () => {
+          await runGitSyncCommand({
+            command: "pullRebase",
+            ...checkout,
+            preserveLocalChanges: true,
+          });
+          onRefresh();
+        },
+      });
+    }
+  }
+
+  async function handleRestackPr(
+    expectedLayers: PrStackHeadPin[],
+    targetBaseBranch?: string,
+  ): Promise<void> {
+    const prData = getCurrentPrData();
+    if (!prData) return;
+    // Pushing the new heads makes polls replace the row while this is running.
+    const isSameReview = () => getCurrentPrData()?.number === prData.number;
+    const generation = beginAction("restack");
+    try {
+      const result = await reviewClient(prData.source).restack({
+        projectLocation,
+        prNumber: prData.number,
+        expectedLayers,
+        ...(targetBaseBranch ? { targetBaseBranch } : {}),
+      });
+      if (isSameReview()) {
+        if (projectId) {
+          useGitStore.getState().setPrStack(`${projectId}#${prData.number}`, result.stack);
+        }
+        toast.success(
+          result.updatedCount > 0
+            ? i18n._(msg`Restacked ${result.updatedCount} layer(s).`)
+            : i18n._(msg`Stack is already up to date.`),
+        );
+      }
+    } catch (err) {
+      if (isSameReview()) toast.danger(friendlyError(err));
+    }
+    try {
+      // A restack that stops part-way has already rewritten the lower layers.
+      await followRestackedBranch(expectedLayers);
+      onRefresh();
+    } finally {
+      finishAction(generation);
+    }
+  }
+
+  async function handleMergePrStack(
+    expectedLayers: PrStackHeadPin[],
+    method: PrMergeMethod,
+    stackNumber?: number,
+  ): Promise<void> {
+    const prData = getCurrentPrData();
+    if (!prData) return;
+    const generation = beginAction("merge-stack");
+    try {
+      const result = await reviewClient(prData.source).mergeStack({
+        projectLocation,
+        prNumber: prData.number,
+        expectedLayers,
+        method,
+        ...(stackNumber !== undefined ? { stackNumber } : {}),
+      });
+      if (getCurrentPrData() !== prData) return;
+      if (result.status === "queued") {
+        toast.info(
+          result.queuedNumber
+            ? i18n._(msg`Stack merge paused: #${result.queuedNumber} is in the merge queue.`)
+            : i18n._(msg`Stack merge queued.`),
+        );
+      } else if (result.status === "merged") {
+        toast.success(i18n._(msg`Merged ${result.completedNumbers.length} pull request(s).`));
+      } else {
+        toast.info(
+          i18n._(msg`Merged ${result.completedNumbers.length} layer(s). Refresh to check status.`),
+        );
+      }
+      onRefresh();
+    } catch (err) {
+      if (getCurrentPrData() !== prData) return;
+      toast.danger(friendlyError(err));
+    } finally {
+      finishAction(generation);
+    }
+  }
+
   return {
     prLoading,
     pendingAction,
     isRefreshing,
     handleMergePr,
+    handleEnqueuePr,
+    handleDequeuePr,
+    handleLinkPrStack,
+    handleRestackPr,
+    handleMergePrStack,
     handleClosePr,
     handleMarkPrReady,
     handleReopenPr,

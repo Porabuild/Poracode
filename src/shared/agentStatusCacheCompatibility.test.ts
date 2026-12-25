@@ -335,4 +335,60 @@ describe("decodeAgentStatusCache", () => {
     expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["unaffected"]);
     expect(decoded.statuses.fromCache).toBe(false);
   });
+
+  it("re-probes v95 devin rows to restore collapsed modelFamilies and SWE grouping while keeping other providers", () => {
+    const row = (kind: string) => ({
+      kind,
+      label: kind,
+      installed: true,
+      authState: "authenticated",
+      capabilities: { models: [] },
+    });
+    const decoded = decodeAgentStatusCache({
+      version: 95,
+      windows: ["devin", "devin:work", "opencode", "copilot"].map(row),
+      wsl: ["devin", "opencode"].map((kind) => ({ ...row(kind), envKind: "wsl" })),
+    });
+    expect(decoded.state).toBe("available");
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["opencode", "copilot"]);
+    expect(decoded.statuses.wsl.map((status) => status.kind)).toEqual(["opencode"]);
+    expect(decoded.statuses.fromCache).toBe(false);
+  });
+
+  it("re-probes v96 Claude rows so they offer the read-only one-shot workspace", () => {
+    const row = (kind: string) => ({
+      kind,
+      label: kind,
+      installed: true,
+      authState: "authenticated",
+      capabilities: { models: [] },
+    });
+    const decoded = decodeAgentStatusCache({
+      version: 96,
+      windows: ["claude", "claude:work", "devin"].map(row),
+      wsl: ["claude", "opencode"].map((kind) => ({ ...row(kind), envKind: "wsl" })),
+    });
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["devin"]);
+    expect(decoded.statuses.wsl.map((status) => status.kind)).toEqual(["opencode"]);
+    expect(decoded.statuses.fromCache).toBe(false);
+  });
+
+  it("re-probes v99 antigravity rows so dynamic models and thinking levels refresh while keeping other providers", () => {
+    const row = (kind: string) => ({
+      kind,
+      label: kind,
+      installed: true,
+      authState: "authenticated",
+      capabilities: { models: [] },
+    });
+    const decoded = decodeAgentStatusCache({
+      version: 99,
+      windows: ["antigravity", "claude", "codex"].map(row),
+      wsl: ["antigravity", "codex"].map((kind) => ({ ...row(kind), envKind: "wsl" })),
+    });
+    expect(decoded.state).toBe("available");
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["claude", "codex"]);
+    expect(decoded.statuses.wsl.map((status) => status.kind)).toEqual(["codex"]);
+    expect(decoded.statuses.fromCache).toBe(false);
+  });
 });

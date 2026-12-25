@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -271,5 +272,181 @@ describe("UsageLoginManager API-key flow", () => {
     expect(hasUsageSecret(cacheDir, "zai")).toBe(true);
     await expect(manager.clearLogin("zai")).resolves.toEqual({ ok: true });
     expect(hasUsageSecret(cacheDir, "zai")).toBe(false);
+  });
+});
+
+describe("billing snapshot storage", () => {
+  it("seals the account digest, amounts and capture time and removes them on unlink", async () => {
+    const panel = {
+      ...makePanel(),
+      captureLoginValues: async () => ({
+        ok: true,
+        values: { account: "omit", amounts: JSON.stringify({ cents: 123, gcpCents: 456 }) },
+      }),
+    };
+    const manager = newManager(panel);
+    await expect(manager.startLogin("gemini")).resolves.toEqual({ ok: true });
+    expect(panel.captureLoginCookies).not.toHaveBeenCalled();
+    expect(JSON.parse(getUsageSecret(cacheDir, "gemini", "aiStudioPrepay")!)).toEqual({
+      cents: 123,
+      gcpCents: 456,
+      accountTag: expect.stringMatching(/^[a-f0-9]{64}$/),
+      capturedAt: expect.any(Number),
+    });
+    await manager.clearLogin("gemini");
+    expect(manager.getLoginState().stored.gemini).toBe(false);
+  });
+});
+
+describe("visible balance updates", () => {
+  it("keeps an approved page off-screen for the configured interval and releases it on sign-out", async () => {
+    const { accountTag, observeVisibleBalances } = await import("./visibleBalance");
+    const config = PROVIDER_CONFIGS.gemini;
+    if (config?.kind !== "balance") throw Error("missing billing config");
+    const account = "ABCDEF-123456-ABCDEF";
+    const tab = {
+      tabId: "billing",
+      isAttached: () => true,
+      isDestroyed: () => false,
+      webContents: Object.assign(new EventEmitter(), {
+        isFocused: () => true,
+        mainFrame: {
+          executeJavaScript: vi
+            .fn<() => Promise<boolean>>()
+            .mockResolvedValueOnce(true)
+            .mockResolvedValue(false),
+        },
+        isDestroyed: () => false,
+        isLoadingMainFrame: () => false,
+        reload: vi.fn<() => void>(),
+        getURL: () => config.loginUrl + "?billing=" + account,
+      }),
+    };
+    const panel = {
+      ...makePanel(),
+      linkedLoginObserver:
+        undefined as import("../browser").BrowserPanelManager["linkedLoginObserver"],
+      getTab: () => tab,
+      addEventListener: () => () => {},
+      setAutomationSession: vi.fn<(key: string, active: boolean) => void>(),
+    };
+    const read = vi.spyOn(config, "read").mockResolvedValue({ account, cents: 3, gcpCents: 4 });
+    const publish = vi.fn<(id: string) => Promise<void>>().mockResolvedValue(undefined);
+    const stop = observeVisibleBalances(panel as never, cacheDir, (_, minutes) => minutes, publish);
+    expect(panel.linkedLoginObserver?.retain("gemini", tab.tabId)).toBe(true);
+    setUsageSecret(
+      cacheDir,
+      "gemini",
+      config.secretKey,
+      JSON.stringify({ accountTag: accountTag(account), cents: 1, gcpCents: 2 }),
+    );
+    expect(panel.setAutomationSession).toHaveBeenCalledWith("usage:billing", true);
+    await vi.advanceTimersByTimeAsync(30 * 60_000 - 1);
+    expect(read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tab.webContents.mainFrame.executeJavaScript).toHaveBeenCalledWith("document.hasFocus()");
+    expect(tab.webContents.reload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(tab.webContents.reload).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    tab.webContents.emit("did-finish-load");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(publish).toHaveBeenCalledWith("gemini");
+    expect(JSON.parse(getUsageSecret(cacheDir, "gemini", config.secretKey)!)).toMatchObject({
+      cents: 3,
+      gcpCents: 4,
+    });
+    await newManager(panel).clearLogin("gemini");
+    expect(panel.closeTab).toHaveBeenCalledWith("billing");
+    expect(panel.setAutomationSession).toHaveBeenLastCalledWith("usage:billing", false);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(read).toHaveBeenCalledOnce();
+    stop();
+  });
+
+  it("requires a linked matching account, focus and enabled usage, and stops on unlink", async () => {
+    const { accountTag, observeVisibleBalances } = await import("./visibleBalance");
+    const config = PROVIDER_CONFIGS.gemini;
+    if (config?.kind !== "balance") throw Error("missing billing config");
+    const account = "ABCDEF-123456-ABCDEF";
+    const url = config.loginUrl + "?billing=" + account;
+    let focused = true;
+    let enabled = true;
+    const tab = {
+      tabId: "billing",
+      isAttached: () => true,
+      isDestroyed: () => false,
+      webContents: { isFocused: () => focused, getURL: () => url },
+    };
+    const event = { type: "tab-updated", tab: { ...tab, loading: false, url } };
+    let notify = () => {};
+    const panel = {
+      getActiveTab: () => tab,
+      getTab: () => tab,
+      addEventListener(listener: (value: typeof event) => void) {
+        notify = () => listener(event);
+        return () => {};
+      },
+    };
+    const read = vi.spyOn(config, "read").mockResolvedValue({ account, cents: 1, gcpCents: 2 });
+    const publish = vi.fn<(id: string) => Promise<void>>().mockResolvedValue(undefined);
+    const stop = observeVisibleBalances(
+      panel as never,
+      cacheDir,
+      (_, minutes) => (enabled ? minutes : 0),
+      publish,
+    );
+    const update = async () => {
+      notify();
+      await vi.advanceTimersByTimeAsync(2000);
+    };
+    await update();
+    expect(read).not.toHaveBeenCalled();
+    const link = (id: string) =>
+      setUsageSecret(
+        cacheDir,
+        "gemini",
+        config.secretKey,
+        JSON.stringify({ accountTag: accountTag(id) }),
+      );
+    const stored = () => getUsageSecret(cacheDir, "gemini", config.secretKey);
+    link("other");
+    const original = stored();
+    await update();
+    expect(stored()).toBe(original);
+    link(account);
+    focused = false;
+    await update();
+    focused = true;
+    enabled = false;
+    await update();
+    expect(read).toHaveBeenCalledTimes(1);
+    enabled = true;
+    await update();
+    expect(JSON.parse(stored()!)).toEqual({
+      accountTag: accountTag(account),
+      cents: 1,
+      gcpCents: 2,
+      capturedAt: Date.now() - 500,
+    });
+    focused = false;
+    const first = stored();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(stored()).toBe(first);
+    expect(publish).toHaveBeenCalledTimes(1);
+    read.mockResolvedValueOnce({ account, cents: 8, gcpCents: 9 });
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(JSON.parse(stored()!)).toMatchObject({ cents: 8, gcpCents: 9 });
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenLastCalledWith("gemini");
+    focused = true;
+    read.mockImplementationOnce(async () => {
+      await newManager(makePanel()).clearLogin("gemini");
+      return { account, cents: 3, gcpCents: 4 };
+    });
+    await update();
+    expect(stored()).toBeUndefined();
+    stop();
   });
 });

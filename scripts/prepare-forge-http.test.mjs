@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { buildInWsl, runPrepare, validateElf } from "./prepare-forge-http.mjs";
+import {
+  buildInWsl,
+  developmentHelperIsCurrent,
+  runPrepare,
+  validateElf,
+} from "./prepare-forge-http.mjs";
 
 function elf(machine) {
   const header = Buffer.alloc(20);
@@ -60,4 +65,18 @@ void test("missing WSL is optional for development and fatal only when explicitl
     /WSL forge HTTP development helper was required/u,
   );
   assert.equal(buildInWsl({ platform: "linux" }), false);
+});
+
+void test("development keeps a host-architecture helper until its sources change", () => {
+  const manifest = { sourceFingerprint: "a", targets: ["linux-x64"] };
+  const valid = () => {};
+  const broken = () => {
+    throw new Error("missing binary");
+  };
+  assert.equal(developmentHelperIsCurrent(manifest, "a", "x64", valid), true);
+  assert.equal(developmentHelperIsCurrent(manifest, "b", "x64", valid), false);
+  assert.equal(developmentHelperIsCurrent(manifest, "a", "arm64", valid), false);
+  assert.equal(developmentHelperIsCurrent(manifest, "a", "x64", broken), false);
+  assert.equal(developmentHelperIsCurrent({ targets: ["linux-x64"] }, "a", "x64", valid), false);
+  assert.equal(developmentHelperIsCurrent(null, "a", "x64", valid), false);
 });

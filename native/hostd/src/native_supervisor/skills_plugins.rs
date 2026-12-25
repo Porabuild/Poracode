@@ -3,29 +3,46 @@
 //! Replaces `SkillsService`, `PluginRegistry`, `PluginCatalogService`, and
 //! `PluginAccountService`. Reuses `poracode_supervisor::skills_scanner`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine as _;
 use poracode_forge_http::tls_config;
-use poracode_supervisor::skills_scanner::{SKILL_FILE_NAME, scan_skills};
+use poracode_supervisor::skills_scanner::{SKILL_FILE_NAME, frontmatter_fields};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::events::EventBus;
+use crate::native_supervisor::git_workspace::exec_git_untrusted;
+use crate::native_supervisor::mcp::McpService;
 
-const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
-const MARKETPLACE_CACHE_TTL_SECS: u64 = 300;
+pub(super) mod accounts;
+mod artwork;
+mod catalog_sources;
+mod compat;
+mod import;
+mod listing;
+mod manifest;
+mod marketplace;
+mod native_plugins;
+mod plugin_skills;
+mod profiles;
+mod projection;
+mod prompt;
+mod roots;
+mod toggle;
+
+use artwork::package_artwork;
+use roots::Environment;
+
+pub(crate) const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
 const PLUGIN_CATALOG_STORE_VERSION: u32 = 3;
-const PLUGIN_ACCOUNT_STORE_VERSION: u32 = 1;
 const RECEIPT_FILE: &str = ".poracode-install.json";
 
 const HANDLED_METHODS: &[&str] = &[
@@ -41,121 +58,16 @@ const HANDLED_METHODS: &[&str] = &[
     "refreshPlugins",
 ];
 
-struct SkillRootSpec {
-    provider_id: &'static str,
-    provider_label: &'static str,
-    rel_segments: &'static [&'static str],
-    scope: &'static str,
-    scope_label: &'static str,
-    availability: Option<&'static str>,
-    origin: &'static str,
-    mutable: bool,
-}
-
-const USER_SKILL_ROOTS: &[SkillRootSpec] = &[
-    SkillRootSpec {
-        provider_id: "poracode-shared",
-        provider_label: "Shared (~/.agents/skills)",
-        rel_segments: &[".agents", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: Some("shared"),
-        origin: "managed",
-        mutable: true,
-    },
-    SkillRootSpec {
-        provider_id: "poracode",
-        provider_label: "Poracode (~/.poracode/skills)",
-        rel_segments: &[".poracode", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: Some("poracode"),
-        origin: "managed",
-        mutable: true,
-    },
-    SkillRootSpec {
-        provider_id: "claude",
-        provider_label: "Claude Code",
-        rel_segments: &[".claude", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
-    SkillRootSpec {
-        provider_id: "codex",
-        provider_label: "Codex CLI",
-        rel_segments: &[".codex", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
-    SkillRootSpec {
-        provider_id: "gemini",
-        provider_label: "Gemini CLI",
-        rel_segments: &[".gemini", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
-    SkillRootSpec {
-        provider_id: "cursor",
-        provider_label: "Cursor",
-        rel_segments: &[".cursor", "skills"],
-        scope: "global",
-        scope_label: "Global",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
-];
-
-const PROJECT_SKILL_ROOTS: &[SkillRootSpec] = &[
-    SkillRootSpec {
-        provider_id: "poracode-shared",
-        provider_label: "Shared (.agents/skills)",
-        rel_segments: &[".agents", "skills"],
-        scope: "project",
-        scope_label: "Project",
-        availability: Some("shared"),
-        origin: "managed",
-        mutable: true,
-    },
-    SkillRootSpec {
-        provider_id: "poracode",
-        provider_label: "Poracode (.poracode/skills)",
-        rel_segments: &[".poracode", "skills"],
-        scope: "project",
-        scope_label: "Project",
-        availability: Some("poracode"),
-        origin: "managed",
-        mutable: true,
-    },
-    SkillRootSpec {
-        provider_id: "claude",
-        provider_label: "Claude Code",
-        rel_segments: &[".claude", "skills"],
-        scope: "project",
-        scope_label: "Project",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
-    SkillRootSpec {
-        provider_id: "cursor",
-        provider_label: "Cursor",
-        rel_segments: &[".cursor", "skills"],
-        scope: "project",
-        scope_label: "Project",
-        availability: None,
-        origin: "external",
-        mutable: false,
-    },
+/// Same list as `RECOMMENDED_PLUGIN_CATALOGS`. Nothing is fetched until the user
+/// refreshes one.
+const RECOMMENDED_CATALOGS: [(&str, &str); 4] = [
+    (
+        "Claude",
+        "https://github.com/anthropics/claude-plugins-official.git",
+    ),
+    ("Codex", "https://github.com/openai/plugins.git"),
+    ("Cursor", "https://github.com/cursor/plugins.git"),
+    ("ZCode", "https://github.com/zai-org/zcode-plugins.git"),
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -177,41 +89,6 @@ struct PluginCatalogStore {
     catalogs: Vec<StoredCatalogSnapshot>,
 }
 
-impl Default for PluginCatalogStore {
-    fn default() -> Self {
-        Self {
-            version: PLUGIN_CATALOG_STORE_VERSION,
-            catalogs: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PluginAccountRecord {
-    id: String,
-    plugin_name: String,
-    server_name: String,
-    label: String,
-    selected: bool,
-    url: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct PluginAccountStore {
-    version: u32,
-    accounts: Vec<PluginAccountRecord>,
-}
-
-impl Default for PluginAccountStore {
-    fn default() -> Self {
-        Self {
-            version: PLUGIN_ACCOUNT_STORE_VERSION,
-            accounts: Vec::new(),
-        }
-    }
-}
-
 pub(super) struct TrustedPluginMcp {
     pub(super) plugin_name: String,
     pub(super) root: PathBuf,
@@ -219,20 +96,32 @@ pub(super) struct TrustedPluginMcp {
     pub(super) entry: Value,
 }
 
+type DisabledSkillNames = dyn Fn(&str, Option<&str>) -> Vec<String> + Send + Sync;
+
 pub struct SkillsPluginsService {
     base_dir: PathBuf,
+    hosts: roots::SkillHosts,
     configured_plugins_dir: Option<PathBuf>,
+    configured_skills_dir: Option<PathBuf>,
+    /// The `installedPlugins` setting; null when it cannot be read.
+    installed_plugins: Arc<dyn Fn() -> Value + Send + Sync>,
+    native_plugins: native_plugins::NativePlugins,
+    /// The `agentInstances` setting; null when it cannot be read.
+    agent_instances: Arc<dyn Fn() -> Value + Send + Sync>,
+    disabled_skill_names: Arc<DisabledSkillNames>,
+    agent_versions: Arc<projection::AgentVersion>,
     events: Arc<EventBus>,
-    http_agent: ureq::Agent,
-    marketplace_cache: Mutex<HashMap<String, (Instant, Value)>>,
-    marketplace_skills: Mutex<HashMap<String, Value>>,
+    http: Arc<dyn marketplace::Fetch>,
+    marketplace: marketplace::Marketplace,
+    projection_lock: Mutex<()>,
     catalog_lock: Mutex<()>,
     accounts_lock: Mutex<()>,
+    mcp: Option<Arc<McpService>>,
 }
 
 impl SkillsPluginsService {
     pub fn new(base_dir: PathBuf, events: Arc<EventBus>) -> Self {
-        let http_agent = match tls_config() {
+        let http_agent: ureq::Agent = match tls_config() {
             Ok(tls) => ureq::Agent::config_builder()
                 .http_status_as_error(false)
                 .max_redirects(3)
@@ -248,17 +137,76 @@ impl SkillsPluginsService {
                 .into(),
         };
         let service = Self {
+            hosts: roots::SkillHosts::new(base_dir.clone()),
             base_dir,
             configured_plugins_dir: env::var_os("PORACODE_BUNDLED_PLUGINS_DIR").map(PathBuf::from),
+            configured_skills_dir: env::var_os("PORACODE_BUNDLED_SKILLS_DIR").map(PathBuf::from),
+            installed_plugins: Arc::new(|| Value::Null),
+            agent_instances: Arc::new(|| Value::Null),
+            native_plugins: Default::default(),
+            disabled_skill_names: Arc::new(|_, _| Vec::new()),
+            agent_versions: Arc::new(|_| None),
             events,
-            http_agent,
-            marketplace_cache: Mutex::new(HashMap::new()),
-            marketplace_skills: Mutex::new(HashMap::new()),
+            http: Arc::new(http_agent),
+            marketplace: marketplace::Marketplace::default(),
+            projection_lock: Mutex::new(()),
             catalog_lock: Mutex::new(()),
             accounts_lock: Mutex::new(()),
+            mcp: None,
         };
         let _ = service.recover_plugin_replacement();
         service
+    }
+
+    /// The MCP OAuth service that holds plugin account tokens.
+    #[must_use]
+    pub(super) fn with_mcp(mut self, mcp: Arc<McpService>) -> Self {
+        self.mcp = Some(mcp);
+        self
+    }
+
+    /// Where to read which plugins are installed and switched on.
+    #[must_use]
+    pub(super) fn with_installed_plugins(
+        mut self,
+        read: impl Fn() -> Value + Send + Sync + 'static,
+    ) -> Self {
+        self.installed_plugins = Arc::new(read);
+        self
+    }
+
+    #[must_use]
+    pub(super) fn with_agent_instances(
+        mut self,
+        read: impl Fn() -> Value + Send + Sync + 'static,
+    ) -> Self {
+        self.agent_instances = Arc::new(read);
+        self
+    }
+
+    fn skill_profiles(&self) -> Vec<profiles::SkillProfile> {
+        profiles::skill_profiles(&self.base_dir, &(self.agent_instances)())
+    }
+
+    /// Where to read the skill names an agent reports as switched off in its
+    /// own settings, on this host or in a WSL distribution.
+    #[must_use]
+    pub(super) fn with_disabled_skill_names(
+        mut self,
+        read: impl Fn(&str, Option<&str>) -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.disabled_skill_names = Arc::new(read);
+        self
+    }
+
+    /// Where to read the version of an agent installed on this host.
+    #[must_use]
+    pub(super) fn with_agent_versions(
+        mut self,
+        read: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.agent_versions = Arc::new(read);
+        self
     }
 
     pub fn handles_method(&self, method: &str) -> bool {
@@ -266,22 +214,19 @@ impl SkillsPluginsService {
     }
 
     pub fn clean_shutdown(&self) {
-        if let Ok(mut c) = self.marketplace_cache.lock() {
-            c.clear();
-        }
-        if let Ok(mut s) = self.marketplace_skills.lock() {
-            s.clear();
-        }
+        self.marketplace.clear();
     }
 
     pub fn dispatch(&self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
             "scanSkills" => self.scan_skills_rpc(params),
-            "setSkillEnabled" => self.set_skill_enabled(params),
-            "deleteSkill" => self.delete_skill(params),
+            "setSkillEnabled" => self.synced(params, self.set_skill_enabled(params)),
+            "deleteSkill" => self.synced(params, self.delete_skill(params)),
             "importSkills" => self.import_skills(params),
-            "listSkillMarketplace" => self.list_skill_marketplace(params),
-            "installMarketplaceSkill" => self.install_marketplace_skill(params),
+            "listSkillMarketplace" => self.marketplace.list(self.http.as_ref(), params),
+            "installMarketplaceSkill" => {
+                self.synced(params, self.install_marketplace_skill(params))
+            }
             "listPlugins" | "refreshPlugins" => self.list_plugins(params),
             "pluginCatalog" => self.plugin_catalog(params),
             "pluginAccounts" => self.plugin_accounts(params),
@@ -289,422 +234,81 @@ impl SkillsPluginsService {
         }
     }
 
-    // РІвЂќР‚РІвЂќР‚ Skills РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚
+    // --- Skills ---
 
-    fn home_dir(&self) -> PathBuf {
-        // When base_dir is `<home>/.poracode`, infer `<home>`; otherwise use $HOME.
-        env::var_os("HOME")
-            .or_else(|| env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                self.base_dir
-                    .parent()
-                    .map_or_else(|| self.base_dir.clone(), Path::to_path_buf)
-            })
+    /// Replaces the user's home for skill folders. Tests use it so they never
+    /// touch the developer's own.
+    #[doc(hidden)]
+    pub fn set_user_home(&self, home: PathBuf) {
+        self.hosts.set_home(home);
     }
 
-    fn resolve_skill_roots(
+    /// Refreshes provider copies after a change to the skills `params` selects.
+    fn synced(&self, params: &Value, changed: Result<Value, String>) -> Result<Value, String> {
+        if changed.is_ok() {
+            self.sync_copies(&self.environment(params)?, None, &BTreeMap::new());
+        }
+        changed
+    }
+
+    /// Readies the shared skills of a thread's machine for its provider, before
+    /// it launches with `launch_env`.
+    pub(super) fn prepare_launch(
         &self,
         project_location: Option<&Value>,
-    ) -> Vec<(PathBuf, &'static SkillRootSpec)> {
-        let home = self.home_dir();
-        let mut out = Vec::new();
-        let mut seen_paths: Vec<PathBuf> = Vec::new();
-        let mut push_root = |root: PathBuf, spec: &'static SkillRootSpec| {
-            let key = root.canonicalize().unwrap_or_else(|_| root.clone());
-            if !seen_paths.iter().any(|existing| existing == &key) {
-                seen_paths.push(key);
-                out.push((root, spec));
-            }
-        };
-
-        if let Some(loc) = project_location
-            && let Some(project_path) = extract_project_path(loc)
-        {
-            for spec in PROJECT_SKILL_ROOTS {
-                let mut p = project_path.clone();
-                for seg in spec.rel_segments {
-                    p.push(seg);
-                }
-                push_root(p, spec);
-            }
+        agent_kind: &str,
+        launch_env: &BTreeMap<String, String>,
+    ) {
+        match self.hosts.environment(project_location, None) {
+            Ok(environment) => self.sync_copies(&environment, Some(agent_kind), launch_env),
+            Err(error) => eprintln!("[skills] {error}"),
         }
-        for spec in USER_SKILL_ROOTS {
-            let root = if spec.provider_id == "poracode" {
-                self.base_dir.join("skills")
-            } else {
-                let mut p = home.clone();
-                for seg in spec.rel_segments {
-                    p.push(seg);
-                }
-                p
-            };
-            push_root(root, spec);
-        }
-        out
     }
 
-    fn scan_skills_rpc(&self, params: &Value) -> Result<Value, String> {
-        let project_loc = params.get("projectLocation").filter(|v| !v.is_null());
-        let roots = self.resolve_skill_roots(project_loc);
+    fn sync_copies(
+        &self,
+        environment: &Environment,
+        agent_kind: Option<&str>,
+        launch_env: &BTreeMap<String, String>,
+    ) {
+        let _guard = self
+            .projection_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let disabled_state = self.read_disabled_skill_paths();
-        let invocation_mode =
-            skill_invocation_for_agent(params.get("agentKind").and_then(Value::as_str));
-
-        let mut all_entries: Vec<Value> = Vec::new();
-        let mut effective_ids: Vec<String> = Vec::new();
-        let mut seen_effective_names: BTreeSet<String> = BTreeSet::new();
-        let issues: Vec<Value> = Vec::new();
-
-        for (root, spec) in &roots {
-            if !root.is_dir() {
-                continue;
-            }
-            // Enabled skills via poracode_supervisor::skills_scanner
-            let discovered = scan_skills(&[root]);
-            for skill in discovered {
-                let Some(folder_dir) = skill.path.parent() else {
-                    continue;
-                };
-                let folder_name = folder_dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&skill.name)
-                    .to_owned();
-                let abs_path = folder_dir.to_string_lossy().into_owned();
-                let is_disabled_in_state = disabled_state.contains(&abs_path)
-                    || folder_dir
+        projection::sync(
+            environment,
+            agent_kind,
+            self.agent_versions.as_ref(),
+            &|name| {
+                launch_env
+                    .get(name)
+                    .cloned()
+                    .or_else(|| environment.variable(name, self.hosts.variable.as_ref()))
+            },
+            &|folder| {
+                disabled_state.contains(&*folder.to_string_lossy())
+                    || folder
                         .canonicalize()
-                        .ok()
-                        .is_some_and(|c| disabled_state.contains(&*c.to_string_lossy()));
-                let enabled = !is_disabled_in_state;
-                let (valid, invalid_reason, invocation) =
-                    validate_skill_file(&skill.path, &folder_name, &skill.name, &skill.description);
-                let id = format!("{}:{}:{}", spec.provider_id, spec.scope, abs_path);
-                if enabled && valid && seen_effective_names.insert(skill.name.clone()) {
-                    effective_ids.push(id.clone());
-                }
-                all_entries.push(build_skill_entry(
-                    &id,
-                    &skill.name,
-                    &skill.description,
-                    &folder_name,
-                    &abs_path,
-                    &skill.path.to_string_lossy(),
-                    &root.to_string_lossy(),
-                    spec,
-                    enabled,
-                    valid,
-                    invalid_reason,
-                    invocation.as_deref(),
-                    None,
-                    None,
-                ));
-            }
-
-            // Disabled skills in `<root>/.disabled`
-            let disabled_dir = root.join(".disabled");
-            if disabled_dir.is_dir()
-                && let Ok(children) = fs::read_dir(&disabled_dir)
-            {
-                let mut child_dirs: Vec<PathBuf> = children
-                    .filter_map(Result::ok)
-                    .map(|e| e.path())
-                    .filter(|p| p.is_dir())
-                    .collect();
-                child_dirs.sort();
-                for folder_dir in child_dirs {
-                    let skill_md = folder_dir.join(SKILL_FILE_NAME);
-                    let folder_name = folder_dir
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("skill")
-                        .to_owned();
-                    let abs_path = folder_dir.to_string_lossy().into_owned();
-                    let (name, description) = read_skill_frontmatter(&skill_md, &folder_name);
-                    let (valid, invalid_reason, invocation) =
-                        validate_skill_file(&skill_md, &folder_name, &name, &description);
-                    let id = format!("{}:{}:{}", spec.provider_id, spec.scope, abs_path);
-                    all_entries.push(build_skill_entry(
-                        &id,
-                        &name,
-                        &description,
-                        &folder_name,
-                        &abs_path,
-                        &skill_md.to_string_lossy(),
-                        &root.to_string_lossy(),
-                        spec,
-                        false,
-                        valid,
-                        invalid_reason,
-                        invocation.as_deref(),
-                        None,
-                        None,
-                    ));
-                }
-            }
-        }
-
-        // Compute `importState` for valid external skills against shared managed skills at the same scope.
-        let external_keys: HashSet<(String, String)> = all_entries
-            .iter()
-            .filter(|entry| {
-                entry["origin"].as_str() == Some("external")
-                    && entry["valid"].as_bool() == Some(true)
-            })
-            .filter_map(|entry| {
-                let scope = entry["scope"].as_str()?.to_owned();
-                let name = entry["name"].as_str()?.to_ascii_lowercase();
-                Some((scope, name))
-            })
-            .collect();
-
-        if !external_keys.is_empty() {
-            let mut managed_digests: HashMap<(String, String), String> = HashMap::new();
-            let mut failed_managed_keys: HashSet<(String, String)> = HashSet::new();
-            for entry in &all_entries {
-                if entry["origin"].as_str() != Some("managed")
-                    || entry["availability"].as_str() == Some("poracode")
-                    || entry["valid"].as_bool() != Some(true)
-                {
-                    continue;
-                }
-                let (Some(scope), Some(name), Some(abs_path)) = (
-                    entry["scope"].as_str(),
-                    entry["name"].as_str(),
-                    entry["absolutePath"].as_str(),
-                ) else {
-                    continue;
-                };
-                let key = (scope.to_owned(), name.to_ascii_lowercase());
-                if !external_keys.contains(&key)
-                    || managed_digests.contains_key(&key)
-                    || failed_managed_keys.contains(&key)
-                {
-                    continue;
-                }
-                match compute_skill_digest(Path::new(abs_path)) {
-                    Ok(digest) => {
-                        managed_digests.insert(key, digest);
-                    }
-                    Err(_) => {
-                        failed_managed_keys.insert(key);
-                    }
-                }
-            }
-
-            for entry in &mut all_entries {
-                if entry["origin"].as_str() != Some("external")
-                    || entry["valid"].as_bool() != Some(true)
-                {
-                    continue;
-                }
-                let (Some(scope), Some(name), Some(abs_path)) = (
-                    entry["scope"].as_str(),
-                    entry["name"].as_str(),
-                    entry["absolutePath"].as_str(),
-                ) else {
-                    continue;
-                };
-                let key = (scope.to_owned(), name.to_ascii_lowercase());
-                let import_state = if failed_managed_keys.contains(&key) {
-                    "conflict"
-                } else if let Some(managed_digest) = managed_digests.get(&key) {
-                    match compute_skill_digest(Path::new(abs_path)) {
-                        Ok(ext_digest) if ext_digest == *managed_digest => "already-imported",
-                        _ => "conflict",
-                    }
-                } else {
-                    "available"
-                };
-                if let Some(obj) = entry.as_object_mut() {
-                    obj.insert("importState".into(), json!(import_state));
-                }
-            }
-        }
-
-        // Also include skills from loaded plugins
-        let plugin_overrides = params["pluginOverrides"].as_object();
-        let loaded_plugins =
-            self.collect_loaded_plugins(project_loc.and_then(extract_project_path).as_deref());
-        for plugin in &loaded_plugins {
-            let plugin_name = plugin["name"].as_str().unwrap_or("");
-            let plugin_enabled = plugin_overrides
-                .and_then(|m| m.get(plugin_name))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            if let Some(skills_arr) = plugin["skills"].as_array() {
-                for ps in skills_arr {
-                    let Some(folder) = ps["folder"].as_str() else {
-                        continue;
-                    };
-                    let Some(dir_str) = ps["path"].as_str() else {
-                        continue;
-                    };
-                    let skill_md = Path::new(dir_str).join(SKILL_FILE_NAME);
-                    let (name, description) = read_skill_frontmatter(&skill_md, folder);
-                    let (valid, invalid_reason, invocation) =
-                        validate_skill_file(&skill_md, folder, &name, &description);
-                    let id = format!("plugin:{plugin_name}:{folder}");
-                    if plugin_enabled && valid && seen_effective_names.insert(name.clone()) {
-                        effective_ids.push(id.clone());
-                    }
-                    let plugin_spec = SkillRootSpec {
-                        provider_id: "plugin",
-                        provider_label: "Plugin",
-                        rel_segments: &[],
-                        scope: "global",
-                        scope_label: "Plugin",
-                        availability: None,
-                        origin: "plugin",
-                        mutable: false,
-                    };
-                    all_entries.push(build_skill_entry(
-                        &id,
-                        &name,
-                        &description,
-                        folder,
-                        dir_str,
-                        &skill_md.to_string_lossy(),
-                        plugin["root"].as_str().unwrap_or(dir_str),
-                        &plugin_spec,
-                        plugin_enabled,
-                        valid,
-                        invalid_reason,
-                        invocation.as_deref(),
-                        Some(plugin_name),
-                        Some(plugin_name),
-                    ));
-                }
-            }
-        }
-
-        Ok(json!({
-            "skills": all_entries,
-            "effectiveSkillIds": effective_ids,
-            "invocation": invocation_mode,
-            "issues": issues,
-            "canLinkToGlobal": true,
-        }))
+                        .is_ok_and(|path| disabled_state.contains(&*path.to_string_lossy()))
+            },
+        );
     }
 
-    fn set_skill_enabled(&self, params: &Value) -> Result<Value, String> {
-        let abs_path = params["absolutePath"]
-            .as_str()
-            .ok_or_else(|| "absolutePath is required".to_owned())?;
-        let enabled = params["enabled"]
-            .as_bool()
-            .ok_or_else(|| "enabled is required".to_owned())?;
-        let path = PathBuf::from(abs_path);
-        if !path.is_absolute() || !path.exists() {
-            return Err("Skill directory does not exist".to_owned());
-        }
-        let project_loc = params.get("projectLocation").filter(|v| !v.is_null());
-        let roots = self.resolve_skill_roots(project_loc);
-        let canonical = path
-            .canonicalize()
-            .map_err(|e| format!("Cannot resolve skill path: {e}"))?;
-
-        // Check if skill lives inside a mutable root (or its `.disabled` dir)
-        for (root, spec) in &roots {
-            if !spec.mutable || !root.exists() {
-                continue;
-            }
-            let Ok(canon_root) = root.canonicalize() else {
-                continue;
-            };
-            if !canonical.starts_with(&canon_root) {
-                continue;
-            }
-            let disabled_dir = canon_root.join(".disabled");
-            if canonical == canon_root || canonical == disabled_dir {
-                return Err("Invalid skill directory".to_owned());
-            }
-            let folder_name = canonical
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or_else(|| "Invalid skill folder".to_owned())?
-                .to_owned();
-            let active_target = canon_root.join(&folder_name);
-            let disabled_target = disabled_dir.join(&folder_name);
-            let currently_disabled = canonical.starts_with(&disabled_dir);
-
-            if enabled && currently_disabled {
-                if active_target.exists() {
-                    return Err("An enabled skill with the same name already exists".to_owned());
-                }
-                fs::rename(&canonical, &active_target)
-                    .map_err(|e| format!("Failed enabling skill: {e}"))?;
-            } else if !enabled && !currently_disabled {
-                fs::create_dir_all(&disabled_dir)
-                    .map_err(|e| format!("Failed creating .disabled directory: {e}"))?;
-                if disabled_target.exists() {
-                    let _ = fs::remove_dir_all(&disabled_target);
-                }
-                fs::rename(&canonical, &disabled_target)
-                    .map_err(|e| format!("Failed disabling skill: {e}"))?;
-            }
-            self.events.publish(json!({
-                "type": "skills-changed",
-                "absolutePath": abs_path,
-                "enabled": enabled,
-            }));
-            return Ok(Value::Null);
-        }
-
-        // Fallback for non-relocatable roots: persist disabled state in `<base_dir>/skills-state.json`
-        let mut disabled = self.read_disabled_skill_paths();
-        let canonical_str = canonical.to_string_lossy().into_owned();
-        if enabled {
-            disabled.remove(abs_path);
-            disabled.remove(&canonical_str);
-        } else {
-            disabled.insert(abs_path.to_owned());
-        }
-        self.write_disabled_skill_paths(&disabled)?;
-        self.events.publish(json!({
-            "type": "skills-changed",
-            "absolutePath": abs_path,
-            "enabled": enabled,
-        }));
-        Ok(Value::Null)
+    fn environment(&self, params: &Value) -> Result<Environment, String> {
+        self.hosts
+            .environment(params.get("projectLocation"), params["wslDistro"].as_str())
     }
 
     fn delete_skill(&self, params: &Value) -> Result<Value, String> {
         let abs_path = params["absolutePath"]
             .as_str()
             .ok_or_else(|| "absolutePath is required".to_owned())?;
-        let path = PathBuf::from(abs_path);
-        if !path.is_absolute() || !path.exists() {
-            return Err("Skill directory does not exist".to_owned());
-        }
-        let project_loc = params.get("projectLocation").filter(|v| !v.is_null());
-        let roots = self.resolve_skill_roots(project_loc);
-        let canonical = path
-            .canonicalize()
-            .map_err(|e| format!("Cannot resolve skill path: {e}"))?;
-        let mut allowed = false;
-        for (root, spec) in &roots {
-            if !spec.mutable || !root.exists() {
-                continue;
-            }
-            if let Ok(canon_root) = root.canonicalize()
-                && canonical.starts_with(&canon_root)
-                && canonical != canon_root
-                && canonical != canon_root.join(".disabled")
-            {
-                allowed = true;
-                break;
-            }
-        }
-        if !allowed {
-            return Err(
-                "Refusing to delete skill outside a mutable Poracode skill root".to_owned(),
-            );
-        }
-        fs::remove_dir_all(&canonical).map_err(|e| format!("Failed deleting skill: {e}"))?;
+        let path = existing_skill_path(abs_path)?;
+        let (entry, _) = self.changeable_skill(&self.environment(params)?, &path)?;
+        let canonical_str = entry.path().to_string_lossy().into_owned();
+        entry.delete()?;
         let mut disabled = self.read_disabled_skill_paths();
-        let canonical_str = canonical.to_string_lossy().into_owned();
         if disabled.remove(abs_path) || disabled.remove(&canonical_str) {
             let _ = self.write_disabled_skill_paths(&disabled);
         }
@@ -716,286 +320,31 @@ impl SkillsPluginsService {
         Ok(Value::Null)
     }
 
-    fn import_skills(&self, params: &Value) -> Result<Value, String> {
-        let items = params["skills"]
-            .as_array()
-            .ok_or_else(|| "skills array is required".to_owned())?;
-        let mut imported = Vec::new();
-        for item in items {
-            let source_path = PathBuf::from(
-                item["sourcePath"]
-                    .as_str()
-                    .ok_or_else(|| "sourcePath is required".to_owned())?,
-            );
-            if !source_path.is_dir() || !source_path.join(SKILL_FILE_NAME).is_file() {
-                return Err(format!("Invalid skill source: {}", source_path.display()));
-            }
-            let scope = item["destinationScope"].as_str().unwrap_or("global");
-            let availability = item["availability"].as_str().unwrap_or("shared");
-            let mode = item["mode"].as_str().unwrap_or("copy");
-            let replace = item["replace"].as_bool().unwrap_or(false);
-
-            let dest_root = if scope == "project" {
-                let loc = item
-                    .get("projectLocation")
-                    .ok_or_else(|| "projectLocation is required for project scope".to_owned())?;
-                let proj = extract_project_path(loc)
-                    .ok_or_else(|| "Invalid projectLocation".to_owned())?;
-                if availability == "poracode" {
-                    proj.join(".poracode").join("skills")
-                } else {
-                    proj.join(".agents").join("skills")
-                }
-            } else if availability == "poracode" {
-                self.base_dir.join("skills")
-            } else {
-                self.home_dir().join(".agents").join("skills")
-            };
-
-            fs::create_dir_all(&dest_root)
-                .map_err(|e| format!("Failed creating skill root: {e}"))?;
-            let folder_name = source_path
-                .file_name()
-                .ok_or_else(|| "Invalid source skill folder".to_owned())?;
-            let destination = dest_root.join(folder_name);
-            let disabled_destination = dest_root.join(".disabled").join(folder_name);
-            if destination.symlink_metadata().is_ok()
-                || disabled_destination.symlink_metadata().is_ok()
-            {
-                if !replace {
-                    return Err(format!(
-                        "Destination skill already exists: {}",
-                        destination.display()
-                    ));
-                }
-                if destination.symlink_metadata().is_ok() {
-                    let _ = fs::remove_dir_all(&destination);
-                }
-                if disabled_destination.symlink_metadata().is_ok() {
-                    let _ = fs::remove_dir_all(&disabled_destination);
-                }
-            }
-
-            if mode == "link" {
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(&source_path, &destination)
-                    .map_err(|e| format!("Failed linking skill: {e}"))?;
-                #[cfg(windows)]
-                std::os::windows::fs::symlink_dir(&source_path, &destination)
-                    .map_err(|e| format!("Failed linking skill: {e}"))?;
-            } else {
-                copy_dir_safely(&source_path, &destination)?;
-            }
-            imported.push(destination.to_string_lossy().into_owned());
-        }
-        Ok(json!({ "imported": imported }))
-    }
-
-    fn list_skill_marketplace(&self, params: &Value) -> Result<Value, String> {
-        let marketplace = params["marketplace"].as_str().unwrap_or("skills-sh");
-        let query = params["query"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let sort = params["sort"].as_str().unwrap_or("rank");
-
-        let cached_all = {
-            let guard = self
-                .marketplace_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            guard.get(marketplace).and_then(|(at, val)| {
-                (at.elapsed() < Duration::from_secs(MARKETPLACE_CACHE_TTL_SECS))
-                    .then(|| val.clone())
-            })
-        };
-
-        let all_skills: Vec<Value> = if let Some(val) = cached_all {
-            val.as_array().cloned().unwrap_or_default()
-        } else {
-            let url = if marketplace == "skills-directory" {
-                "https://www.skillsdirectory.com/"
-            } else {
-                "https://www.skills.sh/"
-            };
-            let fetched = self.fetch_marketplace_entries(url, marketplace);
-            if let Ok(mut guard) = self.marketplace_cache.lock() {
-                guard.insert(
-                    marketplace.to_owned(),
-                    (Instant::now(), Value::Array(fetched.clone())),
-                );
-            }
-            if let Ok(mut sguard) = self.marketplace_skills.lock() {
-                for s in &fetched {
-                    if let Some(id) = s["id"].as_str() {
-                        sguard.insert(id.to_owned(), s.clone());
-                    }
-                }
-            }
-            fetched
-        };
-
-        let mut filtered: Vec<Value> = all_skills
-            .into_iter()
-            .filter(|s| {
-                if query.is_empty() {
-                    return true;
-                }
-                let name = s["name"].as_str().unwrap_or("").to_ascii_lowercase();
-                let desc = s["description"].as_str().unwrap_or("").to_ascii_lowercase();
-                let src = s["source"].as_str().unwrap_or("").to_ascii_lowercase();
-                name.contains(&query) || desc.contains(&query) || src.contains(&query)
-            })
-            .collect();
-
-        match sort {
-            "stars" => filtered.sort_by(|a, b| {
-                b["stars"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .cmp(&a["stars"].as_u64().unwrap_or(0))
-            }),
-            "votes" => filtered.sort_by(|a, b| {
-                b["votes"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .cmp(&a["votes"].as_u64().unwrap_or(0))
-            }),
-            _ => filtered.sort_by(|a, b| {
-                a["rank"]
-                    .as_u64()
-                    .unwrap_or(u64::MAX)
-                    .cmp(&b["rank"].as_u64().unwrap_or(u64::MAX))
-            }),
-        }
-
-        let total = filtered.len();
-        Ok(json!({
-            "marketplace": marketplace,
-            "skills": filtered,
-            "total": total,
-        }))
-    }
-
-    fn fetch_marketplace_entries(&self, url: &str, marketplace: &str) -> Vec<Value> {
-        let Ok(resp) = self.http_agent.get(url).call() else {
-            return Vec::new();
-        };
-        if resp.status().as_u16() >= 400 {
-            return Vec::new();
-        }
-        let mut raw = Vec::new();
-        if resp
-            .into_body()
-            .as_reader()
-            .take(5 * 1024 * 1024)
-            .read_to_end(&mut raw)
-            .is_err()
-        {
-            return Vec::new();
-        }
-        let body = String::from_utf8_lossy(&raw);
-        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&body) {
-            return arr
-                .into_iter()
-                .enumerate()
-                .filter_map(|(idx, item)| {
-                    let name = item["name"].as_str()?.to_owned();
-                    let source = item["source"].as_str().unwrap_or("unknown/repo").to_owned();
-                    let skill_id = item["skillId"].as_str().unwrap_or(&name).to_owned();
-                    let id = item["id"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("{marketplace}:{source}/{skill_id}"));
-                    Some(json!({
-                        "id": id,
-                        "marketplace": marketplace,
-                        "name": name,
-                        "description": item["description"].as_str(),
-                        "source": source,
-                        "skillId": skill_id,
-                        "official": item["official"].as_bool().unwrap_or(false),
-                        "rank": item["rank"].as_u64().unwrap_or((idx + 1) as u64),
-                    }))
-                })
-                .collect();
-        }
-        Vec::new()
-    }
-
     fn install_marketplace_skill(&self, params: &Value) -> Result<Value, String> {
+        let marketplace = params["marketplace"].as_str().unwrap_or("skills-sh");
         let skill_id = params["marketplaceSkillId"]
             .as_str()
             .ok_or_else(|| "marketplaceSkillId is required".to_owned())?;
         let entry = self
-            .marketplace_skills
-            .lock()
-            .ok()
-            .and_then(|m| m.get(skill_id).cloned())
+            .marketplace
+            .listed(marketplace, skill_id)
             .ok_or_else(|| {
                 "Marketplace skill not found in cache; refresh marketplace first".to_owned()
             })?;
-        let source = entry["source"]
-            .as_str()
-            .ok_or_else(|| "Marketplace skill missing source repository".to_owned())?;
-        let skill_name = entry["skillId"]
-            .as_str()
-            .or_else(|| entry["name"].as_str())
-            .ok_or_else(|| "Marketplace skill missing name".to_owned())?;
+        let skill_name = marketplace::install_name(&entry)?;
         let scope = params["destinationScope"].as_str().unwrap_or("global");
         let availability = params["availability"].as_str().unwrap_or("shared");
         let replace = params["replace"].as_bool().unwrap_or(false);
 
-        let dest_root = if scope == "project" {
-            let loc = params
-                .get("projectLocation")
-                .ok_or_else(|| "projectLocation is required".to_owned())?;
-            let proj =
-                extract_project_path(loc).ok_or_else(|| "Invalid projectLocation".to_owned())?;
-            if availability == "poracode" {
-                proj.join(".poracode").join("skills")
-            } else {
-                proj.join(".agents").join("skills")
-            }
-        } else if availability == "poracode" {
-            self.base_dir.join("skills")
-        } else {
-            self.home_dir().join(".agents").join("skills")
-        };
+        let dest_root = self
+            .environment(params)?
+            .managed_root(scope, availability)?
+            .path;
 
-        fs::create_dir_all(&dest_root).map_err(|e| format!("Failed creating dest root: {e}"))?;
-        let destination = dest_root.join(skill_name);
-        if destination.exists() {
-            if !replace {
-                return Err("Skill already installed at destination".to_owned());
-            }
-            let _ = fs::remove_dir_all(&destination);
-        }
-
-        // Fetch SKILL.md from raw GitHub if source is owner/repo
-        let raw_url =
-            format!("https://raw.githubusercontent.com/{source}/HEAD/skills/{skill_name}/SKILL.md");
-        let resp = self
-            .http_agent
-            .get(&raw_url)
-            .call()
-            .map_err(|e| format!("Failed downloading skill: {e}"))?;
-        if resp.status().as_u16() >= 400 {
-            return Err(format!(
-                "Marketplace download failed with HTTP {}",
-                resp.status()
-            ));
-        }
-        let mut bytes = Vec::new();
-        resp.into_body()
-            .as_reader()
-            .take(MAX_SKILL_FILE_BYTES)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("Failed reading downloaded skill: {e}"))?;
-        fs::create_dir_all(&destination).map_err(|e| format!("Failed creating skill dir: {e}"))?;
-        fs::write(destination.join(SKILL_FILE_NAME), &bytes)
-            .map_err(|e| format!("Failed writing SKILL.md: {e}"))?;
+        let destination =
+            super::skill_entries::install(&dest_root, skill_name.as_ref(), replace, |staged| {
+                marketplace::download(self.http.as_ref(), &entry, staged)
+            })?;
 
         Ok(json!({ "installed": destination.to_string_lossy() }))
     }
@@ -1025,7 +374,7 @@ impl SkillsPluginsService {
         fs::write(&path, encoded).map_err(|e| format!("Failed writing skills-state.json: {e}"))
     }
 
-    // РІвЂќР‚РІвЂќР‚ Plugins РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚
+    // --- Plugins ---
 
     fn user_plugins_dir(&self) -> PathBuf {
         let dir = self.base_dir.join("plugins");
@@ -1035,7 +384,21 @@ impl SkillsPluginsService {
 
     fn resolve_bundled_plugins_dir(&self) -> Option<PathBuf> {
         let exe = env::current_exe().ok();
-        trusted_bundled_plugins_dir(exe.as_deref(), self.configured_plugins_dir.as_deref())
+        trusted_bundled_dir(
+            exe.as_deref(),
+            self.configured_plugins_dir.as_deref(),
+            "plugins",
+        )
+    }
+
+    /// The skills shipped with the app.
+    fn bundled_skills_dir(&self) -> Option<PathBuf> {
+        let exe = env::current_exe().ok();
+        trusted_bundled_dir(
+            exe.as_deref(),
+            self.configured_skills_dir.as_deref(),
+            "skills",
+        )
     }
 
     pub(super) fn mcp_contributions(
@@ -1125,7 +488,7 @@ impl SkillsPluginsService {
         }))
     }
 
-    // РІвЂќР‚РІвЂќР‚ Plugin Catalog РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚
+    // --- Plugin Catalog ---
 
     fn plugin_catalog(&self, params: &Value) -> Result<Value, String> {
         let action = params["action"]
@@ -1188,7 +551,10 @@ impl SkillsPluginsService {
                 cat.revision = revision;
                 cat.entries = entries;
                 cat.refreshed_at = now_secs();
+                let checkouts = self.catalog_checkouts(&cat.id)?;
                 self.write_catalog_store(&store)?;
+                // Entries are fetched again at the new reading.
+                let _ = fs::remove_dir_all(checkouts);
                 Ok(self.catalog_result(&store.catalogs))
             }
             "remove-source" => {
@@ -1198,7 +564,9 @@ impl SkillsPluginsService {
                 if let Some(pos) = store.catalogs.iter().position(|c| c.id == catalog_id) {
                     let removed = store.catalogs.remove(pos);
                     let root = self.managed_catalog_root(&removed.id, &removed.root)?;
+                    let checkouts = self.catalog_checkouts(&removed.id)?;
                     self.write_catalog_store(&store)?;
+                    let _ = fs::remove_dir_all(checkouts);
                     if root.exists() {
                         fs::remove_dir_all(&root).map_err(|e| {
                             format!("Catalog removed; failed removing its snapshot: {e}")
@@ -1224,9 +592,12 @@ impl SkillsPluginsService {
                     .iter()
                     .find(|e| e["name"].as_str() == Some(entry_name))
                     .ok_or_else(|| "Catalog entry not found".to_owned())?;
-                let pkg_dir = resolve_catalog_package_dir(cat, entry)?;
+                let (pkg_dir, revision) = self.catalog_package(cat, entry, &exec_git_untrusted)?;
                 let loaded = load_plugin_from_directory(&pkg_dir, "user", true)
-                    .ok_or_else(|| "Catalog package failed validation".to_owned())?;
+                    .filter(|loaded| loaded["name"] == entry_name)
+                    .ok_or_else(|| {
+                        "Package manifest does not match its catalog entry.".to_owned()
+                    })?;
                 let digest = compute_package_digest(&pkg_dir)?;
                 let mut res = self.catalog_result(&store.catalogs);
                 if let Some(obj) = res.as_object_mut() {
@@ -1235,7 +606,7 @@ impl SkillsPluginsService {
                         json!({
                             "plugin": loaded,
                             "digest": digest,
-                            "revision": cat.revision,
+                            "revision": revision,
                         }),
                     );
                 }
@@ -1261,7 +632,7 @@ impl SkillsPluginsService {
                     .iter()
                     .find(|e| e["name"].as_str() == Some(entry_name))
                     .ok_or_else(|| "Catalog entry not found".to_owned())?;
-                let pkg_dir = resolve_catalog_package_dir(cat, entry)?;
+                let (pkg_dir, revision) = self.catalog_package(cat, entry, &exec_git_untrusted)?;
                 let digest = compute_package_digest(&pkg_dir)?;
                 if digest != review_digest {
                     return Err(
@@ -1290,7 +661,7 @@ impl SkillsPluginsService {
                     "catalogSource": cat.source,
                     "packageSource": entry["source"],
                     "entryName": entry_name,
-                    "revision": cat.revision,
+                    "revision": revision,
                     "digest": digest,
                     "installedAt": now_secs().saturating_mul(1000),
                 });
@@ -1308,13 +679,54 @@ impl SkillsPluginsService {
                     .as_str()
                     .ok_or_else(|| "pluginName is required".to_owned())?;
                 let target = self.owned_catalog_plugin(plugin_name)?;
+                // First, so unreadable accounts leave the package in place.
+                self.remove_plugin_accounts(plugin_name)?;
                 fs::remove_dir_all(&target)
                     .map_err(|e| format!("Failed removing plugin package: {e}"))?;
-                self.remove_plugin_accounts(plugin_name);
                 Ok(self.catalog_result(&store.catalogs))
             }
             other => Err(format!("Unsupported pluginCatalog action: {other}")),
         }
+    }
+
+    /// Where the entries of one catalog that live elsewhere are checked out.
+    fn catalog_checkouts(&self, catalog_id: &str) -> Result<PathBuf, String> {
+        // Validates the identity before it becomes a path.
+        self.managed_catalog_root(catalog_id, "")?;
+        Ok(self
+            .base_dir
+            .join("plugin-catalogs")
+            .join("packages")
+            .join(catalog_id))
+    }
+
+    /// The folder of one entry's package, and the commit it came from.
+    fn catalog_package(
+        &self,
+        catalog: &StoredCatalogSnapshot,
+        entry: &Value,
+        git: catalog_sources::Git<'_>,
+    ) -> Result<(PathBuf, String), String> {
+        if entry["unavailable"]
+            .as_array()
+            .is_some_and(|reasons| !reasons.is_empty())
+        {
+            return Err(
+                "This catalog entry requires unsupported installation capabilities.".to_owned(),
+            );
+        }
+        if entry["source"]["type"] != "git" {
+            let folder = resolve_catalog_package_dir(catalog, entry)?;
+            return Ok((folder, catalog.revision.clone()));
+        }
+        let (checkout, revision) = catalog_sources::checkout(
+            &self.catalog_checkouts(&catalog.id)?,
+            &entry["source"],
+            catalog.refreshed_at,
+            git,
+        )?;
+        let path = entry["source"]["path"].as_str().unwrap_or(".");
+        Ok((contained_package_dir(&checkout, path)?, revision))
     }
 
     fn plugin_replacement_path(&self) -> PathBuf {
@@ -1560,20 +972,54 @@ impl SkillsPluginsService {
         Ok(root)
     }
 
+    fn add_recommended_catalogs(&self, catalogs: &mut Vec<StoredCatalogSnapshot>) {
+        for (name, url) in RECOMMENDED_CATALOGS {
+            if catalogs
+                .iter()
+                .any(|known| known.source["type"] == "git" && known.source["url"] == url)
+            {
+                continue;
+            }
+            let digest: String = Sha256::digest(url)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let id = format!(
+                "{}-{}-4{}-8{}-{}",
+                &digest[..8],
+                &digest[8..12],
+                &digest[13..16],
+                &digest[17..20],
+                &digest[20..32]
+            );
+            let root = self.base_dir.join("plugin-catalogs").join(&id);
+            catalogs.push(StoredCatalogSnapshot {
+                id,
+                name: name.to_owned(),
+                source: json!({ "type": "git", "url": url }),
+                root: root.to_string_lossy().into_owned(),
+                revision: String::new(),
+                refreshed_at: 0,
+                entries: Vec::new(),
+            });
+        }
+    }
+
     fn read_catalog_store(&self) -> Result<PluginCatalogStore, String> {
         let path = self.base_dir.join("plugin-catalogs.json");
-        let Ok(text) = fs::read_to_string(&path) else {
-            return Ok(PluginCatalogStore::default());
+        let raw: Value = match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|e| format!("Plugin catalog store is invalid: {e}"))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({ "version": 1 }),
+            Err(_) => return Err("Cannot read the plugin catalog store.".to_owned()),
         };
-        let raw: Value = serde_json::from_str(&text)
-            .map_err(|e| format!("Plugin catalog store is invalid: {e}"))?;
         let ver = raw["version"].as_u64().unwrap_or(0);
         if ver != 1 && ver != 2 && ver != u64::from(PLUGIN_CATALOG_STORE_VERSION) {
             return Err(format!(
                 "Plugin catalog store version {ver} is not supported"
             ));
         }
-        let catalogs: Vec<StoredCatalogSnapshot> = raw["catalogs"]
+        let mut catalogs: Vec<StoredCatalogSnapshot> = raw["catalogs"]
             .as_array()
             .map(|arr| {
                 arr.iter()
@@ -1581,6 +1027,15 @@ impl SkillsPluginsService {
                     .collect()
             })
             .unwrap_or_default();
+        // A later version keeps the catalogs the user removed out of the list.
+        if ver == 1 {
+            self.add_recommended_catalogs(&mut catalogs);
+        }
+        for catalog in &mut catalogs {
+            for entry in &mut catalog.entries {
+                catalog_sources::normalize_stored(entry);
+            }
+        }
         Ok(PluginCatalogStore {
             version: PLUGIN_CATALOG_STORE_VERSION,
             catalogs,
@@ -1604,8 +1059,12 @@ impl SkillsPluginsService {
             for entry in entries.filter_map(Result::ok) {
                 let receipt_path = entry.path().join(RECEIPT_FILE);
                 if let Ok(text) = fs::read_to_string(&receipt_path)
-                    && let Ok(val) = serde_json::from_str::<Value>(&text)
+                    && let Ok(mut val) = serde_json::from_str::<Value>(&text)
                 {
+                    // A receipt may hold the source as the marketplace wrote it.
+                    if !val["packageSource"]["type"].is_string() {
+                        val["packageSource"] = catalog_sources::source(&val["packageSource"], "").0;
+                    }
                     installations.push(val);
                 }
             }
@@ -1655,277 +1114,141 @@ impl SkillsPluginsService {
         } else {
             return None;
         };
-        let manifest_path = root.join("plugin.json");
-        let text = fs::read_to_string(&manifest_path).ok()?;
-        let manifest: Value = serde_json::from_str(&text).ok()?;
-        let icon_rel = manifest["extensions"]["com.poracode.client"]["icon"].as_str()?;
-        let canonical_root = root.canonicalize().ok()?;
-        let candidate = canonical_root.join(icon_rel).canonicalize().ok()?;
-        if !candidate.starts_with(&canonical_root) || !candidate.is_file() {
-            return None;
-        }
-        let bytes = fs::read(&candidate).ok()?;
-        if bytes.len() > 24 * 1024 {
-            return None;
-        }
-        Some(format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        ))
+        package_artwork(&root)
     }
 
-    // РІвЂќР‚РІвЂќР‚ Plugin Accounts РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚
-
-    fn plugin_accounts(&self, params: &Value) -> Result<Value, String> {
-        let action = params["action"]
-            .as_str()
-            .ok_or_else(|| "action is required".to_owned())?;
-        let plugin_name = params["pluginName"]
-            .as_str()
-            .ok_or_else(|| "pluginName is required".to_owned())?;
-        let _lock = self.accounts_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut store = self.read_account_store();
-        let plugins = self.collect_loaded_plugins(None);
-        let plugin = plugins
-            .iter()
-            .find(|p| p["name"].as_str() == Some(plugin_name))
-            .ok_or_else(|| "Plugin not found.".to_owned())?;
-
-        let list_accounts = |acc_store: &PluginAccountStore| -> Vec<Value> {
-            acc_store
-                .accounts
-                .iter()
-                .filter(|a| a.plugin_name == plugin_name)
-                .map(|a| {
-                    json!({
-                        "id": a.id,
-                        "pluginName": a.plugin_name,
-                        "serverName": a.server_name,
-                        "label": a.label,
-                        "scopes": [],
-                        "status": "disconnected",
-                        "selected": a.selected,
-                    })
-                })
-                .collect()
-        };
-
-        match action {
-            "list" => Ok(json!({ "accounts": list_accounts(&store) })),
-            "begin" => {
-                let server_name = params["serverName"]
-                    .as_str()
-                    .ok_or_else(|| "serverName is required".to_owned())?;
-                let label = params["label"]
-                    .as_str()
-                    .ok_or_else(|| "label is required".to_owned())?;
-                let mcp_entry = plugin["mcpServers"]
-                    .as_array()
-                    .and_then(|arr| arr.iter().find(|s| s["name"].as_str() == Some(server_name)))
-                    .ok_or_else(|| "This service does not support MCP OAuth sign-in.".to_owned())?;
-                let url = mcp_entry["entry"]["url"]
-                    .as_str()
-                    .ok_or_else(|| "This service does not support MCP OAuth sign-in.".to_owned())?
-                    .trim()
-                    .to_owned();
-                let id = params["accountId"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| Uuid::new_v4().to_string());
-                if let Some(existing) = store.accounts.iter_mut().find(|a| a.id == id) {
-                    existing.label = label.to_owned();
-                } else {
-                    let has_selected = store.accounts.iter().any(|a| {
-                        a.plugin_name == plugin_name && a.server_name == server_name && a.selected
-                    });
-                    store.accounts.push(PluginAccountRecord {
-                        id: id.clone(),
-                        plugin_name: plugin_name.to_owned(),
-                        server_name: server_name.to_owned(),
-                        label: label.to_owned(),
-                        selected: !has_selected,
-                        url,
-                    });
-                }
-                self.write_account_store(&store)?;
-                Ok(json!({
-                    "accounts": list_accounts(&store),
-                    "accountId": id,
-                }))
-            }
-            "select" => {
-                let server_name = params["serverName"]
-                    .as_str()
-                    .ok_or_else(|| "serverName is required".to_owned())?;
-                let account_id = params["accountId"]
-                    .as_str()
-                    .ok_or_else(|| "accountId is required".to_owned())?;
-                if !store
-                    .accounts
-                    .iter()
-                    .any(|a| a.id == account_id && a.plugin_name == plugin_name)
-                {
-                    return Err("Plugin account not found.".to_owned());
-                }
-                for acc in &mut store.accounts {
-                    if acc.plugin_name == plugin_name && acc.server_name == server_name {
-                        acc.selected = acc.id == account_id;
-                    }
-                }
-                self.write_account_store(&store)?;
-                Ok(json!({ "accounts": list_accounts(&store) }))
-            }
-            "logout" => {
-                let account_id = params["accountId"]
-                    .as_str()
-                    .ok_or_else(|| "accountId is required".to_owned())?;
-                store.accounts.retain(|a| a.id != account_id);
-                self.write_account_store(&store)?;
-                Ok(json!({ "accounts": list_accounts(&store) }))
-            }
-            other => Err(format!("Unsupported pluginAccounts action: {other}")),
-        }
-    }
-
-    fn remove_plugin_accounts(&self, plugin_name: &str) {
-        let _lock = self.accounts_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut store = self.read_account_store();
-        store.accounts.retain(|a| a.plugin_name != plugin_name);
-        let _ = self.write_account_store(&store);
-    }
-
-    fn read_account_store(&self) -> PluginAccountStore {
-        let path = self.base_dir.join("plugin-accounts.json");
-        let Ok(text) = fs::read_to_string(&path) else {
-            return PluginAccountStore::default();
-        };
-        serde_json::from_str::<PluginAccountStore>(&text)
-            .ok()
-            .filter(|s| s.version == PLUGIN_ACCOUNT_STORE_VERSION)
-            .unwrap_or_default()
-    }
-
-    fn write_account_store(&self, store: &PluginAccountStore) -> Result<(), String> {
-        let path = self.base_dir.join("plugin-accounts.json");
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let encoded = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-        fs::write(&path, encoded).map_err(|e| format!("Failed writing plugin-accounts.json: {e}"))
-    }
+    // --- Plugin Accounts ---
 }
 
-// РІвЂќР‚РІвЂќР‚ Skill & Plugin Helpers РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚РІвЂќР‚
-
-#[allow(clippy::too_many_arguments)]
-fn build_skill_entry(
-    id: &str,
-    name: &str,
-    description: &str,
-    folder_name: &str,
-    abs_path: &str,
-    skill_file_path: &str,
-    root_path: &str,
-    spec: &SkillRootSpec,
-    enabled: bool,
-    valid: bool,
-    invalid_reason: Option<&'static str>,
-    invocation: Option<&str>,
-    plugin_id: Option<&str>,
-    plugin_name: Option<&str>,
-) -> Value {
-    let mut obj = Map::new();
-    obj.insert("id".into(), json!(id));
-    obj.insert("name".into(), json!(name));
-    obj.insert("description".into(), json!(description));
-    obj.insert("folderName".into(), json!(folder_name));
-    obj.insert("absolutePath".into(), json!(abs_path));
-    obj.insert("skillFilePath".into(), json!(skill_file_path));
-    obj.insert("rootPath".into(), json!(root_path));
-    obj.insert("providerId".into(), json!(spec.provider_id));
-    obj.insert("providerLabel".into(), json!(spec.provider_label));
-    obj.insert("scope".into(), json!(spec.scope));
-    obj.insert("scopeLabel".into(), json!(spec.scope_label));
-    if let Some(avail) = spec.availability {
-        obj.insert("availability".into(), json!(avail));
-    }
-    obj.insert("origin".into(), json!(spec.origin));
-    if let Some(pid) = plugin_id {
-        obj.insert("pluginId".into(), json!(pid));
-    }
-    if let Some(pname) = plugin_name {
-        obj.insert("pluginName".into(), json!(pname));
-    }
-    obj.insert("enabled".into(), json!(enabled));
-    obj.insert("mutable".into(), json!(spec.mutable));
-    obj.insert("valid".into(), json!(valid));
-    obj.insert("linked".into(), json!(false));
-    if let Some(reason) = invalid_reason {
-        obj.insert("invalidReason".into(), json!(reason));
-    }
-    if let Some(inv) = invocation {
-        obj.insert("invocation".into(), json!(inv));
-    }
-    Value::Object(obj)
+/// The start of a file, up to one byte past the size limit.
+fn read_head(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_SKILL_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
-fn read_skill_frontmatter(path: &Path, fallback_name: &str) -> (String, String) {
-    let Ok(text) = fs::read_to_string(path) else {
-        return (fallback_name.to_owned(), String::new());
+/// Reads a SKILL.md or manifest without buffering one over the size limit, for
+/// which it is `None`.
+pub(crate) fn read_bounded(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let bytes = read_head(path)?;
+    Ok((bytes.len() as u64 <= MAX_SKILL_FILE_BYTES).then_some(bytes))
+}
+
+/// The text frontmatter is read from. The head of an oversized SKILL.md still
+/// names and describes the skill.
+fn read_frontmatter_text(path: &Path) -> Option<String> {
+    let mut bytes = read_head(path).ok()?;
+    if bytes.len() as u64 > MAX_SKILL_FILE_BYTES
+        && let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+    {
+        // The limit cut the last character in two.
+        bytes.truncate(error.valid_up_to());
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn frontmatter_value(path: &Path, key: &str) -> Option<String> {
+    let text = read_frontmatter_text(path)?;
+    frontmatter_fields(&text)
+        .into_iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, value)| value)
+}
+
+/// Whether `text` opens a frontmatter block and closes it.
+fn has_frontmatter(text: &str) -> bool {
+    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines();
+    lines.next().is_some_and(|line| line.trim() == "---")
+        && lines.any(|line| matches!(line.trim(), "---" | "..."))
+}
+
+struct SkillFrontmatter {
+    /// The folder's name when the file names none.
+    name: String,
+    description: String,
+    /// The invalid reason when the block or its name is absent.
+    missing: Option<&'static str>,
+}
+
+fn read_skill_frontmatter(path: &Path, fallback_name: &str) -> SkillFrontmatter {
+    let read = read_frontmatter_text(path);
+    let text = read.as_deref().unwrap_or_default();
+    let (mut name, mut description) = (None, String::new());
+    for (key, value) in frontmatter_fields(text) {
+        match key {
+            "name" if !value.is_empty() => name = Some(value),
+            "description" => description = value,
+            _ => {}
+        }
+    }
+    // A file that cannot be read says nothing about what it lacks.
+    let missing = if read.is_none() {
+        None
+    } else if !has_frontmatter(text) {
+        Some("missing-frontmatter")
+    } else if name.is_none() {
+        Some("missing-name")
+    } else {
+        None
     };
-    let mut name = None;
-    let mut desc = None;
-    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(&text).lines();
-    if lines.next().is_some_and(|l| l.trim() == "---") {
-        for line in lines {
-            let trimmed = line.trim();
-            if trimmed == "---" || trimmed == "..." {
-                break;
-            }
-            if let Some((k, v)) = trimmed.split_once(':') {
-                let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
-                match k.trim() {
-                    "name" if !val.is_empty() => name = Some(val),
-                    "description" => desc = Some(val),
-                    _ => {}
-                }
-            }
-        }
+    SkillFrontmatter {
+        name: name.unwrap_or_else(|| fallback_name.to_owned()),
+        description,
+        missing,
     }
-    (
-        name.unwrap_or_else(|| fallback_name.to_owned()),
-        desc.unwrap_or_default(),
-    )
 }
 
 fn validate_skill_file(
     path: &Path,
     folder_name: &str,
-    name: &str,
-    description: &str,
-) -> (bool, Option<&'static str>, Option<String>) {
+    metadata: &SkillFrontmatter,
+) -> (bool, Option<&'static str>) {
+    let SkillFrontmatter {
+        name,
+        description,
+        missing,
+    } = metadata;
     let Ok(meta) = fs::metadata(path) else {
-        return (false, Some("missing-file"), None);
+        return (false, Some("missing-file"));
     };
     if !meta.is_file() {
-        return (false, Some("missing-file"), None);
+        return (false, Some("missing-file"));
     }
     if meta.len() > MAX_SKILL_FILE_BYTES {
-        return (false, Some("too-large"), None);
+        return (false, Some("too-large"));
+    }
+    if missing.is_some() {
+        return (false, *missing);
     }
     if !is_valid_skill_name(name) {
-        return (false, Some("invalid-name"), None);
+        return (false, Some("invalid-name"));
     }
     if name != folder_name {
-        return (false, Some("name-mismatch"), None);
+        return (false, Some("name-mismatch"));
     }
     if description.is_empty() {
-        return (false, Some("missing-description"), None);
+        return (false, Some("missing-description"));
     }
     if description.len() > 1024 {
-        return (false, Some("description-too-long"), None);
+        return (false, Some("description-too-long"));
     }
-    (true, None, None)
+    (true, None)
+}
+
+/// The home directory that holds shared user skills.
+pub(crate) fn user_home(base_dir: &Path) -> PathBuf {
+    // When base_dir is `<home>/.poracode`, infer `<home>`; otherwise use $HOME.
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            base_dir
+                .parent()
+                .map_or_else(|| base_dir.to_path_buf(), Path::to_path_buf)
+        })
 }
 
 pub fn is_valid_skill_name(name: &str) -> bool {
@@ -1943,16 +1266,7 @@ fn read_plugin_json(root: &Path, relative: &str) -> Option<Value> {
     if !path.starts_with(root) || !path.is_file() {
         return None;
     }
-    let mut text = String::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_SKILL_FILE_BYTES + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    if text.len() as u64 > MAX_SKILL_FILE_BYTES {
-        return None;
-    }
-    serde_json::from_str(&text).ok()
+    serde_json::from_slice(&read_bounded(&path).ok()??).ok()
 }
 
 fn collect_trusted_plugin_mcp(
@@ -2017,32 +1331,35 @@ fn collect_trusted_plugin_mcp(
             if candidate.parent() != Some(root.as_path()) {
                 continue;
             }
-            let Some(manifest) = [
-                "plugin.json",
-                ".agents/plugin.json",
-                ".claude-plugin/plugin.json",
-                ".cursor-plugin/plugin.json",
-            ]
-            .iter()
-            .find_map(|path| read_plugin_json(&candidate, path)) else {
-                continue;
-            };
-            let Some(name) = manifest["name"]
-                .as_str()
-                .filter(|name| is_valid_plugin_name(name))
+            let Some((path, raw)) = compat::MANIFEST_PATHS
+                .into_iter()
+                .find_map(|path| Some((path, read_plugin_json(&candidate, path)?)))
             else {
                 continue;
             };
+            let Some(name) = raw["name"]
+                .as_str()
+                .filter(|name| is_valid_plugin_name(name))
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let (manifest, adapted) = if compat::is_native(path) {
+                (raw, None)
+            } else {
+                let adapted = compat::adapt(&candidate, &raw);
+                (adapted.manifest, Some(adapted.mcp_servers))
+            };
             discovered
-                .entry(name.to_owned())
-                .or_insert((candidate, *source, manifest));
+                .entry(name)
+                .or_insert((candidate, *source, manifest, adapted));
         }
     }
     let mut names: BTreeSet<String> = installed
         .into_iter()
         .flat_map(|map| map.keys().cloned())
         .collect();
-    for (name, (_, source, manifest)) in &discovered {
+    for (name, (_, source, manifest, _)) in &discovered {
         if *source == "bundled"
             && manifest["extensions"]["com.poracode.client"]["alwaysEnabled"] == true
         {
@@ -2051,7 +1368,7 @@ fn collect_trusted_plugin_mcp(
     }
     let mut contributions = Vec::new();
     for name in names {
-        let Some((plugin_root, source, manifest)) = discovered.get(&name) else {
+        let Some((plugin_root, source, manifest, adapted)) = discovered.get(&name) else {
             continue;
         };
         let state = installed.and_then(|map| map.get(&name));
@@ -2114,13 +1431,23 @@ fn collect_trusted_plugin_mcp(
                 None => None,
             }
         };
-        let Some(mcp) = read_json("mcp.json") else {
-            continue;
+        let servers: Vec<(String, Value)> = match adapted {
+            Some(servers) => servers.clone(),
+            None => {
+                let Some(mcp) = read_json("mcp.json") else {
+                    continue;
+                };
+                let Some(servers) = mcp["mcpServers"].as_object().or_else(|| mcp.as_object())
+                else {
+                    continue;
+                };
+                servers
+                    .iter()
+                    .map(|(name, entry)| (name.clone(), entry.clone()))
+                    .collect()
+            }
         };
-        let Some(servers) = mcp["mcpServers"].as_object().or_else(|| mcp.as_object()) else {
-            continue;
-        };
-        for (server_name, entry) in servers {
+        for (server_name, entry) in &servers {
             if server_name == "$schema"
                 || !entry.is_object()
                 || !valid_plugin_mcp_name(server_name)
@@ -2197,80 +1524,48 @@ pub fn load_plugin_from_directory(
     if !root.is_dir() {
         return None;
     }
-    let manifest_candidates = [
-        root.join("plugin.json"),
-        root.join(".agents").join("plugin.json"),
-        root.join(".claude-plugin").join("plugin.json"),
-        root.join(".cursor-plugin").join("plugin.json"),
-    ];
-    let manifest_path = manifest_candidates.into_iter().find(|p| p.is_file())?;
-    let canonical_manifest = manifest_path.canonicalize().ok()?;
+    let manifest_path = compat::MANIFEST_PATHS
+        .into_iter()
+        .find(|path| root.join(path).is_file())?;
+    let canonical_manifest = root.join(manifest_path).canonicalize().ok()?;
     if !canonical_manifest.starts_with(&root) {
         return None;
     }
     let manifest_text = fs::read_to_string(&canonical_manifest).ok()?;
-    let manifest: Value = serde_json::from_str(&manifest_text).ok()?;
-    let name = manifest["name"].as_str()?;
-    if !is_valid_plugin_name(name) {
+    let mut manifest: Value = serde_json::from_str(&manifest_text).ok()?;
+    let name = manifest["name"].as_str()?.to_owned();
+    if !is_valid_plugin_name(&name) {
         return None;
     }
     let mut diagnostics: Vec<Value> = Vec::new();
     let mut skills: Vec<Value> = Vec::new();
-    let skills_dir = root.join("skills");
-    if skills_dir.is_dir()
-        && let Ok(canon_skills) = skills_dir.canonicalize()
-        && canon_skills.starts_with(&root)
-        && let Ok(children) = fs::read_dir(&canon_skills)
-    {
-        let mut child_paths: Vec<PathBuf> = children
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        child_paths.sort();
-        for folder_path in child_paths {
-            let Ok(canon_folder) = folder_path.canonicalize() else {
-                continue;
-            };
-            if !canon_folder.starts_with(&canon_skills) {
-                diagnostics.push(json!({
-                    "severity": "warning",
-                    "scope": "skill",
-                    "code": "path-escapes-root",
-                    "message": "Skill directory escapes plugin root.",
-                }));
-                continue;
-            }
-            if canon_folder.join(SKILL_FILE_NAME).is_file()
-                && let Some(folder) = canon_folder.file_name().and_then(|n| n.to_str())
-            {
-                skills.push(json!({
-                    "folder": folder,
-                    "path": canon_folder.to_string_lossy(),
-                }));
-            }
-        }
-    }
-
     let mut mcp_servers: Vec<Value> = Vec::new();
-    let mcp_path = root.join("mcp.json");
-    if mcp_path.is_file()
-        && let Ok(canon_mcp) = mcp_path.canonicalize()
-        && canon_mcp.starts_with(&root)
-        && let Ok(mcp_text) = fs::read_to_string(&canon_mcp)
-        && let Ok(mcp_json) = serde_json::from_str::<Value>(&mcp_text)
-        && let Some(servers_obj) = mcp_json["mcpServers"]
-            .as_object()
-            .or_else(|| mcp_json.as_object())
-    {
-        for (srv_name, entry) in servers_obj {
-            if srv_name != "$schema" && entry.is_object() {
-                mcp_servers.push(json!({
-                    "name": srv_name,
-                    "entry": entry,
-                }));
+    let server = |name: &str, entry: &Value| json!({ "name": name, "entry": entry });
+    if compat::is_native(manifest_path) {
+        compat::discover_skills(&root, "skills", &mut skills, &mut diagnostics);
+        if let Some(document) = read_plugin_json(&root, "mcp.json")
+            && let Some(servers) = document["mcpServers"]
+                .as_object()
+                .or_else(|| document.as_object())
+        {
+            for (server_name, entry) in servers {
+                if server_name != "$schema" && entry.is_object() {
+                    mcp_servers.push(server(server_name, entry));
+                }
             }
         }
+    } else {
+        let adapted = compat::adapt(&root, &manifest);
+        manifest = adapted.manifest;
+        diagnostics = adapted.diagnostics;
+        for folder in &adapted.skill_folders {
+            compat::discover_skills(&root, folder, &mut skills, &mut diagnostics);
+        }
+        mcp_servers = adapted
+            .mcp_servers
+            .iter()
+            .map(|(name, entry)| server(name, entry))
+            .collect();
     }
 
     let mut poracode_ext = manifest["extensions"]["com.poracode.client"]
@@ -2345,75 +1640,48 @@ fn load_catalog_source(
             let url = source["url"]
                 .as_str()
                 .ok_or_else(|| "git url is required".to_owned())?;
-            if url.chars().any(|c| c.is_control() || c.is_whitespace())
-                || !url::Url::parse(url).is_ok_and(|parsed| {
-                    parsed.scheme() == "https"
-                        && parsed.host_str().is_some()
-                        && parsed.username().is_empty()
-                        && parsed.password().is_none()
-                        && parsed.query().is_none()
-                        && parsed.fragment().is_none()
-                })
-            {
+            if !catalog_sources::is_public_repository(url) {
                 return Err(
                     "Catalog repositories require credential-free HTTPS without query or fragment."
                         .to_owned(),
                 );
             }
             let reference = source["ref"].as_str().unwrap_or("HEAD");
-            if reference.is_empty()
-                || reference.starts_with('-')
-                || reference
-                    .chars()
-                    .any(|c| c.is_control() || c.is_whitespace() || ":*?[]\\\\".contains(c))
-                || reference.contains("..")
-                || reference.contains("@{")
-            {
+            if !catalog_sources::is_plain_reference(reference) {
                 return Err("Invalid catalog Git reference.".to_owned());
             }
             if snapshot_dir.join(".git").is_dir() {
-                let fetch = Command::new("git")
-                    .current_dir(snapshot_dir)
-                    .args(["fetch", "--depth", "1", "--", url, reference])
-                    .output()
-                    .map_err(|_| "Failed to fetch catalog repository.".to_owned())?;
-                if !fetch.status.success() {
-                    return Err("Failed to fetch catalog repository.".to_owned());
-                }
-                let reset = Command::new("git")
-                    .current_dir(snapshot_dir)
-                    .args(["reset", "--hard", "FETCH_HEAD"])
-                    .output()
+                exec_git_untrusted(
+                    snapshot_dir,
+                    &["fetch", "--depth", "1", "--", url, reference],
+                )
+                .map_err(|_| "Failed to fetch catalog repository.".to_owned())?;
+                exec_git_untrusted(snapshot_dir, &["reset", "--hard", "FETCH_HEAD"])
                     .map_err(|_| "Failed to update catalog snapshot.".to_owned())?;
-                if !reset.status.success() {
-                    return Err("Failed to update catalog snapshot.".to_owned());
-                }
             } else {
-                if let Some(parent) = snapshot_dir.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let mut args = vec!["clone", "--depth", "1"];
+                let parent = snapshot_dir
+                    .parent()
+                    .ok_or_else(|| "Failed to clone catalog repository.".to_owned())?;
+                let _ = fs::create_dir_all(parent);
+                let target = snapshot_dir.to_string_lossy();
+                let mut args = vec!["clone", "--depth", "1", "--no-recurse-submodules"];
                 if let Some(r) = source["ref"].as_str() {
                     args.push("--branch");
                     args.push(r);
                 }
-                args.extend(["--", url]);
-                let out = Command::new("git")
-                    .args(&args)
-                    .arg(snapshot_dir)
-                    .output()
-                    .map_err(|e| format!("Failed running git clone: {e}"))?;
-                if !out.status.success() {
+                args.extend(["--", url, &target]);
+                let existed = snapshot_dir.exists();
+                if exec_git_untrusted(parent, &args).is_err() {
+                    // A stopped clone leaves a partial one that would be fetched into.
+                    if !existed {
+                        let _ = fs::remove_dir_all(snapshot_dir);
+                    }
                     return Err("Failed to clone catalog repository.".to_owned());
                 }
             }
-            let rev = Command::new("git")
-                .current_dir(snapshot_dir)
-                .args(["rev-parse", "--verify", "HEAD"])
-                .output()
+            let rev = exec_git_untrusted(snapshot_dir, &["rev-parse", "--verify", "HEAD"])
                 .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .map(|out| out.trim().to_owned())
                 .filter(|rev| {
                     matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
                 })
@@ -2428,6 +1696,7 @@ fn load_catalog_source(
         ".agents/plugins/marketplace.json",
         ".claude-plugin/marketplace.json",
         ".cursor-plugin/marketplace.json",
+        ".zcode-plugin/marketplace.json",
     ];
     let manifest_file = manifest_paths
         .iter()
@@ -2443,51 +1712,15 @@ fn load_catalog_source(
     if !manifest_file.starts_with(&canonical_root) {
         return Err("Catalog manifest escapes its source.".to_owned());
     }
-    let mut text = String::new();
-    fs::File::open(&manifest_file)
+    let bytes = read_bounded(&manifest_file)
         .map_err(|e| format!("Failed reading marketplace.json: {e}"))?
-        .take(MAX_SKILL_FILE_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("Failed reading marketplace.json: {e}"))?;
-    if text.len() as u64 > MAX_SKILL_FILE_BYTES {
-        return Err("Catalog manifest exceeds the size limit.".to_owned());
-    }
+        .ok_or("Catalog manifest exceeds the size limit.")?;
     let parsed: Value =
-        serde_json::from_str(&text).map_err(|e| format!("Invalid marketplace.json: {e}"))?;
-    let name = parsed["name"].as_str().unwrap_or(&default_name).to_owned();
-    let entries: Vec<Value> = parsed["plugins"]
-        .as_array()
-        .or_else(|| parsed["entries"].as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    let ename = item["name"].as_str()?;
-                    let desc = item["description"].as_str().unwrap_or("");
-                    let src = if let Some(p) = item["source"].as_str() {
-                        json!({ "type": "path", "path": p })
-                    } else if item["source"].is_object() {
-                        item["source"].clone()
-                    } else {
-                        json!({ "type": "path", "path": format!("plugins/{ename}") })
-                    };
-                    let mut obj = Map::new();
-                    obj.insert("name".into(), json!(ename));
-                    obj.insert("description".into(), json!(desc));
-                    if let Some(ver) = item["version"].as_str() {
-                        obj.insert("version".into(), json!(ver));
-                    }
-                    if let Some(cat) = item["category"].as_str() {
-                        obj.insert("category".into(), json!(cat));
-                    }
-                    obj.insert("source".into(), src);
-                    obj.insert("unavailable".into(), json!([]));
-                    Some(Value::Object(obj))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid marketplace.json: {e}"))?;
+    let marketplace = catalog_sources::parse(&parsed);
+    let name = marketplace.name.unwrap_or(default_name);
 
-    Ok((name, revision, entries))
+    Ok((name, revision, marketplace.entries))
 }
 
 fn resolve_catalog_package_dir(
@@ -2505,8 +1738,14 @@ fn resolve_catalog_package_dir(
     };
     let rel = entry["source"]["path"]
         .as_str()
+        .filter(|_| entry["source"]["type"] == "path")
         .ok_or_else(|| "Unsupported catalog entry source".to_owned())?;
-    let rel_path = Path::new(rel);
+    contained_package_dir(&base, rel)
+}
+
+/// `relative` inside `base`, however either is spelled.
+fn contained_package_dir(base: &Path, relative: &str) -> Result<PathBuf, String> {
+    let rel_path = Path::new(relative);
     if rel_path.is_absolute()
         || rel_path
             .components()
@@ -2527,28 +1766,15 @@ fn resolve_catalog_package_dir(
     Ok(target)
 }
 
-fn skill_invocation_for_agent(agent_kind: Option<&str>) -> &'static str {
-    match agent_kind {
-        Some("codex") => "dollar",
-        Some("pi") => "skill",
-        Some("claude" | "copilot" | "commandcode" | "grok") | None => "slash",
-        Some(_) => "prompt",
-    }
-}
-
-fn trusted_bundled_plugins_dir(exe: Option<&Path>, configured: Option<&Path>) -> Option<PathBuf> {
+fn trusted_bundled_dir(
+    exe: Option<&Path>,
+    configured: Option<&Path>,
+    name: &str,
+) -> Option<PathBuf> {
     let path = if let Some(configured) = configured {
         configured.to_owned()
     } else {
-        let hostd = exe?.parent()?.parent()?;
-        if hostd.file_name()? != "hostd" {
-            return None;
-        }
-        let resources = hostd.parent()?;
-        if resources.file_name()? != "resources" {
-            return None;
-        }
-        resources.join("plugins")
+        crate::packaged_assets::resources_dir(exe?)?.join(name)
     };
     if !path.is_absolute() {
         return None;
@@ -2564,7 +1790,10 @@ fn trusted_bundled_plugins_dir(exe: Option<&Path>, configured: Option<&Path>) ->
             return None;
         }
     }
-    path.canonicalize().ok()
+    // Clients show these paths and open folders by them.
+    path.canonicalize()
+        .ok()
+        .map(|path| super::git_workspace::strip_windows_verbatim(&path))
 }
 
 fn compute_skill_digest(root: &Path) -> Result<String, String> {
@@ -2794,7 +2023,7 @@ fn write_plugin_journal(path: &Path, value: &Value) -> Result<(), String> {
         if fs::symlink_metadata(path).is_ok() {
             return Err("Plugin recovery is already pending.".to_owned());
         }
-        fs::rename(&temp, path).map_err(|e| e.to_string())
+        crate::private_file::rename(&temp, path).map_err(|e| e.to_string())
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);
@@ -2875,6 +2104,16 @@ fn copy_dir_safely(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A broken link still counts: it must be possible to delete one.
+fn existing_skill_path(path: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(path);
+    if path.is_absolute() && path.symlink_metadata().is_ok() {
+        Ok(path)
+    } else {
+        Err("Skill directory does not exist".to_owned())
+    }
+}
+
 fn extract_project_path(loc: &Value) -> Option<PathBuf> {
     match loc["kind"].as_str() {
         Some("posix" | "windows") => loc["path"].as_str().map(PathBuf::from),
@@ -2894,823 +2133,4 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bundled_always_on_plugins_use_manifest_identity_without_install_state() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path().join("plugins");
-        let plugin = root.join("different-folder");
-        fs::create_dir_all(&plugin).expect("plugin");
-        fs::write(
-            plugin.join("plugin.json"),
-            json!({
-                "name": "demo",
-                "extensions": {"com.poracode.client": {"alwaysEnabled": true}}
-            })
-            .to_string(),
-        )
-        .expect("manifest");
-        fs::write(plugin.join("mcp.json"), json!({
-            "mcpServers": {"docs": {"type": "streamable-http", "url": "https://example.test/mcp"}}
-        }).to_string()).expect("mcp");
-        let roots = [(root.clone(), "bundled")];
-        let selected = collect_trusted_plugin_mcp(
-            &roots,
-            None,
-            &json!({}),
-            &json!({"demo": false}),
-            "linux",
-            "posix",
-        );
-        assert_eq!(selected.len(), 1);
-        assert_eq!(selected[0].name, "demo.docs");
-        let user_roots = [(root, "user")];
-        assert!(
-            collect_trusted_plugin_mcp(
-                &user_roots,
-                None,
-                &json!({}),
-                &json!({"demo": true}),
-                "linux",
-                "posix"
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            collect_trusted_plugin_mcp(
-                &user_roots,
-                None,
-                &json!({"installedPlugins": {"demo": {"enabled": true}}}),
-                &json!({}),
-                "linux",
-                "posix"
-            )
-            .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn catalog_install_preserves_unowned_and_modified_plugins() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let service = SkillsPluginsService::new(temp.path().to_owned(), Arc::new(EventBus::new()));
-        let source = temp.path().join("source");
-        fs::create_dir(&source).expect("source");
-        fs::write(source.join("plugin.json"), r#"{"name":"demo"}"#).expect("manifest");
-        let digest = compute_package_digest(&source).expect("digest");
-        let receipt = json!({"formatVersion":1,"pluginName":"demo","digest":digest});
-        let target = service.user_plugins_dir().join("demo");
-        fs::create_dir(&target).expect("local plugin");
-        fs::write(target.join("local"), "keep").expect("local file");
-        assert!(
-            service
-                .replace_catalog_plugin("demo", &source, &digest, &receipt, false)
-                .is_err()
-        );
-        assert!(
-            service
-                .replace_catalog_plugin("demo", &source, &digest, &receipt, true)
-                .is_err()
-        );
-        assert!(service.owned_catalog_plugin("demo").is_err());
-        assert_eq!(
-            fs::read_to_string(target.join("local")).expect("local file"),
-            "keep"
-        );
-        fs::remove_dir_all(&target).expect("remove fixture");
-        service
-            .replace_catalog_plugin("demo", &source, &digest, &receipt, false)
-            .expect("install");
-        assert!(service.owned_catalog_plugin("demo").is_ok());
-        fs::create_dir(target.join(".git")).expect("local git");
-        assert!(service.owned_catalog_plugin("demo").is_err());
-        assert!(
-            service
-                .replace_catalog_plugin("demo", &source, &digest, &receipt, true)
-                .is_err()
-        );
-        fs::remove_dir(target.join(".git")).expect("remove fixture");
-        fs::create_dir(target.join("nested")).expect("nested");
-        fs::write(target.join("nested").join(RECEIPT_FILE), "local receipt")
-            .expect("nested receipt");
-        assert!(service.owned_catalog_plugin("demo").is_err());
-        fs::remove_dir_all(target.join("nested")).expect("remove fixture");
-        fs::write(target.join("local"), "changed").expect("local edit");
-        assert!(service.owned_catalog_plugin("demo").is_err());
-        assert!(
-            service
-                .replace_catalog_plugin("demo", &source, &digest, &receipt, true)
-                .is_err()
-        );
-        assert_eq!(
-            fs::read_to_string(target.join("local")).expect("local file"),
-            "changed"
-        );
-    }
-
-    #[test]
-    fn catalog_recovery_restores_only_verified_backup() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let service = SkillsPluginsService::new(temp.path().to_owned(), Arc::new(EventBus::new()));
-        let source = temp.path().join("source");
-        fs::create_dir(&source).expect("source");
-        fs::write(source.join("plugin.json"), r#"{"name":"demo"}"#).expect("manifest");
-        let old_digest = compute_package_digest(&source).expect("digest");
-        let receipt = json!({"formatVersion":1,"pluginName":"demo","digest":old_digest});
-        service
-            .replace_catalog_plugin("demo", &source, &old_digest, &receipt, false)
-            .expect("install");
-        let root = service.user_plugins_dir();
-        let id = Uuid::new_v4();
-        let staging = format!(".install-{id}");
-        let backup = format!(".previous-{id}");
-        fs::create_dir(root.join(&staging)).expect("stage");
-        fs::write(
-            root.join(&staging).join("plugin.json"),
-            r#"{"name":"demo","version":"2"}"#,
-        )
-        .expect("manifest");
-        let digest = compute_package_digest(&root.join(&staging)).expect("digest");
-        fs::write(
-            root.join(&staging).join(RECEIPT_FILE),
-            json!({"formatVersion":1,"pluginName":"demo","digest":digest}).to_string(),
-        )
-        .expect("receipt");
-        write_plugin_journal(
-            &service.plugin_replacement_path(),
-            &json!({
-                "version":1,"pluginName":"demo","staging":staging,"backup":backup,
-                "digest":digest,"previousDigest":old_digest,
-            }),
-        )
-        .expect("journal");
-        fs::rename(root.join("demo"), root.join(&backup)).expect("backup");
-        fs::write(root.join(&backup).join("modified"), "keep").expect("edit backup");
-        assert!(service.recover_plugin_replacement().is_err());
-        assert!(root.join(&backup).exists());
-        assert!(root.join(&staging).exists());
-        fs::remove_file(root.join(&backup).join("modified")).expect("restore fixture");
-        service.recover_plugin_replacement().expect("recover");
-        assert!(service.owned_catalog_plugin("demo").is_ok());
-        assert!(!root.join(&staging).exists());
-        assert!(!root.join(&backup).exists());
-        assert!(!service.plugin_replacement_path().exists());
-    }
-
-    #[test]
-    fn trusted_plugin_mcp_uses_installed_names_and_scoped_settings() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path().join("plugins");
-        let plugin = root.join("demo");
-        fs::create_dir_all(&plugin).expect("plugin directory");
-        fs::write(
-            plugin.join("plugin.json"),
-            json!({
-                "name": "demo",
-                "extensions": { "com.poracode.client": {
-                    "platforms": ["win32"], "projectKinds": ["windows"]
-                }}
-            })
-            .to_string(),
-        )
-        .expect("manifest");
-        fs::write(
-            plugin.join("mcp.json"),
-            json!({
-                "mcpServers": {
-                    "docs": {"type": "streamable-http", "url": "https://example.test/mcp"},
-                    "other": {"type": "stdio", "command": "node"}
-                }
-            })
-            .to_string(),
-        )
-        .expect("mcp");
-        let roots = [(root, "user")];
-        let settings = json!({"installedPlugins": {"demo": {
-            "enabled": true, "disabledMcpServerNames": ["other"]
-        }}});
-        let selected = collect_trusted_plugin_mcp(
-            &roots,
-            Some(dir.path()),
-            &settings,
-            &json!({}),
-            "win32",
-            "windows",
-        );
-        assert_eq!(selected.len(), 1);
-        assert_eq!(selected[0].name, "demo.docs");
-        assert_eq!(selected[0].plugin_name, "demo");
-        assert_eq!(selected[0].root, plugin.canonicalize().expect("canonical"));
-        assert!(
-            collect_trusted_plugin_mcp(
-                &roots,
-                None,
-                &json!({}),
-                &json!({"demo": true}),
-                "win32",
-                "windows"
-            )
-            .is_empty()
-        );
-        assert!(
-            collect_trusted_plugin_mcp(
-                &roots,
-                None,
-                &settings,
-                &json!({"demo": false}),
-                "win32",
-                "windows"
-            )
-            .is_empty()
-        );
-        assert!(
-            collect_trusted_plugin_mcp(
-                &roots,
-                Some(dir.path()),
-                &settings,
-                &json!({}),
-                "linux",
-                "windows"
-            )
-            .is_empty()
-        );
-        assert!(
-            collect_trusted_plugin_mcp(
-                &roots,
-                Some(dir.path()),
-                &settings,
-                &json!({}),
-                "win32",
-                "posix"
-            )
-            .is_empty()
-        );
-        assert!(
-            collect_trusted_plugin_mcp(
-                &roots,
-                None,
-                &json!({"installedPlugins": {"demo": {"enabled": "true"}}}),
-                &json!({"demo": true}),
-                "win32",
-                "windows"
-            )
-            .is_empty()
-        );
-        fs::write(
-            plugin.join(RECEIPT_FILE),
-            json!({"formatVersion": 1, "pluginName": "other"}).to_string(),
-        )
-        .expect("receipt");
-        assert!(
-            collect_trusted_plugin_mcp(&roots, None, &settings, &json!({}), "win32", "windows")
-                .is_empty()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn trusted_plugin_mcp_rejects_escaping_roots_and_files() {
-        use std::os::unix::fs::symlink;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path().join("plugins");
-        let outside = dir.path().join("outside");
-        fs::create_dir_all(&root).expect("plugins");
-        fs::create_dir_all(&outside).expect("outside");
-        fs::write(outside.join("plugin.json"), r#"{"name":"demo"}"#).expect("manifest");
-        fs::write(
-            outside.join("mcp.json"),
-            r#"{"mcpServers":{"docs":{"command":"node"}}}"#,
-        )
-        .expect("mcp");
-        symlink(&outside, root.join("demo")).expect("link root");
-        let roots = [(root.clone(), "user")];
-        let settings = json!({"installedPlugins": {"demo": {"enabled": true}}});
-        assert!(
-            collect_trusted_plugin_mcp(&roots, None, &settings, &json!({}), "linux", "posix")
-                .is_empty()
-        );
-        fs::remove_file(root.join("demo")).expect("unlink");
-        fs::create_dir(root.join("demo")).expect("plugin");
-        fs::write(root.join("demo/plugin.json"), r#"{"name":"demo"}"#).expect("manifest");
-        symlink(outside.join("mcp.json"), root.join("demo/mcp.json")).expect("link mcp");
-        assert!(
-            collect_trusted_plugin_mcp(&roots, None, &settings, &json!({}), "linux", "posix")
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn catalog_git_sources_reject_unsafe_urls_before_running_git() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let snapshot = dir.path().join("snapshot");
-        for url in [
-            "--upload-pack=unsafe",
-            "file:///tmp/catalog",
-            "http://example.test/catalog",
-            "https://user@example.test/catalog",
-            "https://example.test/catalog?token=value",
-            "https://example.test/catalog#fragment",
-        ] {
-            assert!(load_catalog_source(&json!({"type":"git","url":url}), &snapshot).is_err());
-            assert!(!snapshot.exists());
-        }
-    }
-
-    #[test]
-    fn catalog_snapshots_are_confined_to_their_managed_identity() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let service =
-            SkillsPluginsService::new(dir.path().join("poracode"), Arc::new(EventBus::new()));
-        let id = Uuid::new_v4().to_string();
-        let root = service.base_dir.join("plugin-catalogs").join(&id);
-        let foreign = dir.path().join("foreign");
-        fs::create_dir_all(&root).expect("managed root");
-        fs::create_dir_all(&foreign).expect("foreign root");
-        assert_eq!(
-            service.managed_catalog_root(&id, "").expect("managed root"),
-            root
-        );
-        assert!(
-            service
-                .managed_catalog_root(&id, foreign.to_str().expect("path"))
-                .is_err()
-        );
-        assert!(service.managed_catalog_root("../foreign", "").is_err());
-        #[cfg(unix)]
-        {
-            fs::remove_dir(&root).expect("empty managed root");
-            std::os::unix::fs::symlink(&foreign, &root).expect("link");
-            assert!(service.managed_catalog_root(&id, "").is_err());
-            assert!(foreign.is_dir());
-        }
-    }
-
-    #[test]
-    fn scans_toggles_disabled_and_deletes_skills() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base_dir = dir.path().join("poracode");
-        let skills_root = base_dir.join("skills");
-        let skill_dir = skills_root.join("my-skill");
-        fs::create_dir_all(&skill_dir).unwrap();
-        fs::write(
-            skill_dir.join("SKILL.md"),
-            "---\r\nname: my-skill\r\ndescription: A helpful skill\r\n---\r\nBody\r\n",
-        )
-        .unwrap();
-
-        let svc = SkillsPluginsService::new(base_dir.clone(), Arc::new(EventBus::new()));
-        let scan1 = svc.dispatch("scanSkills", &json!({})).expect("scanSkills");
-        let skills1 = scan1["skills"].as_array().unwrap();
-        let found = skills1
-            .iter()
-            .find(|s| s["name"] == "my-skill")
-            .expect("my-skill found");
-        assert_eq!(found["enabled"], true);
-        assert_eq!(found["valid"], true);
-        assert_eq!(found["mutable"], true);
-
-        // Disable moves it into .disabled/my-skill
-        let abs = found["absolutePath"].as_str().unwrap().to_owned();
-        svc.dispatch(
-            "setSkillEnabled",
-            &json!({ "absolutePath": abs, "enabled": false }),
-        )
-        .expect("disable skill");
-        assert!(!skill_dir.exists());
-        assert!(skills_root.join(".disabled/my-skill/SKILL.md").is_file());
-
-        let scan2 = svc.dispatch("scanSkills", &json!({})).expect("scan2");
-        let found2 = scan2["skills"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["name"] == "my-skill")
-            .expect("disabled skill still scanned");
-        assert_eq!(found2["enabled"], false);
-        assert!(
-            !scan2["effectiveSkillIds"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|id| id == &found2["id"])
-        );
-
-        // Re-enable moves it back
-        let disabled_abs = found2["absolutePath"].as_str().unwrap().to_owned();
-        svc.dispatch(
-            "setSkillEnabled",
-            &json!({ "absolutePath": disabled_abs, "enabled": true }),
-        )
-        .expect("enable skill");
-        assert!(skill_dir.join("SKILL.md").is_file());
-
-        // Delete removes it cleanly
-        svc.dispatch(
-            "deleteSkill",
-            &json!({ "absolutePath": skill_dir.to_string_lossy() }),
-        )
-        .expect("delete skill");
-        assert!(!skill_dir.exists());
-    }
-
-    #[test]
-    fn lists_plugins_from_user_and_project_directories() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base_dir = dir.path().join("poracode");
-        let user_plugin = base_dir.join("plugins/demo-plugin");
-        fs::create_dir_all(user_plugin.join("skills/helper")).unwrap();
-        fs::write(
-            user_plugin.join("plugin.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"demo-plugin","version":"1.0.0"}"#,
-        )
-        .unwrap();
-        fs::write(
-            user_plugin.join("skills/helper/SKILL.md"),
-            "---\r\nname: helper\r\ndescription: Demo helper\r\n---\r\n",
-        )
-        .unwrap();
-        fs::write(
-            user_plugin.join("mcp.json"),
-            r#"{"mcpServers":{"srv":{"command":"node","args":["index.js"]}}}"#,
-        )
-        .unwrap();
-
-        let proj_dir = dir.path().join("project");
-        let proj_plugin = proj_dir.join(".poracode/plugins/proj-plugin");
-        fs::create_dir_all(&proj_plugin).unwrap();
-        fs::write(
-            proj_plugin.join("plugin.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"proj-plugin"}"#,
-        )
-        .unwrap();
-
-        let svc = SkillsPluginsService::new(base_dir.clone(), Arc::new(EventBus::new()));
-        let res = svc
-            .dispatch(
-                "listPlugins",
-                &json!({
-                    "projectLocation": {
-                        "kind": "posix",
-                        "path": proj_dir.to_string_lossy()
-                    }
-                }),
-            )
-            .expect("listPlugins");
-        let plugins = res["plugins"].as_array().unwrap();
-        let non_bundled: Vec<&Value> = plugins
-            .iter()
-            .filter(|p| p["source"] != "bundled")
-            .collect();
-        assert_eq!(non_bundled.len(), 2);
-        let demo = non_bundled
-            .iter()
-            .find(|p| p["name"] == "demo-plugin")
-            .unwrap();
-        assert_eq!(demo["source"], "user");
-        assert_eq!(demo["skills"][0]["folder"], "helper");
-        assert_eq!(demo["mcpServers"][0]["name"], "srv");
-
-        let proj = non_bundled
-            .iter()
-            .find(|p| p["name"] == "proj-plugin")
-            .unwrap();
-        assert_eq!(proj["source"], "project");
-    }
-
-    #[test]
-    fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
-        let resources_plugins =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/plugins");
-        assert!(
-            resources_plugins.is_dir(),
-            "expected resources/plugins at {}",
-            resources_plugins.display()
-        );
-
-        let mut plugins = Vec::new();
-        scan_plugins_root(&resources_plugins, "bundled", &mut plugins);
-        let browser = plugins
-            .iter()
-            .find(|p| p["name"] == "browser-tools")
-            .expect("browser-tools bundled plugin loaded");
-        assert_eq!(browser["source"], "bundled");
-        assert_eq!(
-            browser["poracode"]["builtInMcpServerIds"],
-            json!(["browser"])
-        );
-
-        // Only the packaged host layout or an explicit absolute path is trusted.
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let staged_root = tmp.path().join("resources");
-        let staged_plugins = staged_root.join("plugins");
-        let staged_exe = staged_root.join("hostd/darwin-universal/poracode-hostd");
-        fs::create_dir_all(&staged_plugins).unwrap();
-        fs::create_dir_all(staged_exe.parent().unwrap()).unwrap();
-        assert_eq!(
-            trusted_bundled_plugins_dir(Some(&staged_exe), None),
-            Some(staged_plugins.canonicalize().expect("plugins"))
-        );
-
-        let bin_exe = staged_root.join("bin/poracode-hostd");
-        fs::create_dir_all(bin_exe.parent().unwrap()).unwrap();
-        assert_eq!(trusted_bundled_plugins_dir(Some(&bin_exe), None), None);
-        assert_eq!(
-            trusted_bundled_plugins_dir(None, Some(&staged_plugins)),
-            Some(staged_plugins.canonicalize().expect("plugins"))
-        );
-
-        let cwd_root = tmp.path().join("cwd-repo");
-        let cwd_plugins = cwd_root.join("resources/plugins");
-        fs::create_dir_all(&cwd_plugins).unwrap();
-        assert_eq!(
-            trusted_bundled_plugins_dir(Some(&cwd_root.join("bin/poracode-hostd")), None),
-            None
-        );
-        assert_eq!(
-            trusted_bundled_plugins_dir(None, Some(Path::new("resources/plugins"))),
-            None
-        );
-
-        let base_dir = tmp.path().join("poracode");
-        let mut svc = SkillsPluginsService::new(base_dir, Arc::new(EventBus::new()));
-        svc.configured_plugins_dir = Some(resources_plugins);
-        let res = svc
-            .dispatch("listPlugins", &json!({}))
-            .expect("listPlugins");
-        let listed = res["plugins"].as_array().unwrap();
-        let listed_browser = listed
-            .iter()
-            .find(|p| p["name"] == "browser-tools")
-            .expect("browser-tools returned by listPlugins");
-        assert_eq!(listed_browser["source"], "bundled");
-        assert_eq!(
-            listed_browser["poracode"]["builtInMcpServerIds"],
-            json!(["browser"])
-        );
-    }
-
-    #[test]
-    fn scan_skills_returns_exact_invocation_for_all_nine_providers() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base_dir = dir.path().join("poracode");
-        let proj_dir = dir.path().join("project");
-        let skill_dir = proj_dir.join(".agents/skills/smoke-review");
-        fs::create_dir_all(&skill_dir).unwrap();
-        fs::write(
-            skill_dir.join("SKILL.md"),
-            "---\r\nname: smoke-review\r\ndescription: Deterministic managed smoke skill\r\n---\r\n\r\n# Smoke review\r\n",
-        )
-        .unwrap();
-
-        let svc = SkillsPluginsService::new(base_dir, Arc::new(EventBus::new()));
-        let expected = [
-            ("claude", "slash"),
-            ("codex", "dollar"),
-            ("gemini", "prompt"),
-            ("opencode", "prompt"),
-            ("copilot", "slash"),
-            ("commandcode", "slash"),
-            ("grok", "slash"),
-            ("antigravity", "prompt"),
-            ("pi", "skill"),
-        ];
-
-        for (agent_kind, invocation) in expected {
-            let res = svc
-                .dispatch(
-                    "scanSkills",
-                    &json!({
-                        "projectLocation": {
-                            "kind": "posix",
-                            "path": proj_dir.to_string_lossy()
-                        },
-                        "agentKind": agent_kind,
-                    }),
-                )
-                .expect("scanSkills");
-            assert_eq!(
-                res["invocation"].as_str(),
-                Some(invocation),
-                "unexpected invocation for {agent_kind}"
-            );
-            let effective = res["effectiveSkillIds"].as_array().unwrap();
-            assert!(
-                res["skills"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|s| s["name"] == "smoke-review" && effective.contains(&s["id"])),
-                "{agent_kind} did not include smoke-review in effectiveSkillIds"
-            );
-        }
-
-        let default_scan = svc
-            .dispatch("scanSkills", &json!({}))
-            .expect("default scan");
-        assert_eq!(default_scan["invocation"], "slash");
-    }
-
-    #[test]
-    fn skills_manager_smoke_sequence_round_trips() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base_dir = dir.path().join("poracode");
-        let proj_dir = dir.path().join("project");
-        let managed_skill_dir = proj_dir.join(".agents/skills/smoke-review");
-        let external_skill_dir = proj_dir.join(".claude/skills/smoke-external");
-        fs::create_dir_all(&managed_skill_dir).unwrap();
-        fs::create_dir_all(&external_skill_dir).unwrap();
-        fs::write(
-            managed_skill_dir.join("SKILL.md"),
-            "---\r\nname: smoke-review\r\ndescription: Deterministic managed smoke skill\r\n---\r\n\r\n# Smoke review\r\n",
-        )
-        .unwrap();
-        fs::write(
-            external_skill_dir.join("SKILL.md"),
-            "---\r\nname: smoke-external\r\ndescription: Deterministic external smoke skill\r\n---\r\n\r\n# Smoke external\r\n",
-        )
-        .unwrap();
-
-        let project_loc = json!({
-            "kind": "posix",
-            "path": proj_dir.to_string_lossy(),
-        });
-        let svc = SkillsPluginsService::new(base_dir, Arc::new(EventBus::new()));
-
-        let initial = svc
-            .dispatch("scanSkills", &json!({ "projectLocation": project_loc }))
-            .expect("initial scanSkills");
-        let initial_skills = initial["skills"].as_array().unwrap();
-        let managed = initial_skills
-            .iter()
-            .find(|s| {
-                s["name"] == "smoke-review" && s["scope"] == "project" && s["origin"] == "managed"
-            })
-            .expect("managed smoke-review discovered");
-        let external = initial_skills
-            .iter()
-            .find(|s| {
-                s["name"] == "smoke-external"
-                    && s["scope"] == "project"
-                    && s["origin"] == "external"
-            })
-            .expect("external smoke-external discovered");
-        assert_eq!(managed["enabled"], true);
-        assert_eq!(external["importState"], "available");
-
-        // Disable and re-enable managed skill
-        svc.dispatch(
-            "setSkillEnabled",
-            &json!({
-                "absolutePath": managed["absolutePath"],
-                "enabled": false,
-                "projectLocation": project_loc,
-            }),
-        )
-        .expect("disable managed skill");
-        let disabled_scan = svc
-            .dispatch("scanSkills", &json!({ "projectLocation": project_loc }))
-            .expect("disabled scanSkills");
-        let disabled_managed = disabled_scan["skills"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["name"] == "smoke-review" && s["origin"] == "managed")
-            .expect("disabled managed skill scanned");
-        assert_eq!(disabled_managed["enabled"], false);
-
-        svc.dispatch(
-            "setSkillEnabled",
-            &json!({
-                "absolutePath": disabled_managed["absolutePath"],
-                "enabled": true,
-                "projectLocation": project_loc,
-            }),
-        )
-        .expect("re-enable managed skill");
-
-        // Import external skill via copy into .agents/skills/smoke-external
-        let imported = svc
-            .dispatch(
-                "importSkills",
-                &json!({
-                    "skills": [{
-                        "sourcePath": external["absolutePath"],
-                        "destinationScope": "project",
-                        "mode": "copy",
-                        "replace": false,
-                        "projectLocation": project_loc,
-                    }]
-                }),
-            )
-            .expect("importSkills");
-        let imported_paths = imported["imported"].as_array().unwrap();
-        assert_eq!(imported_paths.len(), 1);
-        let imported_dest = imported_paths[0].as_str().unwrap().to_owned();
-        assert_eq!(
-            PathBuf::from(&imported_dest),
-            proj_dir.join(".agents/skills/smoke-external")
-        );
-
-        // External skill now reports already-imported and enabled
-        let imported_scan = svc
-            .dispatch("scanSkills", &json!({ "projectLocation": project_loc }))
-            .expect("post-import scanSkills");
-        let imported_external = imported_scan["skills"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| {
-                s["name"] == "smoke-external"
-                    && s["scope"] == "project"
-                    && s["origin"] == "external"
-            })
-            .expect("external skill still present");
-        assert_eq!(imported_external["enabled"], true);
-        assert_eq!(imported_external["importState"], "already-imported");
-
-        // Disable and re-enable external skill
-        svc.dispatch(
-            "setSkillEnabled",
-            &json!({
-                "absolutePath": imported_external["absolutePath"],
-                "enabled": false,
-                "projectLocation": project_loc,
-            }),
-        )
-        .expect("disable external skill");
-        let disabled_ext_scan = svc
-            .dispatch("scanSkills", &json!({ "projectLocation": project_loc }))
-            .expect("disabled external scanSkills");
-        let disabled_ext = disabled_ext_scan["skills"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| {
-                s["name"] == "smoke-external"
-                    && s["scope"] == "project"
-                    && s["origin"] == "external"
-            })
-            .expect("disabled external skill scanned");
-        assert_eq!(disabled_ext["enabled"], false);
-
-        svc.dispatch(
-            "setSkillEnabled",
-            &json!({
-                "absolutePath": disabled_ext["absolutePath"],
-                "enabled": true,
-                "projectLocation": project_loc,
-            }),
-        )
-        .expect("re-enable external skill");
-
-        // Modify managed copy to verify conflict detection
-        fs::write(
-            Path::new(&imported_dest).join("SKILL.md"),
-            "---\r\nname: smoke-external\r\ndescription: Modified managed copy\r\n---\r\n",
-        )
-        .unwrap();
-        let conflict_scan = svc
-            .dispatch("scanSkills", &json!({ "projectLocation": project_loc }))
-            .expect("conflict scanSkills");
-        let conflict_ext = conflict_scan["skills"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| {
-                s["name"] == "smoke-external"
-                    && s["scope"] == "project"
-                    && s["origin"] == "external"
-            })
-            .expect("conflict external skill scanned");
-        assert_eq!(conflict_ext["importState"], "conflict");
-
-        // Delete imported managed copy without breaking external skill
-        svc.dispatch(
-            "deleteSkill",
-            &json!({
-                "absolutePath": imported_dest,
-                "projectLocation": project_loc,
-            }),
-        )
-        .expect("delete imported skill");
-        let final_scan = svc
-            .dispatch("scanSkills", &json!({ "projectLocation": project_loc }))
-            .expect("final scanSkills");
-        let final_skills = final_scan["skills"].as_array().unwrap();
-        assert!(!final_skills.iter().any(|s| s["name"] == "smoke-external"
-            && s["scope"] == "project"
-            && s["origin"] == "managed"));
-        let remaining_ext = final_skills
-            .iter()
-            .find(|s| {
-                s["name"] == "smoke-external"
-                    && s["scope"] == "project"
-                    && s["origin"] == "external"
-            })
-            .expect("external skill intact after deleteSkill");
-        assert_eq!(remaining_ext["enabled"], true);
-        assert_eq!(remaining_ext["importState"], "available");
-    }
-}
+mod tests;

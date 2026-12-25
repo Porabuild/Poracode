@@ -23,6 +23,15 @@ function authMissingSnapshot(providerId: string): UsageSnapshot {
 }
 
 describe("usageStatusText", () => {
+  it("offers sign-in for a legacy browser balance status", () => {
+    expect(
+      usageStatusText(
+        { ...authMissingSnapshot("gemini"), status: "unsupported" },
+        "Gemini",
+        "gemini",
+      ),
+    ).toBe("Not signed in");
+  });
   it("does not show Claude usage auth misses as signed out", () => {
     expect(usageStatusText(authMissingSnapshot("claude"), "Claude Code", "claude")).toBe(
       "No data yet",

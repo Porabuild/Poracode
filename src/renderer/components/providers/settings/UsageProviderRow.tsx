@@ -175,6 +175,7 @@ export function UsageProviderRow(props: { id: string; label: string }) {
     apiKey,
     setApiKey,
     handleSignIn,
+    refreshBrowserBalance,
     handleSubmitApiKey,
     handleSignOut,
   } = useUsageProviderLogin(id);
@@ -299,7 +300,7 @@ export function UsageProviderRow(props: { id: string; label: string }) {
                 aria-label={t`Refresh ${label}`}
                 className="shrink-0 text-muted"
                 isDisabled={refreshing}
-                onPress={() => void refresh()}
+                onPress={() => void (refreshBrowserBalance ? handleSignIn() : refresh())}
               >
                 <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
               </Button>

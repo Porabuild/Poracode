@@ -8,6 +8,7 @@ import { parse } from "yaml";
 import { collectChanges } from "./test-local.mjs";
 import { pullRequestScope } from "./ci-change-scope.mjs";
 import { jobKey, runJobs } from "./local-ci-runner.mjs";
+import { resolveLockRoot } from "./heavy-run-gate.mjs";
 
 const workflows = ["ci", "native-ci", "browser-layout", "dependency-audit"];
 const setup = new Set([
@@ -28,9 +29,11 @@ export function plan(paths, hosted = [], platform = process.platform) {
   const flags = {
     core: scope.core,
     web_build: scope.core,
+    browser_layout: scope.browserLayout,
     website: scope.website,
     tui: scope.tui,
     test_perf: scope.testPerf,
+    rust_quality: scope.rustQuality,
     rust_helper: scope.rustHelper,
     mcp_relay: scope.mcpRelay,
     git_helper: scope.gitHelper,
@@ -53,7 +56,7 @@ export function plan(paths, hosted = [], platform = process.platform) {
   };
   const jobs = [];
   for (const workflow of workflows) {
-    if (workflow === "browser-layout" && !scope.core) continue;
+    if (workflow === "browser-layout" && !scope.browserLayout) continue;
     const doc = parse(readFileSync(`.github/workflows/${workflow}.yml`, "utf8"));
     const patterns = doc.on.pull_request?.paths;
     if (
@@ -259,7 +262,10 @@ async function main() {
         if (type !== "blob") throw new Error("Unsupported Git entry: " + line);
         return [line.slice(tab + 1), fileMode, hash];
       });
-    writeFileSync(`${dir}/plan.json`, JSON.stringify({ sha, jobs, entries }));
+    writeFileSync(
+      `${dir}/plan.json`,
+      JSON.stringify({ sha, jobs, entries, hostGateRoot: resolveLockRoot() }),
+    );
     git("archive", "--format=tar.gz", "-o", `${dir}/source.tar.gz`, sha);
     console.log(dir);
   } else

@@ -239,7 +239,7 @@ internal fun HomeThreadRow(
                 }
                 if (thread.isStarred) {
                     Icon(
-                        PoracodeIcons.Star,
+                        PoracodeIcons.Pin,
                         contentDescription = stringResource(R.string.starred),
                         tint = colors.muted,
                         modifier = Modifier.size(11.dp),
@@ -288,10 +288,11 @@ internal fun HomeThreadRow(
                         GitSummaryText.ThreadBadge(
                             summary = gitSummary,
                             showsBranch = !thread.worktreePath.isNullOrBlank(),
+                            linkedPullRequests = thread.pullRequests,
                         )
                     }
                 }
-            } else if (gitSummary != null) {
+            } else if (gitSummary != null || !thread.pullRequests.isNullOrEmpty()) {
                 Row(
                     Modifier.heightIn(min = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -299,6 +300,7 @@ internal fun HomeThreadRow(
                     GitSummaryText.ThreadBadge(
                         summary = gitSummary,
                         showsBranch = false,
+                        linkedPullRequests = thread.pullRequests,
                     )
                 }
             }

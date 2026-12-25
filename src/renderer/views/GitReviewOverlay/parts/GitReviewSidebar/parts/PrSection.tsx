@@ -1,29 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   Eye,
   ExternalLink,
   GitBranch,
-  GitMerge,
+  Layers,
+  Link2,
   RefreshCw,
   ShieldOff,
 } from "lucide-react";
-import {
-  Button,
-  ButtonGroup,
-  Dropdown,
-  Label,
-  Link,
-  Separator,
-  ToggleButton,
-  Tooltip,
-} from "@heroui/react";
+import { Link, ToggleButton, Tooltip } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { PrMergeMethod, PrWatch } from "@/shared/contracts";
-import { PixelLoader } from "@/renderer/components/common";
-import type { PrWriteAction } from "@/renderer/hooks/usePrWriteActions";
+import type { PrWatch } from "@/shared/contracts";
+import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 import {
   usePrBaseBranch,
@@ -34,42 +24,48 @@ import {
 } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
-import { usePrMergeReadiness } from "@/renderer/hooks/usePrMergeReadiness";
-import { PR_TONE_BG_CLASS, PR_TONE_TEXT_CLASS } from "@/renderer/utils/prStatus";
+import {
+  normalizeMergeQueueRemovalReason,
+  PR_TONE_BG_CLASS,
+  PR_TONE_TEXT_CLASS,
+} from "@/renderer/utils/prStatus";
 import { GitReviewSection } from "./GitReviewSection";
 import { PrChecksIndicator } from "./PrChecksIndicator";
+import { STACK_MERGE_BLOCKER_MESSAGES } from "@/renderer/views/PullRequestsOverlay/detail/prStackMessages";
+import { PanelMenu } from "./PanelMenu";
+import { PrStackLayers } from "./PrStackLayers";
 import { PrWatchControls } from "./PrWatchControls";
+import { usePrPanelActions, type PrPanelActionsInput } from "./usePrPanelActions";
+import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
-export function PrSection(props: {
-  prKey: string;
-  projectId: string;
-  worktreePath?: string | undefined;
-  skipLocalSync?: boolean;
-  prLoading: boolean;
-  /** Which write action is in flight, so only its button spins (others stay disabled). */
-  pendingAction?: PrWriteAction | null | undefined;
-  handleMergePr: (method: PrMergeMethod, admin?: boolean) => Promise<void>;
-  handleClosePr: () => Promise<void>;
-  handleMarkPrReady: () => Promise<void>;
-  handleUpdatePrBranch?: ((rebase?: boolean) => Promise<void>) | undefined;
-  /** Refetch live PR data, hydrate missing details once, and power the refresh icon. */
-  onRefreshPr?: (() => void | Promise<void>) | undefined;
-  isRefreshingPr?: boolean | undefined;
-  initialWatch?: PrWatch | null | undefined;
-  onInitialWatchUsed?: (() => void) | undefined;
-}) {
+/** Status of the active pull request, with the actions the panel footer is not offering. */
+export function PrSection(
+  props: PrPanelActionsInput & {
+    worktreePath?: string | undefined;
+    /** The footer currently offers this pull request's next step. */
+    footerOwnsNextStep?: boolean | undefined;
+    onBypassChange?: ((bypass: boolean) => void) | undefined;
+    onLinkPr?: (() => void) | undefined;
+    /** Refetch live PR data, hydrate missing details once, and power the refresh icon. */
+    onRefreshPr?: (() => void | Promise<void>) | undefined;
+    /** Reloads the stack too, since another layer can change while this one does not. */
+    onRefreshStack?: (() => void) | undefined;
+    isRefreshingPr?: boolean | undefined;
+    initialWatch?: PrWatch | null | undefined;
+    onInitialWatchUsed?: (() => void) | undefined;
+  },
+) {
   const {
     prKey,
     projectId,
     worktreePath,
-    skipLocalSync,
     prLoading,
-    pendingAction,
-    handleMergePr,
-    handleClosePr,
-    handleMarkPrReady,
-    handleUpdatePrBranch,
+    bypass = false,
+    footerOwnsNextStep = false,
+    onBypassChange,
+    onLinkPr,
     onRefreshPr,
+    onRefreshStack,
     isRefreshingPr,
     initialWatch,
     onInitialWatchUsed,
@@ -83,11 +79,11 @@ export function PrSection(props: {
   const cacheKey = number !== undefined ? `${projectId}#${number}` : undefined;
   const details = useGitStore((s) => (cacheKey ? s.prDetails[cacheKey] : undefined));
   const source = useGitStore((s) => s.prData[prKey]?.source);
+  const actions = usePrPanelActions(props);
   const {
-    capabilities,
-    mergeMethods,
-    preferredMethod: prMergeMethod,
-    mergeStateStatus,
+    isInMergeQueue,
+    mergeQueue,
+    mergeQueueRemoval,
     tone,
     statusLabel,
     isPendingChecksBlock,
@@ -96,9 +92,15 @@ export function PrSection(props: {
     isBlocked,
     blockReason,
     canBypass,
-  } = usePrMergeReadiness(prKey, cacheKey, projectId);
+    capabilities,
+  } = actions.readiness;
+  const { stack, mergeScope } = actions;
+  const [stackOpen, setStackOpen] = useState(false);
+  const stackSize = stack?.layers.length ?? 0;
+  const stackPosition = stack ? stack.layers.findIndex((layer) => layer.number === number) + 1 : 0;
+  const stackBlocker = state === "open" ? mergeScope?.blocker : null;
+  const stackBlockerMessage = stackBlocker ? STACK_MERGE_BLOCKER_MESSAGES[stackBlocker] : undefined;
   const requestedDetailsKey = useRef<string | undefined>(undefined);
-  const [bypass, setBypass] = useState(false);
 
   useEffect(() => {
     if (
@@ -117,8 +119,10 @@ export function PrSection(props: {
   }, [cacheKey, details, isRefreshingPr, onRefreshPr, state]);
 
   const indicatorColor = PR_TONE_BG_CLASS[tone];
-
-  const stateBadge = state === "draft" ? t`(Draft)` : "";
+  const queuePositionSuffix =
+    isInMergeQueue && mergeQueue?.position && mergeQueue.position > 0
+      ? ` #${mergeQueue.position}`
+      : "";
   const fallbackTitle =
     title ||
     (state === "merged"
@@ -134,13 +138,51 @@ export function PrSection(props: {
   // gone, so a by-branch refetch is pointless. Mirrors `canReview`'s exclusions.
   const canRefresh = Boolean(onRefreshPr) && state !== "merged" && state !== "closed";
 
+  const menuGroups = [
+    footerOwnsNextStep
+      ? []
+      : [...(actions.primary ? [actions.primary] : []), ...actions.alternatives],
+    [
+      ...(onLinkPr
+        ? [
+            {
+              id: "link-pr",
+              label: t`Link PR…`,
+              icon: <Link2 className="size-3.5" />,
+              onAction: onLinkPr,
+            },
+          ]
+        : []),
+      ...(canRefresh
+        ? [
+            {
+              id: "refresh",
+              label: t`Refresh`,
+              icon: <RefreshCw className="size-3.5" />,
+              isDisabled: isRefreshingPr,
+              onAction: () => {
+                onRefreshStack?.();
+                void onRefreshPr?.();
+              },
+            },
+          ]
+        : []),
+    ],
+    actions.maintenance,
+  ];
+
   return (
     <GitReviewSection>
       <div className="flex items-center gap-2">
-        <span className={`size-2 shrink-0 rounded-full ${indicatorColor}`} aria-hidden />
+        {isInMergeQueue && state === "open" ? (
+          <PrStateIcon state="open" isInMergeQueue size={13} />
+        ) : (
+          <span className={`size-2 shrink-0 rounded-full ${indicatorColor}`} aria-hidden />
+        )}
         {statusLabel ? (
           <span className={`shrink-0 text-[10px] font-medium ${PR_TONE_TEXT_CLASS[tone]}`}>
             {statusLabel}
+            {queuePositionSuffix}
           </span>
         ) : null}
         <Link
@@ -152,27 +194,10 @@ export function PrSection(props: {
         >
           <span className="min-w-0 truncate leading-tight" title={title || undefined}>
             #{number}
-            {stateBadge}
             {fallbackTitle ? ` - ${fallbackTitle}` : ""}
           </span>
-          <ExternalLink className="size-4 shrink-0" />
+          <ExternalLink className="size-3.5 shrink-0" />
         </Link>
-        {canRefresh && (
-          <Tooltip delay={300}>
-            <Tooltip.Trigger>
-              <button
-                type="button"
-                aria-label={t`Refresh`}
-                className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground disabled:opacity-50"
-                disabled={isRefreshingPr}
-                onClick={() => void onRefreshPr?.()}
-              >
-                <RefreshCw className={`size-3.5 ${isRefreshingPr ? "animate-spin" : ""}`} />
-              </button>
-            </Tooltip.Trigger>
-            <Tooltip.Content placement="top">{t`Refresh`}</Tooltip.Content>
-          </Tooltip>
-        )}
         {canReview && details?.headBranch && (
           <PrWatchControls
             projectId={projectId}
@@ -204,7 +229,6 @@ export function PrSection(props: {
                     ...(worktreePath !== undefined ? { worktreePath } : {}),
                     prNumber: number,
                     prKey,
-                    ...(skipLocalSync ? { skipLocalSync: true } : {}),
                   })
                 }
               >
@@ -216,8 +240,9 @@ export function PrSection(props: {
             </Tooltip.Content>
           </Tooltip>
         )}
+        <PanelMenu label={t`Pull request options`} groups={menuGroups} isBusy={isRefreshingPr} />
       </div>
-      {(baseBranch || details) && (
+      {(baseBranch || details || stack) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] leading-none text-muted tabular-nums">
           {baseBranch && (
             <span
@@ -249,54 +274,55 @@ export function PrSection(props: {
               />
             </>
           )}
+          {stack && (
+            <button
+              type="button"
+              aria-expanded={stackOpen}
+              aria-label={t`Stack ${stackPosition}/${stackSize}`}
+              onClick={() => setStackOpen((open) => !open)}
+              className="m-git-stack-toggle -my-1 ml-auto flex shrink-0 items-center gap-1 rounded-3xl px-1.5 py-1 transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+            >
+              <Layers className="size-3" aria-hidden />
+              {stackPosition}/{stackSize}
+              <ChevronDown
+                className={`size-3 transition-transform ${stackOpen ? "rotate-180" : ""}`}
+                aria-hidden
+              />
+            </button>
+          )}
         </div>
       )}
-      {state === "draft" && (
-        <ButtonGroup className="w-full">
-          <Button
-            variant="tertiary"
-            className="flex-1"
-            isDisabled={prLoading || capabilities?.draft === false}
-            isPending={pendingAction === "ready"}
-            onPress={() => void handleMarkPrReady()}
-          >
-            {({ isPending }) => (
-              <>
-                {isPending ? <PixelLoader size="xs" /> : <CheckCircle2 className="size-3.5" />}
-                <Trans>Ready for Review</Trans>
-              </>
-            )}
-          </Button>
-          <Dropdown>
-            <Button
-              isIconOnly
-              variant="tertiary"
-              aria-label={t`More PR actions`}
-              isDisabled={prLoading}
-            >
-              <ButtonGroup.Separator />
-              <ChevronDown className="size-3.5" />
-            </Button>
-            <Dropdown.Popover placement="top end">
-              <Dropdown.Menu
-                aria-label={t`PR actions`}
-                onAction={(key) => {
-                  if (key === "close") void handleClosePr();
-                }}
-              >
-                <Dropdown.Item id="close" textValue={t`Close PR`} variant="danger">
-                  <Label>
-                    <Trans>Close PR</Trans>
-                  </Label>
-                </Dropdown.Item>
-              </Dropdown.Menu>
-            </Dropdown.Popover>
-          </Dropdown>
-        </ButtonGroup>
+      {stack && stackOpen && number !== undefined && (
+        <PrStackLayers
+          stack={stack}
+          currentPrNumber={number}
+          onSelect={(prNumber) => openPullRequestReview({ projectId, worktreePath, prNumber })}
+        />
+      )}
+      {stackBlockerMessage && (
+        <span className="block text-xs text-warning">{t(stackBlockerMessage)}</span>
       )}
       {state === "open" && (
         <>
-          {isBlocked && (
+          {mergeQueueRemoval && !isInMergeQueue && (
+            <div className="flex flex-col gap-0.5 rounded-3xl border border-warning/25 bg-warning/[0.08] px-2.5 py-2 text-xs text-warning">
+              <div className="flex items-center gap-1.5 font-medium">
+                <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+                <span>
+                  {normalizeMergeQueueRemovalReason(mergeQueueRemoval.reason) ===
+                  "checks-failed" ? (
+                    <Trans>Removed from merge queue: checks failed</Trans>
+                  ) : normalizeMergeQueueRemovalReason(mergeQueueRemoval.reason) ===
+                    "merge-conflict" ? (
+                    <Trans>Removed from merge queue: merge conflict</Trans>
+                  ) : (
+                    <Trans>Removed from merge queue</Trans>
+                  )}
+                </span>
+              </div>
+            </div>
+          )}
+          {isBlocked && !isInMergeQueue && (
             <div className="flex flex-col gap-1 text-xs">
               <div
                 className={`flex items-center gap-2 ${isSoftBlock ? "text-warning" : "text-danger"}`}
@@ -311,14 +337,14 @@ export function PrSection(props: {
                     <Trans>Merging is blocked</Trans>
                   )}
                 </span>
-                {canBypass && (
+                {canBypass && onBypassChange && (
                   <Tooltip>
                     <ToggleButton
                       isIconOnly
                       size="sm"
                       variant="ghost"
                       isSelected={bypass}
-                      onChange={setBypass}
+                      onChange={onBypassChange}
                       isDisabled={prLoading}
                       aria-label={t`Bypass branch protection rules`}
                       className={`size-5 shrink-0 ${
@@ -338,133 +364,6 @@ export function PrSection(props: {
               {!isSoftBlock && blockReason && <span className="text-muted">{blockReason}</span>}
             </div>
           )}
-          {mergeStateStatus === "BEHIND" &&
-            handleUpdatePrBranch &&
-            (!capabilities || capabilities.updateBranch || capabilities.rebaseBranch) && (
-              <ButtonGroup className="w-full">
-                <Button
-                  variant="tertiary"
-                  className="flex-1"
-                  isDisabled={prLoading}
-                  isPending={pendingAction === "update"}
-                  onPress={() => void handleUpdatePrBranch(capabilities?.updateBranch === false)}
-                >
-                  {({ isPending }) => (
-                    <>
-                      {isPending ? <PixelLoader size="xs" /> : <RefreshCw className="size-3.5" />}
-                      <Trans>Update branch</Trans>
-                    </>
-                  )}
-                </Button>
-                <Dropdown>
-                  <Button
-                    isIconOnly
-                    variant="tertiary"
-                    aria-label={t`Update method`}
-                    isDisabled={prLoading}
-                  >
-                    <ButtonGroup.Separator />
-                    <ChevronDown className="size-3.5" />
-                  </Button>
-                  <Dropdown.Popover placement="top end">
-                    <Dropdown.Menu
-                      aria-label={t`Update method`}
-                      disabledKeys={
-                        capabilities
-                          ? [
-                              ...(!capabilities.updateBranch ? ["merge"] : []),
-                              ...(!capabilities.rebaseBranch ? ["rebase"] : []),
-                            ]
-                          : []
-                      }
-                      onAction={(key) => {
-                        if (key === "rebase") void handleUpdatePrBranch(true);
-                        else void handleUpdatePrBranch(false);
-                      }}
-                    >
-                      <Dropdown.Item id="merge" textValue={t`Update with merge commit`}>
-                        <Label>
-                          <Trans>Update with merge commit</Trans>
-                        </Label>
-                      </Dropdown.Item>
-                      <Dropdown.Item id="rebase" textValue={t`Update with rebase`}>
-                        <Label>
-                          <Trans>Update with rebase</Trans>
-                        </Label>
-                      </Dropdown.Item>
-                    </Dropdown.Menu>
-                  </Dropdown.Popover>
-                </Dropdown>
-              </ButtonGroup>
-            )}
-          <ButtonGroup className="w-full">
-            <Button
-              variant="tertiary"
-              className="flex-1"
-              isDisabled={prLoading || mergeMethods.length === 0 || (isBlocked && !bypass)}
-              isPending={pendingAction === "merge"}
-              onPress={() => void handleMergePr(prMergeMethod, bypass)}
-            >
-              {({ isPending }) => (
-                <>
-                  {isPending ? <PixelLoader size="xs" /> : <GitMerge className="size-3.5" />}
-                  {prMergeMethod === "merge" ? (
-                    <Trans>Merge PR: Commit</Trans>
-                  ) : prMergeMethod === "rebase" ? (
-                    <Trans>Merge PR: Rebase</Trans>
-                  ) : (
-                    <Trans>Merge PR: Squash</Trans>
-                  )}
-                </>
-              )}
-            </Button>
-            <Dropdown>
-              <Button
-                isIconOnly
-                variant="tertiary"
-                aria-label={t`Merge options`}
-                isDisabled={prLoading}
-              >
-                <ButtonGroup.Separator />
-                <ChevronDown className="size-3.5" />
-              </Button>
-              <Dropdown.Popover placement="top end">
-                <Dropdown.Menu
-                  aria-label={t`Merge method`}
-                  disabledKeys={["merge", "squash", "rebase"].filter(
-                    (method) =>
-                      (isBlocked && !bypass) || !mergeMethods.includes(method as PrMergeMethod),
-                  )}
-                  onAction={(key) => {
-                    if (key === "close") void handleClosePr();
-                    else void handleMergePr(key as PrMergeMethod, bypass);
-                  }}
-                >
-                  <Dropdown.Item id="merge" textValue={t`Merge PR: Commit`}>
-                    <Label>
-                      <Trans>Merge PR: Commit</Trans>
-                    </Label>
-                  </Dropdown.Item>
-                  <Dropdown.Item id="squash" textValue={t`Merge PR: Squash`}>
-                    <Label>
-                      <Trans>Merge PR: Squash</Trans>
-                    </Label>
-                  </Dropdown.Item>
-                  <Dropdown.Item id="rebase" textValue={t`Merge PR: Rebase`}>
-                    <Label>
-                      <Trans>Merge PR: Rebase</Trans>
-                    </Label>
-                  </Dropdown.Item>
-                  <Separator />
-                  <Dropdown.Item id="close" textValue={t`Close PR`} variant="danger">
-                    <Label>
-                      <Trans>Close PR</Trans>
-                    </Label>
-                  </Dropdown.Item>
-                </Dropdown.Menu>
-              </Dropdown.Popover>
-            </Dropdown>
-          </ButtonGroup>
         </>
       )}
     </GitReviewSection>

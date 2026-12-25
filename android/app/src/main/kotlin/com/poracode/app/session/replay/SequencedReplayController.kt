@@ -75,11 +75,12 @@ class SequencedReplayController(private val cache: HostStateCache) {
      * live transitions. A voided attempt reports
      * [HostStateCache.AgentBaseInstall.requiresAuthoritativeRecovery] instead
      * of silently installing a stale base; a superseded attempt reports
-     * [HostStateCache.AgentBaseInstall.stale] and installs nothing.
+     * [HostStateCache.AgentBaseInstall.stale] and installs nothing. Null lists
+     * mean the fetch failed: known statuses stay and only the buffer drains.
      */
     fun seedAgentStatusesBase(
-        native: List<com.poracode.app.model.AgentStatusEntry>,
-        wsl: List<com.poracode.app.model.AgentStatusEntry>,
+        native: List<com.poracode.app.model.AgentStatusEntry>?,
+        wsl: List<com.poracode.app.model.AgentStatusEntry>?,
         generation: Long,
     ): HostStateCache.AgentBaseInstall = cache.seedAgentStatusesBase(native, wsl, generation)
 

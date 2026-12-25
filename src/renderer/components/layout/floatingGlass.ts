@@ -9,6 +9,9 @@
 export const floatingGlassSurfaceClass =
   "poracode-floating-chrome border border-[var(--hairline-soft)] bg-[var(--floating-chrome-surface)] shadow-lg backdrop-blur-xl";
 
+/** Vertical rule between groups of controls in a floating-glass bar. */
+export const floatingGlassDividerClass = "mx-0.5 h-4 w-px shrink-0 bg-[var(--hairline-strong)]";
+
 /**
  * Shared borderless frosted popover / hover card surface matching HeroUI's
  * `.popover`, `.dropdown__popover`, and `.tooltip` (high-opacity `--overlay`,

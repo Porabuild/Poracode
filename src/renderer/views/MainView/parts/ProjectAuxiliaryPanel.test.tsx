@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { deleteProject } from "@/renderer/actions/projectActions";
 import { closeExitedShell } from "@/renderer/actions/terminalTabActions";
-import { showFilesPanel } from "@/renderer/actions/panelActions";
+import { openFilesPanel, showFilesPanel } from "@/renderer/actions/panelActions";
 import type { PoracodeBridge } from "@/shared/ipc";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
 import * as deviceHost from "@/renderer/hostTransport/loopbackHttpWsTransport";
@@ -48,6 +48,9 @@ interface CapturedRightPanelProps {
   }>;
   filesContent?: ReactElement<{ rootContext: FileEditorRootContext; visible: boolean }>;
   docksContent?: ReactElement;
+  showDocksTab?: boolean;
+  onTabChange: (tab: string) => void;
+  onOpenFiles?: () => void;
   docksHeaderActions?: ReactElement;
   notesContent?: ReactElement<{ projectId: string }>;
   portsContent?: ReactElement;
@@ -283,6 +286,7 @@ describe("ProjectAuxiliaryPanel", () => {
       },
       gitReviewAsPanel: true,
       rightPanelFollowsThread: true,
+      rightPanelRevealed: null,
       rightPanelTab: "git",
       rightPanelSplit: null,
       filesPanelContext: null,
@@ -608,6 +612,7 @@ describe("ProjectAuxiliaryPanel", () => {
       expect(usePanelStore.getState().gitReviewContext).toEqual({
         projectId: threadC.projectId,
         worktreePath: threadC.worktreePath!,
+        originComposerId: threadC.id,
       });
     });
   });
@@ -913,6 +918,104 @@ describe("ProjectAuxiliaryPanel", () => {
     });
     expect(unifiedRightPanelProps.current?.docksContent).toBeDefined();
     expect(unifiedRightPanelProps.current?.docksHeaderActions).toBeUndefined();
+  });
+
+  it("offers Thread info on every thread, even before it was opened", () => {
+    useAppStore.setState({ projects: [makeProject(threadA.projectId)] });
+    showFilesPanel(threadA.projectId, threadA.worktreePath ?? undefined);
+    render(
+      <I18nProvider i18n={i18n}>
+        <ProjectAuxiliaryPanel includeTerminal visible />
+      </I18nProvider>,
+    );
+    expect(unifiedRightPanelProps.current?.activeTab).toBe("files");
+    expect(unifiedRightPanelProps.current?.showDocksTab).toBe(true);
+
+    act(() => unifiedRightPanelProps.current?.onTabChange("docks"));
+    expect(unifiedRightPanelProps.current?.activeTab).toBe("docks");
+    expect(unifiedRightPanelProps.current?.docksContent).toBeDefined();
+  });
+
+  describe("on a draft", () => {
+    function focusDraft() {
+      useAppStore.setState({
+        view: { kind: "draft", projectId: threadA.projectId },
+        focusedPaneId: null,
+      });
+    }
+
+    beforeEach(() => {
+      useAppStore.setState({ projects: [makeProject(threadA.projectId)] });
+      usePanelStore.setState({ gitReviewContext: null });
+      showFilesPanel(threadA.projectId, threadA.worktreePath ?? undefined);
+    });
+
+    it.each(["files", "docks", "git", "terminal"] as const)(
+      "hides the previous thread's %s tab and restores it with the thread",
+      (tab) => {
+        usePanelStore.setState({
+          rightPanelTab: tab,
+          threadDocksPanelOpen: true,
+          gitReviewContext: { projectId: threadA.projectId, worktreePath: threadA.worktreePath! },
+        });
+        useDevTerminalStore.setState({
+          isOpen: true,
+          source: "project",
+          activeProjectId: threadA.projectId,
+          activeWorktreePath: threadA.worktreePath!,
+        });
+        const { result } = renderHook(() => usePanelVisibility());
+        expect(result.current.sidePanelOpen).toBe(true);
+        act(() => focusDraft());
+        expect(result.current.sidePanelOpen).toBe(false);
+        act(() => focusThread(threadA.id));
+        expect(result.current.sidePanelOpen).toBe(true);
+        expect(usePanelStore.getState().rightPanelTab).toBe(tab);
+      },
+    );
+
+    it("shows files again when the user opens them from the draft", () => {
+      const { result } = renderHook(() => usePanelVisibility());
+      act(() => focusDraft());
+      expect(result.current.sidePanelOpen).toBe(false);
+      act(() => openFilesPanel(threadA.projectId, threadA.worktreePath ?? undefined));
+      expect(result.current.sidePanelOpen).toBe(true);
+    });
+
+    it("keeps usage, the draft's own checkout, and a pinned panel visible", () => {
+      const { result } = renderHook(() => usePanelVisibility());
+      act(() => focusDraft());
+      act(() => usePanelStore.getState().openUsagePanel());
+      expect(result.current.sidePanelOpen).toBe(true);
+
+      act(() => usePanelStore.setState({ usagePanelOpen: false, rightPanelTab: "files" }));
+      expect(result.current.sidePanelOpen).toBe(false);
+      act(() => usePanelStore.setState({ rightPanelFollowsThread: false }));
+      expect(result.current.sidePanelOpen).toBe(true);
+
+      act(() => {
+        usePanelStore.setState({ rightPanelFollowsThread: true });
+        focusThread(threadA.id);
+        showFilesPanel(threadA.projectId);
+        focusDraft();
+      });
+      expect(result.current.sidePanelOpen).toBe(true);
+    });
+
+    it("opens the draft's project instead of the previous checkout", () => {
+      focusDraft();
+      usePanelStore.getState().openUsagePanel();
+      render(
+        <I18nProvider i18n={i18n}>
+          <ProjectAuxiliaryPanel includeTerminal visible />
+        </I18nProvider>,
+      );
+      act(() => unifiedRightPanelProps.current?.onOpenFiles?.());
+      expect(usePanelStore.getState().filesPanelContext).toMatchObject({
+        projectId: threadA.projectId,
+      });
+      expect(usePanelStore.getState().filesPanelContext?.worktreePath).toBeUndefined();
+    });
   });
 
   it("leaves the browser tab when the browser panel was dismissed with it selected", async () => {

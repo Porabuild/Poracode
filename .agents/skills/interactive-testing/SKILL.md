@@ -42,7 +42,7 @@ changes.
    (`scripts/poracode-integration-smoke.mjs plan --scope changed`), then start or
    reuse one managed session with `--launch-only`. Do not start a second cold
    runtime for this validation while the first root is still on disk; that
-   copy is another ~2.6 GB.
+   copy is another ~1.2 GB.
 5. Reset driven state, stop only the process launched for this run, copy cited
    evidence into `tmp/`, delete that session directory, check for unexpected
    git changes, and report.
@@ -96,8 +96,10 @@ credentials under `HOME`.
 
 - **Mock** sandboxes `HOME`/`APPDATA`, uses a mock keychain, and sets
   `PORACODE_MOCK_AGENTS=1`, so thread launches, one-shots, and provider
-  sign-in/out fail with "Agent launch refused". Providers showing "Not found" in
-  mock mode is expected; never diagnose a real detection issue from it.
+  sign-in/out fail with "Agent launch refused". Mock mode never looks for a CLI.
+  A launched session lists the agents the installed app last saved, without
+  accounts or paths. The scenario suite starts with none. Never diagnose a real
+  detection issue from mock mode.
 - **Real** keeps the real `HOME` so authenticated providers detect as in the
   shipped app. Verify provider-dependent surfaces here. Detection runs
   `command -v <binary>` with `cwd` set to the home directory, so a CLI that is on
@@ -125,7 +127,7 @@ Re-query selectors after navigation, portal opening, or hot reload (HeroUI menus
 and dialogs render in portals). A successful click or type proves only safe
 dispatch — evaluate or screenshot the expected state change before marking a
 gate passed. Smoke drivers share pointer logic through
-`scripts/poracode-cdp-actions.mjs`; import it rather than duplicating dispatch.
+`.agents/skills/interactive-testing/scripts/poracode-cdp-actions.mjs`; import it rather than duplicating dispatch.
 `window.__poracodeDev` (DEV bridge, `src/renderer/devBridge.ts`) exposes the
 renderer stores and navigation helpers for deterministic setup.
 
@@ -214,7 +216,7 @@ skill.
 
 ## Coverage integrity
 
-`scripts/smoke-scenarios.mjs` is the functional source of truth: it maps
+`.agents/skills/interactive-testing/scripts/smoke-scenarios.mjs` is the functional source of truth: it maps
 production paths to automated scenarios and manual gates. Update it in the same
 change when adding a production surface or subsystem, then run
 `scripts/poracode-integration-smoke.mjs audit`, which fails when a tracked
@@ -236,7 +238,7 @@ assertion or omit a gate to make the run green.
   `poracode-cdp.mjs stop`.
 - Delete the session directory this run created once its processes are gone,
   including when the run failed or you abandoned it. A frozen runtime is about
-  2.6 GB; leaving those roots filled `~/.poracode-smoke` into the hundreds of
+  1.2 GB; leaving those roots filled `~/.poracode-smoke` into the hundreds of
   gigabytes. Copy `smoke-report.json` and any screenshot you will cite into
   `tmp/` first (those files are small). Then remove only that root — the
   directory passed as `--root`, or the parent of the `session.json` the

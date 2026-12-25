@@ -28,6 +28,7 @@ vi.mock("@/renderer/bridge", () => ({ readBridge: () => bridge }));
 vi.mock("@/renderer/adaptiveLayout", () => ({ useCompactLayout: () => layout.compact }));
 
 import { openPullRequestEntry } from "./openPullRequestEntry";
+import { resetPullRequestListCache } from "./usePullRequestListData";
 import { PrListPanel } from "./PrListPanel";
 
 const project: Project = {
@@ -67,6 +68,7 @@ const summary: PullRequestSummary = {
 
 describe("PrListPanel in the compact layout", () => {
   beforeEach(() => {
+    resetPullRequestListCache();
     layout.compact = true;
     bridge.ghListPullRequests
       .mockReset()

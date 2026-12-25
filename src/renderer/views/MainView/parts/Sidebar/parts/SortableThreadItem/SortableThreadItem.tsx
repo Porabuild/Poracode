@@ -37,6 +37,11 @@ function SortableThreadItemInner(props: {
   setEditingThreadId: (id: string | null) => void;
   group: string;
   sortDisabled?: boolean;
+  /**
+   * Extra space above the row. Padding on the sortable element itself, since a
+   * separate spacer would be left behind when dnd-kit restores a canceled drag.
+   */
+  gapBefore?: boolean;
   /** Trailing project label for cross-project (flat) lists. */
   projectTag?: React.ReactNode;
 }) {
@@ -136,7 +141,10 @@ function SortableThreadItemInner(props: {
   );
 
   return (
-    <div {...(rowCanDrag ? { ref } : {})} className="relative w-full pb-0.5">
+    <div
+      {...(rowCanDrag ? { ref } : {})}
+      className={`relative w-full pb-0.5 ${props.gapBefore ? "pt-4" : ""}`}
+    >
       <ThreadContextMenu
         thread={thread}
         project={project}
@@ -225,5 +233,6 @@ export const SortableThreadItem = memo(
     prev.sortDisabled === next.sortDisabled &&
     prev.setEditingThreadId === next.setEditingThreadId &&
     (prev.editingThreadId === prev.thread.id) === (next.editingThreadId === next.thread.id) &&
+    prev.gapBefore === next.gapBefore &&
     prev.projectTag === next.projectTag,
 );

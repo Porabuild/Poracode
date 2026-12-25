@@ -2,9 +2,9 @@ name: Setup pinned Bun
 description: Install the exact npm Bun build used by the workspace
 inputs:
   registry-cache:
-    description: Package registry cache to restore (all, bun, or none)
+    description: Package registry cache to restore (npm or none)
     required: false
-    default: "all"
+    default: "npm"
 runs:
   using: composite
   steps:
@@ -61,42 +61,26 @@ runs:
       run: |
         node scripts/setup-bun.mjs
         [ -n "${BUN_INSTALL_GLOBAL_STORE:-}" ] || echo "BUN_INSTALL_GLOBAL_STORE=0" >> "$GITHUB_ENV"
-    - name: Locate package download caches
-      if: inputs.registry-cache != 'none'
+    # Restoring Bun's unpacked package tree took longer than a clean frozen
+    # install on hosted runners. Keep the pinned binary and npm archives separate.
+    - name: Locate npm download cache
+      if: inputs.registry-cache == 'npm'
       id: registry-cache
       shell: bash
-      env:
-        REGISTRY_CACHE: ${{ inputs.registry-cache }}
       run: |
-        echo "bun=$(bun pm cache)" >> "$GITHUB_OUTPUT"
-        if [ "$REGISTRY_CACHE" = "all" ]; then
-          echo "npm=$(npm config get cache)" >> "$GITHUB_OUTPUT"
-        fi
+        echo "npm=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+        # Both Mac runners use the same npm download store. Keep the existing
+        # ARM64 writer. Intel installs fetch any missing x64 packages normally.
+        arch="$RUNNER_ARCH"
+        if [[ "$RUNNER_OS" == macOS ]]; then arch=ARM64; fi
+        echo "arch=$arch" >> "$GITHUB_OUTPUT"
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.registry-cache == 'all' && github.ref == 'refs/heads/master'
+      if: inputs.registry-cache == 'npm' && github.ref == 'refs/heads/master' && steps.registry-cache.outputs.arch == runner.arch
       with:
-        path: |
-          ${{ steps.registry-cache.outputs.bun }}
-          ${{ steps.registry-cache.outputs.npm }}
-        key: registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'scripts/device-hub-runtime/package-lock.json') }}
-        restore-keys: |
-          registry-${{ runner.os }}-${{ runner.arch }}-
+        path: ${{ steps.registry-cache.outputs.npm }}
+        key: registry-npm-${{ runner.os }}-${{ steps.registry-cache.outputs.arch }}-${{ hashFiles('scripts/device-hub-runtime/package-lock.json') }}
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.registry-cache == 'all' && github.ref != 'refs/heads/master'
+      if: inputs.registry-cache == 'npm' && (github.ref != 'refs/heads/master' || steps.registry-cache.outputs.arch != runner.arch)
       with:
-        path: |
-          ${{ steps.registry-cache.outputs.bun }}
-          ${{ steps.registry-cache.outputs.npm }}
-        key: registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'scripts/device-hub-runtime/package-lock.json') }}
-        restore-keys: |
-          registry-${{ runner.os }}-${{ runner.arch }}-
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.registry-cache == 'bun' && github.ref == 'refs/heads/master'
-      with:
-        path: ${{ steps.registry-cache.outputs.bun }}
-        key: registry-bun-${{ runner.os }}-${{ runner.arch }}-v2-${{ hashFiles('bun.lock') }}
-    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.registry-cache == 'bun' && github.ref != 'refs/heads/master'
-      with:
-        path: ${{ steps.registry-cache.outputs.bun }}
-        key: registry-bun-${{ runner.os }}-${{ runner.arch }}-v2-${{ hashFiles('bun.lock') }}
+        path: ${{ steps.registry-cache.outputs.npm }}
+        key: registry-npm-${{ runner.os }}-${{ steps.registry-cache.outputs.arch }}-${{ hashFiles('scripts/device-hub-runtime/package-lock.json') }}

@@ -4,16 +4,16 @@
   "generatorVersion": 9,
   "inventory": {
     "blockedProcedureResults": [],
-    "jsonProcedureResults": 128,
-    "procedures": 195,
+    "jsonProcedureResults": 132,
+    "procedures": 201,
     "replayableEventTypes": 19,
     "routes": 136,
     "runtimeEventTypes": 16,
-    "voidProcedureResults": 67,
+    "voidProcedureResults": 69,
     "webSocketClientMessages": 13,
     "webSocketServerMessages": 14
   },
-  "manifestHash": "sha256:537ffbdeb29da336ca301c5c4c92bf28b0972c93d2bc2eae11aa6026c21f2788",
+  "manifestHash": "sha256:8cce785316d9cedd13ecad3bec3be2fa2a861dc4f464ed9ec819f196a7462756",
   "protocolVersion": 17,
-  "sourceHash": "sha256:998f3724d13bc795e170079d0a15cce047958adcb31d8f2ab13ec31f73a7d3ea"
+  "sourceHash": "sha256:8f8067d7d0aac76d8d85c4e604648f6193d85bab044b502fec338b3dc5d3c169"
 }

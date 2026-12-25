@@ -2209,12 +2209,8 @@ mod tests {
 
     #[cfg(unix)]
     fn write_stub_script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        fs::write(&path, body).unwrap();
-        let mut perms = fs::metadata(&path).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&path, perms).unwrap();
+        crate::test_script::write_executable(&path, body);
         path
     }
 
@@ -2405,11 +2401,14 @@ sleep 2
             32,
         );
         let err = overflow_driver.describe_status().unwrap_err();
-        assert!(matches!(
-            err,
-            ComputerUseDriverError::Unavailable { ref message, .. }
-                if message.contains("buffer limit")
-        ));
+        assert!(
+            matches!(
+                err,
+                ComputerUseDriverError::Unavailable { ref message, .. }
+                    if message.contains("buffer limit")
+            ),
+            "unexpected overflow error: {err:?}"
+        );
         overflow_driver.close();
 
         let crash_script = r#"#!/bin/sh

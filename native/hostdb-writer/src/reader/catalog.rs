@@ -143,10 +143,12 @@ impl Shell<'_> {
     }
     pub fn build(self) -> Value {
         let (t, p) = (self.threads.len(), self.projects.len());
-        let full = self.render(t, p);
+        let mut full = String::new();
+        crate::js_json::write_object(&self.content, &mut full);
         if catalog_body_fits(&self.stamped(&full), self.caps) {
             return Self::finish(&full);
         }
+        drop(full);
         let body = |t, p| self.stamped(&self.render(t, p));
         let fits = |t, p| catalog_body_fits(&body(t, p), self.caps);
         if !fits(0, 0) {
@@ -181,6 +183,7 @@ impl Shell<'_> {
         Self::finish(&self.render(one, best))
     }
 }
+
 const THREAD_FIELDS: &[&str] = &[
     "id",
     "remoteServerId",
@@ -257,5 +260,32 @@ pub(super) fn order_rows(rows: &mut [Value], project: bool) {
                 .filter_map(|&key| map.swap_remove(key).map(|v| (key.to_owned(), v)))
                 .collect();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_shell_serialization_matches_render() {
+        let caps = CatalogCaps {
+            max_wire: 100_000,
+            max_decode: 100_000,
+            soft_pack_wire: 100_000,
+        };
+        let content = json!({
+            "threads": [{"id": "t", "config": {"text": "é\n\"", "cost": 0.000003}}],
+            "projects": [], "threadsNextCursor": null, "projectsNextCursor": null
+        });
+        let shell = Shell {
+            content: content.as_object().cloned().unwrap_or_default(),
+            threads: &[],
+            projects: &[],
+            order: "manual",
+            caps: &caps,
+        };
+        let expected = Shell::finish(&shell.render(0, 0));
+        assert_eq!(shell.build(), expected);
     }
 }

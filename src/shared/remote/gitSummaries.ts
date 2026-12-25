@@ -1,4 +1,4 @@
-import type { GitStatusResult, PrData } from "../contracts";
+import type { GitStatusResult, PrData, ThreadPullRequestLink } from "../contracts";
 import type { RemoteThreadGitSummary } from "./protocol/core";
 
 /**
@@ -18,6 +18,7 @@ export function toRemoteThreadGitSummary(
     | "remoteFetchProblem"
   >,
   pr: PrData | null,
+  pullRequests?: readonly ThreadPullRequestLink[],
 ): RemoteThreadGitSummary {
   return {
     isRepo: status.isRepo,
@@ -34,8 +35,11 @@ export function toRemoteThreadGitSummary(
           url: pr.url,
           isDraft: pr.isDraft,
           ...(pr.checksStatus ? { checksStatus: pr.checksStatus } : {}),
+          ...(pr.isInMergeQueue !== undefined ? { isInMergeQueue: pr.isInMergeQueue } : {}),
+          ...(pr.mergeQueue ? { mergeQueue: pr.mergeQueue } : {}),
         }
       : null,
+    ...(pullRequests && pullRequests.length > 0 ? { pullRequests: [...pullRequests] } : {}),
     ...(status.remoteFetchProblem
       ? {
           remoteFetchProblem: {

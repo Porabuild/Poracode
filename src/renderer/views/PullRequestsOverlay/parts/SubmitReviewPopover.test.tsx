@@ -29,7 +29,7 @@ function renderPopover(
     capabilities?: Parameters<typeof makeTestScopedSource>[0];
     hidden?: boolean;
     disabled?: boolean;
-    prState?: "open" | "closed" | "merged";
+    prState?: "open" | "draft" | "closed" | "merged";
     onSubmitted?: () => void;
     label?: string;
   } = {},
@@ -88,6 +88,19 @@ describe("SubmitReviewPopover", () => {
     useReviewDraftStore.setState({ byReview: {} });
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ["open", true],
+    ["draft", true],
+    ["closed", false],
+    ["merged", false],
+  ] as const)("offers a review on a pull request that is %s: %s", (prState, offered) => {
+    renderPopover({ prState });
+
+    expect(screen.queryAllByRole("button", { name: "Review changes" })).toHaveLength(
+      offered ? 1 : 0,
+    );
+  });
 
   it("submits a plain review through the legacy call when nothing is drafted", async () => {
     const success = vi.spyOn(toast, "success");

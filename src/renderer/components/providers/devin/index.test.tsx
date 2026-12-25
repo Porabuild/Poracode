@@ -157,4 +157,86 @@ describe("Devin presentation defaults", () => {
       ).toBe(false);
     }
   });
+
+  it("groups SWE models before ungrouped models and preserves that grouping across live ACP updates", async () => {
+    const { default: devinManifest } = await import("./manifest");
+    const { buildProviderModelItems } =
+      await import("@/renderer/components/common/ProviderModelMenu/parts/buildItems");
+
+    expect(devinManifest.showSubProvidersBeforeUngrouped).toBe(true);
+    const projected = devinManifest.projectComposerCapabilities({
+      ...devinDefaultCapabilities,
+      models: [
+        { id: "adaptive", label: "Adaptive" },
+        { id: "pair-alpha-x", label: "Fusion (Alpha + X)" },
+        { id: "swe-2-1-medium", label: "SWE-2.1 Medium" },
+        { id: "swe-2-1-priority", label: "SWE-2.1 Priority" },
+        { id: "claude-opus-5-6", label: "Claude Opus 5.6" },
+      ],
+      subProviders: [
+        { id: "adaptive", label: "Adaptive" },
+        { id: "claude", label: "Claude" },
+      ],
+      modelSubProvider: {
+        adaptive: "adaptive",
+        "claude-opus-5-6": "claude",
+      },
+      modelFamilies: [
+        {
+          model: "pair-alpha-x",
+          label: "Fusion",
+          selectors: [
+            {
+              id: "lead",
+              labelKey: "modelSelection.lead" as const,
+              options: [{ id: "alpha", label: "Alpha" }],
+            },
+            {
+              id: "sidekick",
+              labelKey: "modelSelection.sidekick" as const,
+              options: [{ id: "x", label: "X" }],
+            },
+          ],
+          bindings: { effort: "config", fast: "config" },
+          members: [{ model: "pair-alpha-x", selections: { lead: "alpha", sidekick: "x" } }],
+        },
+        {
+          model: "swe-2-1-medium",
+          label: "SWE-2.1",
+          selectors: [],
+          bindings: { effort: "config", fast: "model" },
+          redundantValues: { fast: [false] },
+          members: [
+            { model: "swe-2-1-medium", selections: {}, fast: false },
+            { model: "swe-2-1-priority", selections: {}, fast: true },
+          ],
+        },
+      ],
+    });
+
+    expect(projected.subProviders).toEqual([{ id: "swe", label: "SWE" }]);
+    expect(projected.modelSubProvider).toEqual({
+      "swe-2-1-medium": "swe",
+      "swe-2-1-priority": "swe",
+    });
+
+    const items = buildProviderModelItems({
+      providers: [
+        {
+          kind: "devin",
+          label: "Devin",
+          capabilities: projected,
+        },
+      ],
+      search: "",
+    });
+    expect(items.map((item) => item.id)).toEqual([
+      "model:devin:adaptive",
+      "model:devin:pair-alpha-x",
+      "sub:devin:swe",
+      "model:devin:swe-2-1-medium",
+      "models:devin",
+      "model:devin:claude-opus-5-6",
+    ]);
+  });
 });

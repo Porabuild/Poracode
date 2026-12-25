@@ -61,10 +61,16 @@ impl RunningProcess {
     }
 }
 
-fn spawn_desktop_ipc(root: &Path) -> RunningProcess {
+fn spawn_desktop_ipc(root: &Path, agent_seed: Option<&Path>) -> RunningProcess {
     let home = root.join("home");
     std::fs::create_dir_all(&home).expect("mkdir home");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"));
+    if let Some(seed) = agent_seed {
+        command
+            .env("PORACODE_IS_DEV", "1")
+            .env("PORACODE_DEV_AGENT_STATUS_SEED", seed);
+    }
+    let mut child = command
         .args(["--desktop-ipc", "--root"])
         .arg(root)
         .arg("--exit-on-stdin-eof")
@@ -307,6 +313,38 @@ fn closing_threads_retires_standalone_shells() {
 }
 
 #[test]
+fn desktop_ipc_reconciles_pending_approval_before_ready() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let path = root.join("state.sqlite");
+    let db = EmbeddedDb::open(&path).expect("open db");
+    db.clean_shutdown();
+    drop(db);
+    let conn = rusqlite::Connection::open(&path).expect("open seed");
+    conn.execute_batch("
+        INSERT INTO projects(id,name,location_kind,location_path,created_at)
+          VALUES ('p','test','posix','/tmp','2026-01-01');
+        INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+          VALUES ('t','p','test','test','{}','needs_approval','working','2026-01-01','2026-01-01');
+    ").expect("seed stale approval");
+    drop(conn);
+    let host = spawn_desktop_ipc(root, None);
+    let row: (String, String, Option<String>) = rusqlite::Connection::open(&path)
+        .expect("open")
+        .query_row(
+            "SELECT status,attention,interrupted_turn FROM threads WHERE id='t'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("read reconciled thread");
+    host.shutdown();
+    assert_eq!(
+        row,
+        ("inactive".into(), "none".into(), Some("restart".into()))
+    );
+}
+
+#[test]
 fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path().join("desktop-root");
@@ -318,10 +356,20 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
             .expect("serialize settings"),
     )
     .expect("write test settings.json");
+    let agent_seed = tmp.path().join("installed-agents.json");
+    std::fs::write(
+        &agent_seed,
+        json!({ "version": 99, "wsl": [], "windows": [{
+            "kind": "claude", "installed": true, "version": "2.1.0",
+            "providerMetadata": { "authenticatedAs": "someone@example.test" },
+        }] })
+        .to_string(),
+    )
+    .expect("write installed agents");
     init_temp_git_repo(&repo_dir);
 
     let db_path = root.join("state.sqlite").to_string_lossy().into_owned();
-    let proc1 = spawn_desktop_ipc(&root);
+    let proc1 = spawn_desktop_ipc(&root, Some(&agent_seed));
     let ipc_info = &proc1.ready["desktopIpc"];
     let ipc_addr: SocketAddr = format!(
         "{}:{}",
@@ -354,7 +402,7 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
                     wsl_helpers_dir: root.join("wsl").to_string_lossy().into_owned(),
                     bundled_skills_dir: None,
                     bundled_plugins_dir: None,
-                    secret_storage_key: "test-key".into(),
+                    secret_storage_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=".into(),
                     prefer_ui_responsiveness: Some(true),
                 },
                 desktop: Some(DesktopInitConfig {
@@ -383,6 +431,50 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
     )
     .expect("start-supervisor succeeds natively");
     assert!(start_res.is_null());
+
+    // A mock session keeps the installed app's agents through a full refresh,
+    // saves nothing personal about them, and never updates a real CLI.
+    let mut call = |id: &str, type_: &str, payload: Value| {
+        desktop_request_reply(
+            &mut client,
+            &BackendHostRequest::CallSupervisor {
+                id: id.into(),
+                payload: SupervisorRequest {
+                    id: id.into(),
+                    type_: type_.into(),
+                    payload,
+                },
+            },
+        )
+    };
+    let refreshed = call("rpc-agents", "refreshAgentStatuses", json!({})).expect("refresh agents");
+    let installed: Vec<_> = refreshed["windows"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .filter(|agent| agent["installed"] == true)
+        .map(|agent| (agent["kind"].as_str(), agent["version"].as_str()))
+        .collect();
+    assert_eq!(installed, [(Some("claude"), Some("2.1.0"))]);
+    let saved = std::fs::read_to_string(root.join("cache/agent-status-cache.json"))
+        .expect("saved agent statuses");
+    assert!(!saved.contains("someone@example.test"));
+    // A WSL target has nothing to run here, should the refusal ever regress.
+    let refused = call(
+        "rpc-update",
+        "updateAgentBinary",
+        json!({ "agentKind": "claude", "envKind": "wsl", "wslDistro": "none" }),
+    )
+    .expect_err("mock sessions refuse updates");
+    assert!(refused.contains("mock agents"), "{refused}");
+
+    let refused = call(
+        "rpc-packages",
+        "manageAgentPlugins",
+        json!({ "agentKind": "opencode", "action": "list", "env": { "kind": "native" } }),
+    )
+    .expect_err("mock sessions never list packages through the CLI");
+    assert!(refused.contains("mock agents"), "{refused}");
 
     let location = local_project_location(&repo_dir);
 
@@ -755,6 +847,7 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         scrollback,
         sessions,
     ));
+    let seeded = Arc::clone(&db);
     let mcp = AppControlsMcpServer::new(
         "mcp-tok".to_owned(),
         "2.0.0".to_owned(),
@@ -764,8 +857,27 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         None,
     )
     .with_native_supervisor(Arc::clone(&native));
+    // The tools name a catalog project and the calling thread, never a path.
+    seeded
+        .execute_op(
+            "upsert_project",
+            &json!({"project": {"id": "p", "name": "Project", "location": location,
+                "createdAt": "2026-01-01T00:00:00.000Z"}, "sortOrder": 0}),
+        )
+        .expect("seed project");
+    let thread = json!({"id": "t", "projectId": "p", "title": "t", "agentKind": "sample",
+        "config": {"model": "m"}, "status": "idle", "attention": "none",
+        "canResumeWithConfig": false, "archived": false, "done": false, "starred": false,
+        "presentationMode": "gui", "createdAt": "2026-01-01T00:00:00.000Z",
+        "updatedAt": "2026-01-01T00:00:00.000Z"});
+    seeded
+        .upsert_thread(&thread, 0, &EventBus::new())
+        .expect("seed thread");
 
-    let mcp_headers = [("authorization".to_owned(), "Bearer mcp-tok".to_owned())];
+    let mcp_headers = [
+        ("authorization".to_owned(), "Bearer mcp-tok".to_owned()),
+        ("host".to_owned(), "127.0.0.1".to_owned()),
+    ];
     let init_body = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -790,7 +902,7 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         "method": "tools/call",
         "params": {
             "name": "git_status",
-            "arguments": { "projectLocation": location },
+            "arguments": { "projectId": "p" },
         }
     })
     .to_string();
@@ -817,7 +929,13 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         }
     })
     .to_string();
-    let term_call = mcp.handle_http_request("POST", "/mcp", "", &mcp_headers, term_body.as_bytes());
+    let term_call = mcp.handle_http_request(
+        "POST",
+        "/mcp",
+        "thread=t",
+        &mcp_headers,
+        term_body.as_bytes(),
+    );
     assert_eq!(
         term_call.status,
         200,

@@ -235,7 +235,7 @@ export function TerminalSettings(props: TerminalSettingsProps = {}) {
         title={t`Browser pick target (CLI threads)`}
         description={
           <Trans>
-            Where a browser element-picker selection goes in terminal-native threads. A collapsed
+            Where picked page elements and canvas prompts go in terminal-native threads. A collapsed
             composer always routes to the terminal.
           </Trans>
         }

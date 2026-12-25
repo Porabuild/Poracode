@@ -15,8 +15,10 @@
 import { StringDecoder } from "node:string_decoder";
 import { win32 } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import type { RuntimeEvent } from "@/shared/contracts";
+import { z } from "zod";
+import type { AgentSlashCommand, PromptSegment, RuntimeEvent } from "@/shared/contracts";
 import { threadConfigSchema, type ThreadConfig } from "@/shared/contracts/config";
+import { promptSegmentSchema } from "@/shared/contracts/thread";
 import {
   BUILT_IN_MCP_SERVER_IDS,
   BUILT_IN_MCP_SERVER_NAMES,
@@ -24,12 +26,21 @@ import {
   mcpServerSchema,
   type McpServer,
 } from "@/shared/contracts/mcpServer";
+import { diagnosticSecrets, redactDiagnosticText } from "./redactDiagnostics";
+import { runtimeEventLines } from "./runtimeEventFrames";
 
-/** Version of the request/event contract implemented here. */
-export const SIDECAR_PROTOCOL_VERSION = 4;
+/**
+ * Version of the request/event contract implemented here; keep equal to the
+ * Rust `SIDECAR_PROTOCOL_VERSION`. Version 5 replaces the narrowed text, tool,
+ * request and warning events with `runtime_event` carrying any canonical
+ * `RuntimeEvent`, so neither side can read the other's version 4 stream.
+ * Version 6 adds `start_session.agentSettings`, `invoke_session_action`, the
+ * `thinking` and `workflows` prompt settings and `session_status.slashCommands`.
+ */
+export const SIDECAR_PROTOCOL_VERSION = 6;
 
 /** Default sessions one sidecar process may serve at once. */
-export const DEFAULT_MAX_CONCURRENT_SESSIONS = 8;
+export const DEFAULT_MAX_CONCURRENT_SESSIONS = 256;
 
 /** Default idle timeout the host lifecycle enforces (see {@link SidecarPolicy}). */
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
@@ -85,6 +96,8 @@ export interface SidecarStartSessionRequest {
   readonly resumeSessionId?: string;
   readonly profileEnv?: Readonly<Record<string, string>>;
   readonly mcpServers?: readonly McpServer[];
+  /** The provider's saved settings as they apply to this machine. */
+  readonly agentSettings?: Record<string, boolean | string>;
 }
 
 /** Send a user prompt to an existing session. */
@@ -93,10 +106,14 @@ export interface SidecarSendPromptRequest {
   readonly sessionId: string;
   readonly turnId: string;
   readonly prompt: string;
+  /** The message's parts; providers build native attachments from them. */
+  readonly segments?: PromptSegment[];
   readonly config?: SidecarPromptConfig;
   readonly mcpServers?: readonly McpServer[];
   readonly relayPath?: string;
 }
+
+const sidecarSegmentsSchema = promptSegmentSchema.array().optional();
 
 const sidecarPromptConfigSchema = threadConfigSchema
   .pick({
@@ -104,6 +121,8 @@ const sidecarPromptConfigSchema = threadConfigSchema
     effort: true,
     contextSize: true,
     fast: true,
+    thinking: true,
+    workflows: true,
     mode: true,
     approvalPolicy: true,
     approvalsReviewer: true,
@@ -117,6 +136,8 @@ export type SidecarPromptConfig = Pick<
   | "effort"
   | "contextSize"
   | "fast"
+  | "thinking"
+  | "workflows"
   | "mode"
   | "approvalPolicy"
   | "approvalsReviewer"
@@ -152,6 +173,7 @@ export interface SidecarSteerTurnRequest {
   readonly sessionId: string;
   readonly turnId: string;
   readonly prompt: string;
+  readonly segments?: PromptSegment[];
   readonly config?: SidecarPromptConfig;
 }
 
@@ -179,6 +201,15 @@ export interface SidecarRestoreRevertAnchorRequest {
   readonly anchor: unknown;
 }
 
+/** Run one of the provider's session actions. */
+export interface SidecarInvokeSessionActionRequest {
+  readonly type: "invoke_session_action";
+  readonly rpcId: string;
+  readonly sessionId: string;
+  readonly actionId: string;
+  readonly payload: unknown;
+}
+
 /** Ask the sidecar to exit after it settles its sessions. */
 export interface SidecarShutdownRequest {
   readonly type: "shutdown";
@@ -196,6 +227,7 @@ export type SidecarRequest =
   | SidecarRollbackRequest
   | SidecarCreateRevertAnchorRequest
   | SidecarRestoreRevertAnchorRequest
+  | SidecarInvokeSessionActionRequest
   | SidecarShutdownRequest;
 
 /** First frame after the sidecar is ready to serve sessions. */
@@ -211,38 +243,14 @@ export interface SidecarSessionStartedEvent {
   readonly sessionId: string;
 }
 
-/** Incremental assistant text for one turn. */
-export interface SidecarTextDeltaEvent {
-  readonly type: "text_delta";
-  readonly sessionId: string;
-  readonly turnId: string;
-  readonly delta: string;
-}
-
-/** Additional canonical streaming and accounting events for one turn. */
+/**
+ * One canonical runtime event, unchanged apart from turn ids. It is not tied to
+ * a host turn: providers also report between turns and start turns themselves.
+ */
 export interface SidecarRuntimeEvent {
   readonly type: "runtime_event";
   readonly sessionId: string;
-  readonly turnId: string;
-  readonly event: Extract<
-    RuntimeEvent,
-    { type: "content.delta" | "usage.spent" | "context.updated" }
-  >;
-}
-
-/** Phase of one streamed tool call. */
-export type SidecarToolCallStatus = "running" | "completed" | "failed";
-
-/** A tool call started, completed, or failed. */
-export interface SidecarToolCallEvent {
-  readonly type: "tool_call";
-  readonly sessionId: string;
-  readonly turnId: string;
-  readonly toolCallId: string;
-  readonly name: string;
-  readonly status: SidecarToolCallStatus;
-  readonly input?: unknown;
-  readonly result?: unknown;
+  readonly event: RuntimeEvent;
 }
 
 /** A turn finished and the session is idle again. */
@@ -253,30 +261,6 @@ export interface SidecarTurnCompletedEvent {
   readonly stopReason?: string;
 }
 
-/** An interactive request (approval, question, elicitation) opened on a session. */
-export interface SidecarRequestOpenedEvent {
-  readonly type: "request_opened";
-  readonly sessionId: string;
-  readonly requestId: string;
-  readonly method: string;
-  readonly params: unknown;
-}
-
-/** A previously opened interactive request resolved on a session. */
-export interface SidecarRequestResolvedEvent {
-  readonly type: "request_resolved";
-  readonly sessionId: string;
-  readonly requestId: string;
-}
-
-/** A session notice that may arrive after the final turn result. */
-export interface SidecarSessionWarningEvent {
-  readonly type: "session_warning";
-  readonly sessionId: string;
-  readonly message: string;
-  readonly presentation: "notice";
-}
-
 /** Session-level status, attention, or resume-reference update. */
 export interface SidecarSessionStatusEvent {
   readonly type: "session_status";
@@ -284,6 +268,8 @@ export interface SidecarSessionStatusEvent {
   readonly status: string;
   readonly attention?: string;
   readonly providerSessionId?: string;
+  /** Present when the session's own command inventory changed. */
+  readonly slashCommands?: readonly AgentSlashCommand[];
 }
 
 /** Correlated response to an interactive or control RPC request. */
@@ -309,19 +295,23 @@ export interface SidecarErrorEvent {
 export type SidecarEvent =
   | SidecarHelloEvent
   | SidecarSessionStartedEvent
-  | SidecarTextDeltaEvent
   | SidecarRuntimeEvent
-  | SidecarToolCallEvent
   | SidecarTurnCompletedEvent
-  | SidecarRequestOpenedEvent
-  | SidecarRequestResolvedEvent
   | SidecarSessionStatusEvent
-  | SidecarSessionWarningEvent
   | SidecarRpcResultEvent
   | SidecarErrorEvent;
 
 /** Stop reason the loop reports for a cancelled turn. */
 export const SIDECAR_CANCELLED_STOP_REASON = "cancelled";
+
+/**
+ * `invoke_session_action` id the host sends before it ends a session the user
+ * stopped. The result's `warning` names work that could not be confirmed
+ * stopped. Mirrored in the Rust sidecar bridge.
+ */
+export const SIDECAR_FORCE_STOP_ACTION = "host.force-stop";
+/** Hands `payload.text` to the running turn; settles once the model has it. */
+export const SIDECAR_STEER_CONTEXT_ACTION = "host.steer-context";
 
 /** Per-turn handle the loop gives the driver. */
 export interface SidecarTurnContext {
@@ -349,13 +339,13 @@ export interface SidecarTurnResult {
  * name.
  */
 export interface SidecarSessionDriver {
-  /** Register an out-of-band emitter for session-scoped events (`request_opened`, `session_status`, ...). */
+  /** Register an out-of-band emitter for session-scoped events (`runtime_event`, `session_status`, ...). */
   setEmitter?(emit: (event: SidecarEvent) => void): void;
   /** Start one session and resolve once it accepts prompts. */
   startSession(request: SidecarStartSessionRequest): void | Promise<void>;
   /**
-   * Run one turn, streaming `text_delta` and `tool_call` events through the
-   * turn context. The loop emits `turn_completed` when the returned promise
+   * Run one turn, streaming `runtime_event` frames to the host. The loop emits
+   * `turn_completed` when the returned promise
    * settles, or immediately with {@link SIDECAR_CANCELLED_STOP_REASON} when
    * the host cancels the turn.
    */
@@ -377,6 +367,8 @@ export interface SidecarSessionDriver {
   createRevertAnchor?(request: SidecarCreateRevertAnchorRequest): unknown | Promise<unknown>;
   /** Restore conversation state to a previously captured revert anchor. */
   restoreRevertAnchor?(request: SidecarRestoreRevertAnchorRequest): unknown | Promise<unknown>;
+  /** Run a provider session action and resolve with its result. */
+  invokeSessionAction?(request: SidecarInvokeSessionActionRequest): unknown | Promise<unknown>;
   /** Release every session before the process exits. */
   shutdown?(): void | Promise<void>;
 }
@@ -511,6 +503,10 @@ export function isScopedWslMcpServer(server: McpServer, relayPath: string | unde
   );
 }
 
+const sidecarAgentSettingsSchema = z
+  .record(z.string(), z.union([z.boolean(), z.string()]))
+  .optional();
+
 function requiredString(frame: FrameRecord, key: string): string | undefined {
   const value = frame[key];
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -591,8 +587,12 @@ class NdjsonEventWriter {
 
   write(event: SidecarEvent): void {
     if (this.closed) return;
-    const line = `${JSON.stringify(event)}\n`;
-    this.queue = this.queue.then(() => this.writeLine(line));
+    const lines =
+      event.type === "runtime_event"
+        ? // The host's limit counts the newline.
+          runtimeEventLines(event, DEFAULT_MAX_FRAME_BYTES - 1)
+        : [JSON.stringify(event)];
+    for (const line of lines) this.queue = this.queue.then(() => this.writeLine(`${line}\n`));
   }
 
   async flush(): Promise<void> {
@@ -778,6 +778,11 @@ export async function runSidecarLoop(
       );
       return;
     }
+    const agentSettings = sidecarAgentSettingsSchema.safeParse(frame.agentSettings);
+    if (!agentSettings.success) {
+      failInvalidFrame(frame, "start_session agent settings are invalid");
+      return;
+    }
     if (sessions.has(sessionId) || endingSessions.has(sessionId)) {
       emitError({
         sessionId,
@@ -809,6 +814,7 @@ export async function runSidecarLoop(
       ...(resumeSessionId.value !== undefined ? { resumeSessionId: resumeSessionId.value } : {}),
       ...(profileEnv !== undefined ? { profileEnv: profileEnv as Record<string, string> } : {}),
       ...(mcpServers.length > 0 ? { mcpServers } : {}),
+      ...(agentSettings.data ? { agentSettings: agentSettings.data } : {}),
     };
     const session: LiveSession = {
       sessionId,
@@ -832,12 +838,16 @@ export async function runSidecarLoop(
         if (sessions.get(sessionId) !== session) return;
         sessions.delete(sessionId);
         session.activeTurn = null;
+        const { profileEnv: launchEnv, mcpServers: launchServers } = request;
         emitError({
           sessionId,
           code: "session_start_failed",
           message:
-            request.mcpServers?.length || request.profileEnv !== undefined
-              ? "Sidecar provider session failed to start."
+            launchEnv !== undefined || launchServers?.length
+              ? redactDiagnosticText(
+                  errorMessage(error),
+                  diagnosticSecrets(launchEnv, launchServers),
+                )
               : errorMessage(error),
           fatal: false,
         });
@@ -893,6 +903,12 @@ export async function runSidecarLoop(
       emit({ type: "turn_completed", sessionId, turnId, stopReason: "failed" });
       return;
     }
+    const segments = sidecarSegmentsSchema.safeParse(frame.segments);
+    if (!segments.success) {
+      emitError({ sessionId, code: "turn_failed", message: "Invalid prompt segments." });
+      emit({ type: "turn_completed", sessionId, turnId, stopReason: "failed" });
+      return;
+    }
     if (
       !mcpServers ||
       (session.isWsl && mcpServers.some((server) => !isScopedWslMcpServer(server, relayPath)))
@@ -914,6 +930,7 @@ export async function runSidecarLoop(
       sessionId,
       turnId,
       prompt: frame.prompt,
+      ...(segments.data ? { segments: segments.data } : {}),
       ...(config?.success ? { config: config.data } : {}),
       ...(frame.mcpServers !== undefined ? { mcpServers } : {}),
       ...(relayPath !== undefined ? { relayPath } : {}),
@@ -1013,9 +1030,9 @@ export async function runSidecarLoop(
       });
       return;
     }
+    // Without a host turn the provider may still be running one it started itself.
     const activeTurn = session.activeTurn;
-    if (!activeTurn) return;
-    if (turnId.value !== undefined && activeTurn.turnId !== turnId.value) return;
+    if (activeTurn && turnId.value !== undefined && activeTurn.turnId !== turnId.value) return;
 
     const request: SidecarCancelRequest = {
       type: "cancel",
@@ -1044,6 +1061,7 @@ export async function runSidecarLoop(
         fatal: false,
       });
     }
+    if (!activeTurn) return;
     activeTurn.controller.abort();
     settleTurn(session, activeTurn, SIDECAR_CANCELLED_STOP_REASON);
   };
@@ -1133,7 +1151,13 @@ export async function runSidecarLoop(
     const turnId = requiredString(frame, "turnId");
     const config =
       frame.config === undefined ? undefined : sidecarPromptConfigSchema.safeParse(frame.config);
-    if (!turnId || typeof frame.prompt !== "string" || (config && !config.success)) {
+    const segments = sidecarSegmentsSchema.safeParse(frame.segments);
+    if (
+      !turnId ||
+      typeof frame.prompt !== "string" ||
+      (config && !config.success) ||
+      !segments.success
+    ) {
       const rpcId = requiredString(frame, "rpcId");
       failInvalidFrame(frame, "steer_turn requires turnId, prompt, and valid configuration");
       if (rpcId) {
@@ -1153,6 +1177,7 @@ export async function runSidecarLoop(
         sessionId,
         turnId,
         prompt: String(frame.prompt),
+        ...(segments.data ? { segments: segments.data } : {}),
         ...(config?.success ? { config: config.data } : {}),
       });
       return undefined;
@@ -1233,6 +1258,32 @@ export async function runSidecarLoop(
     });
   };
 
+  const handleInvokeSessionAction = (frame: FrameRecord): void => {
+    const actionId = requiredString(frame, "actionId");
+    if (!actionId || !isRecord(frame.payload)) {
+      const rpcId = requiredString(frame, "rpcId");
+      failInvalidFrame(frame, "invoke_session_action requires actionId and a payload object");
+      if (rpcId) {
+        emitRpcResult(rpcId, requiredString(frame, "sessionId") ?? undefined, false, {
+          error: "invoke_session_action requires actionId and a payload object",
+        });
+      }
+      return;
+    }
+    runSessionRpc(frame, "invoke_session_action", async (_session, sessionId) => {
+      if (!driver.invokeSessionAction) {
+        throw new Error("Sidecar driver does not support invoke_session_action");
+      }
+      return driver.invokeSessionAction({
+        type: "invoke_session_action",
+        rpcId: String(frame.rpcId),
+        sessionId,
+        actionId,
+        payload: frame.payload,
+      });
+    });
+  };
+
   const handleFrame = (line: string): void => {
     let parsed: unknown;
     try {
@@ -1284,6 +1335,9 @@ export async function runSidecarLoop(
         return;
       case "restore_revert_anchor":
         handleRestoreRevertAnchor(parsed);
+        return;
+      case "invoke_session_action":
+        handleInvokeSessionAction(parsed);
         return;
       case "shutdown":
         stopReason = "shutdown";

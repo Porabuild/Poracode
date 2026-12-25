@@ -47,6 +47,7 @@ import {
 import { cycleRecentThread } from "@/renderer/actions/recentThreadCycle";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
+import { revealRightPanelTab } from "@/renderer/state/panelFocusScope";
 import { useGlobalTerminalStore } from "@/renderer/state/globalTerminalStore";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -251,10 +252,10 @@ function baseCommands(): AppCommand[] {
     },
     {
       id: "thread.star",
-      title: msg`Toggle star`,
-      subtitle: msg`Star or unstar the current chat or model`,
+      title: msg`Pin chat or favorite model`,
+      subtitle: msg`Toggle the pin on the current chat, or the favorite on the selected model`,
       group: msg`Thread`,
-      keywords: ["star", "unstar", "favorite", "favourite", "pin"],
+      keywords: ["star", "unstar", "favorite", "favourite", "pin", "unpin"],
       // Threads mirror archive scope; drafts have no thread yet, so they toggle
       // the selected model favorite instead.
       when: "(hasThread && (sidebarFocus || panelFocus)) || draftView",
@@ -642,21 +643,21 @@ function closeFocusedPane(): void {
 }
 
 /**
- * Context-aware star toggle. In a thread the "current chat" is the focused
- * thread, so we flip its star. On the new-thread (draft) screen there is no
- * chat yet, so we flip the favorite on the model selected in the composer —
- * read from the project's persisted draft config, which updates on every model
- * pick. The draft has no active presentation mode to scope by, so the favorite
- * is toggled across every mode; the agent's last-used mode is only used to key
- * a freshly-added entry.
+ * Context-aware pin/favorite toggle. In a thread the "current chat" is the
+ * focused thread, so we flip its pin (persisted as `starred`). On the
+ * new-thread (draft) screen there is no chat yet, so we flip the favorite on
+ * the model selected in the composer — read from the project's persisted draft
+ * config, which updates on every model pick. The draft has no active
+ * presentation mode to scope by, so the favorite is toggled across every mode;
+ * the agent's last-used mode is only used to key a freshly-added entry.
  */
 function toggleStarCurrent(): void {
   const active = resolveActiveContext();
   if (active.thread) {
     const thread = active.thread;
-    const willStar = !thread.starred;
+    const willPin = !thread.starred;
     toggleStarThread(thread.id);
-    toast.success(willStar ? i18n._(msg`Chat starred`) : i18n._(msg`Chat unstarred`));
+    toast.success(willPin ? i18n._(msg`Chat pinned to top`) : i18n._(msg`Chat unpinned`));
     return;
   }
 
@@ -734,6 +735,7 @@ function runTerminalCommand(args: unknown): void {
   if (useSharedSettings.getState().autoShowTerminalPanel) {
     if (worktreePath) terminal.openWorktreePanel(active.project.id, worktreePath);
     else terminal.openPanel(active.project.id);
+    revealRightPanelTab("terminal");
   }
   terminal.setActiveTab(tab.id);
 

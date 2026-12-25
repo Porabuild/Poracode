@@ -556,3 +556,54 @@ it("renders an embedded video once and keeps inline prose video links as badges 
     cleanup();
   }
 }, 30_000);
+
+it.each(["", "markdown"])(
+  "aligns diagram borders after icon and emoji glyphs (%s fence)",
+  async (info) => {
+    await setViewport(900);
+    const container = renderFence(
+      [
+        `\`\`\`${info}`,
+        "┌─────────────────────────────┐",
+        "│ ⎇ steady-ibis…      🗑  ≡  ⟳ │",
+        "│     Working tree clean      │",
+        "│ [ ⇅ Sync                 ▾] │",
+        "│ 🔗 Link PR…                 │",
+        // One space too many: only plain fences correct the source spacing.
+        ...(info ? [] : ["│ ⎇ steady-ibis…  🔗   🗑  ≡  ⟳ │"]),
+        "└─────────────────────────────┘",
+        "```",
+      ].join("\n"),
+    );
+    if (info) await expectHighlightedFence(container);
+    const { pre } = fenceParts(container);
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    const rows = new Map<number, number>();
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const match of (node.textContent ?? "").matchAll(/[┐│┘]/g)) {
+        const range = document.createRange();
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + 1);
+        const rect = range.getBoundingClientRect();
+        const top = Math.round(rect.top);
+        rows.set(top, Math.max(rows.get(top) ?? 0, rect.right));
+      }
+    }
+    const edges = [...rows.values()];
+    expect(edges).toHaveLength(info ? 6 : 7);
+    expect(Math.max(...edges) - Math.min(...edges)).toBeLessThan(0.5);
+  },
+);
+
+it("copies the source spacing of a corrected diagram", async () => {
+  const source = "┌───────┐\n│ 🔗   a │\n└───────┘";
+  const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  try {
+    const { copy, pre } = fenceParts(renderFence(`\`\`\`\n${source}\n\`\`\``));
+    expect(pre.textContent).toContain("│ 🔗  a │");
+    fireEvent.click(copy);
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(source));
+  } finally {
+    writeText.mockRestore();
+  }
+});

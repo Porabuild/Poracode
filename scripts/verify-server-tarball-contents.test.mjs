@@ -60,7 +60,12 @@ void test("tarball verification follows host and cross-target overlay manifest p
       mkdir(join(stage, "resources", "relay", "darwin-universal"), { recursive: true }),
       mkdir(overlay, { recursive: true }),
     ]);
+    const sdk = "lib/node_modules/@anthropic-ai/claude-agent-sdk";
+    await mkdir(join(stage, sdk), { recursive: true });
     await Promise.all([
+      ...["package.json", "sdk.mjs", "LICENSE.md"].map((file) =>
+        writeFile(join(stage, sdk, file), "sdk"),
+      ),
       writeFile(join(stage, "npm-shrinkwrap.json"), "{}"),
       writeFile(join(stage, "lib", "sidecarEntry.cjs"), "module.exports = {};"),
       writeFile(join(stage, "renderer", "index.html"), "ok"),
@@ -112,6 +117,7 @@ void test("tarball verification follows host and cross-target overlay manifest p
 
     for (const [member, pattern] of [
       ["lib/sidecarEntry.cjs", /lib\/sidecarEntry\.cjs/u],
+      [`${sdk}/sdk.mjs`, /claude-agent-sdk\/sdk\.mjs/u],
       [
         "resources/wsl-helpers/pi-mcp-extension.mjs",
         /resources\/wsl-helpers\/pi-mcp-extension\.mjs/u,
@@ -185,7 +191,7 @@ void test("required members include Windows server native and host helper paths"
       "resources/service-launcher/manifest.json",
       "resources/service-launcher/win32-x64/service-launcher-v1.exe",
       "resources/pty-job-owner/manifest.json",
-      "resources/pty-job-owner/win32-x64/pty-job-owner-v1.exe",
+      "resources/pty-job-owner/win32-x64/poracode-pty-job-owner.exe",
       "resources/execd/manifest.json",
       "resources/execd/win32-x64/execd-v1.exe",
       "resources/credstore/manifest.json",

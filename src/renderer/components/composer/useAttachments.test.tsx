@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "@/renderer/testUtils/clientDraftDatabase";
+import { draftContentSchema } from "@/renderer/state/composerDrafts/checkpointSchema";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -108,6 +109,43 @@ describe("client-owned composer attachments", () => {
       { kind: "attachment", path, mimeType: "image/png" },
     ]);
     expect(bridge.saveClipboardImage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a canvas prompt on its image through a saved draft and a failed send", async () => {
+    const file = new File([new Uint8Array([1])], "page-edited.png", { type: "image/png" });
+    const area = { prompt: "Make this bigger", sourceUrl: "https://shop.test/cart" };
+    const { result } = renderHook(() => useAttachments());
+    await act(async () => {
+      await result.current.addClipboardImage(file, area);
+    });
+    const { path } = result.current.attachments[0]!;
+    const saved = draftContentSchema.parse(
+      JSON.parse(
+        JSON.stringify({ segments: [], attachments: result.current.getDraftAttachments() }),
+      ),
+    );
+    act(() => result.current.clearAll());
+    act(() => result.current.restore(saved.attachments));
+    expect(result.current.attachments[0]).toMatchObject({ path, ...area });
+    expect(result.current.toSegments([{ kind: "text", content: "Hi" }])).toEqual([
+      { kind: "text", content: "Hi" },
+      { kind: "attachment", path, mimeType: "image/png" },
+      {
+        kind: "text",
+        content:
+          "\n\nCanvas area 1 of 1 (the last attached image), from https://shop.test/cart:\nMake this bigger\n",
+      },
+    ]);
+    act(() => result.current.removeAttachment(result.current.attachments[0]!.id));
+    expect(result.current.toSegments()).toEqual([]);
+  });
+
+  it("opens a draft saved before images could carry a prompt", () => {
+    const attachments = [{ id: "a", path: "/tmp/a.png", name: "a.png", isImage: true }];
+    expect(draftContentSchema.parse({ segments: [], attachments })).toEqual({
+      segments: [],
+      attachments,
+    });
   });
 
   it.each(["remove", "clear", "restore"] as const)(

@@ -1,9 +1,13 @@
+import { AlertTriangle } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { PixelLoader } from "@/renderer/components/common";
+import { usePrMergeReadiness } from "@/renderer/hooks/usePrMergeReadiness";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { reviewCacheMatchesSource } from "@/renderer/utils/forgeReviews";
+import { normalizeMergeQueueRemovalReason } from "@/renderer/utils/prStatus";
 import { usePrDetailScope } from "../detail/prDetailScope";
 import { usePrFlow } from "../detail/prFlow";
+import { PrStackSection } from "../detail/PrStackSection";
 import { PrLoadError } from "../parts/PrLoadError";
 import { ActivityComposer } from "./ActivityComposer";
 import { ActivityFeed } from "./ActivityFeed";
@@ -13,6 +17,8 @@ import { RailChecks } from "./RailChecks";
 import { RailLabels } from "./RailLabels";
 import { RailMergeStatus } from "./RailMergeStatus";
 import { RailReviewers } from "./RailReviewers";
+import { isolatePrStack } from "@/shared/prStacks";
+import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
 /**
  * Description, reactions, activity and composer in the main column, with merge
@@ -23,11 +29,59 @@ export function SummaryTab() {
   const { t } = useLingui();
   const scope = usePrDetailScope();
   const { flow } = usePrFlow();
-  const ready = useGitStore((s) =>
+  const details = useGitStore((s) =>
     reviewCacheMatchesSource(scope.source, s.prDetails[scope.cacheKey]?.source)
-      ? s.prDetails[scope.cacheKey] !== undefined
-      : false,
+      ? s.prDetails[scope.cacheKey]
+      : undefined,
   );
+  const ready = details !== undefined;
+  const storedStack = useGitStore((s) => s.prStacks[scope.cacheKey]);
+  const stack = storedStack ? isolatePrStack(storedStack, scope.prNumber) : null;
+  const readiness = usePrMergeReadiness(scope.prKey, scope.cacheKey, scope.projectId);
+  const removal = details?.mergeQueueRemoval;
+  const removalBanner =
+    removal && !details?.isInMergeQueue ? (
+      <div
+        role="status"
+        className="flex items-center gap-2 rounded-4xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5 text-xs font-medium text-warning"
+      >
+        <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+        <span>
+          {normalizeMergeQueueRemovalReason(removal.reason) === "checks-failed" ? (
+            <Trans>Removed from merge queue: checks failed</Trans>
+          ) : normalizeMergeQueueRemovalReason(removal.reason) === "merge-conflict" ? (
+            <Trans>Removed from merge queue: merge conflict</Trans>
+          ) : (
+            <Trans>Removed from merge queue</Trans>
+          )}
+        </span>
+      </div>
+    ) : null;
+  const stackSection =
+    stack && stack.layers.length > 1 ? (
+      <PrStackSection
+        currentPrNumber={scope.prNumber}
+        stack={stack}
+        preferredMethod={readiness.preferredMethod}
+        supportsStacks={scope.source?.capabilities.stacks}
+        supportsStackActions={scope.source?.capabilities.stackActions}
+        pendingAction={scope.actions.pendingAction}
+        onSelectPr={(prNumber) =>
+          openPullRequestReview({
+            projectId: scope.projectId,
+            worktreePath: scope.worktreePath,
+            prNumber,
+          })
+        }
+        {...(scope.readOnly
+          ? {}
+          : {
+              onLinkStack: scope.actions.handleLinkPrStack,
+              onRestack: scope.actions.handleRestackPr,
+              onMergeStack: scope.actions.handleMergePrStack,
+            })}
+      />
+    ) : null;
 
   if (!ready) {
     return scope.loadError ? (
@@ -50,6 +104,8 @@ export function SummaryTab() {
         <aside aria-label={t`Pull request details`}>
           <RailMergeStatus />
         </aside>
+        {removalBanner}
+        {stackSection}
         <DescriptionCard />
         <ActivityFeed />
         <ActivityComposer />
@@ -66,6 +122,8 @@ export function SummaryTab() {
     <div className="@container h-full min-h-0 overflow-y-auto">
       <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 px-6 py-4 @[900px]:grid-cols-[minmax(0,1fr)_17rem]">
         <div className="flex min-w-0 flex-col gap-5">
+          {removalBanner}
+          {stackSection}
           <DescriptionCard />
           <ActivityFeed />
           <ActivityComposer />

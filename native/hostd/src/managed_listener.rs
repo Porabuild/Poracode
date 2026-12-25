@@ -3,7 +3,7 @@
 //! authenticated before parsing any user-controlled HTTP bytes.
 use aws_lc_rs::hmac;
 mod compression;
-mod file_media;
+pub(crate) mod file_media;
 mod handshake;
 mod http1;
 mod ingress;
@@ -13,7 +13,7 @@ mod probe;
 mod resume;
 mod sockets;
 mod websocket;
-mod ws;
+pub(crate) mod ws;
 use ingress::Ingress;
 use serde::Deserialize;
 use serde_json::{Value, json};

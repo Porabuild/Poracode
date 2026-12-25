@@ -249,7 +249,7 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), AttachmentEr
         let _ = std::fs::remove_file(&temp);
         return Err(AttachmentError::Storage);
     }
-    std::fs::rename(&temp, dir.join(name)).map_err(|_| {
+    crate::private_file::rename(&temp, &dir.join(name)).map_err(|_| {
         let _ = std::fs::remove_file(&temp);
         AttachmentError::Storage
     })

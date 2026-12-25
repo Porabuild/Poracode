@@ -13,6 +13,7 @@
 //! WS Ping gets a Pong echo, and Close ends cleanly. Frames with RSV bits or
 //! unknown opcodes close with 1002.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -20,15 +21,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::http::Connection;
-
 use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
-use serde_json::{Map, Value, json};
+use flate2::{read::DeflateDecoder, write::DeflateEncoder};
+use serde_json::{Value, json};
 
 use crate::events::{BusMessage, EventBus, ReplayPlan, V3LiveSink};
 use crate::supervisor_bridge::{SupervisorBridgeClient, SupervisorBridgeError};
+
+mod terminal_delivery;
+mod terminal_watch;
+mod views;
+pub(crate) use terminal_delivery::TerminalDeliveries;
+use terminal_watch::*;
+pub(crate) use views::{BrowserWatches, NativeRequest};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -53,18 +59,33 @@ const CLOSE_POLICY_VIOLATION: u16 = 1008;
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Poll sleep when non-Unix or unattached test socket is idle vs flushing buffered outbound bytes.
 const IDLE_POLL_MS: u64 = 10;
+/// How often each connection proves that its session and its peer still exist.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const FLUSH_POLL_MS: u64 = 1;
 const CLOSE_DRAIN_MS: u64 = 50;
 const MAX_RETAINED_OUTBOUND_CAPACITY: usize = 256 * 1024;
 const MIN_DEFLATE_BYTES: usize = 128;
-const DEFAULT_V2_MAX_CHUNK_BYTES: u64 = 8 * 1024;
-const MIN_V2_MAX_CHUNK_BYTES: u64 = 1024;
-const MAX_V2_MAX_CHUNK_BYTES: u64 = 64 * 1024;
 /// RSV1..RSV3 bits in the first frame byte, and RSV1 (permessage-deflate).
 const RSV_MASK: u8 = 0x70;
 const RSV1_BIT: u8 = 0x40;
 
 static WS_DRAIN: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+fn require_delivery_worker<T>(
+    worker: std::io::Result<T>,
+    outbound: &Mutex<WsOutbound>,
+    bus: &EventBus,
+    connection_id: &str,
+) -> Option<T> {
+    match worker {
+        Ok(handle) => Some(handle),
+        Err(_) => {
+            lock_outbound(outbound).close_abort();
+            bus.unsubscribe(connection_id);
+            None
+        }
+    }
+}
 
 pub(crate) fn wait_for_ws_drain(active: &AtomicU64, timeout: Duration) {
     let guard = WS_DRAIN.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -130,7 +151,7 @@ static WS_DELIVERY_BYTES: AtomicUsize = AtomicUsize::new(0);
 const MAX_TOTAL_DELIVERY_BYTES: usize = 32 * 1024 * 1024;
 
 struct DeliveryMessage {
-    message: BusMessage,
+    message: Option<BusMessage>,
     bytes: usize,
     queued: Arc<AtomicUsize>,
 }
@@ -142,6 +163,47 @@ impl Drop for DeliveryMessage {
     }
 }
 
+/// Waits for the client to take what is already queued.
+struct ReplayDrain<'a> {
+    outbound: &'a Mutex<WsOutbound>,
+    wake: Option<&'a WsWake>,
+    shutdown: &'a AtomicBool,
+    /// Longest wait without a single byte leaving.
+    stall: Duration,
+}
+
+impl ReplayDrain<'_> {
+    /// False when the connection is over. The lock is only held to flush.
+    fn wait(&self, socket: &TcpStream) -> bool {
+        let mut progress = (None, Instant::now());
+        loop {
+            let flushed = {
+                let mut out = lock_outbound(self.outbound);
+                if out.closed || out.revoked.load(Ordering::SeqCst) || !out.flush_outbound() {
+                    return false;
+                }
+                if out.pending_outbound_bytes() == 0 {
+                    return true;
+                }
+                out.flushed_bytes
+            };
+            if progress.0 != Some(flushed) {
+                progress = (Some(flushed), Instant::now());
+            }
+            if self.shutdown.load(Ordering::SeqCst) || progress.1.elapsed() >= self.stall {
+                return false;
+            }
+            match self.wake {
+                Some(wake) => {
+                    wake.wait_writable(socket, IDLE_POLL_MS as i32);
+                    wake.drain();
+                }
+                None => std::thread::sleep(Duration::from_millis(FLUSH_POLL_MS)),
+            }
+        }
+    }
+}
+
 fn reserve_delivery_bytes(counter: &AtomicUsize, bytes: usize, limit: usize) -> bool {
     counter
         .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
@@ -150,25 +212,15 @@ fn reserve_delivery_bytes(counter: &AtomicUsize, bytes: usize, limit: usize) -> 
         .is_ok()
 }
 
-fn delivery_message_bytes(message: &BusMessage) -> usize {
-    struct Counter(usize);
-    impl Write for Counter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(buf.len());
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let value = match message {
-        BusMessage::Shared(_, value)
-        | BusMessage::Desktop(_, value)
-        | BusMessage::TerminalOutput(value) => value,
-    };
-    let mut counter = Counter(64);
-    let _ = serde_json::to_writer(&mut counter, value);
-    counter.0
+fn delivery_message_bytes(message: &BusMessage, measured: &OnceCell<usize>) -> usize {
+    measured
+        .get_or_init(|| {
+            let (BusMessage::Shared(_, value)
+            | BusMessage::Desktop(_, value)
+            | BusMessage::TerminalOutput(value)) = message;
+            crate::events::serialized_json_len(value.as_ref())
+        })
+        .saturating_add(64)
 }
 
 #[derive(Clone)]
@@ -438,22 +490,39 @@ pub(crate) struct WsRevocation {
 
 impl WsRevocation {
     /// Register a fresh latch for `session_id`.
+    #[cfg(test)]
     pub(crate) fn register(registry: &WsRevocationRegistry, session_id: String) -> Self {
+        match Self::try_register(registry, session_id, usize::MAX) {
+            Some(registered) => registered,
+            None => unreachable!("an unbounded registration is never refused"),
+        }
+    }
+
+    /// Register a fresh latch unless `session_id` already has `max` of them.
+    pub(crate) fn try_register(
+        registry: &WsRevocationRegistry,
+        session_id: String,
+        max: usize,
+    ) -> Option<Self> {
         let entry = Arc::new(WsRevocationEntry {
             flag: Arc::new(AtomicBool::new(false)),
             wake: Mutex::new(None),
         });
-        registry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(session_id.clone())
-            .or_default()
-            .push(Arc::clone(&entry));
-        Self {
+        {
+            let mut sessions = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entries = sessions.entry(session_id.clone()).or_default();
+            if entries.len() >= max {
+                return None;
+            }
+            entries.push(Arc::clone(&entry));
+        }
+        Some(Self {
             registry: Arc::clone(registry),
             session_id,
             entry,
-        }
+        })
     }
 
     pub(crate) fn set_wake(&self, sender: WsWakeSender) {
@@ -557,6 +626,12 @@ pub(crate) struct ReplayCursor {
 /// Per-connection Remote-v3 capability & runtime options negotiated at WS upgrade.
 #[derive(Clone, Default)]
 pub(crate) struct WsConnectionOptions {
+    pub local_admin: bool,
+    pub native_request: Option<NativeRequest>,
+    pub computer_use: Option<Arc<crate::computer_use::ComputerUseService>>,
+    pub relay_nonce: Option<String>,
+    pub session_live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    pub heartbeat_interval: Option<Duration>,
     pub desktop_internal: bool,
     pub notices_capable: bool,
     pub notice_db: Option<Arc<crate::db::EmbeddedDb>>,
@@ -576,41 +651,7 @@ fn lock_outbound(outbound: &Mutex<WsOutbound>) -> MutexGuard<'_, WsOutbound> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-#[derive(Clone, Debug)]
-enum TerminalWatchMode {
-    Legacy,
-    Reliable {
-        watch_id: String,
-        generation: Option<String>,
-        sent_through_cursor: u64,
-    },
-}
-
-#[derive(Clone, Debug)]
-struct BaselineChunkSpec {
-    chunk_index: usize,
-    from_cursor: u64,
-    to_cursor: u64,
-    data: String,
-    utf8_bytes: usize,
-}
-
-struct PendingV2Baseline {
-    terminal_id: String,
-    watch_id: String,
-    generation: Option<String>,
-    process_state: String,
-    terminal_size: Value,
-    resume_served: bool,
-    chunks: Vec<BaselineChunkSpec>,
-    max_window_bytes: usize,
-    next_chunk_index: usize,
-    acked_cursor: u64,
-    buffered_live: Vec<Value>,
-    buffered_live_bytes: usize,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(all(test, unix))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_connection(
     stream: TcpStream,
@@ -627,7 +668,7 @@ pub(crate) fn serve_connection(
         .map(|s| (*s).to_owned())
         .collect();
     serve_connection_v3(
-        Connection::from(stream),
+        crate::http::Connection::from(stream),
         leftover,
         key,
         reservation,
@@ -691,11 +732,13 @@ pub(crate) fn serve_connection_v3(
     let has_shutdown_wake = options.shutdown_wakers.is_some() && wake.is_some();
 
     let closed_flag = Arc::new(AtomicBool::new(false));
-    let watched_threads = Arc::new(Mutex::new(HashSet::new()));
+    let watched_threads = Arc::new(Mutex::new(HashMap::new()));
     let outbound = Arc::new(Mutex::new(WsOutbound {
+        vision: Default::default(),
         stream: outbound_stream,
         outbound: Vec::new(),
         outbound_pos: 0,
+        flushed_bytes: 0,
         max_outbound_bytes,
         permessage_deflate,
         closed: false,
@@ -718,6 +761,7 @@ pub(crate) fn serve_connection_v3(
         terminal_watches: HashMap::new(),
         pending_v2_baselines: HashMap::new(),
         watched_threads: Arc::clone(&watched_threads),
+        deliveries: Arc::clone(&bus.terminals),
     }));
     let Ok(outbound_stream_for_sink) = stream.try_clone() else {
         return;
@@ -726,16 +770,26 @@ pub(crate) fn serve_connection_v3(
     let delivery_stop = delivery_tx.clone();
     let delivery_bytes = Arc::new(AtomicUsize::new(0));
 
+    // A replay may exceed the whole outbound budget, so each frame waits for
+    // the client to take the previous one.
+    let drain = ReplayDrain {
+        outbound: &outbound,
+        wake: wake.as_ref(),
+        shutdown,
+        stall: options.heartbeat_interval.unwrap_or(HEARTBEAT_INTERVAL),
+    };
+
     let connection_id = {
-        // Hold `outbound` across sink registration + `ready` + replay so any
-        // concurrent `EventBus::publish` delivers strictly after `ready` and
-        // missed replay frames in sequential order.
+        // Hold `outbound` across sink registration + `ready` so any concurrent
+        // direct sender queues behind `ready`. Live events wait in the delivery
+        // channel until the replay is queued.
         let mut out = lock_outbound(&outbound);
         let closed_for_sink = Arc::clone(&closed_flag);
         let watched_for_sink = Arc::clone(&watched_threads);
+        let deliveries_for_sink = Arc::clone(&bus.terminals);
         let queued_for_sink = Arc::clone(&delivery_bytes);
         let stream_for_sink = outbound_stream_for_sink;
-        let sink: V3LiveSink = Arc::new(move |msg: &BusMessage| {
+        let sink: V3LiveSink = Arc::new(move |msg: &BusMessage, measured| {
             if closed_for_sink.load(Ordering::Acquire) {
                 return;
             }
@@ -743,11 +797,13 @@ pub(crate) fn serve_connection_v3(
                 let Some(tid) = ev.get("threadId").and_then(Value::as_str) else {
                     return;
                 };
-                if !lock_watched(&watched_for_sink).contains(tid) {
-                    return;
+                match lock_watched(&watched_for_sink).get(tid) {
+                    None => return,
+                    Some(true) => deliveries_for_sink.streamed(ev),
+                    Some(false) => {}
                 }
             }
-            let bytes = delivery_message_bytes(msg);
+            let bytes = delivery_message_bytes(msg, measured);
             let local = reserve_delivery_bytes(&queued_for_sink, bytes, max_outbound_bytes);
             let global = local
                 && reserve_delivery_bytes(&WS_DELIVERY_BYTES, bytes, MAX_TOTAL_DELIVERY_BYTES);
@@ -760,20 +816,34 @@ pub(crate) fn serve_connection_v3(
                 return;
             }
             let delivery = DeliveryMessage {
-                message: msg.clone(),
+                message: Some(msg.clone()),
                 bytes,
                 queued: Arc::clone(&queued_for_sink),
             };
             let _ = delivery_tx.send(Some(delivery));
         });
-        let sub = bus.subscribe_v3_sink_and_plan(
+        let sub = bus.subscribe_sink_and_plan(
             options.desktop_internal,
+            !options.local_admin,
             cursor.after_seq,
             cursor.declared_epoch.as_deref(),
             cursor.last_desktop_seq,
             sink,
         );
         let connection_id = sub.connection_id;
+        if let Some(nonce) = options.relay_nonce.as_deref()
+            && options.scopes.contains("session:operate")
+            && !bus.relay.connect(
+                &connection_id,
+                &revocation.session_id,
+                nonce,
+                views::sender(&outbound, &options),
+            )
+        {
+            drop(out);
+            bus.unsubscribe(&connection_id);
+            return;
+        }
         // A live-only client may publish as soon as it sees 101. Subscribe
         // first so those events queue behind ready and any replay.
         if stream.write_all(handshake.as_bytes()).is_err()
@@ -808,24 +878,14 @@ pub(crate) fn serve_connection_v3(
         match sub.replay_plan {
             ReplayPlan::Replay(missed) => {
                 for (seq, event) in &missed {
-                    if let Some((filtered, omitted)) = out.filter_outbound_event(event) {
-                        let mut frame = json!({
-                            "type": "event",
-                            "seq": seq,
-                            "space": "loopback",
-                            "event": filtered,
-                        });
-                        if !omitted.is_empty()
-                            && let Some(obj) = frame.as_object_mut()
-                        {
-                            obj.insert("omittedRuntimeThreadIds".to_owned(), json!(omitted));
-                        }
-                        if !out.enqueue_text(&frame.to_string()) {
-                            out.close_abort();
-                            drop(out);
-                            bus.unsubscribe(&connection_id);
-                            return;
-                        }
+                    drop(out);
+                    let drained = drain.wait(stream.socket());
+                    out = lock_outbound(&outbound);
+                    if !drained || !out.enqueue_bus_event(*seq, event) {
+                        out.close_abort();
+                        drop(out);
+                        bus.unsubscribe(&connection_id);
+                        return;
                     }
                 }
             }
@@ -852,9 +912,12 @@ pub(crate) fn serve_connection_v3(
                             "type": "desktop-event",
                             "seq": dseq,
                             "space": "ipc",
-                            "event": event,
+                            "event": event.as_ref(),
                         });
-                        if !out.enqueue_text(&frame.to_string()) {
+                        drop(out);
+                        let drained = drain.wait(stream.socket());
+                        out = lock_outbound(&outbound);
+                        if !drained || !out.enqueue_text(&frame.to_string()) {
                             out.close_abort();
                             drop(out);
                             bus.unsubscribe(&connection_id);
@@ -903,11 +966,10 @@ pub(crate) fn serve_connection_v3(
                     }
                 }
                 // Keep the reservation with each sequenced event until gaps close.
-                let (terminals, controls): (Vec<_>, Vec<_>) = batch
+                let (mut terminals, controls): (Vec<_>, Vec<_>) = batch
                     .into_iter()
-                    .partition(|msg| matches!(msg.message, BusMessage::TerminalOutput(_)));
-                let merged =
-                    coalesce_bus_batch(terminals.iter().map(|m| m.message.clone()).collect());
+                    .partition(|msg| matches!(msg.message, Some(BusMessage::TerminalOutput(_))));
+                let merged = coalesce_terminal_deliveries(&mut terminals);
                 let mut guard = lock_outbound(&outbound_for_delivery);
                 for delivery in controls {
                     if closed_for_delivery.load(Ordering::Acquire) || !guard.deliver(delivery) {
@@ -926,8 +988,13 @@ pub(crate) fn serve_connection_v3(
                     }
                 }
             }
-        })
-        .ok();
+        });
+    // A connection without a delivery worker cannot make progress.
+    let Some(delivery_handle) =
+        require_delivery_worker(delivery_handle, &outbound, bus, &connection_id)
+    else {
+        return;
+    };
 
     let mut reader = FrameReader {
         stream,
@@ -938,6 +1005,8 @@ pub(crate) fn serve_connection_v3(
         outbound: Arc::clone(&outbound),
         wake,
         has_shutdown_wake,
+        heartbeat: Heartbeat::new(options.heartbeat_interval.unwrap_or(HEARTBEAT_INTERVAL)),
+        session_live: options.session_live.clone(),
     };
     let mut fragment_opcode: Option<u8> = None;
     let mut fragment_compressed = false;
@@ -974,6 +1043,11 @@ pub(crate) fn serve_connection_v3(
             }
             FrameRead::Closed => break,
         };
+        // An expired session must not act, even between two heartbeats.
+        if !matches!(frame.opcode, OP_CLOSE | OP_PING | OP_PONG) && !reader.session_is_live() {
+            lock_outbound(&outbound).send_close_and_drain(CLOSE_POLICY_VIOLATION);
+            break;
+        }
         match frame.opcode {
             OP_CLOSE => {
                 lock_outbound(&outbound).send_raw_close_and_drain(&frame.payload);
@@ -1077,9 +1151,8 @@ pub(crate) fn serve_connection_v3(
     let _ = delivery_stop.send(None);
     lock_outbound(&outbound).closed = true;
     bus.unsubscribe(&connection_id);
-    if let Some(handle) = delivery_handle {
-        let _ = handle.join();
-    }
+    bus.browser.unwatch(&connection_id, &options);
+    let _ = delivery_handle.join();
 }
 
 fn is_valid_utf8(payload: &[u8]) -> bool {
@@ -1193,9 +1266,11 @@ impl NoticeGate {
 }
 
 struct WsOutbound {
+    vision: views::VisionWatches,
     stream: crate::http::Connection,
     outbound: Vec<u8>,
     outbound_pos: usize,
+    flushed_bytes: u64,
     max_outbound_bytes: usize,
     permessage_deflate: bool,
     closed: bool,
@@ -1214,15 +1289,19 @@ struct WsOutbound {
     git_interests: Option<Vec<crate::ws_scoping::GitStateInterest>>,
     terminal_watches: HashMap<String, TerminalWatchMode>,
     pending_v2_baselines: HashMap<String, PendingV2Baseline>,
-    watched_threads: Arc<Mutex<HashSet<String>>>,
+    /// Watched terminals; `true` once their output is parsed live.
+    watched_threads: Arc<Mutex<HashMap<String, bool>>>,
+    deliveries: Arc<TerminalDeliveries>,
 }
 
 impl WsOutbound {
     fn sync_watched_threads(&self) {
         let mut watched = lock_watched(&self.watched_threads);
         watched.clear();
-        watched.extend(self.terminal_watches.keys().cloned());
-        watched.extend(self.pending_v2_baselines.keys().cloned());
+        watched.extend(self.terminal_watches.iter().map(|(id, mode)| {
+            let live = !matches!(mode, TerminalWatchMode::Installing(_));
+            (id.clone(), live)
+        }));
     }
 
     fn pending_outbound_bytes(&self) -> usize {
@@ -1243,7 +1322,10 @@ impl WsOutbound {
         while self.outbound_pos < self.outbound.len() {
             match self.stream.write(&self.outbound[self.outbound_pos..]) {
                 Ok(0) => return false,
-                Ok(n) => self.outbound_pos += n,
+                Ok(n) => {
+                    self.outbound_pos += n;
+                    self.flushed_bytes += n as u64;
+                }
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                 Err(err) if err.kind() == ErrorKind::WouldBlock => break,
                 Err(_) => return false,
@@ -1312,6 +1394,32 @@ impl WsOutbound {
         self.enqueue_frame(OP_TEXT, text.as_bytes())
     }
 
+    /// Queue one shared event as this client may see it.
+    fn enqueue_bus_event(&mut self, seq: u64, event: &Value) -> bool {
+        if event["type"] == crate::events::OVERSIZED_EVENT {
+            let frame = json!({
+                "type": "resync-required",
+                "seq": seq,
+                "reason": "Event too large for the live stream; request a fresh snapshot.",
+            });
+            return self.enqueue_text(&frame.to_string());
+        }
+        match self.filter_outbound_event(event) {
+            Some((filtered, omitted)) => self.enqueue_shared_event(seq, filtered, omitted),
+            None => true,
+        }
+    }
+
+    fn enqueue_shared_event(&mut self, seq: u64, event: Value, omitted: Vec<String>) -> bool {
+        let mut frame = json!({"type":"event", "seq":seq, "space":"loopback"});
+        frame["event"] = event;
+        if !omitted.is_empty() {
+            frame["omittedRuntimeThreadIds"] =
+                Value::Array(omitted.into_iter().map(Value::String).collect());
+        }
+        self.enqueue_text(&frame.to_string())
+    }
+
     fn send_close_and_drain(&mut self, code: u16) {
         self.send_raw_close_and_drain(&code.to_be_bytes());
     }
@@ -1345,7 +1453,11 @@ impl WsOutbound {
         if matches!(event_type, Some("settings-changed" | "settings-updated")) {
             let mut projected = event.clone();
             if let Some(settings) = projected.get_mut("settings") {
-                *settings = crate::app_controls::redact_shared_settings(settings);
+                *settings = if self.desktop_internal {
+                    crate::app_controls::redact_shared_settings(settings)
+                } else {
+                    crate::settings_authority::remote_settings_view(settings)
+                };
             }
             return Some((projected, Vec::new()));
         }
@@ -1362,17 +1474,27 @@ impl WsOutbound {
                 Vec::new(),
             ));
         }
-        if let Some(git_interests) = &self.git_interests
-            && !git_interests.is_empty()
-            && matches!(
-                event_type,
-                Some("git-state-updated" | "git-state-patch" | "remote-git-state-updated")
-            )
-        {
-            return Some((
-                crate::ws_scoping::project_git_event_for_interests(event, git_interests),
-                Vec::new(),
-            ));
+        if event_type == Some("remote-git-state") && !self.desktop_internal {
+            let interests = self.git_interests.as_deref().unwrap_or_default();
+            // Keep the shared sequence contiguous even when this checkout is
+            // outside the client's interests. Never send its file list.
+            let wanted = |reference: &Value| {
+                interests.iter().any(|interest| {
+                matches!(interest, crate::ws_scoping::GitStateInterest::Target {project_id,worktree_path,..}
+                    if reference["projectId"] == *project_id && reference["worktreePath"].as_str() == worktree_path.as_deref())
+            })
+            };
+            let mut projected =
+                crate::ws_scoping::project_git_event_for_interests(event, interests);
+            if let Some(patch) = projected.get_mut("patch").and_then(Value::as_object_mut) {
+                if let Some(targets) = patch.get_mut("targets").and_then(Value::as_object_mut) {
+                    targets.retain(|_, row| wanted(&row["ref"]));
+                }
+                if patch.get("treeChanged").is_some_and(|r| !wanted(r)) {
+                    patch.remove("treeChanged");
+                }
+            }
+            return Some((projected, Vec::new()));
         }
         if let Some(interested) = &self.thread_interests
             && matches!(
@@ -1404,33 +1526,22 @@ impl WsOutbound {
         if self.revoked.load(Ordering::SeqCst) {
             return true;
         }
-        match &delivery.message {
+        let Some(message) = &delivery.message else {
+            return false;
+        };
+        match message {
             BusMessage::Shared(seq, _) => {
                 if *seq <= self.events_sent_seq {
                     return true;
                 }
                 self.pending_shared.insert(*seq, delivery);
                 while let Some(next) = self.pending_shared.remove(&(self.events_sent_seq + 1)) {
-                    let BusMessage::Shared(_, next_event) = &next.message else {
+                    let Some(BusMessage::Shared(_, next_event)) = &next.message else {
                         return false;
                     };
                     let next_seq = self.events_sent_seq + 1;
                     self.events_sent_seq = next_seq;
-                    let Some((filtered, omitted)) = self.filter_outbound_event(next_event) else {
-                        continue;
-                    };
-                    let mut frame = json!({
-                        "type": "event",
-                        "seq": next_seq,
-                        "space": "loopback",
-                        "event": filtered,
-                    });
-                    if !omitted.is_empty()
-                        && let Some(obj) = frame.as_object_mut()
-                    {
-                        obj.insert("omittedRuntimeThreadIds".to_owned(), json!(omitted));
-                    }
-                    if !self.enqueue_text(&frame.to_string()) {
+                    if !self.enqueue_bus_event(next_seq, next_event) {
                         return false;
                     }
                 }
@@ -1442,7 +1553,7 @@ impl WsOutbound {
                 }
                 self.pending_desktop.insert(*dseq, delivery);
                 while let Some(next) = self.pending_desktop.remove(&(self.desktop_sent_seq + 1)) {
-                    let BusMessage::Desktop(_, next_event) = &next.message else {
+                    let Some(BusMessage::Desktop(_, next_event)) = &next.message else {
                         return false;
                     };
                     let next_dseq = self.desktop_sent_seq + 1;
@@ -1451,7 +1562,7 @@ impl WsOutbound {
                         "type": "desktop-event",
                         "seq": next_dseq,
                         "space": "ipc",
-                        "event": next_event,
+                        "event": next_event.as_ref(),
                     })
                     .to_string();
                     if !self.enqueue_text(&frame) {
@@ -1463,445 +1574,10 @@ impl WsOutbound {
             BusMessage::TerminalOutput(event) => self.send_terminal_output_event(event),
         }
     }
-
-    fn handle_v2_baseline_ack(
-        &mut self,
-        terminal_id: &str,
-        watch_id: &str,
-        through_cursor: u64,
-    ) -> bool {
-        let Some(pending) = self.pending_v2_baselines.get_mut(terminal_id) else {
-            return true;
-        };
-        if pending.watch_id != watch_id {
-            return true;
-        }
-        pending.acked_cursor = pending.acked_cursor.max(through_cursor);
-        self.flush_v2_baseline(terminal_id)
-    }
-
-    fn flush_v2_baseline(&mut self, terminal_id: &str) -> bool {
-        let (frames, completed_live) = {
-            let Some(pending) = self.pending_v2_baselines.get_mut(terminal_id) else {
-                return true;
-            };
-            let mut in_flight_bytes: usize = pending.chunks[..pending.next_chunk_index]
-                .iter()
-                .filter(|c| c.to_cursor > pending.acked_cursor)
-                .map(|c| c.utf8_bytes)
-                .sum();
-            let chunk_count = pending.chunks.len();
-            let mut frames = Vec::new();
-            while pending.next_chunk_index < chunk_count {
-                let chunk = &pending.chunks[pending.next_chunk_index];
-                if in_flight_bytes > 0
-                    && in_flight_bytes.saturating_add(chunk.utf8_bytes) > pending.max_window_bytes
-                {
-                    break;
-                }
-                let msg = json!({
-                    "type": "terminal-watch-baseline-chunk",
-                    "id": pending.terminal_id,
-                    "cursorSync": {
-                        "version": 2,
-                        "watchId": pending.watch_id,
-                        "generation": pending.generation,
-                        "chunkIndex": chunk.chunk_index,
-                        "chunkCount": chunk_count,
-                        "fromCursor": chunk.from_cursor,
-                        "toCursor": chunk.to_cursor,
-                        "data": chunk.data,
-                        "processState": pending.process_state,
-                        "terminalSize": pending.terminal_size,
-                        "resumeServed": pending.resume_served,
-                    }
-                });
-                frames.push(msg.to_string());
-                in_flight_bytes = in_flight_bytes.saturating_add(chunk.utf8_bytes);
-                pending.next_chunk_index += 1;
-            }
-            let finished = pending.next_chunk_index >= chunk_count;
-            let live = if finished {
-                let removed = self.pending_v2_baselines.remove(terminal_id);
-                removed.map(|p| p.buffered_live)
-            } else {
-                None
-            };
-            (frames, live)
-        };
-        if completed_live.is_some() {
-            self.sync_watched_threads();
-        }
-        for frame in frames {
-            if !self.enqueue_text(&frame) {
-                return false;
-            }
-        }
-        if let Some(live_events) = completed_live {
-            for ev in live_events {
-                if !self.send_terminal_output_event(&ev) {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    fn send_terminal_output_event(&mut self, event: &Value) -> bool {
-        let Some(thread_id) = event.get("threadId").and_then(Value::as_str) else {
-            return true;
-        };
-        if let Some(pending) = self.pending_v2_baselines.get_mut(thread_id) {
-            let next_bytes = event
-                .get("data")
-                .and_then(Value::as_str)
-                .map_or(0, str::len);
-            // Bound metadata and allocation overhead even for empty output events.
-            if pending.buffered_live.len() >= 4096
-                || pending.buffered_live_bytes.saturating_add(next_bytes) > self.max_outbound_bytes
-            {
-                self.close_abort();
-                return false;
-            }
-            pending.buffered_live_bytes += next_bytes;
-            pending.buffered_live.push(event.clone());
-            return true;
-        }
-        let Some(mode) = self.terminal_watches.get_mut(thread_id) else {
-            return true;
-        };
-        let raw_data = event.get("data").and_then(Value::as_str).unwrap_or("");
-        let out = match mode {
-            TerminalWatchMode::Legacy => json!({
-                "type": "terminal-output",
-                "id": thread_id,
-                "data": raw_data,
-            }),
-            TerminalWatchMode::Reliable {
-                watch_id,
-                generation,
-                sent_through_cursor,
-            } => {
-                if let Some(ev_gen) = event.get("terminalInstanceId").and_then(Value::as_str)
-                    && generation.as_deref() != Some(ev_gen)
-                {
-                    *generation = Some(ev_gen.to_owned());
-                    *sent_through_cursor = 0;
-                }
-                let to_cursor = event
-                    .get("outputLength")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                if to_cursor <= *sent_through_cursor {
-                    return true;
-                }
-                let utf16_len = u64::try_from(raw_data.encode_utf16().count()).unwrap_or(0);
-                let raw_from = event
-                    .get("fromCursor")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_else(|| to_cursor.saturating_sub(utf16_len));
-                let (from_cursor, slice_data): (u64, String) = if raw_from < *sent_through_cursor {
-                    let skip_units = usize::try_from(*sent_through_cursor - raw_from).unwrap_or(0);
-                    let utf16: Vec<u16> = raw_data.encode_utf16().collect();
-                    let trimmed = String::from_utf16_lossy(utf16.get(skip_units..).unwrap_or(&[]));
-                    (*sent_through_cursor, trimmed)
-                } else {
-                    (raw_from, raw_data.to_owned())
-                };
-                *sent_through_cursor = to_cursor;
-                let gen_str = event
-                    .get("terminalInstanceId")
-                    .and_then(Value::as_str)
-                    .or(generation.as_deref())
-                    .unwrap_or("");
-                let mut cs = Map::new();
-                cs.insert("version".to_owned(), json!(1));
-                cs.insert("watchId".to_owned(), json!(watch_id));
-                cs.insert("generation".to_owned(), json!(gen_str));
-                cs.insert("fromCursor".to_owned(), json!(from_cursor));
-                cs.insert("toCursor".to_owned(), json!(to_cursor));
-                if let Some(cols) = event.get("terminalColumns")
-                    && !cols.is_null()
-                {
-                    cs.insert("terminalColumns".to_owned(), cols.clone());
-                }
-                json!({
-                    "type": "terminal-output",
-                    "id": thread_id,
-                    "data": slice_data,
-                    "cursorSync": Value::Object(cs),
-                })
-            }
-        };
-        self.enqueue_text(&out.to_string())
-    }
-}
-
-fn send_watch_error(
-    outbound: &Mutex<WsOutbound>,
-    terminal_id: &str,
-    watch_id: &str,
-    code: &str,
-    retryable: bool,
-    reason: Option<&str>,
-) -> bool {
-    let mut res = Map::new();
-    res.insert("status".to_owned(), json!("error"));
-    res.insert("code".to_owned(), json!(code));
-    res.insert("retryable".to_owned(), json!(retryable));
-    if let Some(r) = reason {
-        res.insert("reason".to_owned(), json!(r));
-    }
-    let msg = json!({
-        "type": "terminal-watch-result",
-        "id": terminal_id,
-        "cursorSync": {
-            "version": 1,
-            "watchId": watch_id,
-            "result": Value::Object(res),
-        },
-    });
-    lock_outbound(outbound).enqueue_text(&msg.to_string())
-}
-
-fn split_utf8_chunks_with_utf16_offsets(
-    slice_from: u64,
-    data: &str,
-    max_chunk_bytes: usize,
-) -> Vec<BaselineChunkSpec> {
-    if data.is_empty() {
-        return vec![BaselineChunkSpec {
-            chunk_index: 0,
-            from_cursor: slice_from,
-            to_cursor: slice_from,
-            data: String::new(),
-            utf8_bytes: 0,
-        }];
-    }
-    let limit = max_chunk_bytes.max(4);
-    let mut chunks = Vec::new();
-    let mut start = 0usize;
-    let mut cursor = slice_from;
-    while start < data.len() {
-        let mut end = start;
-        for (idx, ch) in data[start..].char_indices() {
-            let next_end = start + idx + ch.len_utf8();
-            if next_end - start > limit && end > start {
-                break;
-            }
-            end = next_end;
-        }
-        if end == start {
-            if let Some(ch) = data[start..].chars().next() {
-                end = start + ch.len_utf8();
-            } else {
-                break;
-            }
-        }
-        let part = &data[start..end];
-        let units = u64::try_from(part.encode_utf16().count()).unwrap_or(0);
-        chunks.push(BaselineChunkSpec {
-            chunk_index: chunks.len(),
-            from_cursor: cursor,
-            to_cursor: cursor.saturating_add(units),
-            data: part.to_owned(),
-            utf8_bytes: part.len(),
-        });
-        cursor = cursor.saturating_add(units);
-        start = end;
-    }
-    chunks
-}
-
-fn handle_terminal_watch_msg(
-    outbound: &Mutex<WsOutbound>,
-    terminal_id: &str,
-    cursor_sync: Option<crate::ws_scoping::TerminalCursorSyncRequest>,
-    options: &WsConnectionOptions,
-) -> bool {
-    {
-        let mut out = lock_outbound(outbound);
-        out.pending_v2_baselines.remove(terminal_id);
-        let Some(sync) = cursor_sync else {
-            out.terminal_watches
-                .insert(terminal_id.to_owned(), TerminalWatchMode::Legacy);
-            out.sync_watched_threads();
-            return true;
-        };
-        if sync.version != 1 && sync.version != 2 {
-            out.terminal_watches.remove(terminal_id);
-            out.sync_watched_threads();
-            drop(out);
-            return send_watch_error(
-                outbound,
-                terminal_id,
-                &sync.watch_id,
-                "unavailable",
-                false,
-                Some("unsupported-version"),
-            );
-        }
-        if options.native_supervisor.is_none() && options.supervisor_bridge.is_none() {
-            out.terminal_watches.remove(terminal_id);
-            out.sync_watched_threads();
-            drop(out);
-            return send_watch_error(
-                outbound,
-                terminal_id,
-                &sync.watch_id,
-                "unavailable",
-                true,
-                None,
-            );
-        }
-        drop(out);
-        finish_reliable_terminal_watch(outbound, terminal_id, sync, options)
-    }
-}
-
-fn finish_reliable_terminal_watch(
-    outbound: &Mutex<WsOutbound>,
-    terminal_id: &str,
-    sync: crate::ws_scoping::TerminalCursorSyncRequest,
-    options: &WsConnectionOptions,
-) -> bool {
-    let snap = match crate::native_supervisor::dispatch_native_or_bridge(
-        options.native_supervisor.as_deref(),
-        options.supervisor_bridge.as_deref(),
-        "readTerminalSnapshot",
-        json!({ "threadId": terminal_id }),
-    ) {
-        Ok(val) => val,
-        Err(SupervisorBridgeError::Reply(msg))
-            if msg.to_ascii_lowercase().contains("not-found")
-                || msg.to_ascii_lowercase().contains("not found") =>
-        {
-            let mut out = lock_outbound(outbound);
-            out.terminal_watches.remove(terminal_id);
-            out.sync_watched_threads();
-            drop(out);
-            return send_watch_error(
-                outbound,
-                terminal_id,
-                &sync.watch_id,
-                "not-found",
-                false,
-                None,
-            );
-        }
-        Err(_) => {
-            let mut out = lock_outbound(outbound);
-            out.terminal_watches.remove(terminal_id);
-            out.sync_watched_threads();
-            drop(out);
-            return send_watch_error(
-                outbound,
-                terminal_id,
-                &sync.watch_id,
-                "unavailable",
-                true,
-                None,
-            );
-        }
-    };
-    let generation = snap
-        .get("generation")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let from_cursor = snap.get("fromCursor").and_then(Value::as_u64).unwrap_or(0);
-    let to_cursor = snap.get("toCursor").and_then(Value::as_u64).unwrap_or(0);
-    let data = snap.get("data").and_then(Value::as_str).unwrap_or("");
-    let process_state = snap
-        .get("processState")
-        .and_then(Value::as_str)
-        .unwrap_or("exited");
-    let terminal_size = snap
-        .get("terminalSize")
-        .cloned()
-        .unwrap_or_else(|| json!({ "cols": 80, "rows": 24 }));
-
-    let mut out = lock_outbound(outbound);
-    out.terminal_watches.insert(
-        terminal_id.to_owned(),
-        TerminalWatchMode::Reliable {
-            watch_id: sync.watch_id.clone(),
-            generation: generation.clone(),
-            sent_through_cursor: to_cursor,
-        },
-    );
-    out.sync_watched_threads();
-
-    if sync.version == 2 {
-        let resume_served = sync.resume.as_ref().is_some_and(|resume| {
-            generation.as_deref() == Some(resume.generation.as_str())
-                && resume.cursor >= from_cursor
-                && resume.cursor <= to_cursor
-        });
-        let (slice_from, slice_data): (u64, String) =
-            if resume_served && let Some(resume) = &sync.resume {
-                let skip_units = usize::try_from(resume.cursor - from_cursor).unwrap_or(0);
-                let utf16: Vec<u16> = data.encode_utf16().collect();
-                let tail = String::from_utf16_lossy(utf16.get(skip_units..).unwrap_or(&[]));
-                (resume.cursor, tail)
-            } else {
-                (from_cursor, data.to_owned())
-            };
-        let max_chunk_bytes = usize::try_from(
-            sync.max_chunk_bytes
-                .unwrap_or(DEFAULT_V2_MAX_CHUNK_BYTES)
-                .clamp(MIN_V2_MAX_CHUNK_BYTES, MAX_V2_MAX_CHUNK_BYTES),
-        )
-        .unwrap_or(DEFAULT_V2_MAX_CHUNK_BYTES as usize);
-        let max_window_bytes = usize::try_from(
-            sync.max_window_bytes
-                .unwrap_or(DEFAULT_V2_MAX_CHUNK_BYTES)
-                .clamp(MIN_V2_MAX_CHUNK_BYTES, 1024 * 1024),
-        )
-        .unwrap_or(max_chunk_bytes);
-        let chunks = split_utf8_chunks_with_utf16_offsets(slice_from, &slice_data, max_chunk_bytes);
-        out.pending_v2_baselines.insert(
-            terminal_id.to_owned(),
-            PendingV2Baseline {
-                terminal_id: terminal_id.to_owned(),
-                watch_id: sync.watch_id,
-                generation,
-                process_state: process_state.to_owned(),
-                terminal_size,
-                resume_served,
-                chunks,
-                max_window_bytes,
-                next_chunk_index: 0,
-                acked_cursor: slice_from,
-                buffered_live: Vec::new(),
-                buffered_live_bytes: 0,
-            },
-        );
-        out.sync_watched_threads();
-        return out.flush_v2_baseline(terminal_id);
-    }
-
-    let result_msg = json!({
-        "type": "terminal-watch-result",
-        "id": terminal_id,
-        "cursorSync": {
-            "version": 1,
-            "watchId": sync.watch_id,
-            "result": {
-                "status": "ready",
-                "generation": generation,
-                "fromCursor": from_cursor,
-                "toCursor": to_cursor,
-                "data": data,
-                "processState": process_state,
-                "terminalSize": terminal_size,
-            }
-        }
-    });
-    out.enqueue_text(&result_msg.to_string())
 }
 
 fn handle_text(
-    outbound: &Mutex<WsOutbound>,
+    outbound: &Arc<Mutex<WsOutbound>>,
     payload: &[u8],
     bus: &EventBus,
     connection_id: &str,
@@ -1912,6 +1588,40 @@ fn handle_text(
         return true;
     };
     match validated {
+        crate::ws_scoping::InboundWsMessage::BrowserWatch => {
+            bus.browser
+                .watch(connection_id, views::sender(outbound, options), options);
+            true
+        }
+        crate::ws_scoping::InboundWsMessage::BrowserUnwatch => {
+            bus.browser.unwatch(connection_id, options);
+            true
+        }
+        crate::ws_scoping::InboundWsMessage::BrowserInput(input) => {
+            if let Some(native) = &options.native_request
+                && views::live(options)
+            {
+                let _ = native("browser-input", input);
+            }
+            true
+        }
+        crate::ws_scoping::InboundWsMessage::VisionWatch {
+            thread_id,
+            watch_id,
+        } => {
+            views::watch_vision(outbound, options, thread_id, watch_id);
+            true
+        }
+        crate::ws_scoping::InboundWsMessage::VisionUnwatch { watch_id } => {
+            lock_outbound(outbound).vision.remove(&watch_id);
+            true
+        }
+        crate::ws_scoping::InboundWsMessage::CrossHostReadResult(message) => {
+            if views::live(options) {
+                bus.relay.respond(connection_id, &message);
+            }
+            true
+        }
         crate::ws_scoping::InboundWsMessage::Ping { id, sent_at } => {
             let mut pong = serde_json::Map::new();
             pong.insert("type".to_owned(), json!("pong"));
@@ -1983,20 +1693,72 @@ struct FrameReader {
     outbound: Arc<Mutex<WsOutbound>>,
     wake: Option<WsWake>,
     has_shutdown_wake: bool,
+    heartbeat: Heartbeat,
+    session_live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+/// Finds peers that vanished without closing. Each one would otherwise keep
+/// its connection slot, watches and event delivery for as long as the host runs.
+struct Heartbeat {
+    interval: Duration,
+    due: Instant,
+    /// Bytes arrived from the peer since the last ping.
+    heard: bool,
+    /// Bytes sent when the last ping was queued, and once it is on the wire. A
+    /// slow client still draining what is ahead of the ping cannot answer yet.
+    flushed: u64,
+    ping_sent_at: u64,
+}
+
+impl Heartbeat {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            due: Instant::now() + interval,
+            heard: true,
+            flushed: 0,
+            ping_sent_at: 0,
+        }
+    }
+
+    fn wait_ms(&self) -> i32 {
+        let left = self.due.saturating_duration_since(Instant::now());
+        i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
+    }
+
+    fn peer_is_alive(&self, flushed: u64) -> bool {
+        self.heard || (self.flushed < self.ping_sent_at && flushed > self.flushed)
+    }
+
+    fn pinged(&mut self, flushed: u64, pending: usize) {
+        self.heard = false;
+        self.flushed = flushed;
+        self.ping_sent_at = flushed + pending as u64;
+        self.due = Instant::now() + self.interval;
+    }
 }
 
 const MAX_COALESCED_OUTPUT_DATA_BYTES: usize = 64 * 1024;
 const MAX_DELIVERY_DRAIN_BATCH: usize = 64;
 
-fn lock_watched(watched: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
+fn lock_watched(watched: &Mutex<HashMap<String, bool>>) -> MutexGuard<'_, HashMap<String, bool>> {
     watched
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn coalesce_bus_batch(msgs: Vec<BusMessage>) -> Vec<BusMessage> {
+fn coalesce_terminal_deliveries(deliveries: &mut [DeliveryMessage]) -> Vec<BusMessage> {
+    // Keep the delivery reservations alive until the merged output is sent.
+    coalesce_bus_batch(
+        deliveries
+            .iter_mut()
+            .filter_map(|delivery| delivery.message.take()),
+    )
+}
+
+fn coalesce_bus_batch(msgs: impl IntoIterator<Item = BusMessage>) -> Vec<BusMessage> {
     let mut control = Vec::new();
-    let mut terminals: Vec<Value> = Vec::new();
+    let mut terminals: Vec<Arc<Value>> = Vec::new();
     let mut tail_by_thread: HashMap<String, usize> = HashMap::new();
 
     for msg in msgs {
@@ -2033,7 +1795,7 @@ fn coalesce_bus_batch(msgs: Vec<BusMessage>) -> Vec<BusMessage> {
                         && prev_gen == next_gen
                         && prev_cols == next_cols
                         && prev_len.saturating_add(n_data.len()) <= MAX_COALESCED_OUTPUT_DATA_BYTES
-                        && let Some(prev_obj) = prev.as_object_mut()
+                        && let Some(prev_obj) = Arc::make_mut(prev).as_object_mut()
                     {
                         if let Some(Value::String(buf)) = prev_obj.get_mut("data") {
                             buf.push_str(n_data);
@@ -2067,6 +1829,31 @@ enum ReadOutcome {
 }
 
 impl FrameReader {
+    fn session_is_live(&self) -> bool {
+        self.session_live.as_ref().is_none_or(|live| live())
+    }
+
+    /// Ends the connection when its session has expired or its peer is gone.
+    fn check_heartbeat(&mut self) -> Option<ReadOutcome> {
+        if Instant::now() < self.heartbeat.due {
+            return None;
+        }
+        if !self.session_is_live() {
+            return Some(ReadOutcome::Revoked);
+        }
+        let mut out = lock_outbound(&self.outbound);
+        if !self.heartbeat.peer_is_alive(out.flushed_bytes) {
+            out.close_abort();
+            return Some(ReadOutcome::Closed);
+        }
+        if !out.enqueue_frame(OP_PING, &[]) {
+            return Some(ReadOutcome::Closed);
+        }
+        self.heartbeat
+            .pinged(out.flushed_bytes, out.pending_outbound_bytes());
+        None
+    }
+
     /// Fill `out` fully, polling non-blocking I/O so the shutdown, revocation,
     /// and outbound flush paths stay responsive.
     fn read_exact(&mut self, out: &mut [u8], shutdown: &AtomicBool) -> ReadOutcome {
@@ -2081,6 +1868,9 @@ impl FrameReader {
             if self.closed_flag.load(Ordering::Acquire) {
                 return ReadOutcome::Closed;
             }
+            if let Some(ended) = self.check_heartbeat() {
+                return ended;
+            }
             if self.pos < self.buffer.len() {
                 let take = (self.buffer.len() - self.pos).min(out.len() - filled);
                 out[filled..filled + take].copy_from_slice(&self.buffer[self.pos..self.pos + take]);
@@ -2093,7 +1883,10 @@ impl FrameReader {
             } else {
                 match self.stream.read(&mut out[filled..]) {
                     Ok(0) => return ReadOutcome::Closed,
-                    Ok(count) => filled += count,
+                    Ok(count) => {
+                        filled += count;
+                        self.heartbeat.heard = true;
+                    }
                     Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                     Err(error)
                         if error.kind() == ErrorKind::WouldBlock
@@ -2130,7 +1923,7 @@ impl FrameReader {
                         #[cfg(any(unix, windows))]
                         if let Some(wake) = &self.wake {
                             let timeout_ms = if self.has_shutdown_wake {
-                                -1
+                                self.heartbeat.wait_ms()
                             } else if pending_bytes > 0 {
                                 FLUSH_POLL_MS as i32
                             } else {
@@ -2302,7 +2095,7 @@ fn deflate_with_encoder(
         }
         None => slot.insert(DeflateEncoder::new(
             Vec::with_capacity(payload.len().min(64 * 1024)),
-            Compression::fast(),
+            crate::http::LIVE_COMPRESSION,
         )),
     };
     encoder.write_all(payload)?;
@@ -2320,7 +2113,7 @@ fn deflate_with_encoder(
 
 #[cfg_attr(not(test), allow(dead_code))]
 fn deflate_message(payload: &[u8]) -> std::io::Result<Vec<u8>> {
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+    let mut encoder = DeflateEncoder::new(Vec::new(), crate::http::LIVE_COMPRESSION);
     encoder.write_all(payload)?;
     encoder.flush()?;
     let output = encoder.get_mut();
@@ -2356,1480 +2149,4 @@ fn encode_ws_frame(opcode: u8, payload: &[u8], compressed: bool) -> Vec<u8> {
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]
-mod tests {
-    use super::*;
-
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn listener_wakes_for_connections_and_shutdown_without_a_loopback_dial() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let wake = WsWake::new().expect("wake");
-        let _peer = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
-        assert!(wake.wait_listener(&listener));
-        let _accepted = listener.accept().expect("accept");
-        wake.sender().notify();
-        assert!(!wake.wait_listener(&listener));
-        assert_eq!(
-            listener.accept().expect_err("no shutdown dial").kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-    }
-
-    fn loopback_outbound() -> (TcpStream, WsOutbound) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
-        let (server, _) = listener.accept().expect("accept");
-        let out = WsOutbound {
-            stream: server.into(),
-            outbound: Vec::new(),
-            outbound_pos: 0,
-            max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
-            permessage_deflate: false,
-            closed: false,
-            closed_flag: Arc::new(AtomicBool::new(false)),
-            revoked: Arc::new(AtomicBool::new(false)),
-            wake: None,
-            deflate_encoder: None,
-            desktop_internal: false,
-            notice_gate: NoticeGate::new(true, None),
-            catalog_changes_bounded: false,
-            events_sent_seq: 0,
-            desktop_sent_seq: 0,
-            pending_shared: BTreeMap::new(),
-            pending_desktop: BTreeMap::new(),
-            thread_interests: None,
-            git_interests: None,
-            terminal_watches: HashMap::new(),
-            pending_v2_baselines: HashMap::new(),
-            watched_threads: Arc::new(Mutex::new(HashSet::new())),
-        };
-        (client, out)
-    }
-
-    #[test]
-    fn stalled_terminal_baseline_bounds_live_event_count_and_bytes() {
-        for (data, accepted) in [("", 4096), ("é", 2)] {
-            let (_client, mut out) = loopback_outbound();
-            out.max_outbound_bytes = 4;
-            out.pending_v2_baselines.insert(
-                "terminal".to_owned(),
-                PendingV2Baseline {
-                    terminal_id: "terminal".to_owned(),
-                    watch_id: "watch".to_owned(),
-                    generation: None,
-                    process_state: "running".to_owned(),
-                    terminal_size: Value::Null,
-                    resume_served: false,
-                    chunks: Vec::new(),
-                    max_window_bytes: 4096,
-                    next_chunk_index: 0,
-                    acked_cursor: 0,
-                    buffered_live: Vec::new(),
-                    buffered_live_bytes: 0,
-                },
-            );
-            let event = json!({"threadId": "terminal", "data": data});
-            for _ in 0..accepted {
-                assert!(out.send_terminal_output_event(&event));
-            }
-            assert!(!out.send_terminal_output_event(&event));
-            assert!(out.closed);
-        }
-    }
-
-    #[test]
-    fn settings_events_are_redacted_for_websocket_delivery() {
-        let (_client, mut out) = loopback_outbound();
-        for event_type in ["settings-changed", "settings-updated"] {
-            let event = json!({
-                "type": event_type,
-                "settings": {"agentSettings": {"grok": {"sdkApiKey": "secret"}}, "themeMode": "dark"}
-            });
-            let (projected, _) = out.filter_outbound_event(&event).expect("event");
-            assert_eq!(
-                projected["settings"]["agentSettings"]["grok"]["sdkApiKey"],
-                crate::app_controls::REDACTED_VALUE
-            );
-            assert_eq!(projected["settings"]["themeMode"], "dark");
-        }
-        let event = json!({"type":"settings-subject-changed", "subject":{"field":"sdkApiKey"}, "value":"secret"});
-        let (projected, _) = out.filter_outbound_event(&event).expect("event");
-        assert!(projected.get("value").is_none());
-        assert_eq!(projected["subject"], event["subject"]);
-    }
-
-    #[test]
-    fn notice_gate_rechecks_a_cached_clean_thread_after_acknowledgement() {
-        let dir = tempfile::tempdir().expect("fixture");
-        let path = dir.path().join("host.sqlite");
-        let db = Arc::new(crate::db::EmbeddedDb::open(&path).expect("fixture"));
-        let epoch = db.arm_runtime_persistence_epoch().expect("arm");
-        let mut gate = NoticeGate::new(false, Some(Arc::clone(&db)));
-        rusqlite::Connection::open(path).expect("fixture").execute_batch("
-            INSERT INTO projects(id,name,location_kind,location_path,created_at)
-              VALUES ('p','test','posix','/tmp','2026-01-01');
-            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
-              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
-            INSERT INTO thread_runtime_gaps(thread_id,episode_id,refused_events,refused_bytes,reason,epoch,created_at)
-              VALUES('t','aaaabbbb-1111-4444-8888-111111111111',2,10,'age',1,70);
-        ").expect("seed gap");
-        assert!(!gate.gated("t"));
-        let ack = db
-            .execute_op(
-                "acknowledge_runtime_gap",
-                &json!({
-                    "threadId":"t","episodeId":"aaaabbbb-1111-4444-8888-111111111111",
-                    "currentEpoch":epoch,"reason":"age","refusedEvents":2,"refusedBytes":10,
-                    "extraEvents":0,"extraBytes":0,"now":77
-                }),
-            )
-            .expect("acknowledge");
-        assert!(!ack.is_null());
-        assert!(gate.gated("t"));
-        assert!(!gate.gated("other"));
-        db.delete_thread("t", &crate::events::EventBus::new())
-            .expect("delete");
-        assert!(!gate.gated("t"));
-        db.clean_shutdown();
-    }
-
-    #[test]
-    fn notice_gate_preserves_envelopes_for_legacy_clients() {
-        let single =
-            json!({"type":"thread-runtime-event","threadId":"t","event":{"type":"content.delta"}});
-        let multi = json!({"type":"thread-runtime-events-multi","batches":[
-            {"threadId":"t","events":[{"type":"content.delta"}]}
-        ]});
-        let mut legacy = NoticeGate::new(false, None);
-        assert_eq!(
-            legacy.filter(single.clone()),
-            json!({"type":"thread-runtime-events","threadId":"t","events":[]})
-        );
-        assert_eq!(
-            legacy.filter(multi.clone())["batches"][0]["events"],
-            json!([])
-        );
-        assert_eq!(
-            legacy.filter(json!({"type":"unrelated"})),
-            json!({"type":"unrelated"})
-        );
-        let mut capable = NoticeGate::new(true, None);
-        assert_eq!(capable.filter(single.clone()), single);
-        assert_eq!(capable.filter(multi.clone()), multi);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_wake_waits_for_socket_or_notification() {
-        use std::net::TcpListener;
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("Windows readiness test");
-        let mut client = TcpStream::connect(listener.local_addr().expect("Windows readiness test"))
-            .expect("Windows readiness test");
-        let (server, _) = listener.accept().expect("Windows readiness test");
-        let wake = WsWake::new().expect("Windows readiness test");
-        let sender = wake.sender();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            wake.wait_ready(&server, false, -1);
-            wake.drain();
-            tx.send(()).expect("Windows readiness test");
-            wake.wait_ready(&server, false, -1);
-            tx.send(()).expect("Windows readiness test");
-        });
-        sender.notify();
-        rx.recv_timeout(Duration::from_secs(5))
-            .expect("Windows readiness test");
-        client.write_all(b"x").expect("Windows readiness test");
-        rx.recv_timeout(Duration::from_secs(5))
-            .expect("Windows readiness test");
-        worker.join().expect("Windows readiness test");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_wake_waits_until_the_idle_deadline() {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
-        let _client = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
-        let (server, _) = listener.accept().expect("accept");
-        let wake = WsWake::new().expect("wake");
-        for _ in 0..8 {
-            let start = Instant::now();
-            assert!(!wake.wait_ready(&server, false, 16));
-            assert!(start.elapsed() >= Duration::from_millis(16));
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_wake_reports_peer_disconnect() {
-        use std::io::Read;
-        use std::net::TcpListener;
-        for shutdown in 0..4 {
-            for _ in 0..20 {
-                let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
-                let client =
-                    TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
-                let (mut server, _) = listener.accept().expect("accept");
-                server.set_nonblocking(true).expect("nonblocking");
-                let wake = WsWake::new().expect("wake");
-                let (started_tx, started_rx) = std::sync::mpsc::channel();
-                let worker = std::thread::spawn(move || {
-                    started_tx.send(()).expect("started");
-                    assert!(
-                        wake.wait_ready(&server, false, 3000),
-                        "peer disconnect did not wake poll"
-                    );
-                    let mut byte = [0];
-                    let disconnected = match server.read(&mut byte) {
-                        Ok(0) => true,
-                        Err(error) => matches!(
-                            error.kind(),
-                            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
-                        ),
-                        _ => false,
-                    };
-                    assert!(disconnected, "read did not report disconnect");
-                });
-                started_rx
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("worker started");
-                let clone = client.try_clone().expect("clone");
-                match shutdown {
-                    0 => {
-                        drop(clone);
-                        drop(client);
-                    }
-                    1 => {
-                        client.shutdown(Shutdown::Both).expect("shutdown");
-                        drop(clone);
-                        drop(client);
-                    }
-                    2 => {
-                        clone.shutdown(Shutdown::Both).expect("shutdown clone");
-                        drop(client);
-                        drop(clone);
-                    }
-                    _ => {
-                        clone.shutdown(Shutdown::Both).expect("shutdown clone");
-                        worker.join().expect("worker");
-                        continue;
-                    }
-                }
-                worker.join().expect("worker");
-            }
-        }
-    }
-
-    #[test]
-    fn delivery_budget_rejects_overflow_and_releases_on_drop() {
-        let queued = Arc::new(AtomicUsize::new(0));
-        let message = BusMessage::Shared(1, json!({"type": "test"}));
-        let bytes = delivery_message_bytes(&message);
-        assert!(reserve_delivery_bytes(&queued, bytes, bytes));
-        assert!(!reserve_delivery_bytes(&queued, 1, bytes));
-        assert!(reserve_delivery_bytes(
-            &WS_DELIVERY_BYTES,
-            bytes,
-            usize::MAX
-        ));
-        let delivery = DeliveryMessage {
-            message,
-            bytes,
-            queued: Arc::clone(&queued),
-        };
-        drop(delivery);
-        assert_eq!(queued.load(Ordering::Acquire), 0);
-    }
-
-    struct TestPair {
-        client: TcpStream,
-        // A protocol error can leave unread bytes on the server. On Windows,
-        // closing the last handle then resets the connection before the client
-        // can read the Close frame. Keep it alive through the frame assertion.
-        _server_guard: TcpStream,
-        handle: Option<std::thread::JoinHandle<()>>,
-        active: Arc<AtomicU64>,
-        shutdown: Arc<AtomicBool>,
-        bus: Arc<EventBus>,
-        revocations: WsRevocationRegistry,
-        read_buf: Vec<u8>,
-        read_pos: usize,
-    }
-
-    const TEST_SESSION_ID: &str = "test-session";
-
-    fn masked_frame(fin: bool, opcode: u8, payload: &[u8], mask: bool) -> Vec<u8> {
-        masked_frame_bytes((if fin { 0x80 } else { 0x00 }) | opcode, payload, mask)
-    }
-
-    /// One masked frame with an explicitly chosen first byte (RSV/opcode).
-    fn masked_frame_bytes(first_byte: u8, payload: &[u8], mask: bool) -> Vec<u8> {
-        let mask_key = [0x01u8, 0x02, 0x03, 0x04];
-        let mut frame = vec![first_byte];
-        let mask_bit: u8 = if mask { 0x80 } else { 0x00 };
-        #[allow(clippy::cast_possible_truncation)]
-        if payload.len() < 126 {
-            frame.push(mask_bit | payload.len() as u8);
-        } else if payload.len() <= u16::MAX as usize {
-            #[allow(clippy::cast_possible_truncation)]
-            let len16 = payload.len() as u16;
-            frame.push(mask_bit | 126);
-            frame.extend_from_slice(&len16.to_be_bytes());
-        } else {
-            frame.push(mask_bit | 127);
-            #[allow(clippy::cast_possible_truncation)]
-            frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
-        }
-        if mask {
-            frame.extend_from_slice(&mask_key);
-        }
-        for (index, byte) in payload.iter().enumerate() {
-            frame.push(if mask {
-                byte ^ mask_key[index % 4]
-            } else {
-                *byte
-            });
-        }
-        frame
-    }
-
-    fn spawn_pair() -> TestPair {
-        spawn_pair_with(Arc::new(EventBus::new()), None, None)
-    }
-
-    fn spawn_pair_with(
-        bus: Arc<EventBus>,
-        after_seq: Option<u64>,
-        declared_epoch: Option<String>,
-    ) -> TestPair {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let addr = listener.local_addr().expect("local addr");
-        let client = TcpStream::connect(addr).expect("connect pair");
-        let (server, _) = listener.accept().expect("accept pair");
-        let _ = client.set_nonblocking(false);
-        let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(10)));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let shutdown_thread = Arc::clone(&shutdown);
-        let active = Arc::new(AtomicU64::new(0));
-        let active_thread = Arc::clone(&active);
-        let _ = server.set_nodelay(true);
-        let server_guard = server.try_clone().expect("retain test server socket");
-        let bus_thread = Arc::clone(&bus);
-        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
-        let revocations_thread = Arc::clone(&revocations);
-        let handle = std::thread::spawn(move || {
-            let reservation =
-                WsReservation::try_acquire(&active_thread, crate::http::MAX_WS_HANDLERS)
-                    .expect("reserve ws slot");
-            let revocation =
-                WsRevocation::register(&revocations_thread, TEST_SESSION_ID.to_owned());
-            serve_connection(
-                server,
-                Vec::new(),
-                "dGhlIHNhbXBsZSBub25jZQ==",
-                reservation,
-                &shutdown_thread,
-                &bus_thread,
-                ReplayCursor {
-                    after_seq,
-                    declared_epoch,
-                    last_desktop_seq: None,
-                },
-                revocation,
-            );
-        });
-        let mut pair = TestPair {
-            client,
-            _server_guard: server_guard,
-            handle: Some(handle),
-            active,
-            shutdown,
-            bus,
-            revocations,
-            read_buf: Vec::new(),
-            read_pos: 0,
-        };
-        // Drain the 101 handshake head, then the ready frame.
-        {
-            let mut head: Vec<u8> = Vec::new();
-            let mut byte = [0u8; 1];
-            loop {
-                pair.client.read_exact(&mut byte).expect("handshake read");
-                head.push(byte[0]);
-                if head.ends_with(b"\r\n\r\n") {
-                    break;
-                }
-            }
-            assert!(
-                head.starts_with(b"HTTP/1.1 101"),
-                "unexpected handshake: {}",
-                String::from_utf8_lossy(&head)
-            );
-        }
-        // Desktop clients can publish immediately in the socket open callback.
-        assert_eq!(pair.bus.subscriber_count(), 1, "101 before subscription");
-        let _ = pair.read_server_frame();
-        pair
-    }
-
-    impl TestPair {
-        fn send(&mut self, bytes: &[u8]) {
-            self.client.write_all(bytes).expect("client write");
-            let _ = self.client.flush();
-        }
-
-        fn read_exact(&mut self, out: &mut [u8]) {
-            let mut filled = 0usize;
-            while filled < out.len() {
-                if self.read_pos < self.read_buf.len() {
-                    let take = (self.read_buf.len() - self.read_pos).min(out.len() - filled);
-                    out[filled..filled + take]
-                        .copy_from_slice(&self.read_buf[self.read_pos..self.read_pos + take]);
-                    self.read_pos += take;
-                    filled += take;
-                } else {
-                    self.read_buf.clear();
-                    self.read_pos = 0;
-                    let mut buf = [0u8; 8192];
-                    let count = self.client.read(&mut buf).expect("client read");
-                    assert!(count > 0, "server closed unexpectedly");
-                    self.read_buf.extend_from_slice(&buf[..count]);
-                }
-            }
-        }
-
-        fn read_server_frame(&mut self) -> (u8, Vec<u8>) {
-            let mut head = [0u8; 2];
-            self.read_exact(&mut head);
-            let opcode = head[0] & 0x0f;
-            let mut len = u64::from(head[1] & 0x7f);
-            if len == 126 {
-                let mut ext = [0u8; 2];
-                self.read_exact(&mut ext);
-                len = u64::from(u16::from_be_bytes(ext));
-            } else if len == 127 {
-                let mut ext = [0u8; 8];
-                self.read_exact(&mut ext);
-                len = u64::from_be_bytes(ext);
-            }
-            let mut payload = vec![0u8; len as usize];
-            if len > 0 {
-                self.read_exact(&mut payload);
-            }
-            (opcode, payload)
-        }
-
-        fn expect_close(&mut self, code: u16) {
-            let (opcode, payload) = self.read_server_frame();
-            assert_eq!(opcode, OP_CLOSE);
-            assert_eq!(payload.len(), 2);
-            assert_eq!(u16::from_be_bytes([payload[0], payload[1]]), code);
-        }
-
-        fn join(&mut self) {
-            if let Some(handle) = self.handle.take() {
-                handle.join().expect("server thread panicked");
-            }
-            assert_eq!(self.active.load(Ordering::SeqCst), 0);
-        }
-    }
-
-    #[test]
-    fn accept_matches_rfc6455_example() {
-        // RFC 6455 §1.3 worked example.
-        assert_eq!(
-            compute_accept("dGhlIHNhbXBsZSBub25jZQ=="),
-            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
-        );
-    }
-
-    #[test]
-    fn fragmented_message_under_cap_is_reassembled() {
-        let mut pair = spawn_pair();
-        pair.send(&masked_frame(false, OP_TEXT, br#"{"type":"pi"#, true));
-        pair.send(&masked_frame(true, OP_CONTINUATION, br#"ng"}"#, true));
-        let (opcode, payload) = pair.read_server_frame();
-        assert_eq!(opcode, OP_TEXT);
-        let pong: serde_json::Value = serde_json::from_slice(&payload).expect("pong JSON");
-        assert_eq!(pong["type"], json!("pong"));
-        assert!(pong["receivedAt"].is_u64(), "{pong}");
-        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
-        let _ = pair.read_server_frame();
-        pair.join();
-    }
-
-    #[test]
-    fn text_ping_pong_carries_received_at_and_echoes_correlation_fields() {
-        let mut pair = spawn_pair();
-        pair.send(&masked_frame(
-            true,
-            OP_TEXT,
-            br#"{"type":"ping","id":"app-1","sentAt":7}"#,
-            true,
-        ));
-        let (opcode, payload) = pair.read_server_frame();
-        assert_eq!(opcode, OP_TEXT);
-        let pong: serde_json::Value = serde_json::from_slice(&payload).expect("pong JSON");
-        assert_eq!(pong["type"], json!("pong"));
-        assert_eq!(pong["id"], json!("app-1"));
-        assert_eq!(pong["sentAt"], json!(7));
-        assert!(
-            pong["receivedAt"].as_u64().is_some_and(|ms| ms > 0),
-            "{pong}"
-        );
-        // A bare ping gets only the contract fields.
-        pair.send(&masked_frame(true, OP_TEXT, br#"{"type":"ping"}"#, true));
-        let (opcode, payload) = pair.read_server_frame();
-        assert_eq!(opcode, OP_TEXT);
-        let pong: serde_json::Value = serde_json::from_slice(&payload).expect("pong JSON");
-        assert_eq!(pong["type"], json!("pong"));
-        assert!(pong["receivedAt"].is_u64(), "{pong}");
-        assert!(pong.get("id").is_none(), "{pong}");
-        assert!(pong.get("sentAt").is_none(), "{pong}");
-        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
-        let _ = pair.read_server_frame();
-        pair.join();
-    }
-
-    #[test]
-    fn fragmented_message_over_cap_closes_1009() {
-        let mut pair = spawn_pair();
-        let chunk = vec![b'a'; MAX_MESSAGE_BYTES / 2 + 1];
-        pair.send(&masked_frame(false, OP_BINARY, &chunk, true));
-        pair.send(&masked_frame(true, OP_CONTINUATION, &chunk, true));
-        pair.expect_close(CLOSE_MESSAGE_TOO_BIG);
-        pair.join();
-    }
-
-    #[test]
-    fn unmasked_client_frame_closes_1002() {
-        let mut pair = spawn_pair();
-        pair.send(&masked_frame(true, OP_TEXT, br#"{"type":"ping"}"#, false));
-        pair.expect_close(CLOSE_PROTOCOL_ERROR);
-        pair.join();
-    }
-
-    #[test]
-    fn fragmented_control_frame_closes_1002() {
-        let mut pair = spawn_pair();
-        pair.send(&masked_frame(false, OP_PING, b"hi", true));
-        pair.expect_close(CLOSE_PROTOCOL_ERROR);
-        pair.join();
-    }
-
-    #[test]
-    fn oversized_control_frame_closes_1002() {
-        let mut pair = spawn_pair();
-        pair.send(&masked_frame(true, OP_PING, &[b'x'; 126], true));
-        pair.expect_close(CLOSE_PROTOCOL_ERROR);
-        pair.join();
-    }
-
-    #[test]
-    fn new_data_frame_during_fragment_closes_1002() {
-        let mut pair = spawn_pair();
-        pair.send(&masked_frame(false, OP_TEXT, br#"{"type":"pi"#, true));
-        pair.send(&masked_frame(true, OP_TEXT, br#"ng"}"#, true));
-        pair.expect_close(CLOSE_PROTOCOL_ERROR);
-        pair.join();
-    }
-
-    #[test]
-    fn continuation_without_fragment_closes_1002() {
-        let mut pair = spawn_pair();
-        pair.send(&masked_frame(true, OP_CONTINUATION, b"orphan", true));
-        pair.expect_close(CLOSE_PROTOCOL_ERROR);
-        pair.join();
-    }
-
-    #[test]
-    fn invalid_utf8_text_closes_1007() {
-        let mut pair = spawn_pair();
-        pair.send(&masked_frame(true, OP_TEXT, &[0xff, 0xfe], true));
-        pair.expect_close(CLOSE_INVALID_PAYLOAD);
-        pair.join();
-    }
-
-    #[test]
-    fn rsv_bits_close_1002() {
-        for rsv in [0x40u8, 0x20, 0x10] {
-            let mut pair = spawn_pair();
-            pair.send(&masked_frame_bytes(
-                0x80 | rsv | OP_TEXT,
-                br#"{"type":"ping"}"#,
-                true,
-            ));
-            pair.expect_close(CLOSE_PROTOCOL_ERROR);
-            pair.join();
-        }
-    }
-
-    #[test]
-    fn unknown_opcodes_close_1002() {
-        for opcode in [0x03u8, 0x07, 0x0B, 0x0F] {
-            let mut pair = spawn_pair();
-            pair.send(&masked_frame_bytes(0x80 | opcode, b"", true));
-            pair.expect_close(CLOSE_PROTOCOL_ERROR);
-            pair.join();
-        }
-    }
-
-    #[test]
-    fn drain_wait_wakes_when_last_reservation_drops() {
-        let active = Arc::new(AtomicU64::new(0));
-        let reservation = WsReservation::try_acquire(&active, 1).expect("reserve slot");
-        let waiting = active.clone();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            wait_for_ws_drain(&waiting, Duration::from_secs(5));
-            done_tx.send(()).expect("signal drain");
-        });
-        assert_eq!(
-            done_rx.recv_timeout(Duration::from_millis(50)),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        );
-        drop(reservation);
-        done_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("drain wakes before its deadline");
-        worker.join().expect("drain worker");
-        assert_eq!(active.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn reservation_guard_is_exclusive_and_released_on_drop() {
-        let active = Arc::new(AtomicU64::new(0));
-        let reservation = WsReservation::try_acquire(&active, 1).expect("first reservation");
-        assert_eq!(active.load(Ordering::SeqCst), 1);
-        assert!(
-            WsReservation::try_acquire(&active, 1).is_none(),
-            "capacity must be exclusive"
-        );
-        drop(reservation);
-        assert_eq!(active.load(Ordering::SeqCst), 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn handshake_write_failure_releases_the_reservation() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let addr = listener.local_addr().expect("local addr");
-        let client = TcpStream::connect(addr).expect("connect pair");
-        let (server, _) = listener.accept().expect("accept pair");
-        // A shut-down write side makes the 101 handshake write fail.
-        server
-            .shutdown(std::net::Shutdown::Write)
-            .expect("shutdown write");
-        let active = Arc::new(AtomicU64::new(0));
-        let reservation = WsReservation::try_acquire(&active, crate::http::MAX_WS_HANDLERS)
-            .expect("reserve slot");
-        assert_eq!(active.load(Ordering::SeqCst), 1);
-        let shutdown = AtomicBool::new(false);
-        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
-        let bus = Arc::new(EventBus::new());
-        serve_connection(
-            server,
-            Vec::new(),
-            "dGhlIHNhbXBsZSBub25jZQ==",
-            reservation,
-            &shutdown,
-            &bus,
-            ReplayCursor::default(),
-            WsRevocation::register(&revocations, TEST_SESSION_ID.to_owned()),
-        );
-        assert_eq!(active.load(Ordering::SeqCst), 0);
-        assert_eq!(bus.subscriber_count(), 0);
-        drop(client);
-    }
-
-    #[test]
-    fn delivery_stops_while_publisher_retains_sink() {
-        let mut pair = spawn_pair();
-        let retained_sink = pair.bus.retain_v3_sink_for_test().expect("live sink");
-        pair.bus.publish(json!({"type": "test-event"}));
-        let (opcode, payload) = pair.read_server_frame();
-        assert_eq!(opcode, OP_TEXT);
-        assert!(String::from_utf8_lossy(&payload).contains("test-event"));
-        pair.client.shutdown(Shutdown::Both).expect("close client");
-        let handle = pair.handle.take().expect("server thread");
-        let (finished_tx, finished_rx) = std::sync::mpsc::channel();
-        let joiner = std::thread::spawn(move || {
-            let _ = finished_tx.send(handle.join());
-        });
-        let result = finished_rx.recv_timeout(Duration::from_secs(5));
-        drop(retained_sink);
-        result
-            .expect("handler stopped with sink retained")
-            .expect("server thread");
-        joiner.join().expect("joiner");
-        assert_eq!(pair.active.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn shutdown_sends_close_1001_and_exits() {
-        let mut pair = spawn_pair();
-        pair.shutdown.store(true, Ordering::SeqCst);
-        pair.expect_close(CLOSE_GOING_AWAY);
-        pair.join();
-    }
-
-    #[test]
-    fn session_revocation_closes_1008_without_delivering_queued_events() {
-        let mut pair = spawn_pair();
-        assert_eq!(revoke_ws_session(&pair.revocations, TEST_SESSION_ID), 1);
-        // A broadcast published after the revocation is queued on the bus
-        // channel but must never reach this socket.
-        pair.bus
-            .publish(json!({ "type": "auth-session-revoked", "sessionId": "s1" }));
-        pair.expect_close(CLOSE_POLICY_VIOLATION);
-        pair.join();
-        // The latch deregistered with the connection.
-        assert_eq!(revoke_ws_session(&pair.revocations, TEST_SESSION_ID), 0);
-    }
-
-    #[test]
-    fn live_bus_events_are_broadcast_to_connected_clients() {
-        let mut pair = spawn_pair();
-        pair.bus
-            .publish(json!({ "type": "settings-updated", "version": 3 }));
-        let (opcode, payload) = pair.read_server_frame();
-        assert_eq!(opcode, OP_TEXT);
-        let frame: serde_json::Value = serde_json::from_slice(&payload).expect("event frame");
-        assert_eq!(frame["type"], json!("event"));
-        assert_eq!(frame["seq"], json!(1));
-        assert_eq!(frame["event"]["type"], json!("settings-updated"));
-        assert_eq!(frame["event"]["version"], json!(3));
-        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
-        let _ = pair.read_server_frame();
-        pair.join();
-    }
-
-    #[test]
-    fn reconnect_replays_missed_events_after_ready() {
-        let bus = Arc::new(EventBus::new());
-        bus.publish(json!({ "n": 1 }));
-        bus.publish(json!({ "n": 2 }));
-        bus.publish(json!({ "n": 3 }));
-        let epoch = bus.epoch();
-        let mut pair = spawn_pair_with(bus, Some(1), Some(epoch.clone()));
-        // spawn_pair drained the ready frame; replay frames follow in order.
-        for expected_seq in [2u64, 3] {
-            let (opcode, payload) = pair.read_server_frame();
-            assert_eq!(opcode, OP_TEXT);
-            let frame: serde_json::Value = serde_json::from_slice(&payload).expect("replay frame");
-            assert_eq!(frame["type"], json!("event"));
-            assert_eq!(frame["seq"].as_u64(), Some(expected_seq));
-            assert_eq!(frame["event"]["n"].as_u64(), Some(expected_seq));
-        }
-        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
-        let _ = pair.read_server_frame();
-        pair.join();
-    }
-
-    #[test]
-    fn reconnect_with_stale_epoch_gets_resync_required() {
-        let bus = Arc::new(EventBus::new());
-        bus.publish(json!({ "n": 1 }));
-        let mut pair = spawn_pair_with(bus, Some(0), Some("stale-epoch".to_owned()));
-        let (opcode, payload) = pair.read_server_frame();
-        assert_eq!(opcode, OP_TEXT);
-        let frame: serde_json::Value = serde_json::from_slice(&payload).expect("resync frame");
-        assert_eq!(frame["type"], json!("resync-required"));
-        assert_eq!(frame["reason"], json!("epoch_mismatch"));
-        assert_eq!(frame["seq"], json!(1));
-        assert!(
-            frame["epoch"]
-                .as_str()
-                .is_some_and(|epoch| !epoch.is_empty())
-        );
-        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
-        let _ = pair.read_server_frame();
-        pair.join();
-    }
-
-    #[test]
-    fn interest_frames_are_recorded_without_closing_the_socket() {
-        let mut pair = spawn_pair();
-        pair.send(&masked_frame(
-            true,
-            OP_TEXT,
-            br#"{"type":"thread-item-interests","threadIds":["t1","t2"]}"#,
-            true,
-        ));
-        pair.send(&masked_frame(
-            true,
-            OP_TEXT,
-            br#"{"type":"git-state-interests","interests":[{"threadId":"t1"}]}"#,
-            true,
-        ));
-        // The socket stays live: a ping still earns its pong.
-        pair.send(&masked_frame(true, OP_TEXT, br#"{"type":"ping"}"#, true));
-        let (opcode, payload) = pair.read_server_frame();
-        assert_eq!(opcode, OP_TEXT);
-        let pong: serde_json::Value = serde_json::from_slice(&payload).expect("pong JSON");
-        assert_eq!(pong["type"], json!("pong"));
-        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
-        let _ = pair.read_server_frame();
-        pair.join();
-    }
-
-    #[test]
-    fn cursor_sync_v2_chunks_respect_window_and_respond_to_ping_mid_baseline() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let client = TcpStream::connect(addr).expect("connect");
-        let (server, _) = listener.accept().expect("accept");
-        let _ = client.set_nonblocking(false);
-        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
-        let server_guard = server.try_clone().expect("guard");
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db =
-            Arc::new(crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
-        let bus = Arc::new(EventBus::new());
-        let scrollback = Arc::new(
-            crate::scrollback::TerminalScrollbackPersistence::with_defaults(Arc::clone(&db)),
-        );
-        let sessions = Arc::new(poracode_supervisor::SupervisorSessionRegistry::new());
-        let supervisor = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
-            dir.path().to_path_buf(),
-            Arc::clone(&db),
-            Arc::clone(&bus),
-            Arc::clone(&scrollback),
-            sessions,
-        ));
-        db.execute_op(
-            "upsert_project",
-            &json!({
-                "project": {
-                    "id": "p-v2",
-                    "name": "P",
-                    "location": { "kind": "posix", "path": "/tmp/p-v2" },
-                    "createdAt": "2026-01-01T00:00:00.000Z"
-                },
-                "sortOrder": 0
-            }),
-        )
-        .expect("project");
-        db.execute_op(
-            "upsert_thread",
-            &json!({
-                "thread": {
-                    "id": "sh-v2",
-                    "projectId": "p-v2",
-                    "title": "Shell",
-                    "agentKind": "claude",
-                    "config": {},
-                    "status": "idle",
-                    "attention": "none",
-                    "presentationMode": "terminal",
-                    "createdAt": "2026-01-01T00:00:00.000Z",
-                    "updatedAt": "2026-01-01T00:00:00.000Z"
-                },
-                "sortOrder": 0
-            }),
-        )
-        .expect("thread");
-        // Seed terminal scrollback > 2 * 1024 bytes directly via scrollback persistence
-        // so `readTerminalSnapshot` returns a multi-chunk payload for `sh-v2`.
-        let payload_str = "A".repeat(3_500);
-        scrollback.enqueue_output("sh-v2", payload_str.clone(), 3_500, "gen-1", Some(80), None);
-        let _ = scrollback.flush_thread("sh-v2");
-
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let shutdown_t = Arc::clone(&shutdown);
-        let bus_t = Arc::clone(&bus);
-        let active = Arc::new(AtomicU64::new(0));
-        let active_t = Arc::clone(&active);
-        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
-        let revocations_t = Arc::clone(&revocations);
-        let default_scopes: HashSet<String> = crate::auth::OPERATOR_SCOPES
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
-        let handle = std::thread::spawn(move || {
-            let res = WsReservation::try_acquire(&active_t, 16).expect("res");
-            let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
-            serve_connection_v3(
-                server,
-                Vec::new(),
-                "dGhlIHNhbXBsZSBub25jZQ==",
-                res,
-                &shutdown_t,
-                &bus_t,
-                ReplayCursor::default(),
-                rev,
-                WsConnectionOptions {
-                    scopes: default_scopes,
-                    native_supervisor: Some(supervisor),
-                    ..Default::default()
-                },
-            );
-        });
-
-        let mut pair = TestPair {
-            client,
-            _server_guard: server_guard,
-            handle: Some(handle),
-            active,
-            shutdown,
-            bus,
-            revocations,
-            read_buf: Vec::new(),
-            read_pos: 0,
-        };
-        let mut head = Vec::new();
-        let mut b = [0u8; 1];
-        loop {
-            pair.client.read_exact(&mut b).expect("hs");
-            head.push(b[0]);
-            if head.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
-        let _ready = pair.read_server_frame();
-
-        let watch = json!({
-            "type": "terminal-watch",
-            "id": "sh-v2",
-            "cursorSync": {
-                "version": 2,
-                "watchId": "w-v2",
-                "maxChunkBytes": 1024,
-                "maxWindowBytes": 1024,
-            }
-        })
-        .to_string();
-        pair.send(&masked_frame(true, OP_TEXT, watch.as_bytes(), true));
-
-        // First chunk arrives immediately; next chunk waits for ACK while ping gets pong.
-        let (op0, p0) = pair.read_server_frame();
-        assert_eq!(op0, OP_TEXT);
-        let c0: Value = serde_json::from_slice(&p0).expect("chunk 0");
-        assert_eq!(c0["type"], json!("terminal-watch-baseline-chunk"));
-        assert_eq!(c0["cursorSync"]["chunkIndex"], json!(0));
-        assert_eq!(c0["cursorSync"]["chunkCount"], json!(4));
-        assert!(c0["cursorSync"].get("isFinal").is_none());
-
-        pair.send(&masked_frame(
-            true,
-            OP_TEXT,
-            br#"{"type":"ping","id":"mid"}"#,
-            true,
-        ));
-        let (op_pong, p_pong) = pair.read_server_frame();
-        assert_eq!(op_pong, OP_TEXT);
-        let pong: Value = serde_json::from_slice(&p_pong).expect("pong");
-        assert_eq!(pong["type"], json!("pong"));
-        assert_eq!(pong["id"], json!("mid"));
-
-        let mut prev_to = c0["cursorSync"]["toCursor"].as_u64().expect("toCursor");
-        let mut assembled = c0["cursorSync"]["data"].as_str().expect("data0").to_owned();
-        for expected_idx in 1..4 {
-            let ack = json!({
-                "type": "terminal-watch-baseline-ack",
-                "id": "sh-v2",
-                "cursorSync": {
-                    "version": 2,
-                    "watchId": "w-v2",
-                    "throughCursor": prev_to,
-                }
-            })
-            .to_string();
-            pair.send(&masked_frame(true, OP_TEXT, ack.as_bytes(), true));
-            let (op, p) = pair.read_server_frame();
-            assert_eq!(op, OP_TEXT);
-            let chunk: Value = serde_json::from_slice(&p).expect("chunk");
-            assert_eq!(chunk["cursorSync"]["chunkIndex"], json!(expected_idx));
-            assert_eq!(chunk["cursorSync"]["fromCursor"], json!(prev_to));
-            prev_to = chunk["cursorSync"]["toCursor"].as_u64().expect("toCursor");
-            assembled.push_str(chunk["cursorSync"]["data"].as_str().expect("data"));
-        }
-        assert_eq!(prev_to, 3500);
-        assert_eq!(assembled, payload_str);
-
-        pair.send(&masked_frame(true, OP_CLOSE, b"", true));
-        let _ = pair.read_server_frame();
-        pair.join();
-    }
-
-    #[test]
-    fn slow_receiver_exceeding_outbound_budget_is_evicted_promptly() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let client = TcpStream::connect(addr).expect("connect");
-        let (server, _) = listener.accept().expect("accept");
-        let _ = server.set_nodelay(true);
-
-        let bus = Arc::new(EventBus::new());
-        let bus_t = Arc::clone(&bus);
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let shutdown_t = Arc::clone(&shutdown);
-        let active = Arc::new(AtomicU64::new(0));
-        let active_t = Arc::clone(&active);
-        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
-        let revocations_t = Arc::clone(&revocations);
-        let default_scopes: HashSet<String> = crate::auth::OPERATOR_SCOPES
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
-        let handle = std::thread::spawn(move || {
-            let res = WsReservation::try_acquire(&active_t, 16).expect("res");
-            let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
-            serve_connection_v3(
-                server,
-                Vec::new(),
-                "dGhlIHNhbXBsZSBub25jZQ==",
-                res,
-                &shutdown_t,
-                &bus_t,
-                ReplayCursor::default(),
-                rev,
-                WsConnectionOptions {
-                    scopes: default_scopes,
-                    // Tight cap smaller than OS socket buffer forces queued eviction.
-                    max_outbound_bytes: Some(8 * 1024),
-                    ..Default::default()
-                },
-            );
-        });
-
-        // Publish while the server thread starts and fills past both the OS
-        // socket buffer and the 8 KiB outbound cap, then verify prompt eviction.
-        let big = "Z".repeat(256 * 1024);
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        for i in 0..512 {
-            if handle.is_finished() {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "slow receiver was not evicted within 10s"
-            );
-            bus.publish(json!({ "type": "settings-updated", "idx": i, "pad": big }));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(
-            handle.is_finished(),
-            "server should exit promptly once outbound budget is exceeded"
-        );
-        handle.join().expect("server exits cleanly on eviction");
-        drop(client);
-    }
-
-    #[test]
-    fn permessage_deflate_negotiates_compresses_outbound_and_inflates_inbound() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let mut client = TcpStream::connect(addr).expect("connect");
-        let (server, _) = listener.accept().expect("accept");
-        let _ = client.set_nonblocking(false);
-        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
-
-        let bus = Arc::new(EventBus::new());
-        let bus_t = Arc::clone(&bus);
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let shutdown_t = Arc::clone(&shutdown);
-        let active = Arc::new(AtomicU64::new(0));
-        let active_t = Arc::clone(&active);
-        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
-        let revocations_t = Arc::clone(&revocations);
-        let default_scopes: HashSet<String> = crate::auth::OPERATOR_SCOPES
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
-        let handle = std::thread::spawn(move || {
-            let res = WsReservation::try_acquire(&active_t, 16).expect("res");
-            let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
-            serve_connection_v3(
-                server,
-                Vec::new(),
-                "dGhlIHNhbXBsZSBub25jZQ==",
-                res,
-                &shutdown_t,
-                &bus_t,
-                ReplayCursor::default(),
-                rev,
-                WsConnectionOptions {
-                    scopes: default_scopes,
-                    permessage_deflate_header: Some(
-                        "permessage-deflate; server_no_context_takeover; client_no_context_takeover"
-                            .to_owned(),
-                    ),
-                    ..Default::default()
-                },
-            );
-        });
-
-        let mut head = Vec::new();
-        let mut byte = [0u8; 1];
-        loop {
-            client.read_exact(&mut byte).expect("handshake");
-            head.push(byte[0]);
-            if head.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
-        let head_str = String::from_utf8_lossy(&head);
-        assert!(head_str.contains("Sec-WebSocket-Extensions: permessage-deflate"));
-
-        // Helper to read raw frame + RSV1 flag.
-        let read_raw = |stream: &mut TcpStream| -> (u8, bool, Vec<u8>) {
-            let mut hdr = [0u8; 2];
-            stream.read_exact(&mut hdr).expect("hdr");
-            let compressed = hdr[0] & RSV1_BIT != 0;
-            let opcode = hdr[0] & 0x0f;
-            let mut len = u64::from(hdr[1] & 0x7f);
-            if len == 126 {
-                let mut ext = [0u8; 2];
-                stream.read_exact(&mut ext).expect("len16");
-                len = u64::from(u16::from_be_bytes(ext));
-            } else if len == 127 {
-                let mut ext = [0u8; 8];
-                stream.read_exact(&mut ext).expect("len64");
-                len = u64::from_be_bytes(ext);
-            }
-            let mut payload = vec![0u8; len as usize];
-            if !payload.is_empty() {
-                stream.read_exact(&mut payload).expect("payload");
-            }
-            (opcode, compressed, payload)
-        };
-
-        // Drain initial `ready`.
-        let (op_ready, comp_ready, p_ready) = read_raw(&mut client);
-        assert_eq!(op_ready, OP_TEXT);
-        assert!(!comp_ready);
-        let ready_json: Value = serde_json::from_slice(&p_ready).expect("ready");
-        assert_eq!(ready_json["type"], json!("ready"));
-
-        // Large repetitive outbound event must arrive compressed with RSV1.
-        let repeated = "repetitive-content-".repeat(40);
-        bus.publish(json!({ "type": "settings-updated", "note": repeated }));
-        let (op_ev, comp_ev, p_ev) = read_raw(&mut client);
-        assert_eq!(op_ev, OP_TEXT);
-        assert!(comp_ev, "outbound compressible frame must set RSV1");
-        let inflated_ev = inflate_message(p_ev, MAX_MESSAGE_BYTES).expect("inflate");
-        let ev_json: Value = serde_json::from_slice(&inflated_ev).expect("ev json");
-        assert_eq!(ev_json["event"]["note"], json!(repeated));
-
-        // Send compressed client ping with RSV1 set; server inflates and replies pong.
-        let ping_bytes = br#"{"type":"ping","id":"comp-ping"}"#;
-        let comp_ping = deflate_message(ping_bytes).expect("deflate ping");
-        let mut frame = Vec::with_capacity(comp_ping.len() + 6);
-        frame.push(0x80 | RSV1_BIT | OP_TEXT);
-        frame.push(0x80 | u8::try_from(comp_ping.len()).expect("len"));
-        let mask_key = [1u8, 2, 3, 4];
-        frame.extend_from_slice(&mask_key);
-        for (idx, b) in comp_ping.iter().enumerate() {
-            frame.push(b ^ mask_key[idx % 4]);
-        }
-        client.write_all(&frame).expect("send comp ping");
-
-        let (op_pong, comp_pong, p_pong) = read_raw(&mut client);
-        assert_eq!(op_pong, OP_TEXT);
-        let raw_pong = if comp_pong {
-            inflate_message(p_pong, MAX_MESSAGE_BYTES).expect("inflate pong")
-        } else {
-            p_pong
-        };
-        let pong_json: Value = serde_json::from_slice(&raw_pong).expect("pong");
-        assert_eq!(pong_json["type"], json!("pong"));
-        assert_eq!(pong_json["id"], json!("comp-ping"));
-
-        client
-            .write_all(&masked_frame(true, OP_CLOSE, b"", true))
-            .expect("close");
-        let _ = read_raw(&mut client);
-        handle.join().expect("clean join");
-    }
-
-    #[test]
-    fn coalesce_bus_batch_merges_contiguous_terminal_output_and_prioritizes_control() {
-        let mk_out = |tid: &str, gen_id: &str, from: u64, to: u64, data: &str, cols: u64| {
-            BusMessage::TerminalOutput(json!({
-                "type": "thread-output",
-                "threadId": tid,
-                "terminalInstanceId": gen_id,
-                "fromCursor": from,
-                "outputLength": to,
-                "terminalColumns": cols,
-                "data": data,
-            }))
-        };
-        let batch = vec![
-            mk_out("t1", "g1", 0, 5, "hello", 80),
-            mk_out("t2", "g2", 0, 3, "foo", 80),
-            BusMessage::Shared(10, json!({ "type": "runtime.truncated" })),
-            mk_out("t1", "g1", 5, 11, " world", 80),
-            // Gap -> must not merge.
-            mk_out("t1", "g1", 12, 14, "!!", 80),
-            // Generation change -> must not merge.
-            mk_out("t2", "g2b", 3, 6, "bar", 80),
-            // Oversize -> must not exceed MAX_COALESCED_OUTPUT_DATA_BYTES.
-            mk_out("t3", "g3", 0, 40_000, &"a".repeat(40_000), 80),
-            mk_out("t3", "g3", 40_000, 80_000, &"b".repeat(40_000), 80),
-        ];
-
-        let coalesced = coalesce_bus_batch(batch);
-        assert_eq!(coalesced.len(), 7);
-        assert!(matches!(coalesced[0], BusMessage::Shared(10, _)));
-
-        let extract = |idx: usize| -> &Value {
-            match &coalesced[idx] {
-                BusMessage::TerminalOutput(v) => Some(v),
-                _ => None,
-            }
-            .expect("expected TerminalOutput")
-        };
-        let t1_first = extract(1);
-        assert_eq!(t1_first["threadId"], "t1");
-        assert_eq!(t1_first["fromCursor"], 0);
-        assert_eq!(t1_first["outputLength"], 11);
-        assert_eq!(t1_first["data"], "hello world");
-
-        let t2_first = extract(2);
-        assert_eq!(t2_first["data"], "foo");
-
-        let t1_gap = extract(3);
-        assert_eq!(t1_gap["fromCursor"], 12);
-        assert_eq!(t1_gap["data"], "!!");
-
-        let t2_gen = extract(4);
-        assert_eq!(t2_gen["terminalInstanceId"], "g2b");
-
-        let t3_a = extract(5);
-        let t3_b = extract(6);
-        assert_eq!(t3_a["data"].as_str().expect("t3_a data").len(), 40_000);
-        assert_eq!(t3_b["data"].as_str().expect("t3_b data").len(), 40_000);
-    }
-
-    #[test]
-    fn outbound_buffer_reclaims_capacity_after_large_burst() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let mut client = TcpStream::connect(addr).expect("connect");
-        let (server, _) = listener.accept().expect("accept");
-        let drain = std::thread::spawn(move || {
-            let mut buf = [0u8; 65_536];
-            while let Ok(n) = client.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-            }
-        });
-        let mut out = WsOutbound {
-            stream: server.into(),
-            outbound: vec![b'x'; MAX_RETAINED_OUTBOUND_CAPACITY + 32_768],
-            outbound_pos: 0,
-            max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
-            permessage_deflate: false,
-            closed: false,
-            closed_flag: Arc::new(AtomicBool::new(false)),
-            revoked: Arc::new(AtomicBool::new(false)),
-            wake: None,
-            deflate_encoder: None,
-            desktop_internal: false,
-            notice_gate: NoticeGate::new(true, None),
-            catalog_changes_bounded: false,
-            events_sent_seq: 0,
-            desktop_sent_seq: 0,
-            pending_shared: BTreeMap::new(),
-            pending_desktop: BTreeMap::new(),
-            thread_interests: None,
-            git_interests: None,
-            terminal_watches: HashMap::new(),
-            pending_v2_baselines: HashMap::new(),
-            watched_threads: Arc::new(Mutex::new(HashSet::new())),
-        };
-        assert!(out.outbound.capacity() > MAX_RETAINED_OUTBOUND_CAPACITY);
-        assert!(out.flush_outbound());
-        assert_eq!(out.outbound.len(), 0);
-        assert_eq!(out.outbound.capacity(), 0);
-        let queued = Arc::new(AtomicUsize::new(0));
-        let send = |out: &mut WsOutbound, seq| {
-            let message = BusMessage::Shared(
-                seq,
-                json!({"type":"thread-state","threadId":"t","status":"working"}),
-            );
-            let bytes = delivery_message_bytes(&message);
-            assert!(reserve_delivery_bytes(&queued, bytes, usize::MAX));
-            assert!(reserve_delivery_bytes(
-                &WS_DELIVERY_BYTES,
-                bytes,
-                usize::MAX
-            ));
-            assert!(out.deliver(DeliveryMessage {
-                message,
-                bytes,
-                queued: Arc::clone(&queued)
-            }));
-        };
-        send(&mut out, 2);
-        assert!(queued.load(Ordering::Acquire) > 0);
-        send(&mut out, 1);
-        assert_eq!(queued.load(Ordering::Acquire), 0);
-        drop(out);
-        let _ = drain.join();
-    }
-
-    #[test]
-    fn shutdown_wakers_unblock_idle_connection_immediately() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let mut client = TcpStream::connect(addr).expect("connect");
-        let (server, _) = listener.accept().expect("accept");
-        let _ = client.set_nonblocking(false);
-        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
-
-        let bus = Arc::new(EventBus::new());
-        let bus_t = Arc::clone(&bus);
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let shutdown_t = Arc::clone(&shutdown);
-        let active = Arc::new(AtomicU64::new(0));
-        let active_t = Arc::clone(&active);
-        let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
-        let revocations_t = Arc::clone(&revocations);
-        let wakers: WsShutdownWakers = Arc::new(Mutex::new(Vec::new()));
-        let wakers_t = Arc::clone(&wakers);
-        let handle = std::thread::spawn(move || {
-            let res = WsReservation::try_acquire(&active_t, 16).expect("res");
-            let rev = WsRevocation::register(&revocations_t, TEST_SESSION_ID.to_owned());
-            serve_connection_v3(
-                server,
-                Vec::new(),
-                "dGhlIHNhbXBsZSBub25jZQ==",
-                res,
-                &shutdown_t,
-                &bus_t,
-                ReplayCursor::default(),
-                rev,
-                WsConnectionOptions {
-                    shutdown_wakers: Some(wakers_t),
-                    ..Default::default()
-                },
-            );
-        });
-
-        let mut head = Vec::new();
-        let mut byte = [0u8; 1];
-        loop {
-            client.read_exact(&mut byte).expect("handshake");
-            head.push(byte[0]);
-            if head.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
-        // Drain initial `ready` frame.
-        let mut hdr = [0u8; 2];
-        client.read_exact(&mut hdr).expect("ready hdr");
-        let mut len = u64::from(hdr[1] & 0x7f);
-        if len == 126 {
-            let mut ext = [0u8; 2];
-            client.read_exact(&mut ext).expect("ready len16");
-            len = u64::from(u16::from_be_bytes(ext));
-        }
-        let mut payload = vec![0u8; len as usize];
-        client.read_exact(&mut payload).expect("ready payload");
-
-        let started = Instant::now();
-        shutdown.store(true, Ordering::SeqCst);
-        wake_all_ws(&wakers);
-        let mut close_hdr = [0u8; 2];
-        client.read_exact(&mut close_hdr).expect("close hdr");
-        assert_eq!(close_hdr[0] & 0x0f, OP_CLOSE);
-        handle.join().expect("join");
-        assert!(started.elapsed() < Duration::from_secs(3));
-        assert!(wakers.lock().expect("lock").is_empty());
-    }
-
-    #[test]
-    fn read_only_scope_ignores_terminal_input_without_bypassing_validation() {
-        let bus = Arc::new(EventBus::new());
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db =
-            Arc::new(crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
-        let scrollback = Arc::new(
-            crate::scrollback::TerminalScrollbackPersistence::with_defaults(Arc::clone(&db)),
-        );
-        let sessions = Arc::new(poracode_supervisor::SupervisorSessionRegistry::new());
-        let supervisor = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
-            dir.path().to_path_buf(),
-            db,
-            Arc::clone(&bus),
-            scrollback,
-            sessions,
-        ));
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let mut client = TcpStream::connect(addr).expect("connect");
-        let _ = client.set_read_timeout(Some(Duration::from_secs(2)));
-        let (server, _) = listener.accept().expect("accept");
-        let mut scopes = HashSet::new();
-        scopes.insert("session:read".to_owned());
-        let options = WsConnectionOptions {
-            scopes,
-            native_supervisor: Some(supervisor),
-            ..Default::default()
-        };
-        let outbound = Mutex::new(WsOutbound {
-            stream: server.into(),
-            outbound: Vec::new(),
-            outbound_pos: 0,
-            max_outbound_bytes: MAX_RETAINED_OUTBOUND_CAPACITY * 4,
-            permessage_deflate: false,
-            closed: false,
-            closed_flag: Arc::new(AtomicBool::new(false)),
-            revoked: Arc::new(AtomicBool::new(false)),
-            wake: None,
-            deflate_encoder: None,
-            desktop_internal: false,
-            notice_gate: NoticeGate::new(true, None),
-            catalog_changes_bounded: false,
-            events_sent_seq: 0,
-            desktop_sent_seq: 0,
-            pending_shared: BTreeMap::new(),
-            pending_desktop: BTreeMap::new(),
-            thread_interests: None,
-            git_interests: None,
-            terminal_watches: HashMap::new(),
-            pending_v2_baselines: HashMap::new(),
-            watched_threads: Arc::new(Mutex::new(HashSet::new())),
-        });
-        // `session:read` lacks `terminal:operate` / `session:operate`, so
-        // `terminal-input` must be rejected by validation and must not touch
-        // the supervisor or crash, and legacy unvalidated `set-interests`
-        // cannot populate interests. A valid ping still succeeds.
-        assert!(handle_text(
-            &outbound,
-            br#"{"type":"terminal-input","id":"t1","data":"rm -rf /\r"}"#,
-            &bus,
-            "conn-1",
-            &options,
-        ));
-        assert!(outbound.lock().expect("lock").outbound.is_empty());
-        assert!(handle_text(
-            &outbound,
-            br#"{"type":"set-interests","threadItemInterests":["t1"]}"#,
-            &bus,
-            "conn-1",
-            &options,
-        ));
-        assert!(outbound.lock().expect("lock").thread_interests.is_none());
-        assert!(handle_text(
-            &outbound,
-            br#"{"type":"ping","id":"p1"}"#,
-            &bus,
-            "conn-1",
-            &options,
-        ));
-        let mut frame = [0u8; 256];
-        let n = client.read(&mut frame).expect("pong bytes");
-        let text = String::from_utf8_lossy(&frame[2..n]);
-        assert!(
-            text.contains("\"type\":\"pong\""),
-            "unexpected frame: {text}"
-        );
-    }
-}
+mod tests;

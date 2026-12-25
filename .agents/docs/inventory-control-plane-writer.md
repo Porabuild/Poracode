@@ -1,5 +1,7 @@
 # Control-plane writer inventory (evidence for the endgame plan)
 
+> Historical record. Paths named below may no longer exist.
+
 > Preserved sections 6-11 of the phase-5 inventory agent report; sections 1-5
 > (writer surface map, ownership mechanics) were truncated by the agent harness.
 > Decision-relevant content is complete. Original runbook: tmp/r4-continuity.md.

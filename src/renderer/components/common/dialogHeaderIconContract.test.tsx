@@ -153,12 +153,12 @@ describe("dialog Header producer admission", () => {
     // native and HTML inline visuals, marketplace sources, device settings, Hex management,
     // feedback, plan review, thread moves, the memory catalog and editor, remote MCP OAuth,
     // the shared Add profile dialog and its nested Add model dialog, the history match dialog,
-    // and the crew lead handoff confirm.
+    // the crew lead handoff confirm, link-PR modal, and PR stack restack confirm.
     expect(sites).toHaveLength(58);
     expect(sites.filter((site) => site.family === "Modal")).toHaveLength(52);
     expect(sites.filter((site) => site.family === "AlertDialog")).toHaveLength(6);
-    expect(sites.filter((site) => site.marked)).toHaveLength(6);
-    expect(sites.filter((site) => !site.marked)).toHaveLength(52);
+    expect(sites.filter((site) => site.marked)).toHaveLength(5);
+    expect(sites.filter((site) => !site.marked)).toHaveLength(53);
   });
 
   it.each([

@@ -4,13 +4,19 @@ import { useEffect, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "@/renderer/i18n/i18n";
 import { useSidebarOverlayStore } from "@/renderer/state/sidebarOverlayStore";
+import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { OverlayShell } from "@/renderer/components/layout/OverlayShell";
 import { AppShell } from "./AppShell";
 
 vi.mock("@/renderer/bridge", () => ({ isMac: () => false, isWindows: () => false }));
+const panelMock = vi.hoisted(() => ({ open: true }));
 vi.mock("./parts/usePanelVisibility", () => ({
-  usePanelVisibility: () => ({ rightPanelOpen: true, gitPanelOpen: true, sidePanelOpen: true }),
+  usePanelVisibility: () => ({
+    rightPanelOpen: panelMock.open,
+    gitPanelOpen: panelMock.open,
+    sidePanelOpen: panelMock.open,
+  }),
 }));
 vi.mock("./parts/useSidebarOverlay", () => ({
   SIDEBAR_COLLAPSED_WIDTH: 48,
@@ -18,10 +24,10 @@ vi.mock("./parts/useSidebarOverlay", () => ({
 }));
 vi.mock("@/renderer/hooks/useTwoRafReady", () => ({ useTwoRafReady: (active: boolean) => active }));
 vi.mock("@/renderer/hooks/useGlassState", () => ({ useSidebarGlassActive: () => false }));
-const chromeMock = vi.hoisted(() => ({ rightWindowChrome: false }));
+const chromeMock = vi.hoisted(() => ({ rightWindowChrome: false, macWindowChrome: false }));
 vi.mock("@/renderer/components/layout/windowChrome", () => ({
-  hasMacWindowChrome: () => false,
-  hasNativeWindowChrome: () => chromeMock.rightWindowChrome,
+  hasMacWindowChrome: () => chromeMock.macWindowChrome,
+  hasNativeWindowChrome: () => chromeMock.rightWindowChrome || chromeMock.macWindowChrome,
   hasRightWindowChrome: () => chromeMock.rightWindowChrome,
 }));
 const { handleSidebarResizeStart } = vi.hoisted(() => ({
@@ -42,6 +48,7 @@ vi.mock("./parts/useResizablePanels", () => ({
 
 beforeEach(() => {
   chromeMock.rightWindowChrome = false;
+  chromeMock.macWindowChrome = false;
   handleSidebarResizeStart.mockClear();
   usePanelStore.setState({
     deviceWorkspaceThreadId: null,
@@ -274,6 +281,7 @@ it("scopes reclaimed drag strip and full-height sidebar divider to reclaimed hea
   expect(shellEl).not.toHaveAttribute("data-right-chrome-owner");
   expect(container.querySelector(".poracode-sidebar-body")?.className).toContain("border-r");
   expect(container.querySelector(".poracode-content-drag-region")).toBeNull();
+  expect(container.querySelector("main")).not.toHaveAttribute("data-content-drag-region");
 
   // Reclaimed main shell drops contentHeader: full-height divider moves to aside + drag region mounts
   rerender(
@@ -289,5 +297,150 @@ it("scopes reclaimed drag strip and full-height sidebar divider to reclaimed hea
   expect(shellEl).toHaveAttribute("data-right-chrome-owner", "content");
   expect(container.querySelector(".poracode-sidebar-aside")?.className).toContain("border-r");
   expect(container.querySelector(".poracode-sidebar-body")?.className).not.toContain("border-r");
-  expect(container.querySelector(".poracode-content-drag-region")).not.toBeNull();
+  const mainEl = container.querySelector("main");
+  expect(mainEl).toHaveAttribute("data-content-drag-region", "");
+  const mainDragRegion = mainEl?.querySelector(":scope > .poracode-content-drag-region");
+  expect(mainDragRegion).not.toBeNull();
+  const mainContentLayer = screen.getByText("main content").parentElement;
+  expect(mainContentLayer?.className).toContain("z-[1]");
+});
+
+it("mounts a top drag region behind open vertical panels when no content header is present", () => {
+  chromeMock.macWindowChrome = true;
+  useSidebarOverlayStore.setState({ shellWidth: 1500, isCollapsed: false });
+
+  const { container, rerender } = render(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        rightPanel={<div>panel content</div>}
+        rightPanelOpen
+        rightPanelPlacement="right"
+      />
+    </I18nProvider>,
+  );
+
+  const verticalAside = screen.getByText("panel content").closest("aside");
+  expect(verticalAside).toHaveAttribute("data-content-drag-region", "");
+  expect(verticalAside?.querySelector(":scope > .poracode-content-drag-region")).not.toBeNull();
+  expect(screen.getByText("panel content").parentElement?.className).toContain("z-[1]");
+
+  // Closing the panel immediately drops its drag region while animating closed.
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        rightPanel={<div>panel content</div>}
+        rightPanelOpen={false}
+        rightPanelPlacement="right"
+      />
+    </I18nProvider>,
+  );
+  const closedAside = screen.getByText("panel content").closest("aside");
+  expect(closedAside).not.toHaveAttribute("data-content-drag-region");
+  expect(closedAside?.querySelector(":scope > .poracode-content-drag-region")).toBeNull();
+  expect(screen.getByText("panel content").parentElement?.className).not.toContain("z-[1]");
+
+  // Open gitPanel gets the same top drag region, and drops it when closed.
+  panelMock.open = true;
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        gitPanel={<div>git panel content</div>}
+      />
+    </I18nProvider>,
+  );
+  const openGitAside = screen.getByText("git panel content").closest("aside");
+  expect(openGitAside).toHaveAttribute("data-content-drag-region", "");
+  expect(openGitAside?.querySelector(":scope > .poracode-content-drag-region")).not.toBeNull();
+
+  panelMock.open = false;
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        gitPanel={<div>git panel content</div>}
+      />
+    </I18nProvider>,
+  );
+  const closedGitAside = screen.getByText("git panel content").closest("aside");
+  expect(closedGitAside).not.toHaveAttribute("data-content-drag-region");
+  expect(closedGitAside?.querySelector(":scope > .poracode-content-drag-region")).toBeNull();
+  panelMock.open = true;
+
+  // Bottom-docked panels do not touch the window's top edge, so they get no top drag region.
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        rightPanel={<div>panel content</div>}
+        rightPanelOpen
+        rightPanelPlacement="bottom"
+      />
+    </I18nProvider>,
+  );
+  const horizontalAside = screen.getByText("panel content").closest("aside");
+  expect(horizontalAside).not.toHaveAttribute("data-content-drag-region");
+  expect(horizontalAside?.querySelector(":scope > .poracode-content-drag-region")).toBeNull();
+
+  // Shells with a dedicated contentHeader already span the top edge above the panel.
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        contentHeader={<div>overlay header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        rightPanel={<div>panel content</div>}
+        rightPanelOpen
+        rightPanelPlacement="right"
+      />
+    </I18nProvider>,
+  );
+  expect(container.querySelector(".poracode-content-drag-region")).toBeNull();
+});
+
+it("reopens a narrow overlay without motion when a thread switch opens it", () => {
+  useAppStore.setState({ view: { kind: "draft", projectId: "project-1" }, focusedPaneId: null });
+  panelMock.open = false;
+  const { rerender } = render(shell(<div>Panel content</div>));
+  panelMock.open = true;
+  act(() => {
+    useAppStore.setState({ view: { kind: "thread", panes: ["thread-1"] } });
+    rerender(shell(<div>Panel content</div>));
+  });
+  const aside = screen.getByText("Panel content").closest("aside");
+  expect(aside).toHaveClass("fixed", "translate-x-0");
+  expect(aside?.style.transitionDuration).toBe("0ms");
+});
+
+it.each([
+  { cause: "a thread switch", switches: true, duration: "0ms, 0ms, 0ms, 0ms, 200ms" },
+  { cause: "the user", switches: false, duration: "150ms, 150ms, 150ms, 150ms, 200ms" },
+])("closes the panel in $duration when $cause closes it", ({ switches, duration }) => {
+  useSidebarOverlayStore.setState({ shellWidth: 1500 });
+  useAppStore.setState({ view: { kind: "thread", panes: ["thread-1"] }, focusedPaneId: null });
+  const { rerender } = render(shell(<div>Panel content</div>));
+  const aside = screen.getByText("Panel content").closest("aside");
+  try {
+    act(() => {
+      panelMock.open = false;
+      if (switches) useAppStore.setState({ view: { kind: "draft", projectId: "project-1" } });
+      rerender(shell(<div>Panel content</div>));
+    });
+    expect(aside?.style.transitionDuration).toBe(duration);
+  } finally {
+    panelMock.open = true;
+  }
 });

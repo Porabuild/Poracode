@@ -3,6 +3,7 @@ import { readBridge } from "@/renderer/bridge";
 import { useAppStore } from "@/renderer/state/appStore";
 import { findExperimentByWorktree } from "@/renderer/state/experimentStore";
 import { startPostPushPrStatusRefresh } from "@/renderer/state/gitRefresh";
+import { revealRightPanelTab } from "@/renderer/state/panelFocusScope";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { usePullFromSourceDialogStore } from "@/renderer/state/pullFromSourceDialogStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -28,6 +29,7 @@ export function openGitReviewForWorktree(projectId: string, worktreePath: string
   panelStore.setGitReviewContext({ projectId, worktreePath });
   if (mode === "panel") {
     panelStore.setGitReviewAsPanel(true);
+    revealRightPanelTab("git");
   } else {
     panelStore.setGitOverlayOpen(true);
   }

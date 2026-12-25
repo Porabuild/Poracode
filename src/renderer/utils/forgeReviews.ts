@@ -84,6 +84,18 @@ export function reviewClient(source?: ForgeRepository) {
       bridge.forgeEditPrComment(source ? { ...input, ...account } : input),
     reopen: (input: IpcProcedurePayload<"ghReopenPr">) =>
       source ? bridge.forgeReopenPr({ ...input, ...account }) : bridge.ghReopenPr(input),
+    enqueue: (input: IpcProcedurePayload<"forgeEnqueuePr">) =>
+      bridge.forgeEnqueuePr(source ? { ...input, ...account } : input),
+    dequeue: (input: IpcProcedurePayload<"forgeDequeuePr">) =>
+      bridge.forgeDequeuePr(source ? { ...input, ...account } : input),
+    stack: (input: IpcProcedurePayload<"forgeGetPrStack">) =>
+      bridge.forgeGetPrStack(source ? { ...input, ...account } : input),
+    linkStack: (input: IpcProcedurePayload<"forgeLinkPrStack">) =>
+      bridge.forgeLinkPrStack(source ? { ...input, ...account } : input),
+    restack: (input: IpcProcedurePayload<"forgeRestackPr">) =>
+      bridge.forgeRestackPr(source ? { ...input, ...account } : input),
+    mergeStack: (input: IpcProcedurePayload<"forgeMergePrStack">) =>
+      bridge.forgeMergePrStack(source ? { ...input, ...account } : input),
   };
 }
 

@@ -136,8 +136,15 @@ export function dbGetThread(threadId: string): Thread | null {
   return dbGetThreads().find((thread) => thread.id === threadId) ?? null;
 }
 
-export function dbUpsertProject(project: Project, sortOrder: number): void {
-  runRustWriterBatchSync(getDbPath(), [{ op: "upsert_project", params: { project, sortOrder } }]);
+export function dbUpsertProjects(projects: readonly Project[]): void {
+  const results = runRustWriterBatchSync(
+    getDbPath(),
+    projects.map((project, sortOrder) => ({
+      op: "upsert_project",
+      params: { project, sortOrder },
+    })),
+  );
+  expect(results).toHaveLength(projects.length);
 }
 
 export function dbDeleteThread(threadId: string): void {
@@ -768,12 +775,15 @@ export function hostManualThreadOrder(): string[] {
   ).map((row) => row.id);
 }
 
+/** The host creates Home at startup; like `rootProjects`, this leaves it out. */
 export function hostManualProjectOrder(): string[] {
   return (
     getSqlite().prepare("SELECT id FROM projects ORDER BY sort_order ASC, id ASC").all() as Array<{
       readonly id: string;
     }>
-  ).map((row) => row.id);
+  )
+    .map((row) => row.id)
+    .filter((id) => id !== HOME_PROJECT_ID);
 }
 
 export function threadRow(threadId: string) {

@@ -6,14 +6,23 @@
 //! surface until SIGTERM/SIGINT (or stdin EOF with `--exit-on-stdin-eof`):
 //! HTTP stops accepting, supervised helpers drain within
 //! `--shutdown-drain-ms`, the data fence is released, and the owner lease
-//! is released last.
+//! is released last. The same value bounds the whole shutdown: past it,
+//! queued writes are saved and the process exits with status 1.
+
+/// Standard error plus the host's log file, as in the library crate.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        poracode_hostd::diagnostics::report(format_args!($($arg)*))
+    };
+}
 
 mod execd_recovery;
 
+use poracode_hostd::socket::PrivateClone as _;
 use std::collections::BTreeMap;
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
@@ -23,8 +32,8 @@ use std::time::Duration;
 use poracode_hostd::auth::{
     ACCESS_TTL_MS, AuthStore, OPERATOR_SCOPES, PAIRING_TTL_MS, PairingOptions,
 };
-use poracode_hostd::child_media::ChildMedia;
 use poracode_hostd::db::EmbeddedDb;
+use poracode_hostd::desktop_helpers;
 use poracode_hostd::desktop_ipc::protocol::BackendBrowserEvent;
 use poracode_hostd::desktop_ipc::protocol::NativeRequestManager;
 #[cfg(unix)]
@@ -37,8 +46,9 @@ use poracode_hostd::desktop_ipc::{
     BrowserEventSink, DesktopHostRouter, DesktopRouterOptions, bind_desktop_tcp_listener,
 };
 use poracode_hostd::desktop_remote_access::{
-    DesktopHttpRuntimeDeps, DesktopRemoteAccessController,
+    DesktopHttpRuntimeDeps, DesktopRemoteAccessController, PairingLinks,
 };
+use poracode_hostd::diagnostics::{self, LOG_LEVEL_ENV, Level, LogSettings};
 use poracode_hostd::durable::{DurableConfig, DurableServices, HostBuildIdentity};
 use poracode_hostd::events::EventBus;
 use poracode_hostd::framed_ipc::{
@@ -51,7 +61,9 @@ use poracode_hostd::local_image::LocalImages;
 use poracode_hostd::managed_upload::Uploads;
 use poracode_hostd::native_supervisor::NativeSupervisor;
 use poracode_hostd::native_supervisor::execd_client::{ExecdClient, ExecdClientConfig};
+use poracode_hostd::native_supervisor::launch_guard::LaunchGuard;
 use poracode_hostd::native_supervisor::sidecar_host::{SidecarHostConfig, SidecarManager};
+use poracode_hostd::native_supervisor::usage::collection_enabled_from_env;
 use poracode_hostd::ownership::{
     CustodyGuard, DataFence, DelegatedCustody, OwnerLease, ensure_host_root_manifest,
 };
@@ -62,10 +74,11 @@ use poracode_hostd::scrollback::{
     ScrollbackEvent, StreamCommitRef, TerminalScrollbackOptions, TerminalScrollbackPersistence,
 };
 use poracode_hostd::settings_authority::SettingsAuthority;
-use poracode_hostd::shutdown::ShutdownSignal;
+use poracode_hostd::shutdown::{ShutdownSignal, enforce_exit_deadline};
 use poracode_hostd::static_web::StaticWeb;
 use poracode_hostd::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
 use poracode_hostd::supervisor_core::{ProviderRuntimeDispatcher, SupervisorSessionRegistry};
+use poracode_hostd::web_app_launch;
 use serde_json::{Value, json};
 
 /// Environment fallback for the framed IPC shared session token.
@@ -84,6 +97,23 @@ const RELAY_ORIGIN_SECRET_ENV: &str = "PORACODE_HOSTD_RELAY_ORIGIN_SECRET";
 
 static SHUTDOWN_SIGNAL: ShutdownSignal = ShutdownSignal::new();
 static STAGING_BARRIER: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+/// A candidate nobody admits must not stay up without serving.
+const STAGING_ADMISSION_DEADLINE: Duration = Duration::from_secs(15 * 60);
+
+/// Waits until the candidate is admitted or `stopped` answers true. False if
+/// `deadline` passes first.
+fn wait_for_admission(
+    barrier: &(Mutex<bool>, Condvar),
+    stopped: impl Fn() -> bool,
+    deadline: Duration,
+) -> bool {
+    let (lock, cv) = barrier;
+    let admitted = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let (_admitted, wait) = cv
+        .wait_timeout_while(admitted, deadline, |admitted| !*admitted && !stopped())
+        .unwrap_or_else(|p| p.into_inner());
+    !wait.timed_out()
+}
 
 #[cfg(unix)]
 static SIGNAL_WAKE_WRITE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
@@ -162,39 +192,7 @@ fn install_signal_handlers() -> Result<(), String> {
 
 #[cfg(windows)]
 fn install_signal_handlers() -> Result<(), String> {
-    const CTRL_C_EVENT: u32 = 0;
-    const CTRL_BREAK_EVENT: u32 = 1;
-    const CTRL_CLOSE_EVENT: u32 = 2;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SetConsoleCtrlHandler(
-            handler: Option<unsafe extern "system" fn(u32) -> i32>,
-            add: i32,
-        ) -> i32;
-    }
-
-    unsafe extern "system" fn console_control(event: u32) -> i32 {
-        if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT) {
-            request_shutdown();
-            return 1;
-        }
-        0
-    }
-
-    static CONSOLE_INIT: std::sync::Once = std::sync::Once::new();
-    let mut init_err: Option<String> = None;
-    CONSOLE_INIT.call_once(|| {
-        // SAFETY: `console_control` is a 'static handler matching the Win32 ABI.
-        let installed = unsafe { SetConsoleCtrlHandler(Some(console_control), 1) };
-        if installed == 0 {
-            init_err = Some(std::io::Error::last_os_error().to_string());
-        }
-    });
-    match init_err {
-        Some(err) => Err(err),
-        None => Ok(()),
-    }
+    desktop_helpers::install_console_handler(request_shutdown)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -202,196 +200,20 @@ fn install_signal_handlers() -> Result<(), String> {
     Ok(())
 }
 
-/// `<root>/logs/host.log`, the line-oriented owner diagnostics file
-/// `poracode-cli logs` tails.
-const HOST_LOG_RELATIVE_PATH: &str = "logs/host.log";
-/// Cap on `host.log`; an oversized file is truncated before the next append
-/// so a long-lived owner cannot grow it without bound.
-const HOST_LOG_MAX_BYTES: u64 = 1024 * 1024;
 /// Cap on the `--acp-manifests` document read; provider manifests are small
 /// arrays, so anything past this is refused instead of buffered.
 const ACP_MANIFESTS_MAX_BYTES: u64 = 1024 * 1024;
 
-/// Best-effort append-only writer for `<root>/logs/host.log`.
-///
-/// Logging is diagnostic, never load-bearing: a root that cannot be written
-/// (read-only fixtures, a permission-restricted profile) leaves the owner
-/// serving with logging disabled instead of failing startup.
-struct HostLog {
-    file: Option<std::fs::File>,
-}
-
-impl HostLog {
-    /// Create `<root>/logs/` and open `host.log` for append.
-    fn open(root: &std::path::Path) -> Self {
-        HostLog {
-            file: Self::open_file(&root.join(HOST_LOG_RELATIVE_PATH)).ok(),
-        }
+/// The log settings for this launch: the flag, else the environment.
+fn log_settings(level: Option<Level>, mut settings: LogSettings) -> LogSettings {
+    if let Some(level) = level.or_else(|| {
+        std::env::var(LOG_LEVEL_ENV)
+            .ok()
+            .and_then(|raw| raw.parse().ok())
+    }) {
+        settings.level = level;
     }
-
-    fn open_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-        use std::io::{Error, ErrorKind, Seek, SeekFrom};
-
-        let parent = path
-            .parent()
-            .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
-        match std::fs::create_dir(parent) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        #[cfg(unix)]
-        let file = {
-            use std::ffi::CString;
-            use std::os::unix::{
-                ffi::OsStrExt,
-                fs::OpenOptionsExt,
-                io::{AsRawFd, FromRawFd},
-            };
-
-            let directory = std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-                .open(parent)?;
-            let name = path
-                .file_name()
-                .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
-            let name =
-                CString::new(name.as_bytes()).map_err(|_| Error::from(ErrorKind::InvalidInput))?;
-            // SAFETY: the directory and NUL-terminated name remain live during openat.
-            let fd = unsafe {
-                libc::openat(
-                    directory.as_raw_fd(),
-                    name.as_ptr(),
-                    libc::O_WRONLY
-                        | libc::O_APPEND
-                        | libc::O_CREAT
-                        | libc::O_NOFOLLOW
-                        | libc::O_NONBLOCK
-                        | libc::O_CLOEXEC,
-                    0o600,
-                )
-            };
-            if fd < 0 {
-                return Err(Error::last_os_error());
-            }
-            // SAFETY: openat returned a new owned descriptor.
-            unsafe { std::fs::File::from_raw_fd(fd) }
-        };
-        #[cfg(windows)]
-        let file = {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows::Win32::Storage::FileSystem::{
-                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-                FILE_SHARE_WRITE,
-            };
-
-            let directory = std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
-                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
-                .open(parent)?;
-            let metadata = directory.metadata()?;
-            use std::os::windows::fs::MetadataExt;
-            use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-            if !metadata.is_dir()
-                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-            {
-                return Err(Error::from(ErrorKind::PermissionDenied));
-            }
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-                .open(path)?
-        };
-        #[cfg(not(any(unix, windows)))]
-        let file: std::fs::File = return Err(Error::from(ErrorKind::Unsupported));
-        let metadata = file.metadata()?;
-        if !metadata.is_file() {
-            return Err(Error::from(ErrorKind::PermissionDenied));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if metadata.nlink() != 1 {
-                return Err(Error::from(ErrorKind::PermissionDenied));
-            }
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use windows::Win32::{
-                Foundation::HANDLE,
-                Storage::FileSystem::{
-                    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
-                    GetFileInformationByHandle,
-                },
-            };
-            let mut info = BY_HANDLE_FILE_INFORMATION::default();
-            // SAFETY: file owns the live handle and info is writable.
-            unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
-                .map_err(Error::other)?;
-            if info.nNumberOfLinks != 1
-                || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-            {
-                return Err(Error::from(ErrorKind::PermissionDenied));
-            }
-        }
-        let mut file = file;
-        if metadata.len() > HOST_LOG_MAX_BYTES {
-            file.set_len(0)?;
-        }
-        file.seek(SeekFrom::End(0))?;
-        Ok(file)
-    }
-
-    /// Append one timestamped line and flush it. A failed write disables
-    /// logging for the rest of the process.
-    fn write(&mut self, message: &str) {
-        let Some(file) = self.file.as_mut() else {
-            return;
-        };
-        let line = format!("{} [poracode-hostd] {message}\n", utc_timestamp_now());
-        if file.write_all(line.as_bytes()).is_err() || file.flush().is_err() {
-            self.file = None;
-        }
-    }
-}
-
-/// ISO-8601 UTC log timestamp with millisecond precision.
-fn utc_timestamp_now() -> String {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0);
-    let seconds = millis / 1000;
-    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
-    let seconds_of_day = seconds % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        seconds_of_day / 3600,
-        (seconds_of_day % 3600) / 60,
-        seconds_of_day % 60,
-        millis % 1000
-    )
-}
-
-/// Civil `(year, month, day)` for a day count since 1970-01-01 (Howard
-/// Hinnant's `civil_from_days`).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if month <= 2 { year + 1 } else { year }, month, day)
+    settings
 }
 
 struct ServeOptions {
@@ -422,6 +244,9 @@ struct ServeOptions {
     relay_server_id: Option<String>,
     relay_secret: Option<String>,
     relay_origin_secret: Option<String>,
+    trusted_proxies: Option<String>,
+    log_level: Option<Level>,
+    log: LogSettings,
     desktop_ipc: bool,
     desktop_fd3: bool,
     delegated_owner: bool,
@@ -494,6 +319,9 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         relay_server_id: None,
         relay_secret: None,
         relay_origin_secret: None,
+        trusted_proxies: None,
+        log_level: None,
+        log: LogSettings::default(),
         desktop_ipc: false,
         desktop_fd3: false,
         delegated_owner: false,
@@ -620,6 +448,28 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     .parse()
                     .map_err(|_| format!("--port must be a port number, got {value}"))?;
                 options.port_explicit = true;
+            }
+            "--log-level" => {
+                let value = flag_value(args, &mut index, inline, "--log-level")?;
+                options.log_level = Some(value.parse().map_err(|()| {
+                    format!("--log-level must be debug, info, warn or error, got {value}")
+                })?);
+            }
+            "--log-max-bytes" => {
+                let value = flag_value(args, &mut index, inline, "--log-max-bytes")?;
+                options.log.max_bytes = value
+                    .parse()
+                    .map_err(|_| format!("--log-max-bytes must be bytes, got {value}"))?;
+            }
+            "--log-max-files" => {
+                let value = flag_value(args, &mut index, inline, "--log-max-files")?;
+                options.log.max_files = value
+                    .parse()
+                    .map_err(|_| format!("--log-max-files must be a count, got {value}"))?;
+            }
+            "--trusted-proxies" => {
+                options.trusted_proxies =
+                    Some(flag_value(args, &mut index, inline, "--trusted-proxies")?);
             }
             "--shutdown-drain-ms" => {
                 let value = flag_value(args, &mut index, inline, "--shutdown-drain-ms")?;
@@ -1119,7 +969,10 @@ impl Drop for RelayAttachment {
 /// Timeouts for the loopback hop; they also bound relay shutdown while the
 /// pump is inside a handler.
 const RELAY_FORWARD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const RELAY_FORWARD_IO_TIMEOUT: Duration = Duration::from_secs(30);
+const RELAY_FORWARD_IO_TIMEOUT: Duration = Duration::from_secs(60);
+/// Removing threads stops their providers and can delete worktrees. Mirrored by
+/// the relay server.
+const RELAY_THREAD_REMOVAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Upper bound for one proxied response body. The relay control frame budget
 /// is 128 MiB; staying below it keeps a single response from exhausting the
 /// host while the relay could not carry it anyway.
@@ -1271,16 +1124,44 @@ fn forward_http_request(
     let target = relay_forward_target(local_addr);
     let mut stream = TcpStream::connect_timeout(&target, RELAY_FORWARD_CONNECT_TIMEOUT)?;
     stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+    stream.set_read_timeout(Some(relay_forward_timeout(&request)))?;
     stream.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     if let Some(control) = control {
-        control.register_socket(stream.try_clone()?)?;
+        control.register_socket(stream.try_clone_private()?)?;
     }
     if let Some(pin) = local_tls {
         let mut secure = poracode_hostd::managed_tls::pinned_local_stream(stream, pin)?;
         return exchange_relay_request(&mut secure, target, &mut request, hop);
     }
     exchange_relay_request(&mut stream, target, &mut request, hop)
+}
+
+/// How long the loopback hop may wait on the host for a relayed request.
+fn relay_forward_timeout(request: &RelayRequest) -> Duration {
+    let target = request.path.split('?').next().unwrap_or_default();
+    let path = match poracode_hostd::environment_proxy::parse_proxy_target(target) {
+        Ok(Some(proxied)) => proxied.raw_child_path,
+        Ok(None) => target.to_owned(),
+        Err(_) => return RELAY_FORWARD_IO_TIMEOUT,
+    };
+    let removes = request.forward.is_none()
+        && request.method == "POST"
+        && request.body.len() <= 1024 * 1024
+        && path
+            .strip_prefix("/api/threads/")
+            .and_then(|rest| rest.strip_suffix("/command"))
+            .is_some_and(|thread| !thread.is_empty() && !thread.contains('/'))
+        && serde_json::from_slice::<Value>(&request.body).is_ok_and(|command| {
+            matches!(
+                command["kind"].as_str(),
+                Some("archive" | "delete" | "delete-worktree-group" | "remove-threads")
+            )
+        });
+    if removes {
+        RELAY_THREAD_REMOVAL_TIMEOUT
+    } else {
+        RELAY_FORWARD_IO_TIMEOUT
+    }
 }
 
 fn relay_visitor(client: Option<&str>) -> &str {
@@ -1390,9 +1271,9 @@ fn forward_http_stream_request(
     let target = relay_forward_target(local_addr);
     let socket = TcpStream::connect_timeout(&target, RELAY_FORWARD_CONNECT_TIMEOUT)?;
     socket.set_nodelay(true)?;
-    socket.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+    socket.set_read_timeout(Some(relay_forward_timeout(&request)))?;
     socket.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
-    output.register_socket(socket.try_clone()?)?;
+    output.register_socket(socket.try_clone_private()?)?;
     if let Some(pin) = local_tls {
         let mut secure = poracode_hostd::managed_tls::pinned_local_stream(socket, pin)?;
         write_relay_request(&mut secure, target, &request, hop, true)?;
@@ -2016,15 +1897,15 @@ fn build_execd_client(
 ) -> Arc<ExecdClient> {
     let connect = || -> Result<ExecdClient, String> {
         let permit = permit.ok_or("Managed execution requires the data fence.")?;
-        let mut config = ExecdClientConfig::new(root.join("execd-state"));
-        config.execd_binary = ExecdClient::resolve_execd_binary(execd_path.as_deref());
-        if execd_path.is_some() && config.execd_binary != execd_path {
+        let state_dir = root.join("execd-state");
+        let binary = ExecdClient::resolve_execd_binary(execd_path.as_deref());
+        if execd_path.is_some() && binary != execd_path {
             return Err("The configured executor is unavailable.".into());
         }
-        if config.execd_binary.is_none() {
+        if binary.is_none() {
             for path in [
                 root.join(".executor-binding.sqlite"),
-                config.state_dir.join("custody.sqlite3"),
+                state_dir.join("custody.sqlite3"),
                 database.with_file_name("execution-custody.sqlite"),
             ] {
                 if !matches!(path.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
@@ -2032,12 +1913,47 @@ fn build_execd_client(
                     return Err("Existing custody requires a matching executor.".into());
                 }
             }
-            return ExecdClient::new(ExecdClientConfig::direct_only(config.state_dir));
+            return ExecdClient::new(ExecdClientConfig::direct_only(state_dir));
         }
-        execd_recovery::configure(&mut config, db, database, root, guard, permit)?;
-        ExecdClient::new(config)
+        execd_recovery::managed_client(binary, db, database, root, guard, permit)
     };
     Arc::new(connect().unwrap_or_else(ExecdClient::unavailable))
+}
+
+fn reconcile_startup_threads(
+    db: &Arc<EmbeddedDb>,
+    execd: &ExecdClient,
+    events: &Arc<EventBus>,
+) -> Result<(), String> {
+    let owner = Arc::downgrade(db);
+    let bus = Arc::downgrade(events);
+    execd.reconcile_startup(
+        |blocked, managed| db.reconcile_startup_threads(blocked, managed),
+        move |ids| {
+            let (Some(db), Some(events)) = (owner.upgrade(), bus.upgrade()) else {
+                return Ok(());
+            };
+            project_retired_threads(&db, &events, ids)
+        },
+    )
+}
+
+fn project_retired_threads(db: &EmbeddedDb, events: &EventBus, ids: &[&str]) -> Result<(), String> {
+    let delta = db
+        .execute_op(
+            "mark_live_threads_inactive",
+            &json!({"projection":"custody", "scopes":ids, "blocked":[], "pending":{}}),
+        )
+        .map_err(|e| e.message)?;
+    for update in delta["updates"].as_array().into_iter().flatten() {
+        events.publish(json!({
+            "type":"thread-state", "threadId":update["id"], "agentKind":update["agentKind"],
+            "status":update["status"], "attention":update["attention"],
+            "canResumeWithConfig":update["canResumeWithConfig"],
+            "errorMessage":"", "interruptedTurn":update["interruptedTurn"],
+        }));
+    }
+    Ok(())
 }
 
 fn build_scrollback_with_execd_acks(
@@ -2064,29 +1980,46 @@ fn build_scrollback_with_execd_acks(
     }
 }
 
+/// What the host around the app tools has: the data root its device leases and
+/// identity are kept in, its client sessions, and the desktop, if any.
+struct AppControlsHost<'a> {
+    root: &'a Path,
+    auth: &'a Arc<AuthStore>,
+    desktop: Option<(
+        &'a Arc<NativeRequestManager>,
+        &'a Arc<EmbeddedServiceSupport>,
+    )>,
+}
+
 fn build_app_controls(
     native: &Arc<NativeSupervisor>,
     db: &Arc<EmbeddedDb>,
     events: &Arc<EventBus>,
     settings: &Arc<SettingsAuthority>,
     app_version: &str,
+    durable: &Arc<DurableServices>,
+    host: AppControlsHost<'_>,
 ) -> Arc<poracode_hostd::app_controls::AppControlsMcpServer> {
     let token = format!(
         "{}{}",
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    Arc::new(
-        poracode_hostd::app_controls::AppControlsMcpServer::new(
-            token,
-            app_version.to_owned(),
-            Arc::clone(db),
-            Arc::clone(events),
-            Arc::clone(settings),
-            None,
-        )
-        .with_native_supervisor(Arc::clone(native)),
+    let server = poracode_hostd::app_controls::AppControlsMcpServer::new(
+        token,
+        app_version.to_owned(),
+        Arc::clone(db),
+        Arc::clone(events),
+        Arc::clone(settings),
+        None,
     )
+    .with_native_supervisor(Arc::clone(native))
+    .with_durable(durable)
+    .with_host_root(host.root.to_path_buf(), Arc::clone(host.auth));
+    Arc::new(match host.desktop {
+        Some((requests, support)) => server.with_desktop(requests, support),
+        None => server,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2103,6 +2036,7 @@ fn build_native_supervisor(
 ) -> Arc<NativeSupervisor> {
     let mut sidecar_cfg =
         SidecarHostConfig::new().with_electron_run_as_node(options.electron_run_as_node);
+    sidecar_cfg.app_version.clone_from(&options.build_version);
     if let Some(exec) = &options.supervisor_executable {
         sidecar_cfg = sidecar_cfg.with_node_executable(exec);
     }
@@ -2113,7 +2047,7 @@ fn build_native_supervisor(
     } else if let Some(entry) = &options.supervisor_entry {
         sidecar_cfg = sidecar_cfg.with_script_path(entry);
     }
-    Arc::new(NativeSupervisor::with_components_full(
+    let supervisor = Arc::new(NativeSupervisor::with_components_full(
         root.to_path_buf(),
         Arc::clone(db),
         Arc::clone(events),
@@ -2123,7 +2057,16 @@ fn build_native_supervisor(
         dispatcher.map(Arc::clone),
         Some(sidecar_cfg),
         Some(Arc::clone(settings)),
-    ))
+        LaunchGuard::from_env(),
+    ));
+    supervisor.use_user_worktree_folder();
+    if !collection_enabled_from_env() {
+        supervisor.disable_usage_collection();
+    }
+    supervisor.repair_user_hooks(root);
+    // Before anything is served, so no new launch races a surviving one.
+    supervisor.thread_sessions().recover_surviving_terminals();
+    supervisor
 }
 
 fn resolve_serve_tls_config(
@@ -2195,7 +2138,26 @@ fn resolve_serve_tls_config(
 }
 
 fn port_available(host: &str, port: u16) -> bool {
-    std::net::TcpListener::bind((host, port)).is_ok()
+    !poracode_hostd::remote_profile::port_held_elsewhere(host, port)
+        && std::net::TcpListener::bind((host, port)).is_ok()
+}
+
+/// Paired clients know the preferred port, and a restarting host's previous
+/// process may still be letting go of it (`resolveRemoteAccessPort`).
+const PREFERRED_PORT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const PREFERRED_PORT_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+fn wait_for_port(mut available: impl FnMut() -> bool, wait: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if available() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(PREFERRED_PORT_POLL.min(wait));
+    }
 }
 
 fn bind_serve_listener(
@@ -2207,7 +2169,7 @@ fn bind_serve_listener(
     let target_port = if options.port != 0 || options.port_explicit || !options.server_banner {
         options.port
     } else if let Some(pref) = poracode_hostd::remote_profile::preferred_port(root, &options.host)
-        .filter(|&p| port_available(&options.host, p))
+        .filter(|&p| wait_for_port(|| port_available(&options.host, p), PREFERRED_PORT_WAIT))
     {
         pref
     } else {
@@ -2217,23 +2179,6 @@ fn bind_serve_listener(
     };
     HttpServer::bind_with_tls(&options.host, target_port, state, tls_config)
         .map_err(|e| e.to_string())
-}
-
-fn open_url_in_browser(url: &str) {
-    #[cfg(windows)]
-    {
-        let _ = poracode_hostd::native_supervisor::binary_exec::hidden_command("cmd")
-            .args(["/c", "start", "", url])
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-    }
 }
 
 fn parse_ssh_pair_args(rest: &[String]) -> Option<(String, Option<String>)> {
@@ -2326,6 +2271,13 @@ fn upgrade_configuration(options: &ServeOptions) -> Option<String> {
     )
 }
 
+/// A database from elsewhere cannot say which of this root's folders are in use.
+fn manage_attachments(db: &EmbeddedDb, root: &Path, database: &Path) {
+    if database == root.join("state.sqlite") {
+        db.manage_attachments(root.join("attachments"));
+    }
+}
+
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     let root = options
         .root
@@ -2372,8 +2324,8 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
 
     // Only the admitted owner may write diagnostics in this root.
-    let mut host_log = HostLog::open(&root);
-    host_log.write(&format!(
+    diagnostics::install(&root, log_settings(options.log_level, options.log));
+    diagnostics::info(&format!(
         "starting root={} host={} port={}",
         root.display(),
         options.host,
@@ -2448,6 +2400,8 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             return Err(format!("settings authority refused: {error}"));
         }
     };
+    db.use_settings(Arc::clone(&settings));
+    manage_attachments(&db, &root, &database_path);
     let tls = match resolve_serve_tls_config(&root, &settings, &options) {
         Ok(tls) => tls,
         Err(error) => {
@@ -2460,7 +2414,6 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let uploads = Arc::new(Mutex::new(Uploads::default()));
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
     let image_store = Arc::new(Mutex::new(ImageStore::default()));
-    let child_media = Arc::new(Mutex::new(ChildMedia::default()));
     let web = match &options.web_root {
         Some(web_root) => match StaticWeb::new(web_root) {
             Ok(web) => Some(Arc::new(web)),
@@ -2474,6 +2427,13 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         None => None,
     };
 
+    // The bus must exist before the bridge connects so the push-event pump
+    // and every WebSocket subscriber share one event log.
+    let events = Arc::new(EventBus::new());
+    // No client is connected yet, so nobody needs the event.
+    if let Err(error) = db.ensure_home_project(&EventBus::new()) {
+        eprintln!("poracode-hostd: could not create the Home project: {error}");
+    }
     let serve_execd = supervisor_options.is_none().then(|| {
         build_execd_client(
             &root,
@@ -2484,8 +2444,37 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             Some(fence.environment_write_permit()),
         )
     });
+    if let Some(execd) = &serve_execd
+        && let Err(error) = reconcile_startup_threads(&db, execd, &events)
+    {
+        let _ = execd.clean_shutdown();
+        db.clean_shutdown();
+        fence.release();
+        lease.release();
+        return Err(format!("thread reconciliation failed: {error}"));
+    }
     let scrollback = build_scrollback_with_execd_acks(&db, serve_execd.as_ref());
     let scrollback_worker = scrollback.spawn_flush_worker();
+    // A cleanup that hangs must not keep the owner lease.
+    let flush = {
+        let (db, scrollback, auth) = (Arc::clone(&db), Arc::clone(&scrollback), Arc::clone(&auth));
+        move || {
+            db.flush_pending_writes();
+            if let Err(error) = scrollback.drain(None) {
+                eprintln!("poracode-hostd: {error}");
+            }
+            auth.flush_audit();
+        }
+    };
+    if let Err(error) = enforce_exit_deadline(
+        &SHUTDOWN_SIGNAL,
+        Duration::from_millis(options.shutdown_drain_ms).max(Duration::from_secs(1)),
+        Duration::from_secs(5),
+        flush,
+        || std::process::exit(1),
+    ) {
+        eprintln!("poracode-hostd: shutdown has no deadline: {error}");
+    }
     if options.exit_on_stdin_eof {
         std::thread::spawn(|| {
             let stdin = std::io::stdin();
@@ -2503,7 +2492,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
 
     let managed_ssh = Arc::new(poracode_hostd::managed_ssh::ManagedSshService::new());
     if let Err(error) = poracode_hostd::standalone_ssh::configure(&managed_ssh, &root) {
-        host_log.write(&format!("SSH environment configuration failed: {error}"));
+        eprintln!("SSH environment configuration failed: {error}");
     }
     let mut state = ServerState::new(lease.generation().to_owned(), supervisor.infos_json())
         .with_relay_binding(relay_binding)
@@ -2518,9 +2507,6 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(web) = web {
         state = state.with_web(web);
     }
-    // The bus must exist before the bridge connects so the push-event pump
-    // and every WebSocket subscriber share one event log.
-    let events = Arc::new(EventBus::new());
     let mut supervisor_attachment = match &supervisor_options {
         Some(options) => {
             match SupervisorAttachment::connect(
@@ -2592,7 +2578,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             if let Err(err) =
                 computer_use.configure_and_start(cu_config, locked_enabled, dim_display)
             {
-                host_log.write(&format!("computer-use start failed: {err}"));
+                eprintln!("computer-use start failed: {err}");
             }
         }
         Some(native)
@@ -2603,7 +2589,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         .with_events(Arc::clone(&events))
         .with_settings(Arc::clone(&settings))
         .with_computer_use(Arc::clone(&computer_use))
-        .with_media_stores(uploads, local_images, image_store, child_media);
+        .with_media_stores(uploads, local_images, image_store);
     if let Some(native) = &native_supervisor {
         state = state.with_native_supervisor(Arc::clone(native));
     }
@@ -2627,12 +2613,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         build_identity.layout_kind = kind.clone();
     }
 
-    if let Some(native) = &native_supervisor {
-        let app_controls =
-            build_app_controls(native, &db, &events, &settings, &build_identity.version);
-        native.set_app_controls(app_controls);
-    }
-
+    let app_controls_version = build_identity.version.clone();
     let mut durable_builder = DurableServices::new(
         DurableConfig {
             base_dir: root.clone(),
@@ -2669,10 +2650,25 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let durable = Arc::new(durable_builder);
     state = state.with_durable(Arc::clone(&durable));
+    if let Some(native) = &native_supervisor {
+        native.set_app_controls(build_app_controls(
+            native,
+            &db,
+            &events,
+            &settings,
+            &app_controls_version,
+            &durable,
+            AppControlsHost {
+                root: &root,
+                auth: &auth,
+                desktop: None,
+            },
+        ));
+    }
     let has_supervisor_bridge = supervisor_attachment.is_some();
     let shutdown_services =
         |supervisor: &mut HelperSupervisor,
-         push: Option<&mut poracode_hostd::web_push::PushCoordinatorHandle>| {
+         push: Option<&mut poracode_hostd::push_coordinator::PushCoordinatorHandle>| {
             request_shutdown();
             if let Some(attachment) = supervisor_attachment.as_mut() {
                 attachment.shutdown();
@@ -2688,6 +2684,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             scrollback_worker.stop();
             let drained = scrollback.drain(None);
             supervisor.shutdown(options.shutdown_drain_ms);
+            auth.flush_audit();
             // Clean embedded-DB shutdown (WAL checkpoint) before the fence drops.
             db.clean_shutdown();
             drained
@@ -2721,19 +2718,20 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             })
         );
         let _ = std::io::stdout().flush();
-        let (lock, cv) = &STAGING_BARRIER;
-        let admitted = lock.lock().unwrap_or_else(|p| p.into_inner());
-        let guard = cv
-            .wait_while(admitted, |admitted| {
-                !*admitted && !SHUTDOWN_SIGNAL.is_triggered()
-            })
-            .unwrap_or_else(|p| p.into_inner());
-        drop(guard);
-        if SHUTDOWN_SIGNAL.is_triggered() {
+        let in_time = wait_for_admission(
+            &STAGING_BARRIER,
+            || SHUTDOWN_SIGNAL.is_triggered(),
+            STAGING_ADMISSION_DEADLINE,
+        );
+        if !in_time || SHUTDOWN_SIGNAL.is_triggered() {
             let _ = shutdown_services(&mut supervisor, None);
             fence.release();
             lease.release();
-            return Ok(());
+            return if in_time {
+                Ok(())
+            } else {
+                Err("Upgrade staging admission was not granted before the deadline.".to_owned())
+            };
         }
     }
 
@@ -2743,6 +2741,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         lease.release();
         return Err(format!("failed to start background services: {error}"));
     }
+    durable.prewarm_git_read();
     let server = match bind_serve_listener(&root, &options, state, tls_config) {
         Ok(server) => server,
         Err(error) => {
@@ -2764,12 +2763,18 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             return Err(format!("failed to read bound address: {error}"));
         }
     };
+    if let Some(proxies) = &options.trusted_proxies {
+        server.trust_proxies(proxies);
+    }
     if options.server_banner {
         let _ = poracode_hostd::remote_profile::remember_port(&root, &options.host, addr.port());
     }
     let http_scheme = if tls_enabled { "https" } else { "http" };
     let ws_scheme = if tls_enabled { "wss" } else { "ws" };
     durable.set_control_ready(Some(format!("{http_scheme}://{addr}")));
+    let pairing_links =
+        PairingLinks::for_listener(&options.host, addr, tls.as_ref().map(|tls| tls.1.as_str()));
+    durable.set_pairing_links(pairing_links.clone());
 
     let custody = lease.custody();
     let mut framed_ipc = None;
@@ -2841,7 +2846,12 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             server.relay_hop().to_owned(),
             server.forwards(),
         ) {
-            Ok(attachment) => Some(attachment),
+            Ok(attachment) => {
+                if let Some(public_url) = attachment.ready["publicUrl"].as_str() {
+                    server.trust_relay_origin(public_url);
+                }
+                Some(attachment)
+            }
             Err(error) => {
                 if let Some(listener) = framed_ipc.as_mut() {
                     listener.shutdown();
@@ -2917,12 +2927,24 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         object.insert("pairingToken".to_owned(), json!(pairing_token));
         object.insert("pairingExpiresAt".to_owned(), json!(pairing_expires_at));
     }
-    let standalone_push_id = poracode_hostd::remote_profile::identity(&root, "Poracode")
-        .ok()
+    let identity = poracode_hostd::remote_profile::identity(&root, "Poracode").ok();
+    let mut mdns = poracode_hostd::mdns::MdnsAdvertiser::default();
+    if let (Some((_, fingerprint)), Some(identity)) = (&tls, &identity)
+        && let Some(id) = identity["desktopId"].as_str()
+    {
+        let label = identity["label"].as_str().filter(|label| !label.is_empty());
+        mdns.advertise(
+            (id, label.unwrap_or("Poracode")),
+            poracode_hostd::desktop_remote_access::advertised_lan_ip(&options.host),
+            addr,
+            fingerprint,
+        );
+    }
+    let standalone_push_id = identity
         .and_then(|v| v["desktopId"].as_str().map(str::to_owned))
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| lease.generation().to_owned());
-    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
+    let mut push_coordinator = poracode_hostd::push_coordinator::PushCoordinator::new(
         root.clone(),
         Arc::clone(&db),
         Some(Arc::clone(&settings)),
@@ -2930,8 +2952,13 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         standalone_push_id,
     )
     .spawn();
+    let thread_notifications = poracode_hostd::thread_notifications::ThreadNotifications::spawn(
+        Arc::clone(&db),
+        Some(Arc::clone(&settings)),
+        Arc::clone(&events),
+    )?;
     // Consumers may tail the log as soon as stdout announces readiness.
-    host_log.write(&format!(
+    diagnostics::info(&format!(
         "ready {http_scheme}://{addr} ownerGeneration={} schemaVersion={}",
         lease.generation(),
         db.schema_version()
@@ -2943,18 +2970,13 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let _ = std::io::stdout().flush();
     if options.open {
-        let mut open_addr = addr;
-        if addr.ip().is_unspecified() {
-            open_addr.set_ip(if addr.is_ipv6() {
-                std::net::Ipv6Addr::LOCALHOST.into()
-            } else {
-                std::net::Ipv4Addr::LOCALHOST.into()
-            });
-        }
-        open_url_in_browser(&format!("{http_scheme}://{open_addr}"));
+        // Off this thread: the opener is only confirmed once requests are served.
+        let auth = Arc::clone(&auth);
+        std::thread::spawn(move || web_app_launch::open_signed_in(&auth, &pairing_links));
     }
 
     server.serve_with_signal(SHUTDOWN_SIGNAL.flag(), &SHUTDOWN_SIGNAL);
+    mdns.stop();
 
     // Upgraded WS handlers poll the shared shutdown flag (1001 Close); wait
     // briefly for them to drain so the WAL checkpoint below cannot race a
@@ -2966,12 +2988,13 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     if let Some(attachment) = relay_attachment.as_mut() {
         attachment.shutdown();
     }
+    drop(thread_notifications);
     let drained = shutdown_services(&mut supervisor, Some(&mut push_coordinator));
     fence.release();
     // The owner lease is released last: after the fence, no new owner can
     // take the root while data access was still being torn down.
     lease.release();
-    host_log.write("shutdown");
+    diagnostics::info("shutdown");
     drained
 }
 
@@ -3058,32 +3081,16 @@ fn own_profile(
     desktop: bool,
     desktop_requests: bool,
 ) -> Result<(), String> {
-    use poracode_hostd::ownership::ProfileAdmission;
     install_signal_handlers()?;
-    let profile = match ProfileAdmission::acquire(root) {
-        Ok(profile) => profile,
-        Err(error) => {
-            let message = error.to_string();
-            let code = if message.contains("data custody held") {
-                "data-busy"
-            } else if message.contains("held by another owner") {
-                "owner-busy"
-            } else {
-                "invalid-profile"
-            };
-            println!("{}", serde_json::json!({"code":code,"message":message}));
-            return Err(message);
-        }
-    };
+    let profile = desktop_helpers::acquire_profile(root)?;
+    if desktop_requests {
+        return desktop_helpers::serve_desktop_owner(root, profile);
+    }
     let generation = profile.generation().to_owned();
     if desktop {
         let _namespace = profile.into_desktop_namespace();
         println!("{}", serde_json::json!({"generation": generation}));
-        return if desktop_requests {
-            serve_desktop_owner(root, &generation)
-        } else {
-            wait_for_owner_close()
-        };
+        return wait_for_owner_close();
     }
     if !confirm_admission(
         &generation,
@@ -3094,47 +3101,6 @@ fn own_profile(
     let (lease, _fence) = profile.open().map_err(|e| e.to_string())?;
     serve_managed(root, &generation, &lease)?;
     wait_for_owner_close()
-}
-
-const DESKTOP_OWNER_REQUEST_MAX_BYTES: u64 = 16 * 1024;
-
-/// Keep the desktop namespace lease while serving a deliberately tiny private
-/// request surface. No source path crosses this pipe: the operation derives
-/// it from the owned root and can only checkpoint the legacy sibling database.
-fn serve_desktop_owner(root: &std::path::Path, generation: &str) -> Result<(), String> {
-    let stdin = std::io::stdin();
-    let mut input = stdin.lock();
-    let stdout = std::io::stdout();
-    let mut output = stdout.lock();
-    loop {
-        let mut line = Vec::new();
-        let count = (&mut input)
-            .take(DESKTOP_OWNER_REQUEST_MAX_BYTES + 1)
-            .read_until(b'\n', &mut line)
-            .map_err(|error| error.to_string())?;
-        if count == 0 {
-            return Ok(());
-        }
-        if line.len() as u64 > DESKTOP_OWNER_REQUEST_MAX_BYTES || !line.ends_with(b"\n") {
-            return Err("desktop owner request exceeds its size limit".into());
-        }
-        let request: Value = serde_json::from_slice(&line)
-            .map_err(|_| "invalid desktop owner request".to_owned())?;
-        let result = if request.get("generation").and_then(Value::as_str) != Some(generation) {
-            Err("desktop owner generation mismatch".to_owned())
-        } else if request.get("op").and_then(Value::as_str) == Some("checkpointPlainRootDatabase") {
-            poracode_hostd::promotion::checkpoint_plain_root_database(root)
-        } else {
-            Err("unknown desktop owner operation".to_owned())
-        };
-        let reply = match result {
-            Ok(()) => json!({ "ok": true }),
-            Err(error) => json!({ "ok": false, "error": error }),
-        };
-        serde_json::to_writer(&mut output, &reply).map_err(|error| error.to_string())?;
-        output.write_all(b"\n").map_err(|error| error.to_string())?;
-        output.flush().map_err(|error| error.to_string())?;
-    }
 }
 
 fn confirm_admission(generation: &str, ports: serde_json::Value) -> Result<bool, String> {
@@ -3266,8 +3232,49 @@ fn run_sqlite_op(args: &[String]) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod desktop_crash_ports;
+
+#[cfg(windows)]
+fn process_creation_ticks(pid: u32) -> Result<u64, String> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::{FILETIME, HANDLE};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: OpenProcess returns a new non-inheritable handle on success.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .map_err(|e| e.to_string())?;
+    // SAFETY: only this OwnedHandle closes the returned process handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+    let [mut created, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the process stays open and all four outputs are distinct and writable.
+    unsafe {
+        GetProcessTimes(
+            HANDLE(process.as_raw_handle()),
+            &mut created,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .map_err(|e| e.to_string())?;
+    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    // Existing upgrade locks store .NET UTC ticks since year 1. FILETIME starts in 1601.
+    Ok(ticks + 504_911_232_000_000_000)
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if let [mode, pid] = args.as_slice()
+        && mode == "--windows-process-ticks-v1"
+    {
+        let ticks = process_creation_ticks(pid.parse::<u32>().map_err(|e| e.to_string())?)?;
+        println!("{ticks}");
+        return Ok(());
+    }
     #[cfg(windows)]
     if let [mode, distro] = args.as_slice()
         && mode == "--internal-read-wsl-resolv-conf"
@@ -3444,10 +3451,7 @@ fn run() -> Result<(), String> {
             "--own-headless-v1" | "--own-desktop-v1" | "--own-desktop-v2"
         )
     {
-        use poracode_hostdb_writer::migrations::{LATEST_SCHEMA_VERSION, registry_digest};
-        if *version != LATEST_SCHEMA_VERSION.to_string() || *digest != registry_digest() {
-            return Err("managed host database registry mismatch".into());
-        }
+        desktop_helpers::validate_registry(version, digest)?;
         let desktop = mode != "--own-headless-v1";
         return own_profile(
             std::path::Path::new(root),
@@ -3465,10 +3469,7 @@ fn run() -> Result<(), String> {
                     .into(),
             );
         };
-        use poracode_hostdb_writer::migrations::{LATEST_SCHEMA_VERSION, registry_digest};
-        if *version != LATEST_SCHEMA_VERSION.to_string() || *digest != registry_digest() {
-            return Err("managed host database registry mismatch".into());
-        }
+        desktop_helpers::validate_registry(version, digest)?;
         // A terminal interrupt or service stop can reach the whole process
         // group. The launcher still has final writes to send. In managed mode
         // only its shutdown frame or pipe EOF ends the request loop. Keep the
@@ -3535,6 +3536,8 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if args.iter().any(|arg| arg == "--desktop-ipc") {
+        #[cfg(target_os = "macos")]
+        desktop_crash_ports::detach();
         let options = parse_serve_args(&args)?;
         configure_device_hub(&options)?;
         return run_desktop_ipc(options);
@@ -3655,6 +3658,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             fence,
         }
     };
+    poracode_hostd::require_desktop_secret_key(&root);
     let manifest_namespace = (options.profile_namespace != "default"
         && !options.profile_namespace.trim().is_empty())
     .then_some(options.profile_namespace.as_str());
@@ -3667,8 +3671,8 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         custody_holder.release();
         return Err(format!("host root manifest refused: {error}"));
     }
-    let mut host_log = HostLog::open(&root);
-    host_log.write(&format!(
+    diagnostics::install(&root, log_settings(None, LogSettings::default()));
+    diagnostics::info(&format!(
         "starting desktop-ipc root={} delegated={}",
         root.display(),
         options.delegated_owner
@@ -3698,8 +3702,12 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             return Err(format!("settings authority refused: {error}"));
         }
     };
+    db.use_settings(Arc::clone(&settings));
+    manage_attachments(&db, &root, &database_path);
     let events = Arc::new(EventBus::new());
-    let _ = db.ensure_home_project(&events);
+    if let Err(error) = db.ensure_home_project(&events) {
+        eprintln!("poracode-hostd: could not create the Home project: {error}");
+    }
     let execd = build_execd_client(
         &root,
         options.execd.clone(),
@@ -3708,6 +3716,12 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         custody_holder.custody(),
         custody_holder.environment_write_permit(),
     );
+    if let Err(error) = reconcile_startup_threads(&db, &execd, &events) {
+        let _ = execd.clean_shutdown();
+        db.clean_shutdown();
+        custody_holder.release();
+        return Err(format!("thread reconciliation failed: {error}"));
+    }
     let scrollback = build_scrollback_with_execd_acks(&db, Some(&execd));
     let scrollback_worker = scrollback.spawn_flush_worker();
     let explicit_dispatcher = options
@@ -3800,14 +3814,32 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         Some(web_root) => StaticWeb::new(web_root).ok().map(Arc::new),
         None => None,
     };
-    let app_controls =
-        build_app_controls(&native_supervisor, &db, &events, &settings, &app_version);
+    let native_requests = Arc::new(NativeRequestManager::default());
+    let app_controls = build_app_controls(
+        &native_supervisor,
+        &db,
+        &events,
+        &settings,
+        &app_version,
+        &durable,
+        AppControlsHost {
+            root: &root,
+            auth: &auth,
+            desktop: Some((&native_requests, &support)),
+        },
+    );
     native_supervisor.set_app_controls(build_app_controls(
         &native_supervisor,
         &db,
         &events,
         &settings,
         &app_version,
+        &durable,
+        AppControlsHost {
+            root: &root,
+            auth: &auth,
+            desktop: Some((&native_requests, &support)),
+        },
     ));
     let hook_secret_env = non_empty_env(HOOK_SECRET_ENV);
     let (hook_secret, _) = resolve_hook_secret(
@@ -3819,8 +3851,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     let uploads = Arc::new(Mutex::new(Uploads::default()));
     let local_images = Arc::new(Mutex::new(LocalImages::default()));
     let image_store = Arc::new(Mutex::new(ImageStore::default()));
-    let child_media = Arc::new(Mutex::new(ChildMedia::default()));
-    let native_requests = Arc::new(NativeRequestManager::default());
     let host_capabilities = Arc::new(Mutex::new(None));
     let managed_ssh = Arc::new(poracode_hostd::managed_ssh::ManagedSshService::new());
 
@@ -3840,7 +3870,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         uploads,
         local_images,
         image_store,
-        child_media,
         web,
         app_controls: Some(app_controls),
         hook_secret: Some(hook_secret),
@@ -3851,6 +3880,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         computer_use: Some(Arc::clone(&computer_use)),
     }));
 
+    remote_access.watch_pairing();
     let http_addr = match remote_access.start_initial() {
         Ok(addr) => addr,
         Err(err) => {
@@ -3871,7 +3901,6 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             .with_remote_access(Arc::clone(&remote_access)),
     );
     service_ctx.set_listen_addr(http_addr);
-    let service_ctx_for_init = Arc::clone(&service_ctx);
     let remote_access_for_init = Arc::clone(&remote_access);
     let host_capabilities_for_init = Arc::clone(&host_capabilities);
 
@@ -3922,13 +3951,10 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         )
         .with_managed_ssh(Arc::clone(&managed_ssh))
         .with_computer_use(Arc::clone(&computer_use))
+        .with_memory_hook(Arc::clone(&durable) as _)
         .with_event_bridge()
         .with_browser_sink(Arc::new(EventBusBrowserSink(Arc::clone(&events))))
         .with_on_initialize(Arc::new(move |init| {
-            let secret_key = init.supervisor.secret_storage_key.trim();
-            if !secret_key.is_empty() {
-                let _ = service_ctx_for_init.set_secret_storage_key(secret_key);
-            }
             if let Some(desktop) = &init.desktop {
                 remote_access_for_init.configure_desktop_init(
                     Some(&desktop.channel),
@@ -3950,6 +3976,16 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             remote_access_for_init.start_environment_reconnects();
             Ok(())
         }))
+        .with_on_drain({
+            let scrollback = Arc::clone(&scrollback);
+            let auth = Arc::clone(&auth);
+            Arc::new(move || {
+                if let Err(error) = scrollback.drain(None) {
+                    eprintln!("poracode-hostd: terminal output was not saved: {error}");
+                }
+                auth.flush_audit();
+            })
+        })
         .with_on_dispose(Arc::new(request_shutdown)),
     );
 
@@ -3970,7 +4006,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         SHUTDOWN_SIGNAL.wait();
         shutdown_bridge.store(true, Ordering::SeqCst);
     });
-    let mut push_coordinator = poracode_hostd::web_push::PushCoordinator::new(
+    let mut push_coordinator = poracode_hostd::push_coordinator::PushCoordinator::for_desktop(
         root.clone(),
         Arc::clone(&db),
         Some(Arc::clone(&settings)),
@@ -3978,6 +4014,11 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         push_desktop_id,
     )
     .spawn();
+    let thread_notifications = poracode_hostd::thread_notifications::ThreadNotifications::spawn(
+        Arc::clone(&db),
+        Some(Arc::clone(&settings)),
+        Arc::clone(&events),
+    )?;
     let result = if options.desktop_fd3 {
         #[cfg(unix)]
         {
@@ -4032,6 +4073,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     };
 
     request_shutdown();
+    drop(thread_notifications);
     remote_access.shutdown();
     let _ = poracode_hostd::desktop_ipc::protocol::DesktopIpcRequestHandler::handle_dispose(
         router.as_ref(),
@@ -4042,27 +4084,18 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     push_coordinator.shutdown();
     scrollback_worker.stop();
     let drained = scrollback.drain(None);
+    auth.flush_audit();
     db.clean_shutdown();
     custody_holder.release();
-    host_log.write("desktop-ipc shutdown");
+    diagnostics::info("desktop-ipc shutdown");
     result.and(drained)
 }
 
 fn main() -> ExitCode {
     poracode_hostd::managed_secret::capture_storage_key();
     LazyLock::force(&HOST_SECRETS);
-    // SAFETY: this is the single-threaded entry point, before any service,
-    // signal handler or worker starts reading the process environment.
-    unsafe {
-        for (key, _) in std::env::vars_os() {
-            if key
-                .to_str()
-                .is_some_and(poracode_hostd::native_supervisor::host_only_env)
-            {
-                std::env::remove_var(key);
-            }
-        }
-    }
+    // SAFETY: the process is still single-threaded before installing signal handlers.
+    unsafe { desktop_helpers::clear_host_environment() };
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [mode, flag, raw_port] = args.as_slice()
         && mode == "--ssh-probe"
@@ -4087,630 +4120,4 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[allow(clippy::expect_used)]
-    fn host_log_appends_and_rotates_regular_files() {
-        let root = tempfile::tempdir().expect("root");
-        let path = root.path().join(HOST_LOG_RELATIVE_PATH);
-        HostLog::open_file(&path)
-            .expect("open")
-            .write_all(b"first")
-            .expect("write");
-        HostLog::open_file(&path)
-            .expect("reopen")
-            .write_all(b" second")
-            .expect("append");
-        assert_eq!(std::fs::read(&path).expect("read"), b"first second");
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .expect("open")
-            .set_len(HOST_LOG_MAX_BYTES + 1)
-            .expect("grow");
-        HostLog::open_file(&path)
-            .expect("rotate")
-            .write_all(b"new")
-            .expect("write");
-        assert_eq!(std::fs::read(&path).expect("read"), b"new");
-    }
-
-    #[test]
-    #[allow(clippy::expect_used)]
-    fn host_log_refuses_hard_links_without_truncating_target() {
-        let root = tempfile::tempdir().expect("root");
-        let target = root.path().join("target");
-        let file = std::fs::File::create(&target).expect("target");
-        file.set_len(HOST_LOG_MAX_BYTES + 1).expect("grow");
-        let path = root.path().join(HOST_LOG_RELATIVE_PATH);
-        std::fs::create_dir(path.parent().expect("parent")).expect("logs");
-        std::fs::hard_link(&target, &path).expect("link");
-        assert!(HostLog::open_file(&path).is_err());
-        assert_eq!(
-            file.metadata().expect("metadata").len(),
-            HOST_LOG_MAX_BYTES + 1
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    #[allow(clippy::expect_used)]
-    fn host_log_refuses_symlinked_directory_and_file() {
-        use std::os::unix::fs::symlink;
-
-        let root = tempfile::tempdir().expect("root");
-        let outside = root.path().join("outside");
-        std::fs::create_dir(&outside).expect("outside");
-        let target = outside.join("target");
-        let file = std::fs::File::create(&target).expect("target");
-        file.set_len(HOST_LOG_MAX_BYTES + 1).expect("grow");
-        let logs = root.path().join("logs");
-        symlink(&outside, &logs).expect("directory link");
-        assert!(HostLog::open_file(&logs.join("target")).is_err());
-        std::fs::remove_file(&logs).expect("remove directory link");
-        std::fs::create_dir(&logs).expect("logs");
-        let path = logs.join("host.log");
-        symlink(&target, &path).expect("file link");
-        assert!(HostLog::open_file(&path).is_err());
-        assert_eq!(
-            file.metadata().expect("metadata").len(),
-            HOST_LOG_MAX_BYTES + 1
-        );
-    }
-
-    #[test]
-    #[allow(clippy::expect_used)]
-    fn relay_stream_heartbeats_extend_idle_deadline_and_stalls_fail() {
-        use poracode_hostd::relay_client::RelayStream;
-        use std::net::TcpListener;
-        use std::sync::mpsc;
-
-        struct Output(Vec<u8>);
-        impl RelayStream for Output {
-            fn register_socket(&mut self, _: TcpStream) -> std::io::Result<()> {
-                Ok(())
-            }
-            fn open(
-                &mut self,
-                _: u16,
-                _: &BTreeMap<String, String>,
-                _: &[String],
-            ) -> std::io::Result<()> {
-                Ok(())
-            }
-            fn chunk(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-                self.0.extend_from_slice(bytes);
-                Ok(())
-            }
-        }
-        let request = RelayRequest {
-            id: "heartbeat".into(),
-            method: "GET".into(),
-            path: "/events".into(),
-            headers: BTreeMap::new(),
-            client_id: None,
-            forward: None,
-            body: Vec::new(),
-        };
-        for heartbeat in [true, false] {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
-            let mut socket =
-                TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
-            socket
-                .set_read_timeout(Some(Duration::from_millis(700)))
-                .expect("timeout");
-            let (release, wait) = mpsc::channel::<()>();
-            let worker = std::thread::spawn(move || {
-                let (mut peer, _) = listener.accept().expect("accept");
-                peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").expect("head");
-                if heartbeat {
-                    for _ in 0..3 {
-                        std::thread::sleep(Duration::from_millis(300));
-                        peer.write_all(b"3\r\n: h\r\n").expect("heartbeat");
-                    }
-                    peer.write_all(b"0\r\n\r\n").expect("end");
-                } else {
-                    let _ = wait.recv();
-                }
-            });
-            let mut output = Output(Vec::new());
-            let result = stream_relay_response(&mut socket, &request, &mut output);
-            drop(release);
-            worker.join().expect("worker");
-            if heartbeat {
-                result.expect("heartbeat stream");
-                assert_eq!(output.0, b": h: h: h");
-            } else {
-                assert!(result.is_err());
-            }
-        }
-    }
-
-    #[test]
-    #[allow(clippy::expect_used)]
-    fn relay_stream_marker_is_a_single_authenticated_header() {
-        use poracode_hostd::relay_client::RelayForwardContext;
-
-        let request = RelayRequest {
-            id: "request".into(),
-            method: "GET".into(),
-            path: "/events".into(),
-            headers: BTreeMap::from([("X-Poracode-Forward-Stream".into(), "spoofed".into())]),
-            client_id: None,
-            forward: Some(RelayForwardContext {
-                forward_id: "id".into(),
-                origin: "https://example.test".into(),
-            }),
-            body: Vec::new(),
-        };
-        for streaming in [false, true] {
-            let mut wire = std::io::Cursor::new(Vec::new());
-            write_relay_request(
-                &mut wire,
-                "127.0.0.1:1234".parse().expect("address"),
-                &request,
-                "hop-secret",
-                streaming,
-            )
-            .expect("request");
-            let wire = String::from_utf8(wire.into_inner()).expect("UTF-8");
-            let (head, body) = wire.split_once("\r\n\r\n").expect("head terminator");
-            assert!(body.is_empty());
-            assert!(!head.contains("spoofed"));
-            assert!(!head.contains("\\r") && !head.contains("\\n"));
-            assert_eq!(
-                head.lines()
-                    .filter(|line| line.starts_with("X-Poracode-Forward-Stream:"))
-                    .count(),
-                usize::from(streaming)
-            );
-            assert!(
-                head.lines()
-                    .any(|line| line == "X-Poracode-Relay-Request: hop-secret")
-            );
-        }
-        let mut ordinary = request;
-        ordinary.forward = None;
-        let mut wire = std::io::Cursor::new(Vec::new());
-        write_relay_request(
-            &mut wire,
-            "127.0.0.1:1234".parse().expect("address"),
-            &ordinary,
-            "hop-secret",
-            true,
-        )
-        .expect("ordinary request");
-        let wire = String::from_utf8(wire.into_inner()).expect("UTF-8");
-        assert!(!wire.contains("X-Poracode-Forward-Stream:"));
-        assert!(!wire.contains("spoofed"));
-        assert!(wire.contains("X-Poracode-Relay-Request: hop-secret"));
-    }
-
-    #[test]
-    #[allow(clippy::expect_used)]
-    fn relay_forward_exchange_is_bound_to_registered_owner_and_revoked() {
-        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-        use poracode_hostd::relay_client::{RelayForwardContext, RelayForwardOrigin};
-        use std::net::TcpListener;
-
-        struct ServerGuard {
-            signal: Arc<ShutdownSignal>,
-            worker: Option<JoinHandle<()>>,
-        }
-        impl Drop for ServerGuard {
-            fn drop(&mut self) {
-                self.signal.trigger();
-                if let Some(worker) = self.worker.take() {
-                    let _ = worker.join();
-                }
-            }
-        }
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
-        let (pairing, _, _) = auth.mint_pairing().expect("pairing");
-        let grant = auth.exchange_pairing(&pairing, None, None).expect("grant");
-        let session = auth
-            .authenticate(
-                grant["accessToken"].as_str().expect("token"),
-                &["ports:forward"],
-            )
-            .expect("session");
-        let state = ServerState::new("relay-forward-test".into(), json!({}))
-            .with_auth(Arc::clone(&auth))
-            .with_base_dir(dir.path().to_path_buf());
-        let server = Arc::new(HttpServer::bind("127.0.0.1", 0, state).expect("server"));
-        let addr = server.local_addr().expect("address");
-        let registry = server.forwards().expect("registry");
-        let secret = URL_SAFE_NO_PAD.encode([7u8; 32]);
-        let owner =
-            poracode_hostd::forward_auth::derive_forward_owner(&secret, "host-a").expect("owner");
-        assert_eq!(owner, "dcb2e61b004a889d8d1bbe5b");
-        registry
-            .set_origin(Some(RelayForwardOrigin {
-                base_url: "https://apps.example.test".into(),
-                owner_id: owner.clone(),
-            }))
-            .expect("registered origin");
-
-        let target = [
-            5173, 5174, 3000, 3001, 8081, 4200, 8000, 8080, 4321, 1420, 6006, 5000, 5001, 9000,
-            8888,
-        ]
-        .into_iter()
-        .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
-        .expect("forwardable target");
-        target.set_nonblocking(true).expect("nonblocking target");
-        let port = target.local_addr().expect("target address").port();
-        let opened = registry.handle("forwardPort", &json!({"targetPort": port}), &session);
-        assert_eq!(opened.status, 200);
-        let opened: Value = serde_json::from_slice(&opened.body).expect("forward response");
-        let id = opened["forward"]["id"]
-            .as_str()
-            .expect("forward id")
-            .to_owned();
-        let origin = registry.origin(&id).expect("origin");
-        assert!(origin.starts_with(&format!("https://f-{owner}-")));
-
-        let signal = Arc::new(ShutdownSignal::new());
-        let worker = {
-            let server = Arc::clone(&server);
-            let signal = Arc::clone(&signal);
-            std::thread::spawn(move || server.serve_with_signal(signal.flag(), &signal))
-        };
-        let _server = ServerGuard {
-            signal,
-            worker: Some(worker),
-        };
-        let enter = registry.auth.issue_enter(&id, &origin).expect("enter");
-        let token = enter.split_once("fwt=").expect("enter token").1;
-        let exchange = registry
-            .auth
-            .begin_exchange_for_origin(&id, token, &origin)
-            .expect("exchange");
-        let context = RelayForwardContext {
-            forward_id: id.clone(),
-            origin: origin.clone(),
-        };
-        let mut request = RelayRequest {
-            id: "request-1".into(),
-            method: "GET".into(),
-            path: exchange
-                .strip_prefix(&origin)
-                .expect("exchange path")
-                .into(),
-            headers: BTreeMap::new(),
-            client_id: Some("visitor-1".into()),
-            forward: Some(context),
-            body: Vec::new(),
-        };
-        let send = |request: &RelayRequest| {
-            forward_http_request(
-                addr,
-                request.clone(),
-                None,
-                server.relay_hop(),
-                Some(&registry),
-                None,
-            )
-            .expect("relay response")
-        };
-        let response = send(&request);
-        assert_eq!(response.status, 302);
-        let cookie = response
-            .set_cookies
-            .first()
-            .expect("session cookie")
-            .split(';')
-            .next()
-            .expect("cookie pair")
-            .to_owned();
-        assert_eq!(send(&request).status, 403);
-
-        request.path = "/hello?value=1".into();
-        request
-            .headers
-            .insert("Cookie".into(), format!("app=ok; {cookie}"));
-        request.headers.insert("Origin".into(), origin.clone());
-        request
-            .headers
-            .insert("X-Poracode-Forward-Id".into(), "spoofed".into());
-        request.headers.insert(
-            "X-Poracode-Forward-Origin".into(),
-            "https://evil.example".into(),
-        );
-        request
-            .headers
-            .insert("X-Poracode-Relay-Request".into(), "spoofed".into());
-        request
-            .headers
-            .insert("X-Poracode-Forward-Key".into(), "spoofed".into());
-
-        let mut spoof = request.clone();
-        spoof.forward.as_mut().expect("context").origin = "https://evil.example".into();
-        assert_eq!(send(&spoof).status, 403);
-        spoof = request.clone();
-        spoof
-            .headers
-            .insert("Origin".into(), "https://evil.example".into());
-        assert_eq!(send(&spoof).status, 403);
-        spoof = request.clone();
-        spoof.headers.remove("Cookie");
-        assert_eq!(send(&spoof).status, 403);
-        assert_eq!(
-            target
-                .accept()
-                .expect_err("rejected requests reached target")
-                .kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-
-        struct StreamCapture {
-            socket: Option<TcpStream>,
-            status: Option<u16>,
-            headers: BTreeMap<String, String>,
-            bytes: Vec<u8>,
-            release: Option<std::sync::mpsc::Sender<()>>,
-        }
-        impl poracode_hostd::relay_client::RelayStream for StreamCapture {
-            fn register_socket(&mut self, socket: TcpStream) -> std::io::Result<()> {
-                self.socket = Some(socket);
-                Ok(())
-            }
-            fn open(
-                &mut self,
-                status: u16,
-                headers: &BTreeMap<String, String>,
-                _set_cookies: &[String],
-            ) -> std::io::Result<()> {
-                assert!(self.status.replace(status).is_none());
-                self.headers = headers.clone();
-                Ok(())
-            }
-            fn chunk(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-                assert!(self.status.is_some());
-                assert!(bytes.len() <= 16 * 1024);
-                self.bytes.extend_from_slice(bytes);
-                if let Some(release) = self.release.take() {
-                    release.send(()).map_err(std::io::Error::other)?;
-                }
-                Ok(())
-            }
-        }
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let upstream = std::thread::spawn(move || {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("target runtime");
-            runtime.block_on(async move {
-                let target = tokio::net::TcpListener::from_std(target).expect("async target");
-                let mut heads = Vec::new();
-                for streaming in [false, true] {
-                    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(10), target.accept())
-                        .await.expect("target accept deadline").expect("target connection");
-                    let mut head = Vec::new();
-                    tokio::time::timeout(Duration::from_secs(5), async {
-                        while !head.ends_with(b"\r\n\r\n") {
-                            assert!(head.len() < 16 * 1024);
-                            head.push(stream.read_u8().await.expect("request header"));
-                        }
-                        if streaming {
-                            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nfirst\r\n")
-                                .await.expect("first event");
-                            release_rx.recv_timeout(Duration::from_secs(5)).expect("first event delivered before close");
-                            stream.write_all(b"6\r\nsecond\r\n0\r\n\r\n").await.expect("last event");
-                        } else {
-                            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nforward")
-                                .await.expect("target response");
-                        }
-                    }).await.expect("target request deadline");
-                    heads.push(String::from_utf8(head).expect("request UTF-8"));
-                }
-                heads
-            })
-        });
-        let response = send(&request);
-        assert_eq!(response.status, 200);
-        assert_eq!(response.body, b"forward");
-
-        request.path = "/events".into();
-        let mut capture = StreamCapture {
-            socket: None,
-            status: None,
-            headers: BTreeMap::new(),
-            bytes: Vec::new(),
-            release: Some(release_tx),
-        };
-        forward_http_stream_request(
-            addr,
-            request.clone(),
-            None,
-            server.relay_hop(),
-            Some(&registry),
-            &mut capture,
-        )
-        .expect("stream completes");
-        assert_eq!(capture.status, Some(200));
-        assert_eq!(
-            capture.headers.get("content-type").map(String::as_str),
-            Some("text/event-stream")
-        );
-        assert_eq!(capture.bytes, b"firstsecond");
-        let heads = upstream.join().expect("target worker");
-        assert_eq!(heads.len(), 2);
-        for (head, path) in heads.iter().zip(["/hello?value=1", "/events"]) {
-            assert!(head.starts_with(&format!("GET {path} HTTP/1.1")));
-            let lower = head.to_ascii_lowercase();
-            assert!(lower.contains("cookie: app=ok\r\n"));
-            assert!(!head.contains(&cookie));
-            assert!(!head.contains(server.relay_hop()));
-            assert!(!lower.contains("x-poracode-"));
-            assert!(!lower.contains("x-forwarded-for:"));
-        }
-
-        assert_eq!(
-            registry
-                .handle("unforwardPort", &json!({"id": id}), &session)
-                .status,
-            200
-        );
-        assert_eq!(send(&request).status, 403);
-        registry.set_origin(None).expect("disconnect origin");
-    }
-    #[test]
-    fn relay_visitor_identity_is_stable_and_header_safe() {
-        assert_eq!(relay_visitor(Some("a_Z-9")), "a_Z-9");
-        for invalid in [None, Some(""), Some("a\r\nx: b"), Some(&"a".repeat(129))] {
-            assert_eq!(relay_visitor(invalid), "legacy");
-        }
-    }
-
-    #[test]
-    fn loopback_only_paths_survive_encoding_and_normalization() {
-        for path in [
-            "/metrics",
-            "/metrics?window=60",
-            "/metrics/",
-            "/metrics//",
-            "/%6detrics",
-            "/metrics%2F",
-            "/api/../metrics",
-            "/v1/agent-event",
-            "/v1/agent-event?secret=x",
-            "/v1/%61gent-event",
-            "//v1//agent-event",
-        ] {
-            assert!(is_loopback_only_relay_path(path), "{path}");
-        }
-        for path in [
-            "/healthz",
-            "/metrics-extra",
-            "/v1/agent-events",
-            "/notmetrics",
-        ] {
-            assert!(!is_loopback_only_relay_path(path), "{path}");
-        }
-    }
-
-    #[test]
-    fn header_values_reject_control_characters() {
-        assert!(valid_header_value("application/json"));
-        for value in ["bad\0value", "bad\rvalue", "bad\nvalue", "bad\tvalue"] {
-            assert!(!valid_header_value(value), "{value:?}");
-        }
-    }
-
-    #[test]
-    #[allow(clippy::expect_used)]
-    fn upgrade_configuration_binds_listener_and_refuses_session_overrides() {
-        let mut options = parse_serve_args(&[]).expect("options");
-        let initial = upgrade_configuration(&options).expect("default");
-        options.port = 4242;
-        assert_ne!(upgrade_configuration(&options).as_ref(), Some(&initial));
-        options.port = 0;
-        options.host = "0.0.0.0".into();
-        assert_ne!(upgrade_configuration(&options).as_ref(), Some(&initial));
-        options.supervisor_framed_addr = Some("127.0.0.1:1234".into());
-        assert!(upgrade_configuration(&options).is_none());
-    }
-
-    #[test]
-    #[allow(clippy::expect_used)]
-    fn device_hub_flags_require_explicit_electron_runtime_and_absolute_paths() {
-        let options = parse_serve_args(&[
-            "--serve".into(),
-            "--device-hub-root".into(),
-            "relative".into(),
-            "--device-hub-abi".into(),
-            "123".into(),
-        ])
-        .expect("parse hub options");
-        assert!(configure_device_hub(&options).is_err());
-        let options = parse_serve_args(&[
-            "--desktop-ipc".into(),
-            "--electron-run-as-node".into(),
-            "--device-hub-root".into(),
-            "relative".into(),
-            "--device-hub-abi".into(),
-            "123".into(),
-            "--supervisor-executable".into(),
-            "relative".into(),
-        ])
-        .expect("parse hub options");
-        assert!(configure_device_hub(&options).is_err());
-        let options = parse_serve_args(&[]).expect("parse default options");
-        assert!(configure_device_hub(&options).is_ok());
-    }
-
-    #[test]
-    #[allow(clippy::expect_used)]
-    fn acp_manifests_flag_loads_class1_manifests_and_refuses_invalid_documents() {
-        let directory = tempfile::tempdir().expect("tempdir");
-        let manifest_path = directory.path().join("manifests.json");
-        std::fs::write(
-            &manifest_path,
-            json!([{
-                "id": "qwen",
-                "displayName": "Qwen Code",
-                "binary": "qwen",
-                "acpArgs": ["--acp"],
-                "supportsMcp": true,
-                "supportsSteering": false,
-                "supportsSessionResume": true,
-                "hookSupported": false
-            }])
-            .to_string(),
-        )
-        .expect("write manifests");
-
-        let parsed = parse_serve_args(&[
-            "--serve".to_owned(),
-            "--root".to_owned(),
-            "/tmp/hostd-root".to_owned(),
-            "--acp-manifests".to_owned(),
-            manifest_path.to_string_lossy().into_owned(),
-        ])
-        .expect("parse serve args");
-        assert_eq!(
-            parsed.acp_manifests.as_deref(),
-            Some(manifest_path.as_path())
-        );
-
-        let dispatcher = resolve_provider_dispatcher(Some(&manifest_path)).expect("dispatcher");
-        let plan = dispatcher.resolve("qwen").expect("class1 plan");
-        assert_eq!(
-            plan.class,
-            poracode_hostd::supervisor_core::ProviderClass::Class1Acp
-        );
-        assert!(dispatcher.resolve("codex").is_ok());
-
-        let defaults = resolve_provider_dispatcher(None).expect("default dispatcher");
-        assert!(defaults.resolve("qwen").is_err());
-        assert!(defaults.resolve("codex").is_ok());
-
-        let broken_path = directory.path().join("broken.json");
-        std::fs::write(&broken_path, "{not json").expect("write broken manifests");
-        let error = match resolve_provider_dispatcher(Some(&broken_path)) {
-            Ok(_) => String::new(),
-            Err(error) => error,
-        };
-        assert!(
-            error.contains("is not a valid manifest document"),
-            "{error}"
-        );
-
-        let oversized_path = directory.path().join("oversized.json");
-        let oversized = vec![b' '; usize::try_from(ACP_MANIFESTS_MAX_BYTES).expect("limit") + 1];
-        std::fs::write(&oversized_path, oversized).expect("write oversized manifests");
-        let error = match resolve_provider_dispatcher(Some(&oversized_path)) {
-            Ok(_) => String::new(),
-            Err(error) => error,
-        };
-        assert!(error.contains("exceeds the"), "{error}");
-        assert!(error.contains("byte limit"), "{error}");
-    }
-}
+mod tests;

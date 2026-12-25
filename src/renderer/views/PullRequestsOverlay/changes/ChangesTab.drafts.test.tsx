@@ -2,6 +2,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrReviewThread } from "@/shared/contracts";
+import { buildInWorker } from "../../GitReviewOverlay/parts/diffBuildClient";
 import {
   makeTestAskChat,
   makeTestDetails,
@@ -34,13 +35,18 @@ vi.mock("@git-diff-view/react", async (importOriginal) => {
     DiffView: FakeDiffView,
   };
 });
-vi.mock("../../GitReviewOverlay/parts/diffBuildClient", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../GitReviewOverlay/parts/diffBuildClient")>()),
-  useDiffTheme: () => "light" as const,
-}));
+vi.mock("../../GitReviewOverlay/parts/diffBuildClient", async (importOriginal) => {
+  const client =
+    await importOriginal<typeof import("../../GitReviewOverlay/parts/diffBuildClient")>();
+  return {
+    ...client,
+    buildInWorker: vi.fn<typeof client.buildInWorker>(client.buildInWorker),
+    useDiffTheme: () => "light" as const,
+  };
+});
 
 const HEAD = "abcdef1234567";
-function renderTab(
+async function renderTab(
   options: {
     capabilities?: Parameters<typeof makeTestScopedSource>[0];
     readOnly?: boolean;
@@ -49,7 +55,7 @@ function renderTab(
   } = {},
 ) {
   const scoped = makeTestScopedSource(options.capabilities);
-  return renderInPrDetail(
+  renderInPrDetail(
     <>
       <NavCapture />
       <ChangesTab />
@@ -64,6 +70,11 @@ function renderTab(
       ...(options.chat ? { chat: options.chat } : {}),
     },
   );
+  // The jsdom diff builder yields before parsing. Wait for the real builds
+  // and React's state updates before looking for a line or its controls.
+  await act(async () => {
+    await Promise.all(vi.mocked(buildInWorker).mock.results.map(({ value }) => value));
+  });
 }
 
 function card(path: string): HTMLElement {
@@ -96,7 +107,7 @@ describe("ChangesTab line comments", () => {
   });
 
   it("drafts a comment on an added line and shows it inline with edit and delete", async () => {
-    renderTab();
+    await renderTab();
     await addDraft("src/a.ts", "Comment on new line 2", "Use a named constant");
     expect(drafts()).toEqual([
       expect.objectContaining({
@@ -126,13 +137,13 @@ describe("ChangesTab line comments", () => {
   });
 
   it("anchors a comment on a removed line to the old side", async () => {
-    renderTab();
+    await renderTab();
     await addDraft("src/a.ts", "Comment on old line 2", "Why remove this?");
     expect(drafts()).toEqual([expect.objectContaining({ side: "LEFT", line: 2 })]);
   });
 
   it("submits the composer with Ctrl+Enter and cancels without saving", async () => {
-    renderTab();
+    await renderTab();
     fireEvent.click(
       await within(card("src/a.ts")).findByRole("button", { name: "Comment on new line 1" }),
     );
@@ -152,7 +163,7 @@ describe("ChangesTab line comments", () => {
   });
 
   it("does not save an empty comment", async () => {
-    renderTab();
+    await renderTab();
     fireEvent.click(
       await within(card("src/a.ts")).findByRole("button", { name: "Comment on new line 1" }),
     );
@@ -160,7 +171,7 @@ describe("ChangesTab line comments", () => {
   });
 
   it("offers no drafting at all without the review-drafts capability", async () => {
-    renderTab({ capabilities: { reviewDrafts: undefined } });
+    await renderTab({ capabilities: { reviewDrafts: undefined } });
     await within(card("src/a.ts")).findByTestId("diff-view");
     expect(screen.queryByRole("button", { name: /Comment on/ })).not.toBeInTheDocument();
     expect(
@@ -169,14 +180,14 @@ describe("ChangesTab line comments", () => {
   });
 
   it("offers no drafting while the review is read-only", async () => {
-    renderTab({ readOnly: true });
+    await renderTab({ readOnly: true });
     await within(card("src/a.ts")).findByTestId("diff-view");
     expect(screen.queryByRole("button", { name: /Comment on/ })).not.toBeInTheDocument();
   });
 
   it("turns drafting off, with a reason, while one commit is open", async () => {
     bridge.forgeGetPrCommitDiff.mockResolvedValue({ diff: COMMIT_DIFF });
-    renderTab();
+    await renderTab();
     await within(card("src/a.ts")).findByRole("button", { name: "Comment on new line 1" });
     act(() => navHandle.current?.setCommitScope(COMMITS[0]!.oid));
     expect(
@@ -186,7 +197,7 @@ describe("ChangesTab line comments", () => {
   });
 
   it("draws an existing review thread inline at its line, read-only", async () => {
-    renderTab({ threads: [thread()] });
+    await renderTab({ threads: [thread()] });
     const inline = await within(card("src/a.ts")).findByTestId("review-thread");
     expect(inline).toHaveTextContent("Why not keep 2?");
     expect(inline).toHaveTextContent("Unresolved");
@@ -195,7 +206,7 @@ describe("ChangesTab line comments", () => {
   });
 
   it("draws a thread on a removed line against the old line, not the new one", async () => {
-    renderTab({
+    await renderTab({
       threads: [
         thread({ id: "removed", line: 2, side: "LEFT" }),
         thread({
@@ -214,14 +225,14 @@ describe("ChangesTab line comments", () => {
 
   it("lists an old-side thread whose old line is not in the diff", async () => {
     // src/lib/b.ts only adds lines 12 and 13; old line 13 never existed.
-    renderTab({ threads: [thread({ path: "src/lib/b.ts", line: 13, side: "LEFT" })] });
+    await renderTab({ threads: [thread({ path: "src/lib/b.ts", line: 13, side: "LEFT" })] });
     const unplaced = await within(card("src/lib/b.ts")).findByTestId("unplaced-comments");
     expect(unplaced).toHaveTextContent("Why not keep 2?");
     expect(within(card("src/lib/b.ts")).getAllByTestId("review-thread")).toHaveLength(1);
   });
 
   it("lists a thread whose line is not in the diff above the file", async () => {
-    renderTab({ threads: [thread({ line: 99, isOutdated: true })] });
+    await renderTab({ threads: [thread({ line: 99, isOutdated: true })] });
     const unplaced = await within(card("src/a.ts")).findByTestId("unplaced-comments");
     expect(unplaced).toHaveTextContent("Why not keep 2?");
     expect(unplaced).toHaveTextContent("Outdated");
@@ -235,7 +246,7 @@ describe("ChangesTab line comments", () => {
       body: "Old thought",
       headSha: "0000000aaaaaa",
     });
-    renderTab();
+    await renderTab();
     const unplaced = await within(card("src/a.ts")).findByTestId("unplaced-comments");
     expect(unplaced).toHaveTextContent("Old thought");
     expect(unplaced).toHaveTextContent("Outdated");
@@ -252,7 +263,7 @@ describe("ChangesTab line comments", () => {
 
   it("sends a draft and its surrounding diff to the agent chat", async () => {
     const chat = makeTestAskChat();
-    renderTab({ chat });
+    await renderTab({ chat });
     await addDraft("src/a.ts", "Comment on new line 2", "Use a named constant");
     const inline = await within(card("src/a.ts")).findByTestId("draft-comment");
     fireEvent.click(within(inline).getByRole("button", { name: /Add this comment to the agent/ }));
@@ -272,7 +283,7 @@ describe("ChangesTab line comments", () => {
 
   it("sends a review thread to the agent chat", async () => {
     const chat = makeTestAskChat();
-    renderTab({ threads: [thread()], chat });
+    await renderTab({ threads: [thread()], chat });
     const inline = await within(card("src/a.ts")).findByTestId("review-thread");
     fireEvent.click(within(inline).getByRole("button", { name: /Add this comment to the agent/ }));
     await waitFor(() => expect(chat.ask).toHaveBeenCalledOnce());
@@ -285,7 +296,7 @@ describe("ChangesTab line comments", () => {
 
   it("sends an old-side review thread to the agent chat as the old side", async () => {
     const chat = makeTestAskChat();
-    renderTab({ threads: [thread({ side: "LEFT" })], chat });
+    await renderTab({ threads: [thread({ side: "LEFT" })], chat });
     const inline = await within(card("src/a.ts")).findByTestId("review-thread");
     fireEvent.click(within(inline).getByRole("button", { name: /Add this comment to the agent/ }));
     await waitFor(() => expect(chat.ask).toHaveBeenCalledOnce());
@@ -297,7 +308,7 @@ describe("ChangesTab line comments", () => {
   });
 
   it("hides the agent action when the chat is unavailable", async () => {
-    renderTab({ threads: [thread()], chat: makeTestAskChat({ available: false }) });
+    await renderTab({ threads: [thread()], chat: makeTestAskChat({ available: false }) });
     const inline = await within(card("src/a.ts")).findByTestId("review-thread");
     expect(
       within(inline).queryByRole("button", { name: /Add this comment to the agent/ }),

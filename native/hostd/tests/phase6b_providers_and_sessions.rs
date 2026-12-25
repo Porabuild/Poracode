@@ -37,8 +37,9 @@ fn drain_bus_events(rx: &mpsc::Receiver<BusMessage>) -> Vec<Value> {
     let mut out = Vec::new();
     while let Ok(msg) = rx.try_recv() {
         match msg {
-            BusMessage::Shared(_, val) | BusMessage::Desktop(_, val) => out.push(val),
-            BusMessage::TerminalOutput(val) => out.push(val),
+            BusMessage::Shared(_, val)
+            | BusMessage::Desktop(_, val)
+            | BusMessage::TerminalOutput(val) => out.push(Arc::unwrap_or_clone(val)),
         }
     }
     out
@@ -63,10 +64,11 @@ where
         match rx.recv_timeout(rem.min(Duration::from_millis(50))) {
             Ok(msg) => {
                 match msg {
-                    BusMessage::Shared(_, val) | BusMessage::Desktop(_, val) => {
-                        collected.push(val);
+                    BusMessage::Shared(_, val)
+                    | BusMessage::Desktop(_, val)
+                    | BusMessage::TerminalOutput(val) => {
+                        collected.push(Arc::unwrap_or_clone(val));
                     }
-                    BusMessage::TerminalOutput(val) => collected.push(val),
                 }
                 collected.extend(drain_bus_events(rx));
                 if pred(&collected) {
@@ -110,6 +112,7 @@ fn make_supervisor_with(
         dispatcher.map(Arc::new),
         sidecar_config,
     ));
+    sup.set_skill_home(dir.join("home"));
     (sup, sessions, rx)
 }
 
@@ -483,12 +486,19 @@ while IFS= read -r line; do
       printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake-acp","version":"1.0.0"}}}'
       ;;
     *'"method":"session/new"'*)
-      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-sess-1"}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-sess-1","configOptions":[{"id":"model","category":"model","currentValue":"qwen-coder(openai)","options":[{"value":"qwen-coder(openai)"}]},{"id":"reasoning_effort","category":"thought_level","currentValue":"max","options":[{"value":"none"},{"value":"max"}]}]}}'
+      ;;
+    *'"method":"session/set_config_option"'*)
+      case "$line" in *'"configId":"reasoning_effort"'*) ;; *) exit 1;; esac
+      case "$line" in *'"value":"none"'*) ;; *) exit 1;; esac
+      configured=yes
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","category":"model","currentValue":"qwen-coder(openai)","options":[{"value":"qwen-coder(openai)"}]},{"id":"reasoning_effort","category":"thought_level","currentValue":"none","options":[{"value":"none"},{"value":"max"}]}]}}'
       ;;
     *'"method":"session/set_model"'*)
       printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{}}'
       ;;
     *'"method":"session/prompt"'*)
+      test "${configured:-}" = yes
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp-ok"}}}}'
       printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
       ;;
@@ -556,7 +566,7 @@ done
                 "projectLocation": { "kind": "posix", "path": dir.path().to_string_lossy() },
                 "agentKind": "qwen",
                 "presentationMode": "gui",
-                "config": { "model": "qwen-coder" },
+                "config": { "model": "qwen-coder", "effort": "none" },
                 "commandOverride": acp_script,
                 "argsOverride": [],
                 "prompt": "hello acp",
@@ -726,7 +736,7 @@ fn class3_on_demand_sidecar_spawns_lazily_and_reaps_back_to_stopped_when_idle() 
         "fake-sidecar.sh",
         r#"#!/bin/sh
 set -eu
-printf '%s\n' '{"type":"hello","protocolVersion":4,"sidecarVersion":"test"}'
+printf '%s\n' '{"type":"hello","protocolVersion":6,"sidecarVersion":"test"}'
 while IFS= read -r line; do
   case "$line" in
     *'"type":"hello"'*)
@@ -738,7 +748,7 @@ while IFS= read -r line; do
     *'"type":"send_prompt"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
       tid=$(printf '%s' "$line" | sed -n 's/.*"turnId":"\([^"]*\)".*/\1/p')
-      printf '{"type":"text_delta","sessionId":"%s","turnId":"%s","delta":"sidecar-e2e-ok"}\n' "$sid" "$tid"
+      printf '{"type":"runtime_event","sessionId":"%s","event":{"type":"content.delta","itemId":"a","stream":"assistant_text","delta":"sidecar-e2e-ok"}}\n' "$sid"
       printf '{"type":"turn_completed","sessionId":"%s","turnId":"%s","stopReason":"end_turn"}\n' "$sid" "$tid"
       ;;
     *'"type":"shutdown"'*)

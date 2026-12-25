@@ -2,8 +2,8 @@
 name = "poracode-git-helper"
 # helperVersion reported by the hello handshake. Bump on any behavior change so
 # stale staged binaries are detectable (see .agents/docs/versioning.md).
-# Same wire protocol. Restage helpers so Git index updates reach watchers.
-version = "0.8.2"
+# Same wire protocol. Restage helpers to ignore build gate heartbeats.
+version = "0.8.7"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -20,10 +20,10 @@ path = "src/main.rs"
 
 [dependencies]
 poracode-paths = { path = "../crates/poracode-paths" }
-git2 = { version = "=0.21.0", default-features = false, features = ["vendored-libgit2"] }
+git2 = { version = "=0.22.0", default-features = false, features = ["vendored-libgit2"] }
 gix-config = { version = "=0.63.0", default-features = false, features = ["sha1"] }
 gix-glob = { version = "=0.30.0", default-features = false }
-libgit2-sys = { version = "=0.18.8", default-features = false }
+libgit2-sys = { version = "=0.19.0", default-features = false }
 libmimalloc-sys = { version = "=0.1.49", default-features = false }
 mimalloc = { version = "=0.1.52", default-features = false }
 # Includes Windows OS-overflow rescan and watch shutdown fixes absent from 8.x.

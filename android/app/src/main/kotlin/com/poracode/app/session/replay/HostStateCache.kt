@@ -281,9 +281,10 @@ class HostStateCache(
     /**
      * Install the authoritative agent-statuses base fetched over HTTP, then
      * apply buffered transitions in arrival order. The base REPLACES the
-     * merged map (and the WSL bulk list): identities the host no longer
-     * reports are pruned, and an empty base yields an empty map. Buffered
-     * live transitions re-apply on top, so newer events win.
+     * merged map and both bulk lists: identities the host no longer reports
+     * are pruned, and an empty base yields an empty map. Buffered live
+     * transitions re-apply on top, so newer events win. Null lists mean the
+     * fetch failed: known statuses stay and only the buffer drains.
      *
      * [generation] is the attempt token returned by [beginAgentStatusesBase].
      * A seed whose token was superseded by a newer boundary is stale: it
@@ -298,8 +299,8 @@ class HostStateCache(
      */
     @Synchronized
     fun seedAgentStatusesBase(
-        native: List<AgentStatusEntry>,
-        wsl: List<AgentStatusEntry>,
+        native: List<AgentStatusEntry>?,
+        wsl: List<AgentStatusEntry>?,
         generation: Long = pendingAgentBaseGeneration,
     ): AgentBaseInstall {
         val (buffered, invalidated) = synchronized(this) {
@@ -327,20 +328,17 @@ class HostStateCache(
             return AgentBaseInstall(requiresAuthoritativeRecovery = true)
         }
         var state = stateRef
-        val baseMap = linkedMapOf<String, AgentStatusEntry>()
-        for (entry in native) {
-            val normalized = if (entry.envKind == AgentStatusEntry.ENV_POSIX) {
-                entry
-            } else {
-                entry.copy(envKind = AgentStatusEntry.ENV_POSIX)
-            }
-            baseMap[normalized.identityKey] = normalized
+        if (native != null && wsl != null) {
+            // Records keep the environment the host reported, so the lists match
+            // what the live bulk events install and a Windows project finds its agents.
+            state = state.copy(
+                mergedByUpdate = native.associateBy { it.identityKey },
+                windowsList = native,
+                windowsLoaded = true,
+                wslList = wsl,
+                wslLoaded = true,
+            )
         }
-        state = state.copy(
-            mergedByUpdate = baseMap,
-            wslList = wsl,
-            wslLoaded = true,
-        )
         for (pending in buffered.orEmpty()) {
             state = SequencedEventApplier.apply(state, pending.transition).state
         }

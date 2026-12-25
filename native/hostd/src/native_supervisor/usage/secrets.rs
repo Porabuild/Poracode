@@ -1,34 +1,30 @@
 //! Secret sealing (`lc-safe:v1:` AES-256-GCM), `provider-secrets.json` store,
 //! and native OS credential vault access (Windows Credential Manager / macOS Keychain).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
+
+use crate::secret_keyring::SecretKeyring;
 
 pub const SECRET_PREFIX: &str = "lc-safe:v1:";
 const PROVIDER_SECRETS_FILE: &str = "provider-secrets.json";
 
 pub struct UsageSecretStore {
-    base_dir: PathBuf,
     cache_dir: PathBuf,
-    runtime_key: Mutex<Option<[u8; 32]>>,
+    keyring: Arc<SecretKeyring>,
     write_lock: Mutex<()>,
 }
 
 impl UsageSecretStore {
     pub fn new(base_dir: PathBuf) -> Self {
-        let cache_dir = base_dir.join("cache");
         Self {
-            base_dir,
-            cache_dir,
-            runtime_key: Mutex::new(None),
+            cache_dir: base_dir.join("cache"),
+            keyring: SecretKeyring::for_root(&base_dir),
             write_lock: Mutex::new(()),
         }
     }
@@ -37,106 +33,16 @@ impl UsageSecretStore {
         &self.cache_dir
     }
 
-    pub fn set_key_base64(&self, key_b64: &str) {
-        let trimmed = key_b64.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if let Ok(decoded) = STANDARD.decode(trimmed)
-            && decoded.len() == 32
-        {
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&decoded);
-            if let Ok(mut guard) = self.runtime_key.lock() {
-                *guard = Some(arr);
-            }
-        }
-    }
-
-    pub fn resolve_key(&self) -> Result<[u8; 32], String> {
-        if let Ok(guard) = self.runtime_key.lock()
-            && let Some(key) = *guard
-        {
-            return Ok(key);
-        }
-        if let Some(key) = crate::managed_secret::configured_storage_key()? {
-            return Ok(key);
-        }
-        let key_path = self.base_dir.join("secret-key.headless");
-        if let Ok(raw) = fs::read_to_string(&key_path) {
-            let decoded = STANDARD
-                .decode(raw.trim())
-                .map_err(|_| "Headless secret key file is corrupted.".to_owned())?;
-            if decoded.len() != 32 {
-                return Err("Headless secret key file must be 32 bytes.".to_owned());
-            }
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&decoded);
-            return Ok(key);
-        }
-        Err("Poracode secret storage key is not initialized.".to_owned())
+    pub fn set_key_base64(&self, key_b64: &str) -> Result<(), String> {
+        self.keyring.set_key_base64(key_b64)
     }
 
     pub fn encrypt_value(&self, plaintext: &str) -> Result<String, String> {
-        if plaintext.starts_with(SECRET_PREFIX) {
-            return Ok(plaintext.to_owned());
-        }
-        let key_bytes = self.resolve_key()?;
-        let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
-            .map_err(|_| "Failed to initialize secret encryption key.".to_owned())?;
-        let sealing_key = LessSafeKey::new(unbound);
-        let mut iv = [0u8; 12];
-        getrandom::fill(&mut iv)
-            .map_err(|err| format!("Failed to generate secret nonce: {err}"))?;
-        let mut buf = plaintext.as_bytes().to_vec();
-        let tag = sealing_key
-            .seal_in_place_separate_tag(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut buf)
-            .map_err(|_| "Failed to encrypt secret value.".to_owned())?;
-        Ok(format!(
-            "{SECRET_PREFIX}{}:{}:{}",
-            STANDARD.encode(iv),
-            STANDARD.encode(tag.as_ref()),
-            STANDARD.encode(&buf)
-        ))
+        self.keyring.seal(plaintext)
     }
 
     pub fn decrypt_value(&self, value: &str) -> Result<String, String> {
-        let Some(rest) = value.strip_prefix(SECRET_PREFIX) else {
-            return Ok(value.to_owned());
-        };
-        let parts: Vec<&str> = rest.split(':').collect();
-        if parts.len() != 3 {
-            return Err("Invalid encrypted secret".to_owned());
-        }
-        let iv_bytes = STANDARD
-            .decode(parts[0])
-            .map_err(|_| "Invalid encrypted secret IV".to_owned())?;
-        let iv: [u8; 12] = iv_bytes
-            .try_into()
-            .map_err(|_| "Invalid encrypted secret IV length".to_owned())?;
-        let tag_bytes = STANDARD
-            .decode(parts[1])
-            .map_err(|_| "Invalid encrypted secret auth tag".to_owned())?;
-        let ct_bytes = STANDARD
-            .decode(parts[2])
-            .map_err(|_| "Invalid encrypted secret ciphertext".to_owned())?;
-
-        let key_bytes = self.resolve_key()?;
-        let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
-            .map_err(|_| "Failed to initialize secret decryption key.".to_owned())?;
-        let opening_key = LessSafeKey::new(unbound);
-        let mut combined = Vec::with_capacity(ct_bytes.len() + tag_bytes.len());
-        combined.extend_from_slice(&ct_bytes);
-        combined.extend_from_slice(&tag_bytes);
-        let decrypted = opening_key
-            .open_in_place(
-                Nonce::assume_unique_for_key(iv),
-                Aad::empty(),
-                &mut combined,
-            )
-            .map_err(|_| "Failed to decrypt secret value.".to_owned())?;
-        String::from_utf8(decrypted.to_vec())
-            .map_err(|_| "Decrypted secret is not valid UTF-8.".to_owned())
+        self.keyring.open(value)
     }
 
     fn secrets_file_path(&self) -> PathBuf {
@@ -211,13 +117,36 @@ impl UsageSecretStore {
             .map_err(|e| e.to_string())?;
         file.flush().map_err(|e| e.to_string())?;
         drop(file);
-        fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        crate::private_file::rename(&tmp, &path).map_err(|e| e.to_string())
     }
 }
 
 /// Read a generic Windows Credential Manager target blob as UTF-8 (or UTF-16LE fallback).
 #[cfg(windows)]
 pub fn read_windows_credential_target(target_name: &str) -> Option<String> {
+    with_windows_credential(target_name, |cred| {
+        // SAFETY: `CredentialBlob` points to `CredentialBlobSize` bytes while the
+        // entry is on loan, and an entry on loan has a blob.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
+        };
+        decode_cred_blob(bytes)
+    })
+}
+
+/// Whether a generic Windows Credential Manager target holds a secret. The
+/// secret itself is not looked at.
+#[cfg(windows)]
+pub fn windows_credential_present(target_name: &str) -> bool {
+    with_windows_credential(target_name, |_| Some(())).is_some()
+}
+
+/// Lends a generic Windows Credential Manager entry that holds a secret.
+#[cfg(windows)]
+fn with_windows_credential<R>(
+    target_name: &str,
+    read: impl FnOnce(&windows::Win32::Security::Credentials::CREDENTIALW) -> Option<R>,
+) -> Option<R> {
     use windows::Win32::Security::Credentials::{
         CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
     };
@@ -245,11 +174,7 @@ pub fn read_windows_credential_target(target_name: &str) -> Option<String> {
     if cred.CredentialBlobSize == 0 || cred.CredentialBlob.is_null() {
         return None;
     }
-    // SAFETY: `CredentialBlob` points to `CredentialBlobSize` bytes for `_guard`'s lifetime.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
-    };
-    decode_cred_blob(bytes)
+    read(cred)
 }
 
 #[cfg(not(windows))]
@@ -368,6 +293,48 @@ fn decode_cred_blob(bytes: &[u8]) -> Option<String> {
     utf8_ok
 }
 
+/// Items the user refused, or left unanswered. Asking again on every poll
+/// would prompt every time.
+static REFUSED_ITEMS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// A refresh the user asked for may prompt again.
+pub(super) fn forget_keychain_refusals() {
+    REFUSED_ITEMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+/// `read` answers the exit code and output of `security`, or nothing when it
+/// did not finish.
+#[cfg(any(target_os = "macos", test))]
+fn unless_refused(
+    item: String,
+    read: impl FnOnce() -> Option<(Option<i32>, Vec<u8>)>,
+) -> Option<String> {
+    /// `errSecItemNotFound`: nothing was asked of the user.
+    const NOT_FOUND: i32 = 44;
+    let refused = || {
+        REFUSED_ITEMS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if refused().contains(&item) {
+        return None;
+    }
+    match read() {
+        Some((Some(0), printed)) => {
+            let value = String::from_utf8_lossy(&printed).trim().to_owned();
+            (!value.is_empty()).then_some(value)
+        }
+        Some((Some(NOT_FOUND), _)) => None,
+        _ => {
+            refused().insert(item);
+            None
+        }
+    }
+}
+
 /// Read a password string from macOS Keychain via `security find-generic-password`.
 #[cfg(target_os = "macos")]
 pub fn read_mac_keychain_password(service: &str, account: Option<&str>) -> Option<String> {
@@ -376,15 +343,20 @@ pub fn read_mac_keychain_password(service: &str, account: Option<&str>) -> Optio
         args.push("-a");
         args.push(acct);
     }
-    let out = std::process::Command::new("/usr/bin/security")
-        .args(args)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let val = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (!val.is_empty()).then_some(val)
+    unless_refused(
+        format!("{service}\n{}", account.unwrap_or_default()),
+        || {
+            let mut command = std::process::Command::new("/usr/bin/security");
+            command.args(args);
+            // Long enough to answer the permission prompt.
+            let out = crate::native_supervisor::binary_exec::run_command_with_timeout(
+                command,
+                std::time::Duration::from_secs(120),
+            )
+            .ok()?;
+            Some((out.status.code(), out.stdout))
+        },
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -394,6 +366,26 @@ pub fn read_mac_keychain_password(_service: &str, _account: Option<&str>) -> Opt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_keychain_item_is_not_asked_for_again() {
+        use super::{forget_keychain_refusals, unless_refused};
+
+        let item = || "fixture-refused".to_owned();
+        let found = || Some((Some(0), b"secret\n".to_vec()));
+        let absent = || Some((Some(44), Vec::new()));
+        assert_eq!(unless_refused(item(), absent), None);
+        assert_eq!(unless_refused(item(), found).as_deref(), Some("secret"));
+        assert_eq!(
+            unless_refused(item(), || Some((Some(128), Vec::new()))),
+            None
+        );
+        assert_eq!(unless_refused(item(), found), None);
+        forget_keychain_refusals();
+        assert_eq!(unless_refused(item(), found).as_deref(), Some("secret"));
+        assert_eq!(unless_refused(item(), || None), None);
+        assert_eq!(unless_refused(item(), found), None);
+    }
+
     #[cfg(windows)]
     #[test]
     fn decodes_utf8_and_utf16le_json_credential_blobs() {

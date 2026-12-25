@@ -260,20 +260,97 @@ impl OpenCodeClient {
         Ok(())
     }
 
+    /// Switch the agent that runs the session's next turn (`plan`, `build`).
+    pub fn switch_agent(&self, session_id: &str, agent: &str) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() || agent.is_empty() {
+            return Err(invalid("session and agent identifiers must not be empty"));
+        }
+        let path = format!("/api/session/{}/agent", encode_path_segment(session_id));
+        self.request_json("POST", &path, Some(&json!({ "agent": agent })))?;
+        Ok(())
+    }
+
+    /// Replace the session's permission rules.
+    pub fn set_permissions(
+        &self,
+        session_id: &str,
+        rules: &[Value],
+    ) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}", encode_path_segment(session_id));
+        self.request_json("PATCH", &path, Some(&json!({ "permissions": rules })))?;
+        Ok(())
+    }
+
+    /// Whether the server has finished activating its plugins, which it
+    /// reports by listing them.
+    pub fn plugins_ready(&self, directory: &str) -> Result<bool, OpenCodeClientError> {
+        let path = format!(
+            "/api/plugin?location%5Bdirectory%5D={}",
+            encode_path_segment(directory)
+        );
+        let response = self.request_json("GET", &path, None)?;
+        Ok(response
+            .as_ref()
+            .and_then(|value| value["data"].as_array())
+            .is_some_and(|plugins| !plugins.is_empty()))
+    }
+
+    /// Answer one prompt without a tool loop (`POST /api/session/{id}/generate`).
+    pub fn generate(&self, session_id: &str, prompt: &str) -> Result<String, OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}/generate", encode_path_segment(session_id));
+        let response = self.request_json("POST", &path, Some(&json!({ "prompt": prompt })))?;
+        response
+            .as_ref()
+            .and_then(|value| value["data"]["text"].as_str())
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("generate response has no text"))
+    }
+
+    /// Remove a session and its history (`DELETE /api/session/{id}`).
+    pub fn delete_session(&self, session_id: &str) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}", encode_path_segment(session_id));
+        self.request_json("DELETE", &path, None)?;
+        Ok(())
+    }
+
     /// Send one prompt to a session.
     pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
-        self.post_prompt(session_id, text, false)
+        self.post_prompt(session_id, text, &[], &[], false)
     }
 
     /// Steer the active execution through the V2 prompt endpoint.
     pub fn steer_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
-        self.post_prompt(session_id, text, true)
+        self.post_prompt(session_id, text, &[], &[], true)
+    }
+
+    /// Send or steer a prompt with `files`, `{uri, name}` references the
+    /// server reads itself, and `skills`, `{id}` references to its own skills.
+    pub fn send_prompt_with_attachments(
+        &self,
+        session_id: &str,
+        text: &str,
+        files: &[Value],
+        skills: &[Value],
+        steer: bool,
+    ) -> Result<(), OpenCodeClientError> {
+        self.post_prompt(session_id, text, files, skills, steer)
     }
 
     fn post_prompt(
         &self,
         session_id: &str,
         text: &str,
+        files: &[Value],
+        skills: &[Value],
         steer: bool,
     ) -> Result<(), OpenCodeClientError> {
         if session_id.trim().is_empty() {
@@ -283,12 +360,34 @@ impl OpenCodeClient {
             return Err(invalid("prompt text must not be empty"));
         }
         let path = format!("/api/session/{}/prompt", encode_path_segment(session_id));
-        let mut body = json!({ "text": text });
-        if steer {
-            body["delivery"] = json!("steer");
-        }
+        let body = prompt_body(json!({ "text": text }), files, skills, steer);
         self.request_json("POST", &path, Some(&body))?;
         Ok(())
+    }
+
+    /// Summarize the session's history (`POST /api/session/{id}/compact`).
+    pub fn compact_session(
+        &self,
+        session_id: &str,
+        steer: bool,
+    ) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}/compact", encode_path_segment(session_id));
+        let body = prompt_body(json!({}), &[], &[], steer);
+        self.request_json("POST", &path, Some(&body))?;
+        Ok(())
+    }
+
+    /// List the models the server offers in a project directory.
+    pub fn list_models(&self, directory: &str) -> Result<Value, OpenCodeClientError> {
+        let path = format!(
+            "/api/model?location%5Bdirectory%5D={}",
+            encode_path_segment(directory)
+        );
+        self.request_json("GET", &path, None)?
+            .ok_or_else(|| invalid("model catalog is empty"))
     }
 
     /// List commands registered for the session's project directory.
@@ -299,6 +398,26 @@ impl OpenCodeClient {
         );
         self.request_json("GET", &path, None)?
             .ok_or_else(|| invalid("command catalog is empty"))
+    }
+
+    /// List the skills of a project directory.
+    pub fn list_skills(&self, directory: &str) -> Result<Value, OpenCodeClientError> {
+        let path = format!(
+            "/api/skill?location%5Bdirectory%5D={}",
+            encode_path_segment(directory)
+        );
+        self.request_json("GET", &path, None)?
+            .ok_or_else(|| invalid("skill catalog is empty"))
+    }
+
+    /// List the agents of a project directory.
+    pub fn list_agents(&self, directory: &str) -> Result<Value, OpenCodeClientError> {
+        let path = format!(
+            "/api/agent?location%5Bdirectory%5D={}",
+            encode_path_segment(directory)
+        );
+        self.request_json("GET", &path, None)?
+            .ok_or_else(|| invalid("agent catalog is empty"))
     }
 
     /// Read configuration documents for the project directory.
@@ -336,12 +455,25 @@ impl OpenCodeClient {
         name: &str,
         text: &str,
     ) -> Result<(), OpenCodeClientError> {
+        self.session_command_with_attachments(session_id, name, text, &[], &[], false)
+    }
+
+    /// [`Self::session_command`] with a prompt's `files`, `skills` and delivery.
+    pub fn session_command_with_attachments(
+        &self,
+        session_id: &str,
+        name: &str,
+        text: &str,
+        files: &[Value],
+        skills: &[Value],
+        steer: bool,
+    ) -> Result<(), OpenCodeClientError> {
         if session_id.trim().is_empty() || name.trim().is_empty() {
             return Err(invalid("session id and command name must not be empty"));
         }
         let path = format!("/api/session/{}/command", encode_path_segment(session_id));
-        let body = serde_json::to_vec(&json!({"name": name, "text": text}))
-            .map_err(|error| invalid(error.to_string()))?;
+        let body = prompt_body(json!({"name": name, "text": text}), files, skills, steer);
+        let body = serde_json::to_vec(&body).map_err(|error| invalid(error.to_string()))?;
         let stream = self
             .send_http_request("POST", &path, Some(&body), Some("application/json"))?
             .into_inner();
@@ -1012,6 +1144,20 @@ fn header_contains_token(headers: &[(String, String)], name: &str, token: &str) 
     })
 }
 
+/// Adds what a prompt may carry to its `body`.
+fn prompt_body(mut body: Value, files: &[Value], skills: &[Value], steer: bool) -> Value {
+    if !files.is_empty() {
+        body["files"] = json!(files);
+    }
+    if !skills.is_empty() {
+        body["skills"] = json!(skills);
+    }
+    if steer {
+        body["delivery"] = json!("steer");
+    }
+    body
+}
+
 fn encode_path_segment(segment: &str) -> String {
     let mut encoded = String::with_capacity(segment.len());
     for byte in segment.bytes() {
@@ -1337,6 +1483,76 @@ mod tests {
         let client = OpenCodeClient::new(address);
 
         client.send_prompt("ses_abc", "Hello").expect("send prompt");
+    }
+
+    #[test]
+    fn a_prompt_carries_its_file_references() {
+        let address = serve_once(|mut stream| {
+            let (_, _, body) = read_request(&mut stream);
+            let body: Value = serde_json::from_slice(&body).expect("request JSON");
+            assert_eq!(
+                body,
+                json!({ "text": "Look", "files": [{"uri":"file:///a.png", "name":"a.png"}] })
+            );
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("204 response");
+            stream.flush().expect("flush response");
+        });
+        let files = [json!({"uri":"file:///a.png", "name":"a.png"})];
+
+        OpenCodeClient::new(address)
+            .send_prompt_with_attachments("ses_abc", "Look", &files, &[], false)
+            .expect("send prompt");
+    }
+
+    #[test]
+    fn compact_command_and_skills_use_v2_bodies() {
+        let expect = |line: &'static str, expected: Value| {
+            serve_once(move |mut stream| {
+                let (received, _, body) = read_request(&mut stream);
+                assert_eq!(received, line);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).expect("body"),
+                    expected
+                );
+                stream
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .expect("response");
+            })
+        };
+        let address = expect("POST /api/session/s/compact HTTP/1.1", json!({}));
+        OpenCodeClient::new(address)
+            .compact_session("s", false)
+            .expect("compact");
+        let address = expect(
+            "POST /api/session/s/compact HTTP/1.1",
+            json!({"delivery":"steer"}),
+        );
+        OpenCodeClient::new(address)
+            .compact_session("s", true)
+            .expect("steered compact");
+        let address = expect(
+            "POST /api/session/s/command HTTP/1.1",
+            json!({"name":"team/review", "text":"", "skills":[{"id":"guide"}], "delivery":"steer"}),
+        );
+        OpenCodeClient::new(address)
+            .session_command_with_attachments(
+                "s",
+                "team/review",
+                "",
+                &[],
+                &[json!({"id":"guide"})],
+                true,
+            )
+            .expect("command");
+        let address = expect(
+            "POST /api/session/s/prompt HTTP/1.1",
+            json!({"text":"Review", "skills":[{"id":"review"}]}),
+        );
+        OpenCodeClient::new(address)
+            .send_prompt_with_attachments("s", "Review", &[], &[json!({"id":"review"})], false)
+            .expect("skill prompt");
     }
 
     #[test]

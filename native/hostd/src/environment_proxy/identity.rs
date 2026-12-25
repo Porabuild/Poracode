@@ -103,6 +103,47 @@ pub(super) fn verify(endpoint: &str, record: &Value) -> Result<String, VerifyErr
     Ok(desktop_id.to_owned())
 }
 
+/// Whether a child answers this path with its descriptor, which names the
+/// child's own loopback address.
+pub(super) fn is_descriptor_path(path: &str) -> bool {
+    matches!(
+        path.strip_suffix('/').unwrap_or(path),
+        "/.well-known/poracode/environment" | "/.well-known/lightcode/environment"
+    )
+}
+
+/// The descriptor as a client of this host may see it: the verified child's,
+/// with this host's proxy route as its address. Anything else is refused.
+pub(super) fn relayed_descriptor(
+    body: &[u8],
+    child_desktop_id: &str,
+    proxy_prefix: &str,
+    (http_base, ws_base): (&str, &str),
+) -> Result<Vec<u8>, VerifyError> {
+    if body.len() as u64 > MAX_DESCRIPTOR_BYTES {
+        return Err(VerifyError::Invalid);
+    }
+    let mut descriptor: Value = serde_json::from_slice(body).map_err(|_| VerifyError::Invalid)?;
+    let desktop_id = descriptor["desktopId"]
+        .as_str()
+        .ok_or(VerifyError::Invalid)?;
+    if !descriptor["endpoints"]["httpBaseUrl"].is_string()
+        || !descriptor["endpoints"]["wsBaseUrl"].is_string()
+    {
+        return Err(VerifyError::Invalid);
+    }
+    if desktop_id != child_desktop_id {
+        return Err(VerifyError::Changed);
+    }
+    for (field, base) in [("httpBaseUrl", http_base), ("wsBaseUrl", ws_base)] {
+        let url = Url::parse(base)
+            .and_then(|url| url.join(proxy_prefix))
+            .map_err(|_| VerifyError::Unreachable)?;
+        descriptor["endpoints"][field] = Value::String(url.into());
+    }
+    serde_json::to_vec(&descriptor).map_err(|_| VerifyError::Invalid)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -189,5 +230,33 @@ mod tests {
         ] {
             assert!(verify(endpoint, &json!({})).is_err());
         }
+    }
+
+    #[test]
+    fn a_relayed_descriptor_names_this_host_and_the_verified_child() {
+        let parent = ("https://host.example/base", "wss://host.example/base");
+        let prefix = "/api/environments/env-1/proxy/";
+        let relay = |value: &Value, child: &str| {
+            relayed_descriptor(value.to_string().as_bytes(), child, prefix, parent)
+        };
+        let relayed: Value =
+            serde_json::from_slice(&relay(&descriptor(), "child").unwrap()).unwrap();
+        let mut expected = descriptor();
+        expected["endpoints"] = json!({
+            "httpBaseUrl": "https://host.example/api/environments/env-1/proxy/",
+            "wsBaseUrl": "wss://host.example/api/environments/env-1/proxy/",
+        });
+        assert_eq!(relayed, expected);
+        assert_eq!(relay(&descriptor(), "other"), Err(VerifyError::Changed));
+        let mut bare = descriptor();
+        bare.as_object_mut().unwrap().remove("endpoints");
+        assert_eq!(relay(&bare, "child"), Err(VerifyError::Invalid));
+        assert_eq!(
+            relayed_descriptor(b"not json", "child", prefix, parent),
+            Err(VerifyError::Invalid)
+        );
+        assert!(is_descriptor_path("/.well-known/poracode/environment/"));
+        assert!(is_descriptor_path("/.well-known/lightcode/environment"));
+        assert!(!is_descriptor_path("/api/snapshot"));
     }
 }

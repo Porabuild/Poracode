@@ -15,8 +15,29 @@ export interface ImageThumbOptions {
    * keeps the full source rect and letterboxes it inside the budget instead.
    */
   fit?: "cover" | "contain";
+  /** Which part `cover` keeps: the center (default) or the top left. Match `object-position`. */
+  align?: "center" | "start";
   /** Multiplies the device-pixel budget for sharper previews. Defaults to 1. */
   resolutionScale?: number;
+}
+
+interface DownsampleOptions extends ImageThumbOptions {
+  /** Checked when queued work reaches its turn, so abandoned tiles cost nothing. */
+  isWanted?: () => boolean;
+}
+
+/** Longest a visible tile waits for idle time before its thumbnail is built anyway. */
+const IDLE_TIMEOUT_MS = 500;
+
+/** Bitmap work blocks the main thread, so keep it out of a mount or thread switch. */
+function whenIdle(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window.requestIdleCallback !== "function") {
+      window.setTimeout(resolve, 0);
+      return;
+    }
+    window.requestIdleCallback(() => resolve(), { timeout: IDLE_TIMEOUT_MS });
+  });
 }
 
 const DOWNSAMPLE_CONCURRENCY = 2;
@@ -40,12 +61,13 @@ function enqueueDownsample<T>(work: () => Promise<T>): Promise<T> {
   });
 }
 
-/** object-fit: cover source rect in image pixels. */
+/** object-fit: cover source rect in image pixels, centered or from the top left. */
 export function coverCropRect(
   srcW: number,
   srcH: number,
   destW: number,
   destH: number,
+  align: "center" | "start" = "center",
 ): { sx: number; sy: number; sw: number; sh: number } {
   if (srcW <= 0 || srcH <= 0 || destW <= 0 || destH <= 0) {
     return { sx: 0, sy: 0, sw: Math.max(1, srcW), sh: Math.max(1, srcH) };
@@ -54,11 +76,11 @@ export function coverCropRect(
   const destAspect = destW / destH;
   if (srcAspect > destAspect) {
     const sw = Math.max(1, Math.round(srcH * destAspect));
-    const sx = Math.max(0, Math.round((srcW - sw) / 2));
+    const sx = align === "start" ? 0 : Math.max(0, Math.round((srcW - sw) / 2));
     return { sx, sy: 0, sw: Math.min(sw, srcW - sx), sh: srcH };
   }
   const sh = Math.max(1, Math.round(srcW / destAspect));
-  const sy = Math.max(0, Math.round((srcH - sh) / 2));
+  const sy = align === "start" ? 0 : Math.max(0, Math.round((srcH - sh) / 2));
   return { sx: 0, sy, sw: srcW, sh: Math.min(sh, srcH - sy) };
 }
 
@@ -215,14 +237,14 @@ function validResolutionScale(value: number | undefined): number {
 
 /**
  * Build a blob: URL for a high-quality thumbnail of an already decoded <img>.
- * `fit: "cover"` (default) center-crops the source to the tile; `"contain"`
+ * `fit: "cover"` (default) crops the source to the tile, per `align`; `"contain"`
  * keeps the whole source inside the budget without cropping or upscaling.
  * Returns null when downsampling is unnecessary or unavailable so the caller
  * can keep painting the original source.
  */
 export async function downsampleLoadedImage(
   img: HTMLImageElement,
-  options: ImageThumbOptions = {},
+  options: DownsampleOptions = {},
 ): Promise<string | null> {
   if (typeof createImageBitmap !== "function") return null;
   const src = img.currentSrc || img.src;
@@ -240,7 +262,7 @@ export async function downsampleLoadedImage(
   const contain = options.fit === "contain";
   const crop = contain
     ? { sx: 0, sy: 0, sw: srcW, sh: srcH }
-    : coverCropRect(srcW, srcH, dest.width, dest.height);
+    : coverCropRect(srcW, srcH, dest.width, dest.height, options.align);
   const output = contain
     ? containPixelSize(srcW, srcH, dest.width, dest.height)
     : { width: dest.width, height: dest.height };
@@ -249,6 +271,11 @@ export async function downsampleLoadedImage(
   }
 
   return enqueueDownsample(async () => {
+    const isAbandoned = () => options.isWanted?.() === false;
+    // Checked first too, so abandoned tiles never hold the queue for an idle turn.
+    if (isAbandoned()) return null;
+    await whenIdle();
+    if (isAbandoned()) return null;
     try {
       const cropped = await createImageBitmap(img, crop.sx, crop.sy, crop.sw, crop.sh);
       try {

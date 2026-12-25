@@ -17,17 +17,18 @@ Device operations live under the `devices` domain of the `poracode` MCP gateway 
 
 ## Tools
 
-| Tool                | What it does                                                                                                                     |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `list_devices`      | Inventory + prerequisites per platform, including iPhone Duo runtime diagnostics. Discovery only.                                |
-| `open_device`       | Attach a discovered device for this thread (starts it when stopped and access is `control`); opens it in the panel.              |
-| `screenshot_device` | Current pixels of the attached device's active display. Returns an image and a `frameId`.                                        |
-| `inspect_device`    | Accessibility hierarchy: iOS idb JSON, Android UIAutomator XML. Completeness depends on the app.                                 |
-| `control_device`    | Bounded actions on the attached control-mode device: `start`, `tap`, `swipe`, `text`, `key` (home/back/enter/backspace), `fold`. |
+| Tool                | What it does                                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `list_devices`      | Inventory + prerequisites per platform, including iPhone Duo runtime diagnostics. Discovery only.                        |
+| `open_device`       | Attach a discovered device for this thread (starts it when stopped and access is `control`); opens it in the panel.      |
+| `screenshot_device` | Current pixels of the attached device's active display. Returns an image and a `frameId`.                                |
+| `inspect_device`    | Accessibility hierarchy: iOS idb JSON, Android UIAutomator XML. Completeness depends on the app.                         |
+| `control_device`    | Bounded actions on the attached control-mode device: `start`, `tap`, `swipe`, `text`, `key` (home/back/enter/backspace). |
 
 Input rules:
 
 - Before `tap`/`swipe`, capture a fresh screenshot and pass its `frameId` with normalized 0..1 coordinates in image space. After a stale-frame error, rotation, or fold, recapture — old frameIds and coordinates no longer describe the screen.
+- An Android emulator takes a while to boot after `start`; if a call says it is not running yet, wait and retry.
 - Text input accepts printable ASCII on Android; iOS has no Back key.
 - Screenshots come from the currently lit display. The inactive display of a two-screen device renders black, so a black frame usually means the other posture/display is active, not a crash.
 
@@ -46,17 +47,15 @@ Getting a Duo when none exists (`foldableDeviceExists: false`):
 - Preferred: tell the user the Devices panel has a "Create iPhone Duo" action when the runtime is installed.
 - Or, with the runtime present, create one from the shell and then `open_device` it: find the Duo-capable runtime identifier with `xcrun simctl list runtimes -j` (the runtime whose `supportedDeviceTypes` includes iPhone Duo — creating against the general runtime fails as incompatible), then `xcrun simctl create "iPhone Duo" com.apple.CoreSimulator.SimDeviceType.iPhone-Duo <runtimeId>`.
 
-Folding with `control_device` (`{kind: "fold", angle}`):
+No tool folds the device. Ask the user to change the pose, then take a fresh screenshot before judging layout or tapping. Poses to check:
 
-- `angle` is the hinge angle in degrees: `0` closed (outer display, a 466×678 pt phone), `90` half-open, `180` fully open (inner display, 669×951 pt). Other angles are allowed; which display is lit at intermediate angles depends on the direction you came from, so always read the returned `controls.hingeAngle` and `controls.activeDisplay` instead of assuming.
-- A fold takes seconds to settle; the tool returns after the device confirms the angle. Afterwards take a fresh screenshot before judging layout or tapping.
-- Test every app in at least these poses: closed on the outer display; open in portrait ("book", vertical fold); open in landscape ("laptop", horizontal fold — the unfolded display rotates with the app; there is no separate orientation control for the Duo, so drive landscape with an app or scene that supports it); and half-open. Relaunch the app per pose when you need a clean layout pass, and also fold/unfold mid-session to catch state that only breaks on resize.
+- Closed on the outer display, open in portrait ("book"), open in landscape ("laptop"), and half-open. Relaunch the app per pose for a clean layout pass, and also ask for a fold and unfold mid-session to catch state that only breaks on resize.
 - The classic Duo bug is a canvas or layout sized once from a fixed phone size. Size from the view's current bounds (or `GeometryReader`) and re-derive whenever the fold changes — never from `UIScreen.main`.
 
 Adapting an existing app for Duo:
 
 - Offer Apple's own guidance before inventing your own checklist: Xcode 27.1+ ships an App Resizability skill for coding agents. With the user's approval, export/inspect it via `xcrun agent skills export` and follow it rather than paraphrasing it from memory.
-- Its recurring findings: sizing from `UIScreen.main` instead of the view, branching layout on `userInterfaceIdiom`, assuming symmetric safe areas, assuming a fixed size-class pair, and app- instead of scene-lifecycle assumptions. Make only fixes the user approves, then verify each one on the Duo in the panel (fold through the poses above).
+- Its recurring findings: sizing from `UIScreen.main` instead of the view, branching layout on `userInterfaceIdiom`, assuming symmetric safe areas, assuming a fixed size-class pair, and app- instead of scene-lifecycle assumptions. Make only fixes the user approves, then verify each one on the Duo in the panel (through the poses above).
 
 Duo-specific caveats:
 

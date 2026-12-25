@@ -60,7 +60,7 @@ public struct ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCost_4147389d
   }
 }
 
-public struct ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCredits_a39dd04104: Codable, Sendable, RemoteModelMetadata {
+public struct ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCreditsU2DAdditionalU2DItem_a39dd04104: Codable, Sendable, RemoteModelMetadata {
   public var balance: Double
   public var currency: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = .missing
   public var label: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = .missing
@@ -78,6 +78,80 @@ public struct ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCredits_a39dd
     case currency = "currency"
     case label = "label"
     case unlimited = "unlimited"
+  }
+}
+
+public struct ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCredits_d76cbb2259: Codable, Sendable, RemoteModelMetadata {
+  public var additional: RemoteField<[ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCreditsU2DAdditionalU2DItem_a39dd04104]> = .missing
+  public var balance: Double
+  public var capturedAt: RemoteField<Int64> = .missing
+  public var currency: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = .missing
+  public var label: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = .missing
+  public var unlimited: RemoteField<Bool> = .missing
+  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
+  public static let fields: [RemoteFieldDescriptor] = [
+    .init(wireName: "additional", typeName: "[ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DCreditsU2DAdditionalU2DItem_a39dd04104]", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "balance", typeName: "Double", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "capturedAt", typeName: "Int64", required: false, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "currency", typeName: "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "label", typeName: "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "unlimited", typeName: "Bool", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+  ]
+  public static let semanticValidatorIds: [String] = []
+  private enum CodingKeys: String, CodingKey {
+    case additional = "additional"
+    case balance = "balance"
+    case capturedAt = "capturedAt"
+    case currency = "currency"
+    case label = "label"
+    case unlimited = "unlimited"
+  }
+}
+
+public struct ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D1_98f31c2a6b: Codable, Sendable, RemoteModelMetadata {
+  public var tokens: Int64
+  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
+  public static let fields: [RemoteFieldDescriptor] = [
+    .init(wireName: "tokens", typeName: "Int64", required: true, nullable: false, minimum: 0, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+  ]
+  public static let semanticValidatorIds: [String] = []
+  private enum CodingKeys: String, CodingKey {
+    case tokens = "tokens"
+  }
+}
+
+public struct ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D2_bebd4e2fe2: Codable, Sendable, RemoteModelMetadata {
+  public var creditsUsed: Double
+  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
+  public static let fields: [RemoteFieldDescriptor] = [
+    .init(wireName: "creditsUsed", typeName: "Double", required: true, nullable: false, minimum: 0, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+  ]
+  public static let semanticValidatorIds: [String] = []
+  private enum CodingKeys: String, CodingKey {
+    case creditsUsed = "creditsUsed"
+  }
+}
+
+public enum ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5: Codable, Sendable {
+  case option1(ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D1_98f31c2a6b)
+  case option2(ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D2_bebd4e2fe2)
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    var matches: [(Int, ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5)] = []
+    if RemoteUnionProbe.matchesObject(decoder), let value = try? container.decode(ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D1_98f31c2a6b.self) {
+      self = .option1(value); return
+    }
+    if RemoteUnionProbe.matchesObject(decoder), let value = try? container.decode(ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivityU2DOptionU2D2_bebd4e2fe2.self) {
+      self = .option2(value); return
+    }
+    throw DecodingError.typeMismatch(ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5.self, .init(codingPath: decoder.codingPath, debugDescription: "No union option matched ProceduregetProviderUsageResultU2DSnapshotsU2DItemU2DLocalActivity_be417ab7e5"))
+  }
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    switch self {
+    case .option1(let value): try container.encode(value)
+    case .option2(let value): try container.encode(value)
+    }
   }
 }
 

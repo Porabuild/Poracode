@@ -108,6 +108,15 @@ class ForgeReviewController(
                 documents[operation] = gateway.callForge(lease, target, operation, payload(target, entry))
                 if (!owns(lease, target.identity, owner)) return
             }
+            val stackResult = try {
+                gateway.callForge(lease, target, ForgeReviewOperation.GetPrStack, payload(target, entry))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            if (!owns(lease, target.identity, owner)) return
+            if (stackResult != null) documents[ForgeReviewOperation.GetPrStack] = stackResult
             update(target.identity) { it.copy(documents = documents, loading = false, isCached = false) }
             entry.source?.let { source -> ForgeReviewDiskCache.scope(lease, target, source, entry.number)?.let { cache?.write(it, documents) } }
         } catch (error: CancellationException) {
@@ -185,12 +194,20 @@ class ForgeReviewController(
                 val result = gateway.callForge(lease, target, operation, payload(target, entry, fields))
                 if (!owns(lease, target.identity, owner)) return@withLock false
                 update(target.identity) {
-                    val resultKey = when (operation) {
-                        ForgeReviewOperation.SetPrFileViewed -> ForgeReviewOperation.GetPrViewedFiles
-                        ForgeReviewOperation.WritePrReviewGuide -> ForgeReviewOperation.GetPrReviewGuide
-                        else -> null
+                    val updatedDocuments = when (operation) {
+                        ForgeReviewOperation.SetPrFileViewed -> it.documents + (ForgeReviewOperation.GetPrViewedFiles to result)
+                        ForgeReviewOperation.WritePrReviewGuide -> it.documents + (ForgeReviewOperation.GetPrReviewGuide to result)
+                        ForgeReviewOperation.LinkPrStack, ForgeReviewOperation.RestackPr -> {
+                            val stack = (result as? JsonObject)?.get("stack")
+                            if (stack is JsonObject) {
+                                it.documents + (ForgeReviewOperation.GetPrStack to buildJsonObject { put("stack", stack) })
+                            } else {
+                                it.documents
+                            }
+                        }
+                        else -> it.documents
                     }
-                    it.copy(mutating = false, documents = if (resultKey == null) it.documents else it.documents + (resultKey to result))
+                    it.copy(mutating = false, documents = updatedDocuments)
                 }
                 if (operation != ForgeReviewOperation.SetPrFileViewed && operation != ForgeReviewOperation.WritePrReviewGuide) refresh(target)
                 else persist(lease, target)

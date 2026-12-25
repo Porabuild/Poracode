@@ -222,7 +222,10 @@ This is an evidence boundary, not a retry or timeout problem:
 - Even a retained job handle is not sufficient for the existing proof if a
   member exited or disappeared from the job PID list before its process handle
   was captured. R2 compares the number of captured handles with the job's
-  lifetime `TotalProcesses` and waits on every handle. `ActiveProcesses == 0`,
+  lifetime `TotalProcesses` and waits on every handle. A member whose own handle
+  has signaled is counted and its handle closed, so a session that ran thousands
+  of commands keeps the same proof without holding thousands of handles.
+  `ActiveProcesses == 0`,
   an empty PID list, and job completion-port notifications are not documented
   equivalents of those waits; ordinary job notifications are not guaranteed
   to be delivered. A [reported Windows 11 reproduction](https://learn.microsoft.com/en-us/answers/a/13004479)

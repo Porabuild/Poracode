@@ -198,7 +198,7 @@ fn backing_scale(window: &WindowInfo) -> f64 {
         f64::from(window.x) + f64::from(window.width.max(1)) / 2.0,
         f64::from(window.y) + f64::from(window.height.max(1)) / 2.0,
     );
-    let display = display_containing(center).unwrap_or_else(|| CGMainDisplayID());
+    let display = display_containing(center).unwrap_or_else(CGMainDisplayID);
     let Some(mode) = CGDisplayCopyDisplayMode(display) else {
         return 1.0;
     };

@@ -88,6 +88,14 @@ object GitStateJsonAdapter {
 
     fun decodeSummary(obj: JsonObject): RemoteGitSummary? {
         val isRepo = obj["isRepo"]?.booleanOrNull() ?: return null
+        val pullRequests = obj["pullRequests"]?.let { raw ->
+            runCatching {
+                RemoteJson.decodeFromJsonElement(
+                    kotlinx.serialization.builtins.ListSerializer(RemoteThreadPullRequestLink.serializer()),
+                    raw,
+                )
+            }.getOrNull()
+        }
         return RemoteGitSummary(
             isRepo = isRepo,
             branch = obj.string("branch").orEmpty(),
@@ -96,6 +104,7 @@ object GitStateJsonAdapter {
             ahead = obj.int("ahead") ?: 0,
             behind = obj.int("behind") ?: 0,
             pr = decodePr(obj["pr"]),
+            pullRequests = pullRequests,
             remoteFetchProblem = decodeFetchProblem(obj["remoteFetchProblem"]),
         )
     }
@@ -120,6 +129,8 @@ object GitStateJsonAdapter {
             url = obj.string("url").orEmpty(),
             isDraft = obj["isDraft"]?.booleanOrNull() ?: false,
             checksStatus = obj.string("checksStatus"),
+            isInMergeQueue = obj["isInMergeQueue"]?.booleanOrNull(),
+            mergeQueuePosition = obj.obj("mergeQueue")?.int("position") ?: obj.int("mergeQueuePosition"),
         )
     }
 
@@ -197,10 +208,19 @@ data class RemoteGitSummary(
     val pr: RemoteGitPrSummary?,
     /** Present only while the host's last fetch failed; null for old hosts. */
     val remoteFetchProblem: GitRemoteFetchProblem? = null,
+    /** Optional host-persisted multi-PR links; null for old hosts. */
+    val pullRequests: List<RemoteThreadPullRequestLink>? = null,
 ) {
     /** Whether there is any meaningful diff/PR signal worth showing. */
     val hasSignal: Boolean
-        get() = isRepo && (totalInsertions != 0 || totalDeletions != 0 || ahead != 0 || behind != 0 || pr != null)
+        get() = isRepo && (
+            totalInsertions != 0 ||
+                totalDeletions != 0 ||
+                ahead != 0 ||
+                behind != 0 ||
+                pr != null ||
+                !pullRequests.isNullOrEmpty()
+            )
 }
 
 data class RemoteGitPrSummary(
@@ -210,6 +230,8 @@ data class RemoteGitPrSummary(
     val url: String,
     val isDraft: Boolean,
     val checksStatus: String?,
+    val isInMergeQueue: Boolean? = null,
+    val mergeQueuePosition: Int? = null,
 )
 
 /**

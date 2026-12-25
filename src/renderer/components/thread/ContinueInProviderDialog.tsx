@@ -25,6 +25,8 @@ import { isPlanModeControl } from "../providers/composerControlBuilders";
 import { savedProviderTargetConfig, useProviderTargetSelection } from "./providerTargetSelection";
 import { AttachmentBar } from "../composer/AttachmentBar";
 import { openAttachmentLightbox } from "../composer/ImageLightbox";
+import { useComposerImageTarget } from "../composer/composerImageTargets";
+import type { CanvasAreaPrompt } from "@/shared/canvasAreaPrompt";
 import { openPdfPreview } from "../pdf/openPdfPreview";
 import {
   MentionInput,
@@ -246,6 +248,15 @@ export function ContinueInProviderDialog(props: {
   const [mentionPortalRoot, setMentionPortalRoot] = useState<HTMLDivElement | null>(null);
   const attachments = useAttachments({
     source: { ...(thread.remoteServerId ? { remoteServerId: thread.remoteServerId } : {}) },
+  });
+  function attachImage(file: File, area?: Partial<CanvasAreaPrompt>) {
+    void attachments
+      .addClipboardImage(file, area)
+      .catch((error: unknown) => toast.danger(friendlyError(error)));
+  }
+  const composerImageTargetId = `continue:${thread.id}`;
+  useComposerImageTarget(composerImageTargetId, props.isOpen, (images) => {
+    for (const { file, ...area } of images) attachImage(file, area);
   });
 
   // --- Target provider config ---
@@ -831,7 +842,7 @@ export function ContinueInProviderDialog(props: {
       availableCommands,
       slashLookupContext,
     );
-    const allSegments = [...attachments.toSegments(), ...composerSegments];
+    const allSegments = attachments.toSegments(composerSegments);
     const flatPrompt = flattenSegments(allSegments);
     // An empty composer stays empty here: the action layer sends the default
     // handoff prompt marked automatic, so it never shows as a chat message.
@@ -1078,7 +1089,14 @@ export function ContinueInProviderDialog(props: {
                               (a) => a.isImage,
                             );
                             const idx = imageAttachments.findIndex((a) => a.id === att.id);
-                            if (idx >= 0) openAttachmentLightbox(imageAttachments, idx);
+                            if (idx < 0) return;
+                            openAttachmentLightbox(
+                              imageAttachments,
+                              idx,
+                              undefined,
+                              undefined,
+                              composerImageTargetId,
+                            );
                           }}
                           onPreviewPdf={(att) => openPdfPreview(att)}
                         />
@@ -1104,11 +1122,7 @@ export function ContinueInProviderDialog(props: {
                               }
                             : {})}
                           onTextChange={() => undefined}
-                          onPasteImage={(file) => {
-                            void attachments
-                              .addClipboardImage(file)
-                              .catch((error: unknown) => toast.danger(friendlyError(error)));
-                          }}
+                          onPasteImage={(file) => attachImage(file)}
                           onInterceptKey={(e) => {
                             if (!showCommandPanel) return false;
                             return handleSlashCommandPanelKeyDown(e, {
@@ -1122,6 +1136,9 @@ export function ContinueInProviderDialog(props: {
                           }}
                           onSlashCommandChange={setSlashQuery}
                           submitOnEnter={!showCommandPanel}
+                          submitsEmpty={attachments.attachments.some(
+                            (attachment) => attachment.prompt,
+                          )}
                           onSubmit={(segments) => {
                             void handleAction("switch", segments);
                           }}

@@ -77,6 +77,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_527bf71e495d59a1 = RemoteSchema(type: "object", required: Set(["base", "kind", "position", "size"]), properties: ["base": RemoteSchemas.schema_36fea325bf1aca70, "kind": RemoteSchemas.schema_f4e43b71651c06ad, "number": RemoteSchemas.schema_23e05d248383ea40, "position": RemoteSchemas.schema_23e05d248383ea40, "size": RemoteSchemas.schema_23e05d248383ea40], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_52895aaaf2e8a0f2 = RemoteSchema(type: "object", required: Set(["attachmentCount", "git", "itemCount", "turnCount"]), properties: ["attachmentCount": RemoteSchemas.schema_56aa0e45cbdce0d0, "git": RemoteSchemas.schema_6fc62da359394b16, "itemCount": RemoteSchemas.schema_56aa0e45cbdce0d0, "turnCount": RemoteSchemas.schema_56aa0e45cbdce0d0], additionalAllowed: true, unknownPolicy: .strip)
 }
 
@@ -142,10 +146,6 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_547dd82d60a1e7f9 = RemoteSchema(type: "object", required: Set(["workflowView"]), properties: ["workflowView": RemoteSchemas.schema_885827b9aadf94b6], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_54a2e4dee77b5a5d = RemoteSchema(type: "object", required: Set(["projectPullRequestLists", "projects", "pullRequestKeyByBranch", "pullRequests", "revision", "targets"]), properties: ["projectPullRequestLists": RemoteSchemas.schema_d8ae5c3a60a788cd, "projects": RemoteSchemas.schema_7d94c1958a3475eb, "pullRequestKeyByBranch": RemoteSchemas.schema_e51d77fd6734b53a, "pullRequests": RemoteSchemas.schema_fcec19cd11bed7c3, "revision": RemoteSchemas.schema_56aa0e45cbdce0d0, "targets": RemoteSchemas.schema_570f9b8b352606f6], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

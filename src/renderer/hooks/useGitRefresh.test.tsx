@@ -625,6 +625,39 @@ describe("useGitRefresh branch PR prefetch triggers", () => {
     }
   });
 
+  it("keeps main edits local, unions changed worktrees, and widens for shared Git metadata", async () => {
+    vi.useFakeTimers();
+    gitRefreshMocks.getWatcherRefreshMode.mockReturnValue("status");
+    const { unmount } = await renderAndClearInitialPrefetch();
+    try {
+      const listener = bridgeMock.onSupervisorEvent.mock.calls[0]![0];
+      const main = { type: "project-tree-changed" as const, projectId: localProject.id };
+      listener(main);
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      expect(gitRefreshMocks.refreshGitProject.mock.lastCall?.[3]).toMatchObject({
+        includeMainStatus: true,
+        worktreePaths: [],
+      });
+      listener(main);
+      listener({ ...main, worktreePath: "/changed" });
+      await act(() => vi.advanceTimersByTimeAsync(1750));
+      expect(gitRefreshMocks.refreshGitProject.mock.lastCall?.[3]).toMatchObject({
+        includeMainStatus: true,
+        worktreePaths: ["/changed"],
+      });
+      listener(main);
+      listener({ type: "git-changed", projectId: localProject.id });
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      expect(gitRefreshMocks.refreshGitProject.mock.lastCall?.[3]).toEqual({
+        isActive: expect.any(Function),
+      });
+    } finally {
+      unmount();
+      vi.useRealTimers();
+      gitRefreshMocks.getWatcherRefreshMode.mockReturnValue("full");
+    }
+  });
+
   it.each(["git-changed", "project-tree-changed"] as const)(
     "coalesces six scoped %s events without refreshing the main checkout",
     async (type) => {
@@ -702,7 +735,63 @@ describe("useGitRefresh background fetch capacity", () => {
     vi.restoreAllMocks();
   });
 
-  it("limits long fetches and avoids duplicating waiting projects on later polls", async () => {
+  it("uses the watch after successful fetches and retains recovery for watch or fetch failures", async () => {
+    gitRefreshMocks.ownsGitProjectWatches.mockReturnValue(true);
+    bridgeMock.gitWatchProject.mockRejectedValueOnce(new Error("unavailable"));
+    bridgeMock.gitFetch
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("offline"));
+    const { unmount } = renderHook(() => useGitRefresh(true));
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      const fetches = gitRefreshMocks.refreshGitProject.mock.calls.filter(
+        (call) => call[1] === "fetch",
+      );
+      expect(fetches.map((call) => call[3]?.statusWatched)).toEqual([
+        false,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+      ]);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("does not fetch on focus, connectivity, navigation, watcher activity or idle time", async () => {
+    const { unmount } = renderHook(() => useGitRefresh(true));
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(bridgeMock.gitFetch).toHaveBeenCalledTimes(8);
+      bridgeMock.gitFetch.mockClear();
+      await act(() => vi.advanceTimersByTimeAsync(60 * 60_000));
+      await act(async () => {
+        bridgeMock.onSupervisorEvent.mock.calls[0]![0]({
+          type: "git-changed",
+          projectId: "project-0",
+        });
+        useAppStore.setState({ view: { kind: "draft", projectId: "project-2" } });
+        usePanelStore.setState({
+          gitOverlayOpen: true,
+          gitReviewContext: { projectId: "project-3" },
+        });
+        window.dispatchEvent(new Event("online"));
+        window.dispatchEvent(new Event("focus"));
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(bridgeMock.gitFetch).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      usePanelStore.setState({ gitOverlayOpen: false, gitReviewContext: null });
+    }
+  });
+
+  it("limits long fetches and avoids duplicating waiting projects on repeated events", async () => {
     const firstFetch = Promise.withResolvers<void>();
     bridgeMock.gitFetch.mockReturnValueOnce(firstFetch.promise);
     const { unmount } = renderHook(() => useGitRefresh(true));
@@ -710,6 +799,8 @@ describe("useGitRefresh background fetch capacity", () => {
       await act(() => vi.advanceTimersByTimeAsync(5_000));
       expect(bridgeMock.gitFetch).toHaveBeenCalledOnce();
       await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("online"));
       expect(bridgeMock.gitFetch).toHaveBeenCalledOnce();
       firstFetch.reject(new Error("origin unreachable"));
       await act(() => vi.advanceTimersByTimeAsync(0));
@@ -721,7 +812,7 @@ describe("useGitRefresh background fetch capacity", () => {
     }
   });
 
-  it("keeps a slow paired host's fetch from delaying a local project's fetch", async () => {
+  it("syncs only local origin and leaves paired host updates to its subscription", async () => {
     useRemoteServersStore.setState({
       servers: [
         {
@@ -738,26 +829,23 @@ describe("useGitRefresh background fetch capacity", () => {
       projects: [remoteProject, localProject],
       view: { kind: "draft", projectId: localProject.id },
     });
-    const remoteFetch = Promise.withResolvers<void>();
-    bridgeMock.gitFetch.mockReturnValueOnce(remoteFetch.promise);
     const { unmount } = renderHook(() => useGitRefresh(true));
     try {
       await act(() => vi.advanceTimersByTimeAsync(5_000));
-      expect(bridgeMock.gitFetch).toHaveBeenCalledTimes(2);
-      expect(bridgeMock.gitFetch).toHaveBeenNthCalledWith(1, {
-        projectLocation: remoteProject.location,
-        remote: "origin",
-        prune: true,
-      });
-      expect(bridgeMock.gitFetch).toHaveBeenNthCalledWith(2, {
+      for (const status of ["offline", "online"] as const) {
+        await act(async () => {
+          useRemoteServersStore.setState({
+            runtime: { "desktop-1": { status, projects: [], threads: [] } },
+          });
+        });
+      }
+      expect(bridgeMock.gitFetch).toHaveBeenCalledExactlyOnceWith({
         projectLocation: localProject.location,
         remote: "origin",
         prune: true,
       });
     } finally {
-      remoteFetch.resolve();
       unmount();
-      await act(() => vi.advanceTimersByTimeAsync(0));
     }
   });
 

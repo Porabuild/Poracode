@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { catalogReorderPlacementSchema } from "../../catalogOrder";
-import { CATALOG_READS_CAPABILITY } from "../catalogReadContract";
+import { CATALOG_PAGE_MAX_LIMIT, CATALOG_READS_CAPABILITY } from "../catalogReadContract";
 import {
   agentSlashCommandSchema,
   agentStatusSchema,
@@ -625,6 +625,7 @@ export type RemoteShellSnapshot = z.infer<typeof remoteShellSnapshotSchema>;
  */
 export const remoteThreadListPageSchema = z.object({
   threads: z.array(threadSchema),
+  inventoryIds: z.array(z.string().min(1)).max(CATALOG_PAGE_MAX_LIMIT).optional(),
   runtimeSummariesByThread: z.record(z.string(), remoteRuntimeSummarySchema),
   /** Absent on desktops that predate git summaries (mirrors the shell snapshot). */
   gitSummariesByThread: remoteGitSummariesSchema.optional(),

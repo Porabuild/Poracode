@@ -13,6 +13,7 @@ import type {
   PrFile,
   PrReviewSummary,
   PrReviewThread,
+  PrStackInfo,
   ForgeRepository,
   GithubPollingProblem,
 } from "@/shared/contracts";
@@ -25,6 +26,8 @@ export interface WorktreeSourceInfo {
 
 interface GitState {
   githubPollingProblems: Record<string, GithubPollingProblem | null>;
+  /** Why a branch's last PR lookup failed, keyed by `buildBranchNamePrKey`. */
+  prLookupErrors: Record<string, string>;
   statuses: Record<string, GitStatusResult>;
   worktreeStatuses: Record<string, GitStatusResult>;
   worktrees: Record<string, GitWorktreeInfo[]>;
@@ -38,6 +41,8 @@ interface GitState {
   prDiffs: Record<string, string>;
   /** PR body + commits + comments + reviews + checks keyed by `${projectId}#${prNumber}`. */
   prDetails: Record<string, PrDetails>;
+  /** PR stack metadata keyed by `${projectId}#${prNumber}`. */
+  prStacks: Record<string, PrStackInfo | null>;
 }
 
 interface GitProjectSnapshot {
@@ -49,6 +54,7 @@ interface GitProjectSnapshot {
 
 interface GitActions {
   setGithubPollingProblem: (projectId: string, problem: GithubPollingProblem | null) => void;
+  setPrLookupError: (branchKey: string, error: string | null) => void;
   setStatus: (projectId: string, status: GitStatusResult) => void;
   /** Apply an aggregate published by a remote host without deriving totals from cached file rows. */
   setRemoteStatusSummary: (projectId: string, status: GitStatusResult) => void;
@@ -69,6 +75,7 @@ interface GitActions {
   setPrFiles: (key: string, files: PrFile[]) => void;
   setPrDiff: (key: string, diff: string) => void;
   setPrDetails: (key: string, details: PrDetails) => void;
+  setPrStack: (key: string, stack: PrStackInfo | null) => void;
   appendPrComment: (key: string, comment: PrComment) => void;
   clearPrCache: (key: string) => void;
   /** Optimistically move a single file from unstaged to staged. */
@@ -371,6 +378,10 @@ export function arePrDataEqual(a: PrData | null | undefined, b: PrData | null) {
     a.mergeable === b.mergeable &&
     a.mergeStateStatus === b.mergeStateStatus &&
     a.viewerDidAuthor === b.viewerDidAuthor &&
+    a.isMergeQueueEnabled === b.isMergeQueueEnabled &&
+    a.isInMergeQueue === b.isInMergeQueue &&
+    areJsonEqual(a.mergeQueue, b.mergeQueue) &&
+    areJsonEqual(a.stack, b.stack) &&
     a.updatedAt === b.updatedAt
   );
 }
@@ -504,7 +515,12 @@ export function arePrDetailsEqual(a: PrDetails | undefined, b: PrDetails): boole
     areJsonEqual(a.labels ?? [], b.labels ?? []) &&
     areJsonEqual(a.requestedReviewers ?? [], b.requestedReviewers ?? []) &&
     areJsonEqual(a.reactions ?? [], b.reactions ?? []) &&
-    areJsonEqual(a.timeline ?? [], b.timeline ?? [])
+    areJsonEqual(a.timeline ?? [], b.timeline ?? []) &&
+    a.isMergeQueueEnabled === b.isMergeQueueEnabled &&
+    a.isInMergeQueue === b.isInMergeQueue &&
+    areJsonEqual(a.mergeQueue, b.mergeQueue) &&
+    areJsonEqual(a.mergeQueueRemoval, b.mergeQueueRemoval) &&
+    areJsonEqual(a.stack, b.stack)
   );
 }
 
@@ -590,6 +606,14 @@ export const useGitStore = create<GitState & GitActions>()((set, get) => ({
       githubPollingProblems: { ...state.githubPollingProblems, [projectId]: problem },
     }));
   },
+  prLookupErrors: {},
+  setPrLookupError: (branchKey, error) => {
+    if ((get().prLookupErrors[branchKey] ?? null) === error) return;
+    set((state) => {
+      const { [branchKey]: _, ...rest } = state.prLookupErrors;
+      return { prLookupErrors: error === null ? rest : { ...rest, [branchKey]: error } };
+    });
+  },
   statuses: initialPersisted.statuses ?? {},
   worktreeStatuses: initialPersisted.worktreeStatuses ?? {},
   worktrees: initialPersisted.worktrees ?? {},
@@ -600,6 +624,7 @@ export const useGitStore = create<GitState & GitActions>()((set, get) => ({
   prFiles: {},
   prDiffs: {},
   prDetails: {},
+  prStacks: {},
 
   setStatus: (projectId, status) => {
     const nextStatus = mergeSummaryStatus(get().statuses[projectId], status);
@@ -886,6 +911,12 @@ export const useGitStore = create<GitState & GitActions>()((set, get) => ({
     set((state) => ({ prDetails: { ...state.prDetails, [key]: details } }));
   },
 
+  setPrStack: (key, stack) => {
+    const current = get().prStacks[key];
+    if (areJsonEqual(current, stack)) return;
+    set((state) => ({ prStacks: { ...state.prStacks, [key]: stack } }));
+  },
+
   appendPrComment: (key, comment) =>
     set((state) => {
       const current = state.prDetails[key];
@@ -906,10 +937,12 @@ export const useGitStore = create<GitState & GitActions>()((set, get) => ({
       const { [key]: _f, ...restFiles } = state.prFiles;
       const { [key]: _d, ...restDiffs } = state.prDiffs;
       const { [key]: _det, ...restDetails } = state.prDetails;
+      const { [key]: _s, ...restStacks } = state.prStacks;
       return {
         prFiles: restFiles,
         prDiffs: restDiffs,
         prDetails: restDetails,
+        prStacks: restStacks,
       };
     }),
 
@@ -960,6 +993,7 @@ export const useGitStore = create<GitState & GitActions>()((set, get) => ({
 export function resetGitStoreCache(): void {
   useGitStore.setState({
     githubPollingProblems: {},
+    prLookupErrors: {},
     statuses: {},
     worktreeStatuses: {},
     worktrees: {},
@@ -970,6 +1004,7 @@ export function resetGitStoreCache(): void {
     prFiles: {},
     prDiffs: {},
     prDetails: {},
+    prStacks: {},
   });
   // `setState` synchronously schedules persistence through the subscription
   // below. A desktop/session reset must remove the previous identity's cache

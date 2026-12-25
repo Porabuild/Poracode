@@ -89,6 +89,7 @@ import {
   type TerminalConnectionCapabilities,
 } from "./terminalCapabilities";
 import { forgetCertPin, normalizeEndpoint } from "./pairing";
+import { withHostUpdate } from "./hostUpdateChecks";
 import { deleteRefreshTokenFromVault } from "./refreshTokens";
 import {
   disposeEnvironmentParentSession,
@@ -371,7 +372,19 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
     const environmentPromise = clientForServer(server).environment({
       timeoutMs: REMOTE_SOCKET_POLICY.connectTimeoutMs,
     });
-    const refreshPromise = get().refreshServer(connectionKey);
+    // The catalog establishes the replay cursor. Service flags and agent
+    // catalogs can finish after the live channel starts.
+    const refreshPromise = get().refreshServer(connectionKey, { includeAgentStatuses: false });
+    const statuses = get()
+      .refreshServer(connectionKey, { agentStatusesOnly: true })
+      .catch(() => undefined);
+    const description = (async (): Promise<HostServiceCapabilities> => {
+      try {
+        return await clientForServer(server).describeHost();
+      } catch {
+        return UNKNOWN_HOST_SERVICE_CAPABILITIES;
+      }
+    })();
     try {
       const environment = await environmentPromise;
       if (!canContinue()) return;
@@ -421,16 +434,6 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
         ...(environment.platform ? { platform: environment.platform } : {}),
         ...(environment.hostMode ? { hostMode: environment.hostMode } : {}),
       };
-      let hostCapabilities: HostServiceCapabilities;
-      try {
-        hostCapabilities = await clientForServer(server).describeHost();
-      } catch {
-        // A failed negotiation must not retain previously advertised services.
-        hostCapabilities = UNKNOWN_HOST_SERVICE_CAPABILITIES;
-      }
-      // Either outcome commits only for this attempt: a re-pair or removal
-      // while describe was pending owns the record now.
-      if (!canContinue()) return;
       const current = get().servers.find(
         (candidate) =>
           remoteConnectionKey(candidate) === connectionKey &&
@@ -445,7 +448,7 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
         ...current,
         ...negotiated,
         label: keepsLocalAlias ? current.label : environment.label,
-        hostCapabilities,
+        hostCapabilities: UNKNOWN_HOST_SERVICE_CAPABILITIES,
         // A record persisted before per-pairing cache ids gains one only after
         // this authenticated read proved the host it was paired with.
         ...(current.recentHistoryCacheId === undefined &&
@@ -501,9 +504,19 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
         : {}),
     };
     await startRemoteServerEventStream(server, initialTerminalCapabilities, streamOptions);
+    const hostCapabilities = await description;
+    if (!canContinue()) return;
+    const latest = get().servers.find(
+      (candidate) =>
+        remoteConnectionKey(candidate) === connectionKey && candidate.endpoint === server.endpoint,
+    );
+    if (!latest) return;
+    server = { ...latest, hostCapabilities };
+    set((state) => ({ servers: state.servers.map((item) => (item === latest ? server : item)) }));
     if (statusAfterRefresh === "online") {
       checkHostUpdateInBackground(server);
     }
+    await statuses;
   };
 
   const reconnectAfterHostUpdate = async (
@@ -796,6 +809,7 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
         set((state) => {
           const { [key]: _removed, ...runtime } = state.runtime;
           const { [key]: _removedUpdate, ...hostUpdates } = state.hostUpdates;
+          const { [key]: _removedCheck, ...hostUpdateChecks } = state.hostUpdateChecks;
           const { [key]: _removedRestart, ...hostUpdateRestarts } = state.hostUpdateRestarts;
           // The connection identity is gone: its client-owned Home thread pins
           // (including cascaded environment children) must not attach to a
@@ -811,6 +825,7 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
             servers: state.servers.filter((candidate) => remoteConnectionKey(candidate) !== key),
             runtime,
             hostUpdates,
+            hostUpdateChecks,
             hostUpdateRestarts,
             lastKnownProjects: removeCachedProjects(state.lastKnownProjects, key),
             ...(Object.keys(homeThreadWorkspaceIds).length ===
@@ -846,16 +861,28 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
       setRemoteHostUpdateRequestSeq(connectionKey, requestSeq);
       const update = await withClient(connectionKey, (client) => client.hostUpdateState());
       if (remoteHostUpdateRequestSeq(connectionKey) !== requestSeq) return update;
-      set((state) => ({ hostUpdates: { ...state.hostUpdates, [connectionKey]: update } }));
+      set((state) => withHostUpdate(state, connectionKey, update));
       return update;
     },
 
     checkHostUpdate: async (connectionKey: string) => {
       const requestSeq = nextRemoteHostUpdateSequence();
       setRemoteHostUpdateRequestSeq(connectionKey, requestSeq);
-      const update = await withClient(connectionKey, (client) => client.checkHostUpdate());
+      set((state) => ({
+        hostUpdateChecks: { ...state.hostUpdateChecks, [connectionKey]: "pending" },
+      }));
+      const update = await withClient(connectionKey, (client) => client.checkHostUpdate()).catch(
+        (error: unknown) => {
+          // The caller reports this failure; nothing is left to wait for.
+          set((state) => {
+            const { [connectionKey]: _failed, ...hostUpdateChecks } = state.hostUpdateChecks;
+            return { hostUpdateChecks };
+          });
+          throw error;
+        },
+      );
       if (remoteHostUpdateRequestSeq(connectionKey) !== requestSeq) return update;
-      set((state) => ({ hostUpdates: { ...state.hostUpdates, [connectionKey]: update } }));
+      set((state) => withHostUpdate(state, connectionKey, update));
       return update;
     },
 

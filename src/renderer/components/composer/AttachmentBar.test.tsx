@@ -1,10 +1,11 @@
 import "@/renderer/testUtils/clientDraftDatabase";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { stageClientDraftAsset } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { localImageThumbUrl } from "@/shared/localImageThumb";
 import { toLocalFileUrl } from "@/shared/promptContent";
+import { clearImageThumbs } from "@/renderer/components/thread/imageThumbCache";
 import { AttachmentBar } from "./AttachmentBar";
 import type { Attachment } from "./useAttachments";
 
@@ -17,6 +18,8 @@ vi.mock("@/renderer/components/thread/imageThumbDownsample", () => ({
 }));
 
 afterEach(() => {
+  cleanup();
+  clearImageThumbs();
   downsampleLoadedImage.mockReset();
 });
 
@@ -87,6 +90,27 @@ describe("AttachmentBar", () => {
     });
     expect(screen.getByAltText("shot.png")).toBe(img);
     expect(img).toHaveAttribute("src", "blob:full-2");
+  });
+
+  it("never paints a preview from the smaller chip thumbnail", async () => {
+    downsampleLoadedImage.mockResolvedValueOnce("blob:chip");
+    const attachments: Attachment[] = [
+      {
+        id: "image",
+        path: "/tmp/shot.png",
+        name: "shot.png",
+        isImage: true,
+        previewUrl: "blob:full",
+      },
+    ];
+    const chip = render(<AttachmentBar attachments={attachments} />);
+    fireEvent.load(screen.getByAltText("shot.png"));
+    await waitFor(() =>
+      expect(screen.getByAltText("shot.png")).toHaveAttribute("src", "blob:chip"),
+    );
+    chip.unmount();
+    render(<AttachmentBar attachments={attachments} imagesAsPreview />);
+    expect(screen.getByAltText("shot.png")).toHaveAttribute("src", "blob:full");
   });
 
   it("requests the host's card variant for a host-held thumbnail, never the original", () => {
@@ -301,6 +325,7 @@ describe("AttachmentBar", () => {
 
     expect(container.firstElementChild).toHaveClass("poracode-attachment-bar");
     expect(container.firstElementChild).not.toHaveClass("poracode-attachment-bar--inset");
+    expect(container.firstElementChild).toHaveClass("poracode-attachment-bar--flush");
   });
 
   it("opens PDF attachments in the preview", () => {

@@ -966,6 +966,40 @@ describe("boundedCatalogController", () => {
     ]);
   });
 
+  it("repairs one missing row when compact inventory finishes before a short paint pass", async () => {
+    vi.useFakeTimers();
+    const rows = [threadRow("t-0"), threadRow("t-1")];
+    const host = makeBoundedHost({ rows, pageSize: 1, deferFirstListPage: true });
+    const original = host.client.boundedThreadListPage;
+    const reads = vi
+      .spyOn(host.client, "boundedThreadListPage")
+      .mockImplementation(async (options) => {
+        if (!options?.inventoryIds) return original(options);
+        return {
+          negotiation: "bounded",
+          page: {
+            reads: "bounded-v1",
+            threads: [],
+            inventoryIds: rows.map((row) => row.id),
+            inventoryFrontier: "t-1",
+            runtimeSummariesByThread: {},
+            nextCursor: null,
+          },
+        };
+      });
+    installServer(host.client);
+    await useRemoteServersStore.getState().refreshServer("d1");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toHaveBeenCalledTimes(2);
+    host.resolveListPage!({ threads: [], nextCursor: null });
+    await vi.advanceTimersByTimeAsync(5);
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(useRemoteServersStore.getState().runtime.d1?.threads.map((row) => row.id)).toEqual([
+      "t-0",
+      "t-1",
+    ]);
+  });
+
   it("resumes a failed paint walk on the next shell install", async () => {
     vi.useFakeTimers();
     const rows = [threadRow("t-0"), threadRow("t-1"), threadRow("t-2")];
@@ -1419,6 +1453,104 @@ describe("bounded catalog stale attempt ownership", () => {
 
   afterEach(() => {
     __resetBoundedCatalogForTest();
+  });
+
+  it("preserves root rows updated after a shell read began", () => {
+    const harness = makeStaleHarness();
+    let rows = [threadRow("t-0")];
+    let preserved: ReadonlySet<string> = new Set();
+    const applied = new Map<string, number>();
+    configureBoundedCatalogController(CONSUMER, {
+      ...harness.deps,
+      runtimeThreads: () => rows,
+      commitThreadRows: (_key, next, preserve) => {
+        rows = [...next];
+        preserved = preserve;
+      },
+      appliedThreadSeq: (_key, id) => applied.get(id),
+      connectionSeq: () => 1,
+    });
+    const page = {
+      snapshotSeq: 999,
+      projects: [proj],
+      threads: [threadRow("t-0")],
+      runtimeSummariesByThread: {},
+      reads: "bounded-v1" as const,
+      threadsNextCursor: null,
+      projectsNextCursor: null,
+      updatedAt: "now",
+    };
+    rows = [threadRow("t-0", "working"), threadRow("tail", "working")];
+    applied.set("t-0", 2);
+    applied.set("tail", 2);
+    installBoundedCatalogShellPage(KEY, page, boundedCatalogRemovalMark(), 1);
+    expect(rows.map((row) => [row.id, row.status])).toEqual([
+      ["t-0", "working"],
+      ["tail", "working"],
+    ]);
+    expect([...preserved].sort()).toEqual(["t-0", "tail"]);
+  });
+
+  it("preserves live root rows when a paint continuation resolves", async () => {
+    const harness = makeStaleHarness();
+    const pending = deferred<unknown>();
+    let rows = [threadRow("t-0")];
+    let seq = 1;
+    let requested = false;
+    let preserved: ReadonlySet<string> = new Set();
+    const applied = new Map<string, number>();
+    const client = {
+      boundedThreadListPage: async (options: { mode?: string }) => {
+        if (options.mode === "page") {
+          requested = true;
+          return pending.promise;
+        }
+        return {
+          negotiation: "bounded",
+          page: { threads: [], nextCursor: null, reads: "bounded-v1" },
+        };
+      },
+      boundedProjectListPage: async () => ({
+        projects: [],
+        projectsNextCursor: null,
+        reads: "bounded-v1",
+      }),
+    };
+    configureBoundedCatalogController(CONSUMER, {
+      ...harness.deps,
+      runtimeThreads: () => rows,
+      commitThreadRows: (_key, next, preserve) => {
+        rows = [...next];
+        preserved = preserve;
+      },
+      appliedThreadSeq: (_key, id) => applied.get(id),
+      connectionSeq: () => seq,
+      withClient: (_key, invoke) => invoke(client as never),
+    });
+    installBoundedCatalogShellPage(
+      KEY,
+      {
+        snapshotSeq: 1,
+        projects: [],
+        threads: rows,
+        runtimeSummariesByThread: {},
+        reads: "bounded-v1",
+        threadsNextCursor: "tp1.0",
+        projectsNextCursor: null,
+        updatedAt: "now",
+      },
+      boundedCatalogRemovalMark(),
+    );
+    await vi.waitFor(() => expect(requested).toBe(true));
+    seq = 2;
+    rows = [threadRow("t-0", "working")];
+    applied.set("t-0", seq);
+    pending.resolve({
+      negotiation: "bounded",
+      page: { threads: [threadRow("t-0")], nextCursor: null, reads: "bounded-v1" },
+    });
+    await vi.waitFor(() => expect(preserved.has("t-0")).toBe(true));
+    expect(rows[0]?.status).toBe("working");
   });
 
   it("drops a superseded thread inventory page before its rows paint", async () => {

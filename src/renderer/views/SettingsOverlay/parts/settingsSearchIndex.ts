@@ -43,6 +43,21 @@ export interface SettingsSearchEntry {
 }
 
 export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
+  {
+    section: "remoteAccess",
+    anchor: "remoteAccess.enabled",
+    title: msg`Remote Access`,
+    keywords: "pair devices phone browser connection enable",
+    desktopOnly: true,
+  },
+  {
+    section: "remoteAccess",
+    anchor: "remoteAccess.lan",
+    title: msg`Local network access`,
+    description: msg`Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS.`,
+    keywords: "lan wifi subnet plaintext http security",
+    desktopOnly: true,
+  },
   // General
   {
     section: "general",

@@ -199,8 +199,7 @@ internal class HomeQuickComposeCatalog(
         val nextEffort = configuration.effort?.takeIf { it in efforts }
             ?: defaultEffort(modelId)?.takeIf { it in efforts }
         val nextContext = configuration.contextSize?.takeIf { it in contexts }
-            ?: contexts.firstOrNull()
-            ?: capabilities["defaultContextSize"]?.stringOrNull()
+            ?: defaultContext(modelId)
         return configuration.copy(
             model = modelId,
             effort = nextEffort,
@@ -208,6 +207,24 @@ internal class HomeQuickComposeCatalog(
             fast = if (supportsFast(modelId)) configuration.fast else false,
             thinking = if (supportsThinking(modelId)) configuration.thinking else false,
         )
+    }
+
+    /** A new chat states the defaults it starts with, so the picker shows what runs. */
+    fun withDefaults(configuration: ThreadConfig): ThreadConfig {
+        val base = normalize(configuration)
+        val family = families.familyForModel(base.model)?.family
+        val effortEncoded = family?.effortEncoded == true
+        val relationBound = effortEncoded || family?.fastEncoded == true
+        return base.copy(
+            effort = if (effortEncoded) base.effort else base.effort ?: launchEffort(base.model),
+            contextSize = if (relationBound) base.contextSize else base.contextSize ?: defaultContext(base.model),
+        )
+    }
+
+    private fun launchEffort(modelId: String): String? {
+        val efforts = effortOptions(modelId)
+        return defaultEffort(modelId)?.takeIf { value -> efforts.any { it.id == value } }
+            ?: efforts.firstOrNull()?.id
     }
 
     fun normalize(configuration: ThreadConfig): ThreadConfig {
@@ -267,7 +284,14 @@ internal class HomeQuickComposeCatalog(
     private fun launchWorkflows(configuration: ThreadConfig, modelId: String): Boolean? =
         if (configuration.workflows == true && supportsWorkflows(modelId)) true else null
 
-    private fun defaultEffort(modelId: String): String? {
+    /** The first size a model lists for itself, else the agent's default. */
+    fun defaultContext(modelId: String): String? {
+        val own = (capabilities["modelContextSizes"] as? JsonObject)?.get(modelId) as? JsonArray
+        return contextOptions(modelId).firstOrNull()?.id.takeIf { !own.isNullOrEmpty() }
+            ?: capabilities["defaultContextSize"]?.stringOrNull()
+    }
+
+    fun defaultEffort(modelId: String): String? {
         val perModel = capabilities["modelDefaultEfforts"] as? JsonObject
         return perModel?.get(modelId)?.stringOrNull()
             ?: capabilities["defaultEffort"]?.stringOrNull()

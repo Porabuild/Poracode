@@ -1,8 +1,8 @@
 //! Bounded mDNS / DNS-SD advertiser for remote pairing discovery.
 //!
-//! The managed host starts this only when the caller's existing TLS and
-//! beyond-loopback policy permits advertising. The worker owns its UDP socket
-//! and is always joined by `stop`/`Drop`.
+//! Both host compositions start this through [`MdnsAdvertiser::advertise`],
+//! which holds the TLS and beyond-loopback policy. The worker owns its UDP
+//! socket and is always joined by `stop`/`Drop`.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,7 +45,46 @@ struct ActiveAdvertisement {
     worker: JoinHandle<()>,
 }
 
+/// Whether a listener with a certificate announces itself. A plaintext one never
+/// does, because it has no fingerprint to pin. `PORACODE_REMOTE_MDNS` wins in
+/// both directions; without it a loopback listener stays quiet.
+fn should_advertise(loopback: bool, override_value: Option<&str>) -> bool {
+    match override_value.map(|value| value.trim().to_ascii_lowercase()) {
+        Some(value) if value == "0" || value == "false" => false,
+        Some(value) if value == "1" || value == "true" => true,
+        _ => !loopback,
+    }
+}
+
 impl MdnsAdvertiser {
+    /// Announce a TLS listener to nearby pairing screens when policy permits.
+    /// Discovery is a convenience, so a failure is only logged.
+    pub fn advertise(
+        &mut self,
+        (desktop_id, label): (&str, &str),
+        host: Option<String>,
+        addr: SocketAddr,
+        tls_fingerprint: &str,
+    ) {
+        let override_value = std::env::var("PORACODE_REMOTE_MDNS").ok();
+        if !should_advertise(addr.ip().is_loopback(), override_value.as_deref()) {
+            return;
+        }
+        let started = self.dispatch(
+            "host.mdns.start",
+            &json!({
+                "desktopId": desktop_id,
+                "label": label,
+                "host": host.unwrap_or_else(|| "127.0.0.1".to_owned()),
+                "port": addr.port(),
+                "tlsFingerprint": tls_fingerprint,
+            }),
+        );
+        if let Err(error) = started {
+            eprintln!("poracode-hostd: nearby discovery is off: {error}");
+        }
+    }
+
     /// Dispatch `host.mdns.start` and `host.mdns.stop` from managed host IPC.
     ///
     /// The TypeScript caller remains the single policy gate for TLS and
@@ -195,9 +234,35 @@ fn transient_receive_error(error: &io::Error) -> bool {
     )
 }
 
+/// Let the socket share port 5353 with the system responder. macOS also needs
+/// `SO_REUSEPORT` for that; `socket2` only exposes it behind a feature.
+fn share_port(socket: &Socket) -> io::Result<()> {
+    socket.set_reuse_address(true)?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let enabled: libc::c_int = 1;
+        // SAFETY: the descriptor is owned by `socket` for the whole call, and
+        // the option value is a `c_int` whose size is passed alongside it.
+        let result = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_REUSEPORT,
+                std::ptr::from_ref(&enabled).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 fn bind_socket() -> io::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.set_reuse_address(true)?;
+    share_port(&socket)?;
     socket.bind(&SockAddr::from(SocketAddrV4::new(
         Ipv4Addr::UNSPECIFIED,
         MDNS_PORT,
@@ -445,8 +510,42 @@ fn parse_service_query(packet: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
     use super::*;
     use base64::Engine;
+
+    /// A second responder, as `mDNSResponder` is on macOS, can hold the port.
+    #[test]
+    fn two_sockets_can_share_one_multicast_port() {
+        let open = || {
+            let socket =
+                Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).expect("socket");
+            share_port(&socket).expect("share");
+            socket
+        };
+        let loopback = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+        let first = open();
+        first.bind(&SockAddr::from(loopback)).expect("first bind");
+        let bound = first.local_addr().expect("address");
+        open().bind(&bound).expect("second bind");
+    }
+
+    #[test]
+    fn the_environment_switch_overrides_the_default_policy() {
+        for (loopback, value, expected) in [
+            (false, None, true),
+            (true, None, false),
+            (false, Some("0"), false),
+            (false, Some(" FALSE "), false),
+            (true, Some("1"), true),
+            (true, Some("true"), true),
+            (false, Some("other"), true),
+            (true, Some(""), false),
+        ] {
+            assert_eq!(should_advertise(loopback, value), expected, "{value:?}");
+        }
+    }
 
     fn advertisement(host: &str) -> Advertisement {
         Advertisement {

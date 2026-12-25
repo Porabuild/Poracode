@@ -20,6 +20,8 @@ import {
 import { useTwoRafReady } from "@/renderer/hooks/useTwoRafReady";
 import { useGlassOverlaySidebar } from "@/renderer/hooks/useGlassOverlaySidebar";
 import { useSidebarGlassActive } from "@/renderer/hooks/useGlassState";
+import { useAppStore } from "@/renderer/state/appStore";
+import { selectPanelFocusKey } from "@/renderer/state/panelFocusScope";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import {
@@ -485,6 +487,25 @@ export function AppShell(props: {
   // edge (mirroring the sidebar's narrow overlay).
   const dockedRightPanelOpen = !isBottom && rightPanelOpen;
   const wantsRightOverlay = dockedRightPanelOpen || gitPanelOpen;
+  // The side panel opens and closes without motion when switching threads or
+  // drafts caused it, because the content it belongs to changes at once.
+  const panelFocusKey = useAppStore(selectPanelFocusKey);
+  const [sidePresence, setSidePresence] = useState({
+    focusKey: panelFocusKey,
+    open: wantsRightOverlay,
+    instant: false,
+  });
+  const sidePanelInstant =
+    sidePresence.open === wantsRightOverlay
+      ? sidePresence.instant
+      : sidePresence.focusKey !== panelFocusKey;
+  if (sidePresence.open !== wantsRightOverlay || sidePresence.focusKey !== panelFocusKey) {
+    setSidePresence({
+      focusKey: panelFocusKey,
+      open: wantsRightOverlay,
+      instant: sidePanelInstant,
+    });
+  }
   // Compute the docked main width even when panels are currently overlaid, so
   // the transition between modes is driven by a stable signal.
   const wouldBeMainWidth = layoutMetricsReady
@@ -533,7 +554,7 @@ export function AppShell(props: {
         : null;
   const rightOverlayDisplayed =
     Boolean(displayedOverlayContent) && (rightOverlayActive || rightOverlayMounted);
-  const rightOverlayReadyForDisplay = rightOverlayActive && rightOverlayReady;
+  const rightOverlayReadyForDisplay = rightOverlayActive && (rightOverlayReady || sidePanelInstant);
   // Edge detectors: both derive from render inputs, so adjust during render.
   // `prevRightOverlay` must lag one commit behind (it feeds
   // `shouldAutoHideRightOverlay` above), so it only catches up once metrics
@@ -562,7 +583,8 @@ export function AppShell(props: {
     if (rightOverlayActive) {
       setRightOverlayMounted(true);
       setRightOverlaySlot(activeRightOverlaySlot);
-    } else if (wantsRightOverlay) {
+    } else if (wantsRightOverlay || sidePanelInstant) {
+      // Instant path: switching threads closed it, so it leaves without a slide.
       // Auto-hide path: the overlay was never rendered (still docked when we
       // decided to dismiss). Skip the slide-out timer; there is nothing on
       // screen to animate.
@@ -610,6 +632,7 @@ export function AppShell(props: {
   const rightPanelAsOverlay = rightOverlayDisplayed && displayedRightOverlaySlot === "right";
   const gitPanelAsOverlay = rightOverlayDisplayed && displayedRightOverlaySlot === "git";
   const rightWindowChromeActive = !compactLayout && hasRightWindowChrome() && !hasContentHeader;
+  const hasContentDragRegion = hasNativeWindowChrome() && !hasContentHeader;
   const rightChromeOwner = rightWindowChromeActive
     ? (dockedRightPanelOpen || gitPanelOpen) && !rightOverlayActive
       ? "panel"
@@ -711,11 +734,17 @@ export function AppShell(props: {
           <div
             className={`relative flex min-h-0 min-w-0 flex-1 overflow-hidden ${isBottom && rightPanel ? "flex-col" : ""}`}
           >
-            <main ref={mainRef} className="relative h-full min-h-0 min-w-0 flex-1 overflow-hidden">
-              {hasNativeWindowChrome() && !contentHeader && (
+            <main
+              ref={mainRef}
+              data-content-drag-region={hasContentDragRegion ? "" : undefined}
+              className="relative h-full min-h-0 min-w-0 flex-1 overflow-hidden"
+            >
+              {hasContentDragRegion && (
                 <div aria-hidden="true" className="poracode-content-drag-region" />
               )}
-              <div className="relative h-full min-h-0">{content}</div>
+              <div className={`relative h-full min-h-0${hasContentDragRegion ? " z-[1]" : ""}`}>
+                {content}
+              </div>
             </main>
 
             {rightPanel ? (
@@ -734,6 +763,8 @@ export function AppShell(props: {
                 overlay={rightPanelAsOverlay}
                 overlayReady={rightOverlayReadyForDisplay}
                 overlayTop={rightOverlayTop}
+                instant={!isBottom && sidePanelInstant}
+                contentDragRegion={hasContentDragRegion}
               >
                 {rightPanel}
               </AsideSlot>
@@ -753,6 +784,8 @@ export function AppShell(props: {
               overlay={gitPanelAsOverlay}
               overlayReady={rightOverlayReadyForDisplay}
               overlayTop={rightOverlayTop}
+              instant={sidePanelInstant}
+              contentDragRegion={hasContentDragRegion}
             >
               {gitPanel}
             </AsideSlot>

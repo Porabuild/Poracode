@@ -12,8 +12,12 @@ void test("the browser layout check runs real Chromium for core changes and ever
   assert.deepEqual(Object.keys(workflow.on).sort(), ["workflow_call", "workflow_dispatch"]);
   assert.equal(ci.jobs.browser_layout.uses, "./.github/workflows/browser-layout.yml");
   assert.equal(ci.jobs.browser_layout.needs, "changes");
-  assert.equal(ci.jobs.browser_layout.if, "${{ needs.changes.outputs.core == 'true' }}");
+  assert.equal(ci.jobs.changes.outputs.browser_layout, "${{ steps.scope.outputs.browser_layout }}");
+  assert.equal(ci.jobs.browser_layout.if, "${{ needs.changes.outputs.browser_layout == 'true' }}");
   assert.ok(ci.jobs.ci_gate.needs.includes("browser_layout"));
+  const gate = ci.jobs.ci_gate.steps.at(-1);
+  assert.equal(gate.env.BROWSER_LAYOUT_REQUIRED, "${{ needs.changes.outputs.browser_layout }}");
+  assert.match(gate.run, /BROWSER_LAYOUT_REQUIRED/u);
   for (const trigger of ["pull_request", "merge_group", "push"]) {
     assert.ok(ci.on[trigger], `${trigger} trigger must exist`);
     assert.equal(ci.on[trigger].paths, undefined);
@@ -21,12 +25,12 @@ void test("the browser layout check runs real Chromium for core changes and ever
     assert.ok(ci.on[trigger].branches.includes("master"));
   }
 
-  // Each master push proves its own commit, so pushes never share a
-  // concurrency group (a queued push would otherwise be cancelled by the
-  // next one); superseded pull request runs still cancel.
+  // Master pushes share one group: the running check finishes and only the newest
+  // waiting push is kept (it covers everything since the last green run). A manual
+  // run has its own group; superseded pull request runs still cancel.
   assert.equal(
     ci.concurrency.group,
-    "${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}",
+    "${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}",
   );
   assert.equal(ci.concurrency["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}");
 

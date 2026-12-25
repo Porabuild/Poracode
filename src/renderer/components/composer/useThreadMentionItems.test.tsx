@@ -101,6 +101,30 @@ describe("useThreadMentionItems", () => {
     hook.unmount();
   });
 
+  it("drops archived suffixes and picks up changes made while tools are disabled", () => {
+    const a = makeThread({ id: "a" });
+    const b = makeThread({ id: "b" });
+    useAppStore.setState({ threads: [a, b] });
+    const hook = renderHook(
+      (enabled: boolean) =>
+        useThreadMentionItems({ kind: "project", projectId: "project-1" }, undefined, enabled),
+      { initialProps: true },
+    );
+    expect(hook.result.current).toHaveLength(2);
+    act(() => {
+      useAppStore.setState({ threads: [a, { ...b, archived: true }] });
+    });
+    expect(hook.result.current.map((item) => item.threadId)).toEqual(["a"]);
+    hook.rerender(false);
+    act(() => {
+      useAppStore.setState({ threads: [{ ...a, title: "Updated" }, b] });
+    });
+    expect(hook.result.current).toEqual([]);
+    hook.rerender(true);
+    expect(hook.result.current.map((item) => item.title).sort()).toEqual(["Thread b", "Updated"]);
+    hook.unmount();
+  });
+
   it("orders by recency, caps nothing at the hook level, and excludes archived/current threads", () => {
     useAppStore.setState({
       threads: [

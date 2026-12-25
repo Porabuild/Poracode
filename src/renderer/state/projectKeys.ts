@@ -11,12 +11,27 @@ function buildProjectLocationKey(location: ProjectLocation): string {
   }
 }
 
-export function buildActiveProjectsKey(projects: readonly Project[]): string {
-  return projects
-    .filter((project) => !project.disabled)
-    .map((project) => `${project.id}:${buildProjectLocationKey(project.location)}`)
-    .sort()
-    .join("|");
+const activeProjectKeys = new WeakMap<
+  readonly Project[],
+  { all: string; byId: ReadonlyMap<string, string> }
+>();
+
+export function buildActiveProjectsKey(
+  projects: readonly Project[],
+  scopeProjectId?: string,
+): string {
+  let keys = activeProjectKeys.get(projects);
+  if (!keys) {
+    const byId = new Map<string, string>();
+    for (const project of projects) {
+      if (!project.disabled) {
+        byId.set(project.id, `${project.id}:${buildProjectLocationKey(project.location)}`);
+      }
+    }
+    keys = { all: [...byId.values()].sort().join("|"), byId };
+    activeProjectKeys.set(projects, keys);
+  }
+  return scopeProjectId === undefined ? keys.all : (keys.byId.get(scopeProjectId) ?? "");
 }
 
 const branchPrPrefetchThreadKeysCache = new WeakMap<
@@ -58,6 +73,17 @@ export function buildBranchPrPrefetchThreadKeys(
   return keys;
 }
 
+function isWatchProtected(thread: Thread): boolean {
+  return (
+    Boolean(thread.starred) ||
+    thread.status === "working" ||
+    thread.status === "launching" ||
+    thread.status === "needs_approval" ||
+    thread.status === "needs_reply" ||
+    thread.status === "error"
+  );
+}
+
 const worktreeWatchThreadKeysCache = new WeakMap<readonly Thread[], ReadonlyMap<string, string>>();
 
 /**
@@ -75,19 +101,12 @@ export function buildWorktreeWatchThreadKeys(
   if (cached) return cached;
   const entriesByProject = new Map<string, string[]>();
   for (const thread of threads) {
-    const isProtected =
-      thread.starred ||
-      thread.status === "working" ||
-      thread.status === "launching" ||
-      thread.status === "needs_approval" ||
-      thread.status === "needs_reply" ||
-      thread.status === "error";
     const entry = [
       thread.id,
       thread.archived ? "1" : "0",
       thread.done ? "1" : "0",
       thread.starred ? "1" : "0",
-      isProtected ? "1" : "0",
+      isWatchProtected(thread) ? "1" : "0",
       thread.groupId ?? "",
       thread.worktreePath ?? "",
       thread.worktreeBranch ?? "",
@@ -119,6 +138,50 @@ export function diffProjectKeys(
     if (!next.has(projectId)) changed.add(projectId);
   }
   return changed;
+}
+
+/** Compare immutable rows directly while membership and order are stable. */
+export function diffGitThreadInputs(previous: readonly Thread[], next: readonly Thread[]) {
+  const prefetch = new Set<string>();
+  let watchesChanged = false;
+  if (previous.length === next.length) {
+    for (let i = 0; i < next.length; i++) {
+      const a = previous[i]!;
+      const b = next[i]!;
+      if (a === b) continue;
+      if (a.id !== b.id || a.projectId !== b.projectId) return diffCatalog();
+      const worktreeChanged =
+        Boolean(a.archived) !== Boolean(b.archived) ||
+        (a.worktreePath ?? "") !== (b.worktreePath ?? "") ||
+        (a.worktreeBranch ?? "") !== (b.worktreeBranch ?? "");
+      if (worktreeChanged || (a.status === "inactive") !== (b.status === "inactive")) {
+        prefetch.add(b.projectId);
+      }
+      watchesChanged ||=
+        worktreeChanged ||
+        Boolean(a.done) !== Boolean(b.done) ||
+        Boolean(a.starred) !== Boolean(b.starred) ||
+        isWatchProtected(a) !== isWatchProtected(b) ||
+        (a.groupId ?? "") !== (b.groupId ?? "") ||
+        a.updatedAt !== b.updatedAt ||
+        a.createdAt !== b.createdAt;
+    }
+    return { watchesChanged, prefetch };
+  }
+  return diffCatalog();
+
+  function diffCatalog() {
+    // Watch order matters within projects, while PR prefetch ignores order.
+    return {
+      watchesChanged:
+        diffProjectKeys(buildWorktreeWatchThreadKeys(previous), buildWorktreeWatchThreadKeys(next))
+          .size > 0,
+      prefetch: diffProjectKeys(
+        buildBranchPrPrefetchThreadKeys(previous),
+        buildBranchPrPrefetchThreadKeys(next),
+      ),
+    };
+  }
 }
 
 function buildStringSetKey(values: Iterable<string>): string {

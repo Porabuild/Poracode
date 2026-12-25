@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">Редагувати простір</string>
     <string name="home_workspace_name_placeholder">Назва простору</string>
     <string name="settings_pinned_shortcuts">Закріплені налаштування</string>
+    <string name="inspector_changes">Зміни</string>
     <string name="inspector_tab_info">Про потік</string>
     <string name="inspector_show">Показати інспектор</string>
     <string name="inspector_hide">Сховати інспектор</string>

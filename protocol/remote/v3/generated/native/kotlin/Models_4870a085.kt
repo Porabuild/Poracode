@@ -18,24 +18,24 @@ data class ProcedureghPollPullRequestsResultU2DOptionU2D2_938eaedae8(
     }
 }
 
-@Serializable(with = ProcedureghPollPullRequestsResult_729d8ec224.Serializer::class)
-sealed interface ProcedureghPollPullRequestsResult_729d8ec224 {
-    data class Option1(val value: ProcedureghPollPullRequestsResultU2DOptionU2D1_cbf9eddea4) : ProcedureghPollPullRequestsResult_729d8ec224
-    data class Option2(val value: ProcedureghPollPullRequestsResultU2DOptionU2D2_938eaedae8) : ProcedureghPollPullRequestsResult_729d8ec224
-    object Serializer : KSerializer<ProcedureghPollPullRequestsResult_729d8ec224> {
-        override val descriptor: SerialDescriptor = buildClassSerialDescriptor("ProcedureghPollPullRequestsResult_729d8ec224")
-        override fun deserialize(decoder: Decoder): ProcedureghPollPullRequestsResult_729d8ec224 {
-            val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("ProcedureghPollPullRequestsResult_729d8ec224 supports JSON only")
+@Serializable(with = ProcedureghPollPullRequestsResult_a36e8fc6ac.Serializer::class)
+sealed interface ProcedureghPollPullRequestsResult_a36e8fc6ac {
+    data class Option1(val value: ProcedureghPollPullRequestsResultU2DOptionU2D1_5bcbba7c39) : ProcedureghPollPullRequestsResult_a36e8fc6ac
+    data class Option2(val value: ProcedureghPollPullRequestsResultU2DOptionU2D2_938eaedae8) : ProcedureghPollPullRequestsResult_a36e8fc6ac
+    object Serializer : KSerializer<ProcedureghPollPullRequestsResult_a36e8fc6ac> {
+        override val descriptor: SerialDescriptor = buildClassSerialDescriptor("ProcedureghPollPullRequestsResult_a36e8fc6ac")
+        override fun deserialize(decoder: Decoder): ProcedureghPollPullRequestsResult_a36e8fc6ac {
+            val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("ProcedureghPollPullRequestsResult_a36e8fc6ac supports JSON only")
             val element = jsonDecoder.decodeJsonElement()
-            val matches = mutableListOf<RemoteUnionMatch<ProcedureghPollPullRequestsResult_729d8ec224>>()
-            RemoteUnionCodec.tryOption(matches, 1, RemoteUnionCodec.matchesProperty(element, "status", listOf(JsonPrimitive("ready")))) { Option1(jsonDecoder.json.decodeFromJsonElement<ProcedureghPollPullRequestsResultU2DOptionU2D1_cbf9eddea4>(element)) }
+            val matches = mutableListOf<RemoteUnionMatch<ProcedureghPollPullRequestsResult_a36e8fc6ac>>()
+            RemoteUnionCodec.tryOption(matches, 1, RemoteUnionCodec.matchesProperty(element, "status", listOf(JsonPrimitive("ready")))) { Option1(jsonDecoder.json.decodeFromJsonElement<ProcedureghPollPullRequestsResultU2DOptionU2D1_5bcbba7c39>(element)) }
             RemoteUnionCodec.tryOption(matches, 2, RemoteUnionCodec.matchesProperty(element, "status", listOf(JsonPrimitive("blocked")))) { Option2(jsonDecoder.json.decodeFromJsonElement<ProcedureghPollPullRequestsResultU2DOptionU2D2_938eaedae8>(element)) }
-            return RemoteUnionCodec.single("ProcedureghPollPullRequestsResult_729d8ec224", matches)
+            return RemoteUnionCodec.single("ProcedureghPollPullRequestsResult_a36e8fc6ac", matches)
         }
-        override fun serialize(encoder: Encoder, value: ProcedureghPollPullRequestsResult_729d8ec224) {
-            val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("ProcedureghPollPullRequestsResult_729d8ec224 supports JSON only")
+        override fun serialize(encoder: Encoder, value: ProcedureghPollPullRequestsResult_a36e8fc6ac) {
+            val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("ProcedureghPollPullRequestsResult_a36e8fc6ac supports JSON only")
             val element = when (value) {
-                is Option1 -> jsonEncoder.json.encodeToJsonElement<ProcedureghPollPullRequestsResultU2DOptionU2D1_cbf9eddea4>(value.value)
+                is Option1 -> jsonEncoder.json.encodeToJsonElement<ProcedureghPollPullRequestsResultU2DOptionU2D1_5bcbba7c39>(value.value)
                 is Option2 -> jsonEncoder.json.encodeToJsonElement<ProcedureghPollPullRequestsResultU2DOptionU2D2_938eaedae8>(value.value)
             }
             jsonEncoder.encodeJsonElement(element)

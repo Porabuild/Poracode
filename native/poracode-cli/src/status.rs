@@ -216,6 +216,71 @@ pub fn inspect_with(root: &Path, is_alive: impl Fn(u32) -> bool) -> OwnerStatus 
     status
 }
 
+/// The process that started `pid`, where the platform reports it.
+pub(crate) fn parent_pid(pid: u32) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // The parenthesized command name may itself contain spaces.
+        let fields = &stat[stat.rfind(')')? + 1..];
+        fields.split_ascii_whitespace().nth(1)?.parse().ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let pid = i32::try_from(pid).ok()?;
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+        // SAFETY: the buffer has exactly the size required for PROC_PIDTBSDINFO.
+        let read = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        // SAFETY: a complete record was reported.
+        (read == size).then(|| unsafe { info.assume_init() }.pbi_ppid)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+
+        // SAFETY: no pointers are passed; the handle is closed below.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        // SAFETY: an all-zero PROCESSENTRY32W is valid once its size is set.
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: the snapshot is live and the entry is writable.
+        let mut more = unsafe { Process32FirstW(snapshot, &mut entry) };
+        let mut parent = None;
+        while more != 0 {
+            if entry.th32ProcessID == pid {
+                parent = Some(entry.th32ParentProcessID);
+                break;
+            }
+            // SAFETY: as above.
+            more = unsafe { Process32NextW(snapshot, &mut entry) };
+        }
+        // SAFETY: the handle came from CreateToolhelp32Snapshot.
+        unsafe { CloseHandle(snapshot) };
+        parent
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 fn read_fencing_epoch(root: &Path) -> (Option<u64>, Option<String>) {
     let path = root.join(FENCING_EPOCH_FILE);
     match read_metadata(&path, 64) {
@@ -369,6 +434,26 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn the_parent_of_a_child_process_is_this_process() {
+        let mut command = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sleep" });
+        command.args(if cfg!(windows) {
+            &["/c", "set /p x="][..]
+        } else {
+            &["30"][..]
+        });
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("child");
+        let parent = parent_pid(child.id());
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        assert_eq!(parent, Some(std::process::id()));
+    }
 
     #[test]
     fn owner_generation_requires_matching_pid() {

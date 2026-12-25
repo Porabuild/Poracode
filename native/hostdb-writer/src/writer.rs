@@ -37,6 +37,7 @@ pub(crate) mod runtime_epoch;
 pub use runtime_epoch::RuntimeEpoch;
 mod snapshot;
 mod terminal_recovery;
+pub(crate) mod thread_pull_requests;
 mod thread_state;
 pub(crate) mod usage_ledger;
 pub(crate) mod usage_pricing;
@@ -569,39 +570,42 @@ fn grok_saved_refusal(agent_kind: &str, config: &Value) -> bool {
 
 /// `normalizeProviderRuntimeSelection` (Grok policy only, the sole registered
 /// policy in `providerRuntimeSelection.ts`).
-fn normalize_thread_selection(thread: &Value) -> Value {
+pub fn normalize_thread_selection(thread: &Value) -> Value {
+    normalize_selection(thread, false)
+}
+
+fn normalize_selection(thread: &Value, migration_only: bool) -> Value {
     let Some(map) = thread.as_object() else {
         return thread.clone();
     };
     let mut selection = thread.clone();
     let agent_kind = str_field(map, "agentKind").unwrap_or("").to_string();
-    let target = legacy_grok_target(&agent_kind);
-    let Some(target) = target else {
+    if migration_only && legacy_grok_target(&agent_kind).is_none() {
         return selection;
-    };
+    }
     let config_obj = map
         .get("config")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let session_ref = map.get("sessionRef").cloned();
+    let session_ref = map
+        .get("sessionRef")
+        .filter(|s| migration_only || !s.is_null());
     let provider_session_id = session_ref
         .as_ref()
         .and_then(|s| s.get("providerSessionId"))
         .and_then(Value::as_str)
         .map(str::to_string);
     let session_present = session_ref.is_some();
-    let migrated = migrate_grok_selection_value(
+    if let Some((new_kind, new_config)) = migrate_grok_selection_value(
         &agent_kind,
         config_obj,
         session_present,
         provider_session_id.clone(),
         false,
-    );
-    let (new_kind, new_config) = migrated.unwrap_or((target.clone(), Map::new()));
-    if let Some(sel) = selection.as_object_mut() {
-        sel.insert("agentKind".to_string(), Value::String(new_kind));
-        sel.insert("config".to_string(), Value::Object(new_config.clone()));
+    ) {
+        selection["agentKind"] = Value::String(new_kind);
+        selection["config"] = Value::Object(new_config);
     }
     // normalizeGrokRuntimeSelection second phase.
     let is_grok = str_field(selection.as_object().unwrap_or(&Map::new()), "agentKind")
@@ -609,13 +613,13 @@ fn normalize_thread_selection(thread: &Value) -> Value {
     if !is_grok {
         return selection;
     }
-    let selected_variant = new_config
+    let selected_variant = selection["config"]
         .get("runtimeVariant")
         .and_then(Value::as_str)
         .map(str::to_string);
     if grok_saved_refusal(
         str_field(selection.as_object().unwrap_or(&Map::new()), "agentKind").unwrap_or(""),
-        &Value::Object(new_config.clone()),
+        &selection["config"],
     ) {
         return selection;
     }
@@ -775,7 +779,7 @@ pub(crate) fn run_thread_upsert(
     sort_order: impl rusqlite::ToSql,
     options: &ThreadUpsertOptions,
 ) -> OpResult<Value> {
-    let mut thread = normalize_thread_selection(thread_in);
+    let mut thread = normalize_selection(thread_in, true);
     crew::pin(&mut thread);
     mirror::guard_incoming(thread.get("config"))?;
     let map = thread
@@ -2076,6 +2080,7 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
         "upsert_project" => op_upsert_project(conn, params),
         "register_project" => catalog_project::register(conn, params),
         "patch_project" => catalog_project::patch(conn, params),
+        "repair_project_paths" => catalog_project::repair_verbatim_paths(conn),
         "delete_project" | "delete_project_reviewed" => mirror::delete(
             conn,
             params,
@@ -2157,6 +2162,9 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
             if let Some(result) = cluster6::execute(conn, other, params) {
                 return result;
             }
+            if let Some(result) = thread_pull_requests::execute(conn, other, params) {
+                return result;
+            }
             Err(OpError::new("unknown-op", format!("unknown op: {other}")))
         }
     }
@@ -2166,6 +2174,26 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
 mod tests {
     use super::*;
     use crate::migrations::run_database_migrations;
+
+    #[test]
+    fn reopen_normalizes_legacy_and_saved_session_owners_without_rewriting_modern_rows() {
+        let legacy = serde_json::json!({"agentKind":"cursor:team","config":{},"sessionRef":{"providerSessionId":"sdk:123"}});
+        let saved = serde_json::json!({"agentKind":"grok:team","config":{"runtimeVariant":"acp"},"sessionRef":{"providerSessionId":"sdk:123"}});
+        assert_eq!(
+            normalize_thread_selection(&legacy),
+            normalize_thread_selection(&saved)
+        );
+        assert_eq!(
+            normalize_thread_selection(&saved)["config"]["runtimeVariant"],
+            "sdk"
+        );
+        assert_eq!(normalize_selection(&saved, true), saved);
+        let retired = serde_json::json!({"agentKind":"cursor","config":{},"sessionRef":{"providerSessionId":"old"}});
+        assert_eq!(
+            normalize_thread_selection(&retired)["config"]["runtimeVariant"],
+            "retired"
+        );
+    }
 
     fn migrated_memory_db() -> Result<Connection, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;

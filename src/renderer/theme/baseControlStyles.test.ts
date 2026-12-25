@@ -216,6 +216,18 @@ describe("base control styles", () => {
     );
   });
 
+  it("keeps the compact Git status rows and next-step button clear of floating chrome", () => {
+    expect(ruleFor("html[data-compact-layout] .m-git-review-column")).toContain(
+      "padding-top: calc(var(--m-page-header-safe-zone) + 0.25rem)",
+    );
+    expect(ruleFor("html[data-compact-layout] .m-mobile-workspace .m-git-review-column")).toContain(
+      "padding-bottom: var(--m-floating-dock-clearance)",
+    );
+    expect(ruleFor("html[data-visual-keyboard-open] .m-git-stack-layers")).toContain(
+      "display: none",
+    );
+  });
+
   it("vertically centers compact headers and keeps compact page chrome translucent", () => {
     const mobileHeader = ruleFor("html[data-compact-layout] .poracode-mobile-header");
     expect(mobileHeader).toContain("align-items: center");
@@ -475,6 +487,59 @@ describe("base control styles", () => {
     expect(styles).toContain(".poracode-reclaimed-page-drag-spacer");
     expect(styles).toContain('html[data-client-host="electron"] [data-overlay-surface]');
     expect(styles).toContain(':has([aria-expanded="true"], [data-open="true"])');
+  });
+
+  it("keeps the reclaimed content drag strip at full titlebar height behind interactive controls and portaled overlays", () => {
+    const dragRule = ruleFor(".poracode-content-drag-region");
+    expect(dragRule).toContain("height: env(titlebar-area-height, 32px);");
+    expect(dragRule).not.toContain("12px");
+    expect(dragRule).toContain("z-index: 0;");
+    expect(ruleFor("[data-right-window-chrome] .poracode-content-drag-region")).toContain(
+      "height: env(titlebar-area-height, 36px);",
+    );
+
+    const contentNoDragMatch = styles.match(
+      /html\[data-client-host="electron"\]\s*\[data-content-drag-region\]\s*:is\(([^)]*)\)\s*\{([^}]*)\}/s,
+    );
+    expect(contentNoDragMatch).not.toBeNull();
+    const contentSelector = contentNoDragMatch?.[1] ?? "";
+    const contentBody = contentNoDragMatch?.[2] ?? "";
+    for (const token of [
+      "button",
+      "a[href]",
+      "input",
+      '[role="button"]',
+      '[role="separator"][tabindex]',
+      '[aria-roledescription="draggable"]',
+    ]) {
+      expect(contentSelector).toContain(token);
+    }
+    expect(contentBody).toContain("-webkit-app-region: no-drag;");
+    expect(contentBody).toContain("app-region: no-drag;");
+
+    const portaledNoDragMatch = styles.match(
+      /html\[data-client-host="electron"\]\s*:is\(([^)]*\.poracode-popover-surface[^)]*)\)\s*\{([^}]*)\}/s,
+    );
+    expect(portaledNoDragMatch).not.toBeNull();
+    const portaledSelector = portaledNoDragMatch?.[1] ?? "";
+    const portaledBody = portaledNoDragMatch?.[2] ?? "";
+    for (const token of [".popover", ".dropdown__popover", '[role="dialog"]', '[role="menu"]']) {
+      expect(portaledSelector).toContain(token);
+    }
+    expect(portaledBody).toContain("-webkit-app-region: no-drag;");
+    expect(portaledBody).toContain("app-region: no-drag;");
+  });
+
+  it("keeps viewport-dependent window-controls variables off the shell", () => {
+    // Inherited from the shell, these restyle the whole app on every resize step.
+    const declaring = [
+      ...styles.matchAll(/([^{}]*)\{[^{}]*--poracode-right-window-controls-(?:inset|clearance):/g),
+    ];
+    expect(declaring).toHaveLength(1);
+    const selector = declaring[0]?.[1]?.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(selector?.replace(/\s+/g, " ").trim()).toBe(
+      "[data-right-window-chrome] :is( .poracode-right-panel-nav, .poracode-right-window-controls-pad, .poracode-thread-header-inner, [data-draft-compact-header], [data-placeholder-header] )",
+    );
   });
 
   it("clamps HeroUI popovers inside the viewport and pins virtualized Select width", () => {

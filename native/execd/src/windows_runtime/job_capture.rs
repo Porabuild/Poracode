@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows::Win32::System::IO::{
     CreateIoCompletionPort, GetQueuedCompletionStatus, PostQueuedCompletionStatus,
@@ -16,7 +16,8 @@ use windows::Win32::System::JobObjects::{
     JobObjectAssociateCompletionPortInformation, SetInformationJobObject,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    GetCurrentProcess, GetCurrentThread, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject,
 };
 
 const NEW_PROCESS: u32 = 6;
@@ -58,9 +59,38 @@ pub(super) fn duplicate(handle: HANDLE) -> Result<Owned, ()> {
     Ok(Owned(result))
 }
 
+/// What is known about every process the job ever held.
+#[derive(Default)]
+pub(super) struct Members {
+    /// Members whose handle has not been seen signaled yet, and the root.
+    pub(super) live: HashMap<u32, Owned>,
+    /// Members whose own handle signaled before it was closed.
+    pub(super) ended: usize,
+    root: Option<u32>,
+}
+
+impl Members {
+    /// A signaled handle is the whole proof for its member, so a long session
+    /// does not need to hold one for every command it ever ran. The root stays:
+    /// its controller hands over the same process again at termination.
+    fn settle_ended(&mut self) -> usize {
+        if self.root.is_none() {
+            return 0;
+        }
+        let root = self.root;
+        let before = self.live.len();
+        self.live.retain(|pid, process| {
+            Some(*pid) == root || unsafe { WaitForSingleObject(process.0, 0) } != WAIT_OBJECT_0
+        });
+        let ended = before - self.live.len();
+        self.ended += ended;
+        ended
+    }
+}
+
 struct State {
     job: Mutex<Option<Owned>>,
-    processes: Mutex<HashMap<u32, Owned>>,
+    members: Mutex<Members>,
     #[cfg(test)]
     captured: std::sync::Condvar,
 }
@@ -69,8 +99,11 @@ impl State {
     fn capture(&self, pid: u32) {
         let job = lock(&self.job);
         let Some(job) = job.as_ref() else { return };
-        let mut processes = lock(&self.processes);
-        if processes.len() >= MAX_PROCESSES || processes.contains_key(&pid) {
+        let mut members = lock(&self.members);
+        // An open handle reserves its PID, so a reused one means the earlier
+        // member was already settled here.
+        CAPTURED_HANDLES.fetch_sub(members.settle_ended(), Ordering::AcqRel);
+        if members.live.len() >= MAX_PROCESSES || members.live.contains_key(&pid) {
             return;
         }
         let Ok(handle) = (unsafe {
@@ -95,7 +128,7 @@ impl State {
             {
                 return;
             }
-            processes.insert(pid, process);
+            members.live.insert(pid, process);
             #[cfg(test)]
             self.captured.notify_all();
         }
@@ -130,6 +163,10 @@ impl Manager {
             .name("execd-job-events".into())
             .stack_size(256 * 1024)
             .spawn(move || {
+                // A command can end within milliseconds. Its handle can only be
+                // opened before that, however busy the machine is.
+                let _ =
+                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
                 loop {
                     let port = worker_port.handle.0;
                     let mut message = 0;
@@ -206,7 +243,7 @@ impl Capture {
             .map_err(|_| ())?;
         let state = Arc::new(State {
             job: Mutex::new(Some(duplicate(job)?)),
-            processes: Mutex::new(HashMap::new()),
+            members: Mutex::new(Members::default()),
             #[cfg(test)]
             captured: std::sync::Condvar::new(),
         });
@@ -246,22 +283,34 @@ impl Capture {
 
     #[cfg(test)]
     pub(super) fn wait_for_process(&self, pid: u32) -> bool {
-        let processes = lock(&self.state.processes);
-        let (processes, _) = self
+        let members = lock(&self.state.members);
+        let (members, _) = self
             .state
             .captured
-            .wait_timeout_while(processes, std::time::Duration::from_secs(5), |processes| {
-                !processes.contains_key(&pid)
+            .wait_timeout_while(members, std::time::Duration::from_secs(5), |members| {
+                !members.live.contains_key(&pid)
             })
             .unwrap_or_else(|error| error.into_inner());
-        processes.contains_key(&pid)
+        members.live.contains_key(&pid)
     }
 
-    pub(super) fn processes(&self) -> Result<HashMap<u32, Owned>, ()> {
-        lock(&self.state.processes)
-            .iter()
-            .map(|(&pid, handle)| Ok((pid, duplicate(handle.0)?)))
-            .collect()
+    /// Names the process the controller owns. Ended members are settled only
+    /// from here on.
+    pub(super) fn set_root(&self, pid: u32) {
+        lock(&self.state.members).root = Some(pid);
+    }
+
+    pub(super) fn members(&self) -> Result<Members, ()> {
+        let members = lock(&self.state.members);
+        Ok(Members {
+            live: members
+                .live
+                .iter()
+                .map(|(&pid, handle)| Ok((pid, duplicate(handle.0)?)))
+                .collect::<Result<_, ()>>()?,
+            ended: members.ended,
+            root: members.root,
+        })
     }
 }
 
@@ -269,9 +318,9 @@ impl Drop for Capture {
     fn drop(&mut self) {
         lock(&self.manager.registry).remove(&self.token);
         lock(&self.state.job).take();
-        let mut processes = lock(&self.state.processes);
-        let count = processes.len();
-        processes.clear();
+        let mut members = lock(&self.state.members);
+        let count = members.live.len();
+        members.live.clear();
         CAPTURED_HANDLES.fetch_sub(count, Ordering::AcqRel);
     }
 }

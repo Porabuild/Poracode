@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
 import { access, mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { ChildProcessLifetime } from "@/shared/childProcessLifetime";
 import type { ProcessCleanup } from "./processCleanup.ts";
@@ -44,12 +44,17 @@ export interface IosSimulatorKeyboard {
 }
 
 const HANDSHAKE_LIMIT_BYTES = 64_000;
+const STDERR_TAIL_LENGTH = 2_000;
 const DEFAULT_READINESS_TIMEOUT_MS = 15_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
+const COMPANION_KILL_WAIT_MS = 10_000;
 
 class CompanionReadinessTimeout extends Error {
-  constructor() {
-    super("idb_companion readiness timed out.");
+  constructor(stderr: string) {
+    const load = loadavg()
+      .map((value) => value.toFixed(1))
+      .join("/");
+    super(`idb_companion readiness timed out. Load ${load}. Output: ${stderr.trim() || "(none)"}`);
   }
 }
 
@@ -77,21 +82,33 @@ async function resolveOnPath(name: string): Promise<string> {
 function awaitHandshake(child: ChildProcess, socketPath: string, timeoutMs: number): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let output = "";
+    let stderr = "";
     let settled = false;
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       child.removeListener("error", onError);
-      child.removeListener("exit", onExit);
+      child.removeListener("close", onClose);
       child.stdout?.removeListener("data", onData);
       child.stdout?.resume();
+      child.stderr?.removeListener("data", onStderr);
+      child.stderr?.resume();
       if (error) reject(error);
       else resolve();
     };
-    const timer = setTimeout(() => finish(new CompanionReadinessTimeout()), timeoutMs);
+    const timer = setTimeout(() => finish(new CompanionReadinessTimeout(stderr)), timeoutMs);
     const onError = () => finish(new Error("idb_companion failed to start."));
-    const onExit = () => finish(new Error("idb_companion exited before its handshake."));
+    // Unlike `exit`, `close` comes after the last of the error output.
+    const onClose = (code: number | null, signal: string | null) =>
+      finish(
+        new Error(
+          `idb_companion exited before its handshake (${String(signal ?? code)}). Output: ${stderr.trim() || "(none)"}`,
+        ),
+      );
+    const onStderr = (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString()).slice(-STDERR_TAIL_LENGTH);
+    };
     const onData = (chunk: Buffer) => {
       output += chunk.toString();
       if (output.length > HANDSHAKE_LIMIT_BYTES) {
@@ -108,8 +125,8 @@ function awaitHandshake(child: ChildProcess, socketPath: string, timeoutMs: numb
       }
     };
     child.once("error", onError);
-    child.once("exit", onExit);
-    child.stderr?.resume();
+    child.once("close", onClose);
+    child.stderr?.on("data", onStderr);
     child.stdout?.on("data", onData);
   });
 }
@@ -189,7 +206,9 @@ export async function startIosSimulatorKeyboard(
     } catch (error) {
       let retry = false;
       try {
-        await lifetime.stop();
+        // A starved Mac needs more than the default second to reap the killed
+        // companion, and the retry cannot run until it is gone.
+        await lifetime.stop({ forceMs: COMPANION_KILL_WAIT_MS });
         retry =
           mayRetry && error instanceof CompanionReadinessTimeout && !options.cleanup.isShuttingDown;
         if (internalRoot && !retry) await rm(root, { recursive: true, force: true });
@@ -197,7 +216,7 @@ export async function startIosSimulatorKeyboard(
         // ProcessCleanup still owns the child and any internally allocated root.
         throw new AggregateError(
           [error, cleanupError],
-          "iOS simulator keyboard startup failed and cleanup could not complete.",
+          `iOS simulator keyboard startup failed and cleanup could not complete. Startup: ${String(error)} Cleanup: ${String(cleanupError)}`,
           { cause: cleanupError },
         );
       }

@@ -13,6 +13,50 @@ export type PrState = "open" | "draft" | "merged" | "closed";
 export const prMergeMethodSchema = z.enum(["merge", "squash", "rebase"]);
 export type PrMergeMethod = z.infer<typeof prMergeMethodSchema>;
 
+export interface PrMergeQueueEntry {
+  /** Normalized state: "queued" | "awaiting-checks" | "mergeable" | "unmergeable" | "locked". */
+  state: string;
+  position?: number | undefined;
+  estimatedTimeToMerge?: number | undefined;
+}
+
+export interface PrMergeQueueRemoval {
+  id: string;
+  removedAt: string;
+  reason?: string | null | undefined;
+}
+
+export interface PrStackLayer {
+  number: number;
+  headBranch: string;
+  baseBranch?: string | undefined;
+  headSha?: string | undefined;
+  title?: string | undefined;
+  state: PrState;
+  isDraft?: boolean | undefined;
+  isInMergeQueue?: boolean | undefined;
+  url?: string | undefined;
+}
+
+export interface PrStackInfo {
+  /** "native" (host-managed stack) | "derived" (branch chain). */
+  kind: string;
+  number?: number | undefined;
+  id?: string | undefined;
+  url?: string | undefined;
+  base: string;
+  layers: PrStackLayer[];
+}
+
+export interface PrStackMembership {
+  /** "native" | "derived". */
+  kind: string;
+  number?: number | undefined;
+  position: number;
+  size: number;
+  base: string;
+}
+
 export interface PrData {
   /** Absent on pre-forge hosts; those results retain the GitHub semantics. */
   source?: ForgeRepository;
@@ -39,6 +83,11 @@ export interface PrData {
     | "UNSTABLE";
   /** True when the authenticated `gh` user authored this PR (can't review own PR). */
   viewerDidAuthor?: boolean;
+  /** Additive merge-queue and stack metadata; absent on older hosts or unsupported forges. */
+  isMergeQueueEnabled?: boolean;
+  isInMergeQueue?: boolean;
+  mergeQueue?: PrMergeQueueEntry;
+  stack?: PrStackMembership;
   updatedAt: string;
 }
 
@@ -155,6 +204,8 @@ export const PR_TIMELINE_EVENT_KINDS = [
   "force-pushed",
   "base-changed",
   "renamed",
+  "queued",
+  "dequeued",
   "system",
 ] as const;
 export type PrTimelineEventKind = (typeof PR_TIMELINE_EVENT_KINDS)[number];
@@ -230,6 +281,11 @@ export interface PrDetails {
   timeline?: PrTimelineEvent[];
   /** Reactions on the description itself. */
   reactions?: PrReaction[];
+  isMergeQueueEnabled?: boolean;
+  isInMergeQueue?: boolean;
+  mergeQueue?: PrMergeQueueEntry;
+  mergeQueueRemoval?: PrMergeQueueRemoval;
+  stack?: PrStackInfo;
 }
 
 export interface GhCheckAvailableResult {
@@ -547,6 +603,9 @@ export interface GhGetPrDetailsResult {
   /** Live membership for this base and head. Older hosts and cached details omit it. */
   isMergeQueueEnabled?: boolean;
   isInMergeQueue?: boolean;
+  mergeQueue?: PrMergeQueueEntry;
+  mergeQueueRemoval?: PrMergeQueueRemoval;
+  stack?: PrStackInfo;
   /** Core state from the same reading; absent on older hosts. */
   pr?: PrData;
 }

@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -111,6 +112,7 @@ internal fun RichChatThreadParityOverlays(
             threadId = threadId, thread = thread, project = project, projectName = projectName,
             projectLocation = projectLocation, gitSummary = gitSummary, agentStatus = agentStatus,
             canOperate = canOperate, runtime = runtime, fallbackConfig = fallbackConfig,
+            threadLifecycleController = threadLifecycleController,
             onOpenAgentSettings = onOpenAgentSettings, onOpenBackgroundTask = onOpenBackgroundTask,
             onDismiss = onDismissPhoneThreadInfo,
         )
@@ -146,7 +148,9 @@ internal fun RichChatPhoneThreadInfoSheet(
     onOpenAgentSettings: () -> Unit,
     onOpenBackgroundTask: (BackgroundTask) -> Unit,
     onDismiss: () -> Unit,
+    threadLifecycleController: ThreadLifecycleController? = null,
 ) {
+    val scope = rememberCoroutineScope()
     val chatState by runtime.chat.state.collectAsStateWithLifecycle()
     val checkpointState by runtime.checkpoints.state.collectAsStateWithLifecycle()
     val sessionActionsState by runtime.sessionActions.state.collectAsStateWithLifecycle()
@@ -195,9 +199,27 @@ internal fun RichChatPhoneThreadInfoSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             RichChatCrewInspectorCard(crew = readOnlyCrew, threadId = threadId)
-            RichChatMediaGalleryCard(images = galleryImages, videos = galleryVideos, runtime = runtime, threadId = threadId)
-            RichChatFilesDockCard(items = transcriptItems, threadId = threadId)
-            RichChatArtifactsDockCard(items = transcriptItems, threadId = threadId)
+            RichChatChangesCard(
+                thread = thread,
+                projectName = projectName ?: project?.name,
+                gitSummary = gitSummary,
+                onUnlinkPullRequest = if (canOperate && threadLifecycleController != null) {
+                    { link ->
+                        scope.launch {
+                            threadLifecycleController.execute(
+                                ThreadLifecycleCommand.UnlinkPullRequest(
+                                    threadId = threadId,
+                                    projectId = link.projectId,
+                                    repository = link.repository,
+                                    prNumber = link.number.toLong(),
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+            )
             RichChatThreadInfoCard(
                 thread = thread,
                 projectName = projectName ?: project?.name,
@@ -215,6 +237,9 @@ internal fun RichChatPhoneThreadInfoSheet(
                 projectLocation = projectLocation,
                 expectedConnectionId = chatState.selection?.host?.connectionId?.value,
             )
+            RichChatMediaGalleryCard(images = galleryImages, videos = galleryVideos, runtime = runtime, threadId = threadId)
+            RichChatFilesDockCard(items = transcriptItems, threadId = threadId)
+            RichChatArtifactsDockCard(items = transcriptItems, threadId = threadId)
         }
     }
 }

@@ -1,5 +1,7 @@
 //! Raw recursive WSL filesystem watch subscriptions over the private NDJSON pipe.
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKind};
+use poracode_paths::watch::project_noise;
+use poracode_watch::{TreeWatcher, git_event_noise};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -76,7 +78,7 @@ struct Subscription {
 }
 
 struct WatchService {
-    watcher: RecommendedWatcher,
+    watcher: TreeWatcher,
     subscriptions: HashMap<String, Subscription>,
     path_refs: HashMap<PathBuf, usize>,
     pending: HashMap<(String, String), PendingPaths>,
@@ -111,11 +113,9 @@ pub fn run() -> ExitCode {
     let overflow = Arc::new(AtomicBool::new(false));
     let event_sender = sender.clone();
     let event_overflow = Arc::clone(&overflow);
-    // Child symlinks must not widen the canonical project roots or bypass ignores.
-    let watcher = match RecommendedWatcher::new(
-        move |event| publish_event(&event_sender, &event_overflow, event),
-        notify::Config::default().with_follow_symlinks(false),
-    ) {
+    let watcher = match TreeWatcher::start(move |event| {
+        publish_event(&event_sender, &event_overflow, event);
+    }) {
         Ok(watcher) => watcher,
         Err(error) => {
             let _ = writeln!(
@@ -252,7 +252,7 @@ impl WatchService {
     fn serve(&mut self, receiver: &Receiver<Input>, overflow: &AtomicBool) -> io::Result<()> {
         loop {
             if overflow.swap(false, Ordering::Acquire) {
-                self.emit_overflow_refreshes()?;
+                self.refresh_everything()?;
             }
             self.flush_due()?;
             let input = match self.deadline {
@@ -466,8 +466,31 @@ impl WatchService {
             *count += 1;
             return Ok(());
         }
-        self.watcher.watch(path, RecursiveMode::Recursive)?;
         self.path_refs.insert(path.to_path_buf(), 1);
+        let result = self
+            .set_watch_roots()
+            .and_then(|()| self.watcher.watch(path));
+        if result.is_err() {
+            self.remove_path(path);
+        }
+        result
+    }
+
+    fn set_watch_roots(&mut self) -> notify::Result<()> {
+        self.watcher
+            .set_roots(self.path_refs.keys().map(PathBuf::as_path))
+    }
+
+    /// A lost event can hide a new folder, so register every root again.
+    fn rewatch(&mut self) -> io::Result<()> {
+        for path in self.path_refs.keys() {
+            let _ = self.watcher.unwatch(path);
+        }
+        for path in self.path_refs.keys() {
+            self.watcher
+                .watch(path)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+        }
         Ok(())
     }
 
@@ -478,6 +501,7 @@ impl WatchService {
         *count -= 1;
         if *count == 0 {
             self.path_refs.remove(path);
+            let _ = self.set_watch_roots();
             let _ = self.watcher.unwatch(path);
         }
     }
@@ -493,55 +517,55 @@ impl WatchService {
         {
             return Err(io::Error::other("watched root removed or renamed"));
         }
+        if event.need_rescan() {
+            return self.refresh_everything();
+        }
+        self.watcher
+            .follow(&event)
+            .map_err(|error| io::Error::other(format!("notify backend failed: {error}")))?;
         let mut outputs = Vec::new();
         let mut refresh_subscriptions = Vec::new();
         for (subscription_id, subscription) in &self.subscriptions {
-            if event.need_rescan()
-                || event.paths.iter().any(|path| {
-                    subscription
-                        .discovery_roots
-                        .iter()
-                        .any(|root| path == &root.join(".git"))
-                        || subscription
-                            .discovered_git_paths
-                            .keys()
-                            .any(|git| path == &git.join("commondir"))
-                })
-            {
+            if event.paths.iter().any(|path| {
+                subscription
+                    .discovery_roots
+                    .iter()
+                    .any(|root| path == &root.join(".git"))
+                    || subscription
+                        .discovered_git_paths
+                        .keys()
+                        .any(|git| path == &git.join("commondir"))
+            }) {
                 refresh_subscriptions.push(subscription_id.clone());
             }
             for watch in &subscription.paths {
                 let mut relative_paths = Vec::new();
                 let mut seen = HashSet::new();
-                if !event.need_rescan() {
-                    for path in &event.paths {
-                        let Ok(relative) = path.strip_prefix(&watch.path) else {
-                            continue;
-                        };
-                        let value = relative.to_string_lossy().replace('\\', "/");
-                        if value.is_empty()
-                            || (watch.scope == "worktree"
-                                && is_ignored_worktree(&value, &subscription.ignore))
-                            || (watch.scope == "git" && poracode_paths::watch::git_noise(&value))
-                            || (watch.common_git_dir
-                                && (value == "worktrees" || value.starts_with("worktrees/")))
-                        {
-                            continue;
-                        }
-                        if seen.insert(value.clone()) {
-                            relative_paths.push(value);
-                            if relative_paths.len() > MAX_SAMPLE_PATHS {
-                                break;
-                            }
-                        }
-                    }
-                    if relative_paths.is_empty() && !event.paths.is_empty() {
+                for path in &event.paths {
+                    let Ok(relative) = path.strip_prefix(&watch.path) else {
+                        continue;
+                    };
+                    let value = relative.to_string_lossy().replace('\\', "/");
+                    if value.is_empty()
+                        || (watch.scope == "worktree"
+                            && is_ignored_worktree(&value, &subscription.ignore))
+                        || (watch.scope == "git" && git_event_noise(&event, &value))
+                        || (watch.common_git_dir
+                            && (value == "worktrees" || value.starts_with("worktrees/")))
+                    {
                         continue;
                     }
+                    if seen.insert(value.clone()) {
+                        relative_paths.push(value);
+                        if relative_paths.len() > MAX_SAMPLE_PATHS {
+                            break;
+                        }
+                    }
                 }
-                let full = event.need_rescan()
-                    || relative_paths.len() > MAX_SAMPLE_PATHS
-                    || relative_paths.is_empty();
+                if relative_paths.is_empty() && !event.paths.is_empty() {
+                    continue;
+                }
+                let full = relative_paths.len() > MAX_SAMPLE_PATHS || relative_paths.is_empty();
                 outputs.push((
                     subscription_id.clone(),
                     watch.scope.clone(),
@@ -639,10 +663,15 @@ impl WatchService {
         Ok(())
     }
 
-    fn emit_overflow_refreshes(&mut self) -> io::Result<()> {
+    /// Recover from lost events.
+    fn refresh_everything(&mut self) -> io::Result<()> {
         let ids = self.subscriptions.keys().cloned().collect::<Vec<_>>();
+        // Drop Git directories that are gone before registering the rest.
+        for id in &ids {
+            self.refresh_discovered_git_paths(id)?;
+        }
+        self.rewatch()?;
         for id in ids {
-            self.refresh_discovered_git_paths(&id)?;
             let scopes = self.subscriptions[&id]
                 .paths
                 .iter()
@@ -709,13 +738,8 @@ fn is_ignored(relative: &str, ignore: &HashSet<String>) -> bool {
 
 fn is_ignored_worktree(relative: &str, ignore: &HashSet<String>) -> bool {
     // Preserve root Git events while metadata discovery is catching up.
-    if relative == ".git" {
-        return false;
-    }
-    if let Some(name) = relative.strip_prefix(".git/") {
-        return poracode_paths::watch::git_noise(name);
-    }
-    is_ignored(relative, ignore) || poracode_paths::watch::ignored_tree(relative)
+    let git = relative == ".git" || relative.starts_with(".git/");
+    project_noise(relative) || (!git && is_ignored(relative, ignore))
 }
 
 fn discover_git_paths(roots: &[PathBuf]) -> HashMap<PathBuf, bool> {
@@ -882,11 +906,8 @@ mod tests {
     }
 
     fn test_service() -> io::Result<WatchService> {
-        let watcher = RecommendedWatcher::new(
-            |_: notify::Result<Event>| {},
-            notify::Config::default().with_follow_symlinks(false),
-        )
-        .map_err(|error| io::Error::other(error.to_string()))?;
+        let watcher =
+            TreeWatcher::start(|_| {}).map_err(|error| io::Error::other(error.to_string()))?;
         Ok(WatchService {
             watcher,
             subscriptions: HashMap::new(),
@@ -959,6 +980,45 @@ mod tests {
         publish_event(&sender, &overflow, Ok(Event::new(EventKind::Other)));
         assert!(overflow.swap(false, Ordering::Acquire));
         assert!(matches!(receiver.try_recv(), Ok(Input::Event(_))));
+    }
+
+    #[test]
+    fn lost_events_do_not_end_the_watch_when_a_git_directory_is_gone() -> io::Result<()> {
+        let base = temp_root("lost-events")?;
+        let root = base.join("worktree");
+        let git_dir = base.join("metadata/worktrees/topic");
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(&git_dir)?;
+        let mut service = test_service()?;
+        for path in [&root, &git_dir] {
+            service
+                .add_path(path)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+        }
+        let watch = |path: &Path, scope: &str| WatchPath {
+            path: path.to_path_buf(),
+            scope: scope.to_owned(),
+            common_git_dir: false,
+        };
+        service.subscriptions.insert(
+            "sub".into(),
+            Subscription {
+                paths: vec![watch(&root, "worktree"), watch(&git_dir, "git")],
+                discovery_roots: vec![root.clone()],
+                discovered_git_paths: HashMap::from([(git_dir.clone(), false)]),
+                ignore: HashSet::new(),
+            },
+        );
+        fs::remove_dir_all(&git_dir)?;
+
+        let rescan = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        service.handle_event(rescan)?;
+
+        assert_eq!(service.path_refs, HashMap::from([(root, 1)]));
+        assert!(service.pending[&("sub".to_owned(), "worktree".to_owned())].full);
+        service.close_all();
+        fs::remove_dir_all(base)?;
+        Ok(())
     }
 
     #[test]

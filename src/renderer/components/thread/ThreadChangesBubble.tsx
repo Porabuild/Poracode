@@ -4,6 +4,10 @@ import { GitBranch, GitFork, GitPullRequest } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { getBasename } from "@/shared/pathUtils";
 import {
+  dedupeThreadPullRequests,
+  resolveThreadPullRequestBadge,
+} from "@/shared/threadPullRequests";
+import {
   closeAllPanels,
   openGitReview,
   showGitReviewPage,
@@ -11,16 +15,20 @@ import {
 } from "@/renderer/actions/panelActions";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { DiffStat } from "@/renderer/components/common";
+import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { floatingBubblePillClass } from "@/renderer/components/layout/floatingGlass";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { usePanelStore } from "@/renderer/state/panelStore";
+import { useThread } from "@/renderer/state/useThread";
 import {
   aggregatePrChecksStatus,
   combineChecksStatus,
   getPrStatusTone,
   isPrVisible,
   PR_TONE_TEXT_CLASS,
+  PR_STATUS_LABEL,
+  describePrStatus,
 } from "@/renderer/utils/prStatus";
 
 /**
@@ -30,6 +38,7 @@ import {
  * docked Git review panel for the same scope.
  */
 export function ThreadChangesBubble(props: {
+  threadId?: string | undefined;
   projectId: string;
   worktreePath?: string | undefined;
   worktreeName?: string | undefined;
@@ -37,11 +46,14 @@ export function ThreadChangesBubble(props: {
 }) {
   const { t } = useLingui();
   const compactLayout = useCompactLayout();
+  const linkedPrs = useThread(props.threadId)?.pullRequests;
   const {
     insertions,
     deletions,
     prNumber,
     prState,
+    prIsDraft,
+    isInMergeQueue,
     checksStatus,
     reviewDecision,
     mergeable,
@@ -59,6 +71,8 @@ export function ThreadChangesBubble(props: {
         deletions: status?.totalDeletions ?? 0,
         prNumber: pr?.number,
         prState: pr?.state,
+        prIsDraft: pr?.isDraft ?? false,
+        isInMergeQueue: details?.isInMergeQueue ?? pr?.isInMergeQueue ?? false,
         reviewDecision: pr?.reviewDecision,
         mergeable: pr?.mergeable,
         mergeStateStatus: pr?.mergeStateStatus,
@@ -83,11 +97,81 @@ export function ThreadChangesBubble(props: {
   const hasChanges = insertions > 0 || deletions > 0;
   const hasVisiblePr =
     prNumber !== undefined && isPrVisible(prState, props.worktreePath !== undefined);
+  const linkedBadge = !hasVisiblePr ? resolveThreadPullRequestBadge(linkedPrs ?? []) : null;
+  const dedupedLinkedPrs = linkedPrs ? dedupeThreadPullRequests(linkedPrs) : [];
+  const extraLinkedCount = hasVisiblePr
+    ? dedupedLinkedPrs.filter(
+        (link) => !(link.projectId === props.projectId && link.number === prNumber),
+      ).length
+    : linkedBadge && linkedBadge.count > 1
+      ? linkedBadge.count - 1
+      : 0;
   const worktreeName =
     props.worktreeName ?? (props.worktreePath ? getBasename(props.worktreePath) : undefined);
   const scopeName = worktreeName || branch || undefined;
 
-  if (!hasChanges && !props.worktreePath && !hasVisiblePr) return null;
+  if (!hasChanges && !props.worktreePath && !hasVisiblePr && !linkedBadge) return null;
+
+  const badgeToneClass = hasVisiblePr
+    ? PR_TONE_TEXT_CLASS[
+        getPrStatusTone(
+          prState,
+          checksStatus,
+          { reviewDecision, mergeable, mergeStateStatus },
+          isInMergeQueue,
+        )
+      ]
+    : "";
+
+  // The label replaces the visible text for screen readers, so it carries the status too.
+  const prStatusText = hasVisiblePr
+    ? `#${prNumber} ${t(PR_STATUS_LABEL[describePrStatus(prState, checksStatus, { reviewDecision, mergeable, mergeStateStatus }, isInMergeQueue)])}`
+    : linkedBadge
+      ? `#${linkedBadge.primaryLink.number}`
+      : "";
+  const diffText = hasChanges ? `+${insertions} -${deletions}` : "";
+  const describe = (action: string) => [action, prStatusText, diffText].filter(Boolean).join(", ");
+
+  const prIconNode = hasVisiblePr ? (
+    <>
+      {isInMergeQueue && prState === "open" && !prIsDraft ? (
+        <PrStateIcon state="open" isInMergeQueue size={14} />
+      ) : (
+        <GitPullRequest className={`size-3.5 shrink-0 ${badgeToneClass}`} />
+      )}
+      <span>#{prNumber}</span>
+      {extraLinkedCount > 0 ? (
+        <span className="inline-flex h-4 items-center rounded-full bg-foreground/[0.08] px-1.5 text-[10px] font-medium leading-none text-muted tabular-nums">
+          +{extraLinkedCount}
+        </span>
+      ) : null}
+    </>
+  ) : linkedBadge ? (
+    <>
+      <PrStateIcon
+        state={
+          linkedBadge.primaryState === "merged"
+            ? "merged"
+            : linkedBadge.primaryState === "closed"
+              ? "closed"
+              : linkedBadge.primaryState === "draft"
+                ? "draft"
+                : "open"
+        }
+        isDraft={linkedBadge.primaryState === "draft"}
+        isInMergeQueue={linkedBadge.isInMergeQueue}
+        size={14}
+      />
+      <span>#{linkedBadge.primaryLink.number}</span>
+      {extraLinkedCount > 0 ? (
+        <span className="inline-flex h-4 items-center rounded-full bg-foreground/[0.08] px-1.5 text-[10px] font-medium leading-none text-muted tabular-nums">
+          +{extraLinkedCount}
+        </span>
+      ) : null}
+    </>
+  ) : props.worktreePath ? (
+    <GitFork className="size-3.5 shrink-0 text-muted" />
+  ) : null;
 
   if (props.compact) {
     return (
@@ -95,21 +179,10 @@ export function ThreadChangesBubble(props: {
         type="button"
         className="m-chip"
         {...(scopeName ? { title: scopeName } : {})}
-        aria-label={t`Review changes`}
-        onClick={() => openGitReview(props.projectId, props.worktreePath)}
+        aria-label={describe(t`Review changes`)}
+        onClick={() => openGitReview(props.projectId, props.worktreePath, props.threadId)}
       >
-        {hasVisiblePr ? (
-          <>
-            <GitPullRequest
-              className={`size-3.5 shrink-0 ${PR_TONE_TEXT_CLASS[getPrStatusTone(prState, checksStatus, { reviewDecision, mergeable, mergeStateStatus })]}`}
-            />
-            <span>#{prNumber}</span>
-          </>
-        ) : props.worktreePath ? (
-          <GitFork className="size-3.5 shrink-0 text-muted" />
-        ) : (
-          <GitBranch className="size-3.5 shrink-0 text-muted" />
-        )}
+        {prIconNode ?? <GitBranch className="size-3.5 shrink-0 text-muted" />}
         {hasChanges ? <DiffStat insertions={insertions} deletions={deletions} /> : null}
       </button>
     );
@@ -119,12 +192,12 @@ export function ThreadChangesBubble(props: {
     <button
       type="button"
       {...(!worktreeName ? { title: isOpen ? t`Close changes` : t`Review changes` } : {})}
-      aria-label={isOpen ? t`Close changes` : t`Review changes`}
+      aria-label={describe(isOpen ? t`Close changes` : t`Review changes`)}
       aria-pressed={isOpen}
       /* Sized to a 28px pill — same height as the scroll-to-bottom circle and the
          rail's icon buttons, so the floating chrome shares one scale. */
       className={`${floatingBubblePillClass} ${
-        hasChanges || hasVisiblePr ? "px-3" : "w-7 justify-center px-0"
+        hasChanges || hasVisiblePr || linkedBadge ? "px-3" : "w-7 justify-center px-0"
       }`}
       onClick={() => {
         if (isOpen) {
@@ -132,23 +205,19 @@ export function ThreadChangesBubble(props: {
           return;
         }
         if (compactLayout) {
-          showGitReviewPage(props.projectId, props.worktreePath);
+          showGitReviewPage(props.projectId, props.worktreePath, props.threadId);
         } else {
-          showGitReviewPanel(props.projectId, props.worktreePath);
+          showGitReviewPanel(props.projectId, props.worktreePath, props.threadId);
         }
       }}
     >
-      {hasVisiblePr ? (
-        <>
-          <GitPullRequest
-            className={`size-3.5 shrink-0 ${PR_TONE_TEXT_CLASS[getPrStatusTone(prState, checksStatus, { reviewDecision, mergeable, mergeStateStatus })]}`}
-          />
-          <span>#{prNumber}</span>
-        </>
-      ) : props.worktreePath ? (
-        <GitFork className="size-3.5 shrink-0 text-muted" />
-      ) : null}
-      <DiffStat animated insertions={insertions} deletions={deletions} />
+      {prIconNode}
+      <DiffStat
+        animated
+        {...(prIconNode && hasChanges ? { className: "ml-0.5 flex items-center gap-1" } : {})}
+        insertions={insertions}
+        deletions={deletions}
+      />
     </button>
   );
 

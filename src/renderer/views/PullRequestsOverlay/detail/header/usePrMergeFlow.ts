@@ -19,16 +19,30 @@ export function usePrMergeFlow() {
   const [pending, setPending] = useState<{
     method: PrMergeMethod;
     head: string | undefined;
+    enqueue?: boolean;
   } | null>(null);
   const [bypass, setBypass] = useState(false);
   const method = pending !== null && pending.head === scope.headSha ? pending.method : null;
-  const { mergeMethods, preferredMethod, isBlocked } = readiness;
+  const {
+    mergeMethods,
+    preferredMethod,
+    isBlocked,
+    isInMergeQueue,
+    isMergeQueueEnabled,
+    capabilities,
+  } = readiness;
+  const supportsMergeQueue = capabilities?.mergeQueue === true;
   const busy = actions.prLoading || scope.readOnly;
+  const enqueueDisabled = busy || readiness.isEnqueueBlocked;
   const disabled = busy || mergeMethods.length === 0 || (isBlocked && !bypass);
   // The bypass switch lives inside the confirmation, so a blocked-but-bypassable
   // merge must still let the user open it.
   const triggerDisabled = busy || mergeMethods.length === 0 || (isBlocked && !readiness.canBypass);
   const selected = method ?? preferredMethod;
+  /** Merging goes through the queue unless an admin bypasses it. */
+  const usesQueue = isMergeQueueEnabled && supportsMergeQueue;
+  const willEnqueue =
+    supportsMergeQueue && !bypass && (usesQueue || (method !== null && pending?.enqueue === true));
 
   function dismiss() {
     setPending(null);
@@ -41,15 +55,39 @@ export function usePrMergeFlow() {
     selected,
     bypass,
     setBypass,
+    busy,
+    enqueueDisabled,
     disabled,
     triggerDisabled,
+    isInMergeQueue,
+    usesQueue,
+    willEnqueue,
+    supportsMergeQueue,
+    queueing: actions.pendingAction === "enqueue" || actions.pendingAction === "dequeue",
     merging: actions.pendingAction === "merge",
-    ask: (next: PrMergeMethod) => setPending({ method: next, head: scope.headSha }),
+    dequeue: () => {
+      dismiss();
+      void actions.handleDequeuePr();
+    },
+    ask: (next: PrMergeMethod) => {
+      setPending({ method: next, head: scope.headSha });
+      // A method only applies outside the queue, so naming one there means bypassing it.
+      setBypass(usesQueue && readiness.canBypass);
+    },
+    askEnqueue: () => {
+      setPending({ method: preferredMethod, head: scope.headSha, enqueue: true });
+      setBypass(false);
+    },
     dismiss,
     confirm: () => {
       const admin = bypass;
+      const enqueue = willEnqueue;
       dismiss();
-      void actions.handleMergePr(selected, admin);
+      if (enqueue) {
+        void actions.handleEnqueuePr();
+      } else {
+        void actions.handleMergePr(selected, admin);
+      }
     },
   };
 }

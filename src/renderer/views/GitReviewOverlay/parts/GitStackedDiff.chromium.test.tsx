@@ -162,13 +162,11 @@ function snapRect(element: Element | null): RectSnapshot {
   };
 }
 
-function captureHeaderMetrics(header: HTMLElement, basenameText: string, includeChevron = true) {
+function captureHeaderMetrics(header: HTMLElement, basenameText: string) {
   const basename = within(header).getByText(basenameText);
   const pathRoot = basename.parentElement?.parentElement ?? null;
-  const chevron = header.querySelector("svg");
   return {
     header: snapRect(header),
-    chevron: includeChevron ? snapRect(chevron) : null,
     icon: snapRect(header.querySelector("img")),
     basename: snapRect(basename),
     pathRoot: snapRect(pathRoot),
@@ -188,7 +186,6 @@ function expectSameMetrics(
     expect(actual[key].width, `${label} ${key}.width`).toBe(expected[key].width);
     expect(actual[key].height, `${label} ${key}.height`).toBe(expected[key].height);
   }
-  expect(actual.chevron, `${label} chevron`).toEqual(expected.chevron);
 }
 
 function nextAnimationFrame(): Promise<void> {
@@ -317,11 +314,12 @@ describe("GitStackedDiff layout and loading steadiness", () => {
       const cardFrame = targetHeader.parentElement!;
       expect(cardFrame.getBoundingClientRect().height).toBe(collapsedHeight);
 
+      expect(targetHeader.querySelector("svg")).toBeNull();
+      expect(targetHeader.getAttribute("aria-expanded")).toBe("false");
       fireEvent.pointerMove(targetHeader);
       expect(within(targetHeader).queryByTitle("Open in editor") !== null).toBe(!touch);
-      expect(targetHeader.querySelector("svg") !== null).toBe(!touch);
 
-      const beforeMetrics = captureHeaderMetrics(targetHeader, "GitBadge.tsx", !touch);
+      const beforeMetrics = captureHeaderMetrics(targetHeader, "GitBadge.tsx");
       const beforeNextTop = nextHeader.getBoundingClientRect().top;
 
       // 1. Expand while diff load is pending (<150ms): 0px header/rowSlot shift and no spinner.
@@ -329,13 +327,15 @@ describe("GitStackedDiff layout and loading steadiness", () => {
       expect(screen.queryByRole("img", { name: "Loading" })).toBeNull();
       expect(rowSlot!.getBoundingClientRect().height).toBe(collapsedHeight);
       expectSameMetrics(
-        captureHeaderMetrics(targetHeader, "GitBadge.tsx", !touch),
+        captureHeaderMetrics(targetHeader, "GitBadge.tsx"),
         beforeMetrics,
         `pending ${label} open`,
       );
       expect(nextHeader.getBoundingClientRect().top).toBe(beforeNextTop);
       expect(getComputedStyle(cardFrame).borderTopWidth).toBe("1px");
       expect(getComputedStyle(cardFrame).borderRadius).toBe("8px");
+
+      expect(targetHeader.getAttribute("aria-expanded")).toBe("true");
 
       // 2. Resolve diff: diff renders below while header stays locked at 0px delta.
       pendingDiff.resolve(makeDiffPayload("const beforeValue = 1;", "const afterValue = 2;"));
@@ -346,7 +346,7 @@ describe("GitStackedDiff layout and loading steadiness", () => {
       });
 
       expectSameMetrics(
-        captureHeaderMetrics(targetHeader, "GitBadge.tsx", !touch),
+        captureHeaderMetrics(targetHeader, "GitBadge.tsx"),
         beforeMetrics,
         `loaded ${label} open`,
       );
@@ -361,7 +361,7 @@ describe("GitStackedDiff layout and loading steadiness", () => {
 
       expect(rowSlot!.getBoundingClientRect().height).toBe(collapsedHeight);
       expectSameMetrics(
-        captureHeaderMetrics(targetHeader, "GitBadge.tsx", !touch),
+        captureHeaderMetrics(targetHeader, "GitBadge.tsx"),
         beforeMetrics,
         `collapsed ${label} close`,
       );

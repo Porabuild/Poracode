@@ -222,7 +222,6 @@ export const rendererFastTestFiles = [
   "src/renderer/components/thread/ChatPane/parts/items/shikiClient.test.ts",
   "src/renderer/components/thread/ChatPane/parts/items/toolCallCategorization.test.ts",
   "src/renderer/components/thread/ChatPane/parts/items/workflowDisplay.test.ts",
-  "src/renderer/components/thread/ChatPane/parts/legendListPagingFunctions.test.ts",
   "src/renderer/components/thread/ChatPane/promptRailTarget.test.ts",
   "src/renderer/components/thread/SideChat/sideChatLaunchInput.test.ts",
   "src/renderer/components/thread/SideChat/sideChatTurnContext.test.ts",

@@ -1,9 +1,12 @@
+import { useEffect, useRef, useState } from "react";
 import { Spinner, Toast, toast as heroToast, type ToastContentValue } from "@heroui/react";
 import { msg } from "@lingui/core/macro";
-import { Copy } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import { i18n } from "@/renderer/i18n/i18n";
 import { floatingGlassToastClass } from "@/renderer/components/layout/floatingGlass";
+import { friendlyError } from "@/shared/messages";
 import {
+  getErrorToastCopyText,
   getToastActionLabel,
   getToastBodyPress,
   hasToastDescription,
@@ -51,6 +54,42 @@ function ToastAction({ actionProps, actionLabel, isCopyAction }: ToastActionProp
       {...rest}
       className={`lc-toast__action ${extraClassName}`}
     />
+  );
+}
+
+function canCopyText(): boolean {
+  return typeof navigator.clipboard?.writeText === "function";
+}
+
+/** Default copy control for error toasts that do not supply their own copy action. */
+function CopyErrorButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const resetTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(resetTimerRef.current), []);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
+    } catch (error) {
+      heroToast.danger(friendlyError(error));
+    }
+  };
+
+  return (
+    <Toast.ActionButton
+      aria-label={copied ? i18n._(msg`Copied`) : i18n._(msg`Copy details`)}
+      isIconOnly
+      size="sm"
+      variant="ghost"
+      className="lc-toast__action lc-toast__action--icon"
+      onPress={() => void copy()}
+    >
+      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+    </Toast.ActionButton>
   );
 }
 
@@ -108,15 +147,23 @@ export function AppToastProvider() {
                   },
                 }
             : undefined;
+        // Thread notifications carry only a title and status, and their body opens the thread.
+        // Browsers expose no clipboard on plain-HTTP remote hosts, so copying cannot work there.
+        const errorCopyText =
+          isCopyAction || hasOnPress || !canCopyText()
+            ? undefined
+            : getErrorToastCopyText(variant, rawTitle, rawDescription);
+        const hasCopyControl = isCopyAction || errorCopyText !== undefined;
         const hasDescription = hasToastDescription(description);
         const inlineAction =
           Boolean(actionProps) &&
-          !isCopyAction &&
+          !hasCopyControl &&
           shouldInlineToastAction(actionLabel, description);
         const hasFooterAction = Boolean(actionProps) && !isCopyAction && !inlineAction;
-        const isCompactInline = !hasFooterAction && (!hasDescription || inlineAction);
         const compactSingleLineDescription =
           hasOnPress && isShortSingleLineDescription(description);
+        const isCompactInline =
+          !hasFooterAction && (!hasDescription || inlineAction || compactSingleLineDescription);
         const trimmedTitleText = typeof title === "string" ? title.trim() : "";
         const hasReactNodeTitle = typeof title !== "string" && Boolean(title);
         const hitLabelledById =
@@ -129,7 +176,7 @@ export function AppToastProvider() {
           ? compactSingleLineDescription
             ? "lc-toast__title lc-toast__title--single"
             : "lc-toast__title"
-          : isCopyAction && actionProps
+          : hasCopyControl
             ? "lc-toast__title lc-toast__title--reserve-2"
             : "lc-toast__title lc-toast__title--reserve-1";
         const descriptionClass =
@@ -181,6 +228,7 @@ export function AppToastProvider() {
                 isCopyAction={isCopyAction}
               />
             ) : null}
+            {errorCopyText !== undefined ? <CopyErrorButton text={errorCopyText} /> : null}
             <Toast.CloseButton />
           </>
         );

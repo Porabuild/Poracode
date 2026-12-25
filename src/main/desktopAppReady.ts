@@ -41,10 +41,7 @@ import {
   createDesktopBackendHost,
   type DesktopBrowserNativeControl,
 } from "./desktopAppBackendHost";
-import {
-  createDesktopHostServices,
-  resolvePreassembledSshRuntimeArchiveDir,
-} from "./desktopAppHostServices";
+import { createDesktopHostServices } from "./desktopAppHostServices";
 import { QuickComposerLifecycle } from "./window/quickComposerLifecycle";
 import { deferLoginLaunchWindow } from "./window/loginLaunchWindow";
 import { registerDesktopIpc } from "./desktopAppIpc";
@@ -61,6 +58,7 @@ import {
   LAUNCH_REMOTE_SERVER_SCRIPT,
   PAIR_REMOTE_SERVER_SCRIPT,
   PREPARE_REMOTE_UPLOAD_SCRIPT,
+  RELEASE_REMOTE_RUNTIME_SCRIPT,
   PROBE_REMOTE_RUNTIME_SCRIPT,
 } from "@/shared/sshRemoteScripts";
 
@@ -108,7 +106,6 @@ export async function startDesktopApp(): Promise<void> {
   }
   ownerLease.assertActive();
   const computerUseAvailable = isComputerUseBackendAvailable(dirs.computerUseHelperRoot);
-  const preassembledArchiveDir = resolvePreassembledSshRuntimeArchiveDir();
   const backend = createDesktopBackendHost({
     backendHostPath: dirs.backendHostPath,
     initialize: buildDesktopBackendInitialize({
@@ -125,11 +122,13 @@ export async function startDesktopApp(): Promise<void> {
       },
       environmentAssets: {
         agentPluginsDir: dirs.agentPluginsDir,
-        ...(preassembledArchiveDir ? { preassembledArchiveDir } : {}),
+        // Every published app has a server of the same version for SSH machines.
+        ...(app.isPackaged ? { releaseVersion: app.getVersion() } : {}),
         mainBundleDir: dirs.mainBundleDir,
         scripts: {
           probeScript: PROBE_REMOTE_RUNTIME_SCRIPT,
           prepareScript: PREPARE_REMOTE_UPLOAD_SCRIPT,
+          releaseScript: RELEASE_REMOTE_RUNTIME_SCRIPT,
           installScript: INSTALL_REMOTE_RUNTIME_SCRIPT,
           launchScript: LAUNCH_REMOTE_SERVER_SCRIPT,
           pairScript: PAIR_REMOTE_SERVER_SCRIPT,

@@ -1,0 +1,825 @@
+[
+  {
+    "sessionUpdate": "agent_thought_chunk",
+    "content": { "type": "text", "text": "I'm noticing that this system_info block contain" },
+    "_meta": { "cognition.ai/streamingMessageId": "4f16b317-1787-4dae-89cd-e375747efa54" }
+  },
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "title": "Running  subagent …",
+    "rawInput": "",
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "title": "Running  subagent Capture",
+    "rawInput": { "title": "Capture" },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "title": "Running  subagent Capture alpha",
+    "rawInput": { "title": "Capture alpha" },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "title": "Running  subagent Capture alpha",
+    "rawInput": { "title": "Capture alpha", "task": "Do not use any tools, do" },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "title": "Running  subagent Capture alpha",
+    "rawInput": {
+      "title": "Capture alpha",
+      "task": "Do not use any tools, do not read or modify file"
+    },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "title": "Running sub subagent Capture alpha",
+    "rawInput": {
+      "title": "Capture alpha",
+      "task": "Do not use any tools, do not read or modify file",
+      "profile": "sub"
+    },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "title": "Running explore subagent Capture alpha",
+    "rawInput": {
+      "title": "Capture alpha",
+      "task": "Do not use any tools, do not read or modify file",
+      "profile": "subagent_explore"
+    },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "title": "Running explore subagent Capture alpha",
+    "rawInput": {
+      "title": "Capture alpha",
+      "task": "Do not use any tools, do not read or modify file",
+      "profile": "subagent_explore",
+      "is_background": true
+    },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "title": "Running explore subagent Capture alpha",
+    "rawInput": {
+      "title": "Capture alpha",
+      "task": "Do not use any tools, do not read or modify file",
+      "profile": "subagent_explore",
+      "is_background": true
+    },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "toolu_01UT396QEK91L1A4nnz45s52",
+    "title": "Running  subagent …",
+    "rawInput": "",
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01UT396QEK91L1A4nnz45s52",
+    "title": "Running  subagent Capture beta",
+    "rawInput": { "title": "Capture beta" },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01UT396QEK91L1A4nnz45s52",
+    "title": "Running  subagent Capture beta",
+    "rawInput": { "title": "Capture beta", "task": "Do not use any t" },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01UT396QEK91L1A4nnz45s52",
+    "title": "Running  subagent Capture beta",
+    "rawInput": { "title": "Capture beta", "task": "Do not use any tools, do not read or modify" },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01UT396QEK91L1A4nnz45s52",
+    "title": "Running expl subagent Capture beta",
+    "rawInput": {
+      "title": "Capture beta",
+      "task": "Do not use any tools, do not read or modify file",
+      "profile": "subagent_expl"
+    },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01UT396QEK91L1A4nnz45s52",
+    "title": "Running explore subagent Capture beta",
+    "rawInput": {
+      "title": "Capture beta",
+      "task": "Do not use any tools, do not read or modify file",
+      "profile": "subagent_explore"
+    },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01UT396QEK91L1A4nnz45s52",
+    "title": "Running explore subagent Capture beta",
+    "rawInput": {
+      "title": "Capture beta",
+      "task": "Do not use any tools, do not read or modify file",
+      "profile": "subagent_explore",
+      "is_background": true
+    },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01UT396QEK91L1A4nnz45s52",
+    "title": "Running explore subagent Capture beta",
+    "rawInput": {
+      "title": "Capture beta",
+      "task": "Do not use any tools, do not read or modify file",
+      "profile": "subagent_explore",
+      "is_background": true
+    },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "usage_update",
+    "used": 21815,
+    "size": 1000000,
+    "_meta": {
+      "cognition.ai/inputTokens": 20890,
+      "cognition.ai/outputTokens": 925,
+      "cognition.ai/cachedWriteTokens": 19679
+    }
+  },
+  {
+    "sessionUpdate": "usage_update",
+    "used": 21815,
+    "size": 1000000,
+    "_meta": {
+      "cognition.ai/inputTokens": 20890,
+      "cognition.ai/outputTokens": 925,
+      "cognition.ai/cachedWriteTokens": 19679,
+      "cognition.ai/subagent_context": { "parentAgentId": "root" }
+    }
+  },
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "title": "Ran explore subagent Capture alpha",
+    "rawInput": {
+      "title": "Capture alpha",
+      "task": "Do not use any tools, do not read or modify file",
+      "profile": "subagent_explore",
+      "is_background": true
+    },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "toolu_01UT396QEK91L1A4nnz45s52",
+    "title": "Ran explore subagent Capture beta",
+    "rawInput": {
+      "title": "Capture beta",
+      "task": "Do not use any tools, do not read or modify file",
+      "profile": "subagent_explore",
+      "is_background": true
+    },
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "status": "in_progress",
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "690c8a5e",
+    "status": "in_progress",
+    "_meta": {
+      "cognition.ai/subagent_started": {
+        "agentId": "690c8a5e",
+        "title": "Capture alpha",
+        "task": "Do not use any tools, do not read or modify file",
+        "profile": "Explore",
+        "depth": 1,
+        "isBackground": true,
+        "model": "Subagent Default"
+      }
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_018J793gKGA4PgDWPUPt42Bo",
+    "status": "completed",
+    "content": [
+      { "type": "content", "content": { "type": "text", "text": "Background subagent started." } }
+    ],
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01UT396QEK91L1A4nnz45s52",
+    "status": "in_progress",
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01UT396QEK91L1A4nnz45s52",
+    "status": "completed",
+    "content": [
+      { "type": "content", "content": { "type": "text", "text": "Background subagent started." } }
+    ],
+    "_meta": { "cognition.ai/inferenceToolName": "run_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "bdb98482",
+    "status": "in_progress",
+    "_meta": {
+      "cognition.ai/subagent_started": {
+        "agentId": "bdb98482",
+        "title": "Capture beta",
+        "task": "Do not use any tools, do not read or modify file",
+        "profile": "Explore",
+        "depth": 1,
+        "isBackground": true,
+        "model": "Subagent Default"
+      }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "Ocean tides arise primarily from the gravitation" },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "agent_thought_chunk",
+    "content": { "type": "text", "text": "I need to generate the report." },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "## Bicycle gears\n\nBicycle gears let a rider trad" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": ", while inertial eff" },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " gear: each pedal stroke spins the wheel only a " },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "ects from Earth's rot" },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "agent_thought_chunk",
+    "content": { "type": "text", "text": "I'm just going to write the report. No tools nee" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": ", demanding more" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "## Refrigerators\n\nA refrigerator keeps food" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " force but" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " cold using the vapor-compression cycle, which m" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "ation around" },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " rewarding the rider with speed" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " room. A circulating refrigerant absorbs heat as" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " on flat or descending" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " into a liquid," },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " roads.\n\nA" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " the Ear" },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " and pushed" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " derailleur shifts" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " through an" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " the chain across the" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " expansion valve, which" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " cassette by using" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "th-Moon bar" },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " drops its" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " a spring" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " pressure and temperature" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "-loaded cage with" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " so the cycle" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " two j" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " can repeat continuously" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "ycenter create a second bul" },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": ".\n\nThe compressor" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "ockey wheels" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " is the engine" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": ". When" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " of this system:" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " you press" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " it squeez" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "ge on the opposite side." },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " the sh" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "es the refriger" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "ifter, cable" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "ant vapor into a hot" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " tension pulls the" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": ", high-pressure gas" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " cage sideways" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f5306c00-f0cf-49e7-9d12-274be79b674c",
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " As Earth rotates through" },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " and drives it around the loop" },
+    "_meta": {
+      "cognition.ai/streamingMessageId": "f9afa54d-7fcf-4e28-84db-7a8913681b4a",
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": " these two bulges roughly every 24 hours, most c" },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "usage_update",
+    "used": 3068,
+    "size": 262000,
+    "_meta": {
+      "cognition.ai/inputTokens": 2726,
+      "cognition.ai/outputTokens": 342,
+      "cognition.ai/subagent_context": { "parentAgentId": "bdb98482" }
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "bdb98482",
+    "status": "completed",
+    "_meta": {
+      "cognition.ai/subagent_completed": {
+        "agentId": "bdb98482",
+        "success": true,
+        "summary": "## Refrigerators\n\nA refrigerator keeps food cold",
+        "depth": 1
+      }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "ons, they partially cancel to produce smaller \"n" },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "usage_update",
+    "used": 3072,
+    "size": 262000,
+    "_meta": {
+      "cognition.ai/inputTokens": 2730,
+      "cognition.ai/outputTokens": 342,
+      "cognition.ai/cachedReadTokens": 832,
+      "cognition.ai/subagent_context": { "parentAgentId": "690c8a5e" }
+    }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "690c8a5e",
+    "status": "completed",
+    "_meta": {
+      "cognition.ai/subagent_completed": {
+        "agentId": "690c8a5e",
+        "success": true,
+        "summary": "## Bicycle gears\n\nBicycle gears let a rider trad",
+        "depth": 1
+      }
+    }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "loor depth, and ocean basin resonance further mo" },
+    "_meta": { "cognition.ai/streamingMessageId": "e1f6ca5a-236c-4dc7-9e99-2b8b9382371c" }
+  },
+  {
+    "sessionUpdate": "usage_update",
+    "used": 22396,
+    "size": 1000000,
+    "_meta": {
+      "cognition.ai/inputTokens": 22013,
+      "cognition.ai/outputTokens": 383,
+      "cognition.ai/cachedReadTokens": 19679,
+      "cognition.ai/cachedWriteTokens": 2332
+    }
+  },
+  {
+    "sessionUpdate": "usage_update",
+    "used": 22396,
+    "size": 1000000,
+    "_meta": {
+      "cognition.ai/inputTokens": 22013,
+      "cognition.ai/outputTokens": 383,
+      "cognition.ai/cachedReadTokens": 19679,
+      "cognition.ai/cachedWriteTokens": 2332,
+      "cognition.ai/subagent_context": { "parentAgentId": "root" }
+    }
+  },
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "toolu_01F8uMj8PU43F1uooGySCGGR",
+    "title": "Checked on subagent Capture alpha",
+    "rawInput": { "agent_id": "690c8a5e", "block": true },
+    "_meta": { "cognition.ai/inferenceToolName": "read_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01F8uMj8PU43F1uooGySCGGR",
+    "status": "in_progress",
+    "_meta": { "cognition.ai/inferenceToolName": "read_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01F8uMj8PU43F1uooGySCGGR",
+    "status": "completed",
+    "content": [
+      { "type": "content", "content": { "type": "text", "text": "Subagent completed." } }
+    ],
+    "_meta": { "cognition.ai/inferenceToolName": "read_subagent" }
+  },
+  {
+    "sessionUpdate": "usage_update",
+    "used": 23680,
+    "size": 1000000,
+    "_meta": {
+      "cognition.ai/inputTokens": 23603,
+      "cognition.ai/outputTokens": 77,
+      "cognition.ai/cachedReadTokens": 22011,
+      "cognition.ai/cachedWriteTokens": 434
+    }
+  },
+  {
+    "sessionUpdate": "usage_update",
+    "used": 23680,
+    "size": 1000000,
+    "_meta": {
+      "cognition.ai/inputTokens": 23603,
+      "cognition.ai/outputTokens": 77,
+      "cognition.ai/cachedReadTokens": 22011,
+      "cognition.ai/cachedWriteTokens": 434,
+      "cognition.ai/subagent_context": { "parentAgentId": "root" }
+    }
+  },
+  {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "toolu_01UqUM82HeH6drxbKcf2wupa",
+    "title": "Checked on subagent Capture beta",
+    "rawInput": { "agent_id": "bdb98482", "block": true },
+    "_meta": { "cognition.ai/inferenceToolName": "read_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01UqUM82HeH6drxbKcf2wupa",
+    "status": "in_progress",
+    "_meta": { "cognition.ai/inferenceToolName": "read_subagent" }
+  },
+  {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "toolu_01UqUM82HeH6drxbKcf2wupa",
+    "status": "completed",
+    "content": [
+      { "type": "content", "content": { "type": "text", "text": "Subagent completed." } }
+    ],
+    "_meta": { "cognition.ai/inferenceToolName": "read_subagent" }
+  },
+  {
+    "sessionUpdate": "agent_message_chunk",
+    "content": { "type": "text", "text": "DONE" },
+    "_meta": { "cognition.ai/streamingMessageId": "860e3215-ef49-4d64-8270-d2cb0e533d09" }
+  },
+  {
+    "sessionUpdate": "usage_update",
+    "used": 23735,
+    "size": 1000000,
+    "_meta": {
+      "cognition.ai/inputTokens": 23730,
+      "cognition.ai/outputTokens": 5,
+      "cognition.ai/cachedReadTokens": 22445,
+      "cognition.ai/cachedWriteTokens": 1283
+    }
+  },
+  {
+    "sessionUpdate": "usage_update",
+    "used": 23735,
+    "size": 1000000,
+    "_meta": {
+      "cognition.ai/inputTokens": 23730,
+      "cognition.ai/outputTokens": 5,
+      "cognition.ai/cachedReadTokens": 22445,
+      "cognition.ai/cachedWriteTokens": 1283,
+      "cognition.ai/subagent_context": { "parentAgentId": "root" }
+    }
+  }
+]

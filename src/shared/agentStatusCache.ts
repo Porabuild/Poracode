@@ -58,7 +58,16 @@ import {
 // invalidating incomplete v91 stub caches across all providers.
 // v93 completes parity for agentInstances, remaining providers (pi/qwen/qoder/
 // copilot/fx), and WSL spec metadata without placeholder model leaks.
-export const STATUS_CACHE_VERSION = 93;
+// v94 re-probes providers with revised model, effort or permission metadata.
+// v95 refreshes login commands and versions parsed with trailing punctuation.
+// v96 restores Devin Fusion/SWE collapsed modelFamilies descriptors and SWE sub-provider grouping.
+// v97 refreshes native launches, Qwen Preview models and Grok SDK runtime detection.
+// v98 re-probes Claude so it offers the read-only one-shot workspace again, which
+// review guide writers need.
+// v99 re-probes Antigravity for its runtime versions and a slow sign-in check.
+// v100 re-probes Antigravity dynamically via `agy models` and `agy acp` so new
+// models and per-model thinking levels are discovered without code changes.
+export const STATUS_CACHE_VERSION = 100;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {

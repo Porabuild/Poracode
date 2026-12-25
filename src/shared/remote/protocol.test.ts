@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import hostRemoteSettingsDefaults from "../../../native/hostd/src/remote_settings_defaults.json";
+import hostRemoteSettingsKeys from "../../../native/hostd/src/remote_settings_keys.json";
 import { z } from "zod";
 import { defaultSharedSettings } from "../settings";
 import {
@@ -155,8 +157,16 @@ describe("device-local terminal settings", () => {
       remoteSettingsPatchSchema.parse({ newsLineEnabled: true, newsLineActivity: true }),
     ).toEqual({});
   });
+  it("keeps the host's allowlist of remote-editable settings in step with the schema", () => {
+    expect(hostRemoteSettingsKeys).toEqual([...REMOTE_SETTINGS_KEYS].sort());
+  });
+  it("keeps the defaults the host sends for unsaved settings in step with the schema", () => {
+    expect(hostRemoteSettingsDefaults).toEqual(pickRemoteSettings(defaultSharedSettings));
+  });
   it("never exposes network enablement in the remote-editable settings subset", () => {
     expect(REMOTE_SETTINGS_KEYS).not.toContain("remoteAccessLanEnabled");
+    expect(REMOTE_SETTINGS_KEYS).not.toContain("remoteAccessLanAllowed");
+    expect(remoteSettingsPatchSchema.parse({ remoteAccessLanAllowed: true })).toEqual({});
     expect(pickRemoteSettings(defaultSharedSettings)).not.toHaveProperty("remoteAccessLanEnabled");
   });
   it("excludes the font preference from native/browser remote settings", () => {

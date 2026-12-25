@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { matchesGlob } from "node:path/posix";
 import { test } from "node:test";
+import { parse as parseToml } from "smol-toml";
 import { parse } from "yaml";
+import { supersededRustCaches } from "./prune-rust-caches.mjs";
 import {
   assertOutOfCheckoutCapabilities,
   terminalTurnInput,
@@ -171,7 +174,7 @@ void test("Windows setup excludes the actual npm cache and canonical temp before
       ? [index]
       : [],
   );
-  assert.ok(cacheIndexes.length >= 6, "expected master save and non-master restore cache steps");
+  assert.equal(cacheIndexes.length, 4, "expected save and restore steps for the binary and npm");
   assert.ok(defenderIndex > setupNodeIndex, "npm must be available before locating its cache");
   for (const cacheIndex of cacheIndexes)
     assert.ok(defenderIndex < cacheIndex, "exclusions must precede every cache restore");
@@ -181,71 +184,74 @@ void test("Windows setup excludes the actual npm cache and canonical temp before
   assert.match(defender.run, /\$npmCache,/u);
 });
 
-void test("release Windows jobs install from the registry instead of restoring a package cache", async () => {
+void test("setup caches the pinned Bun binary and only the requested npm downloads", async () => {
   const action = parse(
     await readFile(new URL("../.github/actions/setup-bun/action.yml", import.meta.url), "utf8"),
   );
-  assert.equal(action.inputs["registry-cache"].default, "all");
-  const steps = action.runs.steps;
-  const combinedSave = steps.find(
-    (step) =>
-      step.uses?.startsWith("actions/cache@") &&
-      String(step.with?.key).startsWith("registry-${{ runner.os }}"),
-  );
-  const combinedRestore = steps.find(
-    (step) =>
-      step.uses?.startsWith("actions/cache/restore@") &&
-      String(step.with?.key).startsWith("registry-${{ runner.os }}"),
-  );
-  assert.equal(
-    combinedSave.if,
-    "inputs.registry-cache == 'all' && github.ref == 'refs/heads/master'",
-  );
-  assert.equal(
-    combinedRestore.if,
-    "inputs.registry-cache == 'all' && github.ref != 'refs/heads/master'",
-  );
-  const bunOnlySave = steps.find(
-    (step) =>
-      step.uses?.startsWith("actions/cache@") &&
-      String(step.with?.key).startsWith("registry-bun-${{ runner.os }}"),
-  );
-  const bunOnlyRestore = steps.find(
-    (step) =>
-      step.uses?.startsWith("actions/cache/restore@") &&
-      String(step.with?.key).startsWith("registry-bun-${{ runner.os }}"),
-  );
-  assert.equal(
-    bunOnlySave.if,
-    "inputs.registry-cache == 'bun' && github.ref == 'refs/heads/master'",
-  );
-  assert.equal(
-    bunOnlyRestore.if,
-    "inputs.registry-cache == 'bun' && github.ref != 'refs/heads/master'",
-  );
-  for (const bunOnly of [bunOnlySave, bunOnlyRestore]) {
-    assert.equal(bunOnly.with.path, "${{ steps.registry-cache.outputs.bun }}");
+  assert.equal(action.inputs["registry-cache"].default, "npm");
+  const caches = action.runs.steps.filter((step) => step.uses?.startsWith("actions/cache"));
+  assert.equal(caches.length, 4);
+  for (const [prefix, path, key] of [
+    ["bun", "${{ runner.temp }}/poracode-bun", "${{ steps.bun-version.outputs.version }}"],
+    [
+      "registry-npm",
+      "${{ steps.registry-cache.outputs.npm }}",
+      "${{ hashFiles('scripts/device-hub-runtime/package-lock.json') }}",
+    ],
+  ]) {
+    const pair = caches.filter((step) => step.with.key.startsWith(`${prefix}-`));
+    const save = pair.find((step) => step.uses.startsWith("actions/cache@"));
+    const restore = pair.find((step) => step.uses.startsWith("actions/cache/restore@"));
+    const npm = prefix === "registry-npm";
     assert.equal(
-      bunOnly.with["restore-keys"],
-      undefined,
-      "exact-key Bun caches must not snowball stale lockfile packages via prefix restore-keys",
+      save.if,
+      npm
+        ? "inputs.registry-cache == 'npm' && github.ref == 'refs/heads/master' && steps.registry-cache.outputs.arch == runner.arch"
+        : "github.ref == 'refs/heads/master'",
     );
+    assert.equal(
+      restore.if,
+      npm
+        ? "inputs.registry-cache == 'npm' && (github.ref != 'refs/heads/master' || steps.registry-cache.outputs.arch != runner.arch)"
+        : "github.ref != 'refs/heads/master'",
+    );
+    assert.deepEqual(restore.with, save.with);
+    const arch = npm ? "${{ steps.registry-cache.outputs.arch }}" : "${{ runner.arch }}";
+    assert.deepEqual(save.with, {
+      path,
+      key: `${prefix}-\${{ runner.os }}-${arch}-${key}`,
+    });
   }
-
-  // Unpacking the Bun cache archive on Windows took 3 minutes; a cold install
-  // took 80 to 100 seconds. Every registry cache step is opt-in by value, so
-  // `none` restores nothing, and non-master refs never write dead caches.
-  for (const step of steps.filter((candidate) =>
-    String(candidate.with?.key).startsWith("registry-"),
-  ))
-    assert.match(
-      step.if,
-      /^inputs\.registry-cache == '(all|bun)' && github\.ref [!=]= 'refs\/heads\/master'$/u,
+  const locate = action.runs.steps.find((step) => step.id === "registry-cache");
+  assert.equal(locate.if, "inputs.registry-cache == 'npm'");
+  for (const [os, arch, expected] of [
+    ["macOS", "X64", "ARM64"],
+    ["macOS", "ARM64", "ARM64"],
+    ["Linux", "X64", "X64"],
+    ["Linux", "ARM64", "ARM64"],
+    ["Windows", "X64", "X64"],
+  ]) {
+    const output = execFileSync(
+      "bash",
+      [
+        "-ec",
+        `npm() { echo downloads; }
+        GITHUB_OUTPUT=$(mktemp)
+        trap 'rm -f "$GITHUB_OUTPUT"' EXIT
+        ${locate.run}
+        cat "$GITHUB_OUTPUT"`,
+      ],
+      { encoding: "utf8", env: { ...process.env, RUNNER_OS: os, RUNNER_ARCH: arch } },
     );
-  for (const workflowName of ["_build.yml", "_server-artifact.yml"]) {
+    assert.equal(output.trim(), `npm=downloads\narch=${expected}`);
+  }
+  for (const [workflowName, mode] of [
+    ["_build.yml", "${{ runner.os == 'Linux' && runner.arch == 'X64' && 'npm' || 'none' }}"],
+    ["_server-artifact.yml", "${{ runner.os == 'Windows' && 'none' || 'npm' }}"],
+  ]) {
     const workflow = await readWorkflow(workflowName);
     const setup = workflow.jobs.build.steps.find((step) => step.name === "Setup Bun");
-    assert.equal(setup.with["registry-cache"], "${{ runner.os == 'Windows' && 'none' || 'all' }}");
+    assert.equal(setup.with["registry-cache"], mode);
   }
 });
 
@@ -258,7 +264,7 @@ void test("the TUI manifest every build waits for comes from one Linux job", asy
   assert.equal(job["runs-on"], "ubuntu-latest");
   const steps = job.steps;
   const setup = steps.find((step) => step.name === "Setup Bun");
-  assert.equal(setup.with["registry-cache"], "bun");
+  assert.equal(setup.with["registry-cache"], "none");
   const build = steps.find((step) => step.name === "Build TUI binaries and the manifest");
   assert.match(
     build.run,
@@ -322,14 +328,12 @@ void test("Windows desktop build stages the Linux x64 MCP relay for WSL without 
     (step) => step.name === "Upload Linux MCP relay for Windows WSL",
   );
   const stageIndex = steps.findIndex((step) => step.name === "Stage Linux MCP relay for WSL");
-  const sshArchiveIndex = steps.findIndex(
-    (step) => step.name === "Build the immutable SSH runtime archive",
-  );
+  const packageAssetsIndex = steps.findIndex((step) => step.name === "Prepare package assets");
   const packageWinIndex = steps.findIndex((step) => step.name === "Package Windows/Linux");
 
   assert.ok(prepareIndex >= 0 && uploadIndex > prepareIndex);
-  assert.ok(stageIndex > prepareIndex && stageIndex < sshArchiveIndex);
-  assert.ok(sshArchiveIndex < packageWinIndex);
+  assert.ok(stageIndex > prepareIndex && stageIndex < packageAssetsIndex);
+  assert.ok(packageAssetsIndex < packageWinIndex);
 
   const upload = steps[uploadIndex];
   assert.equal(upload.if, "matrix.platform == 'linux' && matrix.arch == 'x64'");
@@ -479,50 +483,46 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
     assert.ok(!cache.with.key.includes("!native/**/target/**"));
     assert.equal(cache.with["restore-keys"], undefined);
   }
-  for (const workflow of [build, await readWorkflow("_server-artifact.yml")]) {
+  const server = await readWorkflow("_server-artifact.yml");
+  for (const workflow of [build, server]) {
     for (const job of Object.values(workflow.jobs)) {
       for (const step of job.steps ?? []) {
+        // Cargo validates workspace inputs. Only the dependency archive can span source edits.
+        if (step.uses?.startsWith("Swatinem/rust-cache@")) {
+          assert.equal(step.with.workspaces, "native");
+          assert.equal(step.with["cache-workspace-crates"] ?? false, false);
+          assert.doesNotMatch(step.with.key ?? "", /hashFiles/u);
+        }
         const key = step.with?.key;
-        if (typeof key !== "string" || !/prebuilt-|linux-arm64-helpers/u.test(key)) {
+        if (typeof key !== "string" || !key.startsWith("prebuilt-")) {
           continue;
         }
         for (const input of [
+          "native/**",
+          "!native/target/**",
+          "native/**/.cargo/config.toml",
+          "scripts/lib/native-helper-prepare.mjs",
           "src/shared/sshRemoteShell.ts",
           "src/shared/sshRemoteScripts.ts",
           "src/shared/remote/protocol/core.ts",
+          "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json",
+          "protocol/remote/v3/generated/ir.json",
         ]) {
           assert.ok(key.includes(input), `${step.id} must include ${input}`);
         }
       }
     }
-    const rustCaches = workflow.jobs.build.steps.filter((step) =>
-      step.uses?.startsWith("Swatinem/rust-cache@"),
-    );
-    assert.equal(rustCaches.length, 1);
-    assert.equal(rustCaches[0].with.workspaces, "native");
-    for (const input of [
-      "native/**",
-      "!native/target/**",
-      "native/.cargo/**",
-      "native/**/.cargo/config.toml",
-      "scripts/prepare-execd.mjs",
-      "scripts/lib/native-helper-prepare.mjs",
-      "src/build/nativeLauncherIdentity.ts",
-      "src/shared/contracts/execd*.ts",
-      "src/shared/execdArtifact.ts",
-    ])
-      assert.ok(rustCaches[0].with.key.includes(input), `workspace cache must include ${input}`);
   }
 
   const macArtifactCaches = build.jobs.mac_prepare.steps.filter((step) =>
     ["helper-artifact", "mcp-relay-artifact", "git-helper-artifact"].includes(step.id),
   );
   assert.equal(macArtifactCaches.length, 3);
-  const macRustCaches = build.jobs.mac_prepare.steps.filter((step) =>
-    step.uses?.startsWith("Swatinem/rust-cache@"),
-  );
-  assert.equal(macRustCaches.length, 1);
-  assert.equal(macRustCaches[0].with.workspaces, "native");
+  for (const job of [build.jobs.build, build.jobs.mac_prepare, server.jobs.linux_arm64_helpers]) {
+    const caches = job.steps.filter((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    assert.equal(caches.length, 1);
+    assert.equal(caches[0].with["shared-key"], "release-host");
+  }
 
   const ci = await readWorkflow("ci.yml");
   assert.match(
@@ -536,6 +536,7 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
   ]) {
     const job = ci.jobs[name];
     assert.equal(job.defaults.run["working-directory"], "native");
+    assert.equal(job.env.CARGO_PROFILE_DEV_DEBUG, "0", name);
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     assert.equal(cache.with.workspaces, "native");
     for (const stepName of ["Lint", "Test", "Check documentation"]) {
@@ -580,8 +581,9 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
     "cargo fmt --all -- --check",
   );
   const helperCache = ci.jobs.rust_helper.steps.find((step) => step.name === "Cache Rust build");
-  assert.match(helperCache.with.key, /scripts\/prepare-execd\.mjs/u);
-  assert.match(helperCache.with.key, /native\/\.cargo\/\*\*/u);
+  assert.equal(helperCache.with["prefix-key"], "rust-helper-ci");
+  assert.equal(helperCache.with.key, undefined);
+  assert.equal(helperCache.with["cache-workspace-crates"] ?? false, false);
   const linuxTest = ci.jobs.rust_helper.steps.find(
     (step) => step.name === "Test (Linux X11 and D-Bus)",
   );
@@ -604,6 +606,98 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
     const step = ci.jobs[name].steps.find((candidate) => candidate.name === stepName);
     assert.ok(step.env[variable].endsWith(`/native/target/debug/${binary}`));
   }
+});
+
+void test("Windows fast builds join installation, launchers and the server batch before the web build", async () => {
+  const { steps } = (await readWorkflow("_server-artifact.yml")).jobs.build_windows;
+  const install = steps.find((step) => step.run?.includes("ci-install-build-deps.sh server"));
+  const assemble = steps.find((step) => step.name === "Build and assemble the server artifact");
+  assert.ok(steps.indexOf(install) < steps.indexOf(assemble));
+  for (const key of ["PORACODE_NATIVE_CARGO_PROFILE", "PORACODE_EXECD_HOST_ONLY"])
+    assert.equal(install.env[key], assemble.env[key]);
+  assert.match(
+    install.run,
+    /\) &\s+install_pid=\$![\s\S]*prebuild-native-workspace[\s\S]*wait "\$install_pid"/u,
+  );
+  const throughWebBuild = assemble.run.slice(0, assemble.run.indexOf("REQUIRE_ARGS=()"));
+  const build = (
+    batchStatus,
+    execdStatus,
+    profile = "ci-release",
+    installStatus = 0,
+    ownerStatus = 0,
+  ) =>
+    spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+    RUNNER_OS=Windows
+    PORACODE_NATIVE_CARGO_PROFILE=$1
+    batch_status_stub=$2
+    execd_status_stub=$3
+    install_status_stub=$4
+    owner_status_stub=$5
+    set -e
+    bash() { echo "$*"; return "$install_status_stub"; }
+    bun() { echo "$*"; }
+    node() {
+      if [[ "$1" == scripts/prepare-pty-job-owner.mjs ]]; then
+        echo "$*"
+        return "$owner_status_stub"
+      fi
+      if [[ "$1" == scripts/prepare-execd.mjs ]]; then
+        echo "execd"
+        return "$execd_status_stub"
+      fi
+      [[ "$*" == "scripts/prebuild-native-workspace.mjs --set server-host --target x86_64-pc-windows-msvc" ]] || return 1
+      [[ "$CARGO_TERM_VERBOSE" == true && "$CARGO_TERM_COLOR" == never ]] || return 1
+      echo '       Fresh unchanged'
+      echo '       Dirty native-dep: the env variable CC changed' >&2
+      echo '     Running \`rustc --crate-name native_dep\`' >&2
+      if [[ "$batch_status_stub" != 0 ]]; then echo 'error: build failed' >&2; fi
+      return "$batch_status_stub"
+    }
+    (
+      ${install.run}
+    )
+    ${throughWebBuild}
+  `,
+        "server-build",
+        profile,
+        String(batchStatus),
+        String(execdStatus),
+        String(installStatus),
+        String(ownerStatus),
+      ],
+      { encoding: "utf8" },
+    );
+  const success = build(0, 0);
+  assert.equal(success.status, 0, success.stderr);
+  assert.match(
+    success.stdout,
+    /ci-install-build-deps\.sh server[\s\S]*prepare-pty-job-owner\.mjs --if-supported --host-only[\s\S]*execd[\s\S]*run build:web/u,
+  );
+  assert.equal(success.stdout.match(/Dirty native-dep/gu)?.length, 1);
+  const installFailure = build(0, 0, "ci-release", 44);
+  assert.equal(installFailure.status, 44, installFailure.stderr);
+  assert.doesNotMatch(installFailure.stdout, /prepare-pty|execd|run build:web/u);
+  const ownerFailure = build(0, 0, "ci-release", 0, 45);
+  assert.equal(ownerFailure.status, 45, ownerFailure.stderr);
+  assert.doesNotMatch(ownerFailure.stdout, /execd|run build:web/u);
+  const launcher = build(0, 43);
+  assert.equal(launcher.status, 43, launcher.stderr);
+  assert.doesNotMatch(launcher.stdout, /run build:web/u);
+  const release = build(42, 43, "release");
+  assert.equal(release.status, 0, release.stderr);
+  assert.match(release.stdout, /ci-install-build-deps\.sh server[\s\S]*run build:web/u);
+  assert.doesNotMatch(release.stdout, /prepare-pty|execd|Dirty/u);
+  const result = build(42, 0);
+  assert.equal(result.status, 42, result.stderr);
+  assert.doesNotMatch(result.stdout, /run build:web/u);
+  assert.match(result.stdout, /Dirty native-dep: the env variable CC changed/u);
+  assert.match(result.stdout, /error: build failed/u);
+  assert.doesNotMatch(result.stdout, /Fresh|Running/u);
 });
 
 void test("qualification and release share one server-artifact workflow (plan D3)", async () => {
@@ -717,10 +811,7 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
     assemble.run,
     /if \[ "\$\{RUNNER_OS\}" = "Windows" \]; then\s+bun run prepare:service-launcher/u,
   );
-  assert.match(
-    assemble.run,
-    /bun run prepare:service-launcher\s+node scripts\/prepare-wslfs\.mjs --require\s+node scripts\/prepare-wslexec\.mjs --require/u,
-  );
+  assert.doesNotMatch(assemble.run, /prepare-wsl(?:fs|exec)\.mjs/u);
   assert.match(assemble.run, /node --test scripts\/prepare-service-launcher\.test\.mjs/u);
   assert.ok(
     assemble.run.indexOf("prepare:service-launcher") <
@@ -773,6 +864,17 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
   );
   assert.match(launcher.run, /poracode-cli-qualification\.mjs/u);
   assert.match(launcher.run, /--runtime-tarball/u);
+
+  const provisioning = steps.find((step) => step.name === "Verify CLI provisioning on Windows");
+  assert.match(provisioning.run, /set -euo pipefail/u);
+  const commands = provisioning.run.split("\n").filter((line) => line.includes("vitest run"));
+  assert.equal(commands.length, 2);
+  assert.match(
+    commands[0],
+    /vitest run --retry=0 src\/server\/cliInstallMigration\.windows\.test\.ts$/u,
+  );
+  assert.match(commands[1], /cliServiceInstall\.test\.ts/u);
+  assert.doesNotMatch(commands[1], /cliInstallMigration/u);
 
   // The real-artifact upgrade gate must run in required mode: a missing or
   // non-D4-capable tarball has to fail the leg, never skip to green.
@@ -881,11 +983,53 @@ void test("the server artifact workflow carries no node-pty rebuild or cross-bui
   }
 });
 
+void test("macOS launch failures block both the signed DMG app and extracted updater", async (t) => {
+  const mac = (await readWorkflow("_build.yml")).jobs.package_mac;
+  const { run } = mac.steps.find(
+    (step) => step.name === "Verify macOS app bundles and updater ZIPs",
+  );
+  for (const entry of mac.strategy.matrix.include) {
+    const root = await mkdtemp(join(tmpdir(), "mac-launch-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const app = `${entry.app_pattern} Nightly.app`;
+    await mkdir(join(root, "release/mac", app), { recursive: true });
+    if (entry.target === "zip") await writeFile(join(root, "release/Poracode-test.zip"), "");
+    const script = run
+      .slice(run.indexOf("apps=("))
+      .replace(/\$\{\{ matrix\.(\w+) \}\}/gu, (_, key) => entry[key]);
+    const result = spawnSync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail
+        shopt -s nullglob
+        RUNNER_TEMP=.
+        PORACODE_CHANNEL=nightly
+        RELEASE_VERSION=2
+        verify_app() { test -d "$1"; }
+        ditto() { mkdir "$4/Lightcode Nightly.app"; }
+        node() { echo "$2"; return 42; }
+        ${script}`,
+      ],
+      { cwd: root, encoding: "utf8" },
+    );
+    assert.equal(result.status, 42, result.stderr);
+    if (entry.target === "zip") {
+      assert.match(
+        result.stdout.trim(),
+        /^\.\/poracode-update-verify\.\w+\/Lightcode Nightly\.app$/u,
+      );
+    } else {
+      assert.equal(result.stdout.trim(), `release/mac/${app}`);
+    }
+  }
+});
+
 void test("macOS updater and DMG packaging run as independent single-arch legs and merge updater manifests", async () => {
   const build = await readWorkflow("_build.yml");
   assert.equal(build.jobs.mac_prepare["runs-on"], "macos-15");
   assert.equal(build.jobs.package_mac.needs, "mac_prepare");
-  assert.equal(build.jobs.package_mac["runs-on"], "macos-15");
+  assert.equal(build.jobs.package_mac["runs-on"], "${{ matrix.os }}");
   assert.equal(build.jobs.mac_updater_manifest.needs, "package_mac");
 
   const macLegs = build.jobs.package_mac.strategy.matrix.include;
@@ -898,6 +1042,7 @@ void test("macOS updater and DMG packaging run as independent single-arch legs a
   for (const entry of macLegs) {
     assert.ok(["zip", "dmg"].includes(entry.target));
     assert.ok(["arm64", "x64"].includes(entry.arch));
+    assert.equal(entry.os, entry.arch === "x64" ? "macos-15-intel" : "macos-15");
     assert.equal(entry.expected_lipo_arch, entry.arch === "x64" ? "x86_64" : "arm64");
     assert.ok(entry.app_pattern);
     assert.equal(entry.expected_zips, entry.target === "zip" ? 1 : 0);
@@ -1033,46 +1178,168 @@ void test("Linux desktop releases build x64 and arm64 natively without colliding
   }
 });
 
-void test("Windows stages both native WSL services before packaging the prebuilt runtime", async () => {
-  const { steps } = (await readWorkflow("_build.yml")).jobs.build;
-  const native = steps.find((step) => step.name === "Prepare native WSL services");
-  assert.equal(native.if, "matrix.platform == 'win'");
-  assert.match(native.run, /prepare-wslfs\.mjs --require/u);
-  assert.match(native.run, /prepare-wslexec\.mjs --require/u);
-  assert.ok(
-    steps.indexOf(native) < steps.findIndex((step) => step.name === "Package Windows/Linux"),
+void test("server and desktop stage WSL after Rust restore and before the build", async () => {
+  const caches = [];
+  for (const [file, mode, build] of [
+    ["_server-artifact.yml", "server", "Build and assemble the server artifact"],
+    ["_build.yml", "desktop", "Build app"],
+  ]) {
+    const { steps } = (await readWorkflow(file)).jobs.build;
+    const cache = steps.findIndex((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    const install = steps.findIndex((step) =>
+      step.run?.includes(`bash scripts/ci-install-build-deps.sh ${mode}`),
+    );
+    assert.ok(
+      cache >= 0 && cache < install && install < steps.findIndex((step) => step.name === build),
+    );
+    assert.equal(steps[install].if, undefined);
+    const save = steps.find((step) => step.id === "wsl-master");
+    const restore = steps.find((step) => step.id === "wsl-restore");
+    assert.ok(steps.indexOf(save) < install && steps.indexOf(restore) < install);
+    assert.equal(save.if, "runner.os == 'Windows' && github.ref == 'refs/heads/master'");
+    assert.equal(restore.if, "runner.os == 'Windows' && github.ref != 'refs/heads/master'");
+    assert.ok(save.uses.startsWith("actions/cache@"));
+    assert.ok(restore.uses.startsWith("actions/cache/restore@"));
+    assert.deepEqual(restore.with, save.with);
+    assert.equal(save.with["restore-keys"], undefined);
+    assert.equal(
+      steps[install].env.WSL_CACHE_HIT,
+      "${{ steps.wsl-master.outputs.cache-hit || steps.wsl-restore.outputs.cache-hit }}",
+    );
+    caches.push(save.with);
+  }
+  assert.deepEqual(caches[0], caches[1]);
+  assert.ok(caches[0].key.startsWith("wsl-services-v2-"));
+  const patterns = [...caches[0].key.matchAll(/'([^']+)'/gu)].map((match) => match[1]);
+  const covered = (file) => patterns.some((pattern) => matchesGlob(file, pattern));
+  assert.equal(covered("native/hostd/src/main.rs"), false);
+  assert.equal(covered("native/target/release/example"), false);
+  const lock = parseToml(await readFile(new URL("../native/Cargo.lock", import.meta.url), "utf8"));
+  const local = new Map(lock.package.filter((pkg) => !pkg.source).map((pkg) => [pkg.name, pkg]));
+  const services = new Set(["poracode-wslexec", "poracode-wslfs"]);
+  for (const name of services) {
+    for (const dependency of local.get(name).dependencies ?? []) {
+      const [crate] = dependency.split(" ");
+      if (local.has(crate)) services.add(crate);
+    }
+  }
+  assert.deepEqual(
+    services,
+    new Set([
+      "poracode-wslexec",
+      "poracode-wslfs",
+      "poracode-paths",
+      "poracode-watch",
+      "poracode-hook-contract",
+    ]),
   );
+  assert.ok(caches[0].key.includes("PORACODE_RELEASE_CHANNEL"));
+  for (const input of [
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "native/.cargo/config.toml",
+    "native/wslexec/src/main.rs",
+    "native/wslfs/src/main.rs",
+    "native/crates/poracode-paths/src/lib.rs",
+    "native/crates/poracode-watch/src/lib.rs",
+    "native/crates/poracode-hook-contract/src/lib.rs",
+    "scripts/prepare-wslfs.mjs",
+    "scripts/prepare-wslexec.mjs",
+    "scripts/lib/wslexec-prepare.mjs",
+    "scripts/lib/native-helper-prepare.mjs",
+    "scripts/ci-install-build-deps.sh",
+  ])
+    assert.ok(covered(input), input);
 });
 
-void test("desktop packaging ships the SSH worker and the preassembled archive", async () => {
+void test("Windows joins both required WSL builds and retries only dependency installation", async (t) => {
+  const script = await readFile(new URL("./ci-install-build-deps.sh", import.meta.url), "utf8");
+  const root = await mkdtemp(join(tmpdir(), "wsl-staging-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const name of ["wslfs", "wslexec"]) {
+    const dir = join(root, "resources/wsl-helpers", name);
+    for (const target of ["linux-x64", "linux-arm64"]) {
+      await mkdir(join(dir, target), { recursive: true });
+      await writeFile(join(dir, target, `poracode-${name}`), target);
+    }
+    await writeFile(join(dir, "manifest.json"), name);
+  }
+  const run = (os, mode, fail = "", hit = false) =>
+    spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+      RUNNER_OS=$1
+      fail=$2
+      shift 2
+      bun() { echo "bun $*"; [[ "$fail" != bun ]]; }
+      node() { echo "node $*"; [[ "$fail" != "$1" && "$fail" != "\${2:-none}" ]]; }
+      sleep() { :; }
+      ${script}
+    `,
+        "ci-install",
+        os,
+        fail,
+        mode,
+      ],
+      { cwd: root, encoding: "utf8", env: { ...process.env, WSL_CACHE_HIT: String(hit) } },
+    );
+  const server = run("Windows", "server");
+  assert.equal(server.status, 0, server.stderr);
+  assert.match(server.stdout, /bun install --frozen-lockfile --ignore-scripts/u);
+  assert.match(server.stdout, /node node_modules\/bun\/install\.js/u);
+  const cached = run("Windows", "server", "", true);
+  assert.equal(cached.status, 0, cached.stderr);
+  assert.match(cached.stdout, /prepare-wslexec\.mjs --check/u);
+  assert.doesNotMatch(cached.stdout, /--require/u);
+  const stale = run("Windows", "desktop", "--check", true);
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.equal(stale.stdout.match(/--require/gu)?.length, 2);
+  await writeFile(join(root, "resources/wsl-helpers/wslfs/linux-arm64/poracode-wslfs"), "bad");
+  const corrupt = run("Windows", "server", "", true);
+  assert.equal(corrupt.status, 0, corrupt.stderr);
+  assert.equal(corrupt.stdout.match(/--require/gu)?.length, 2);
+  for (const helper of ["scripts/prepare-wslfs.mjs", "scripts/prepare-wslexec.mjs"]) {
+    assert.ok(server.stdout.includes(`node ${helper} --require`));
+    const failed = run("Windows", "desktop", helper);
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.equal(failed.stdout.split(helper).length - 1, 1);
+  }
+  for (const fail of ["bun", "node_modules/bun/install.js"]) {
+    const failed = run("Windows", "server", fail);
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.equal(failed.stdout.match(/bun install --frozen-lockfile/gu)?.length, 3);
+    assert.equal(failed.stdout.match(/prepare-wsl/gu)?.length, 2);
+  }
+  const linux = run("Linux", "desktop");
+  assert.equal(linux.status, 0, linux.stderr);
+  assert.equal(linux.stdout.trim(), "bun install --frozen-lockfile");
+});
+
+void test("desktop packaging prepares its assets once and carries no SSH machine runtime", async () => {
   const build = await readWorkflow("_build.yml");
-  const archiveStep = build.jobs.build.steps.find(
-    (step) => step.name === "Build the immutable SSH runtime archive",
-  );
-  assert.ok(archiveStep, "_build.yml/build must build the preassembled SSH runtime archive");
-  assert.match(archiveStep.run, /build-ssh-runtime-archive\.mjs/u);
-  assert.match(archiveStep.run, /bun run prepare:package-assets/u);
+  const assetsStep = build.jobs.build.steps.find((step) => step.name === "Prepare package assets");
+  assert.ok(assetsStep, "_build.yml/build must prepare the package assets");
+  assert.match(assetsStep.run, /bun run prepare:package-assets/u);
   const packWinLinux = build.jobs.build.steps.find((step) => step.name === "Package Windows/Linux");
   assert.ok(
-    build.jobs.build.steps.indexOf(packWinLinux) > build.jobs.build.steps.indexOf(archiveStep),
+    build.jobs.build.steps.indexOf(packWinLinux) > build.jobs.build.steps.indexOf(assetsStep),
   );
   assert.doesNotMatch(packWinLinux.run, /prepare:package-assets/u);
 
-  const macArchiveStep = build.jobs.mac_prepare.steps.find(
-    (step) => step.name === "Build the immutable SSH runtime archive",
+  const macAssetsStep = build.jobs.mac_prepare.steps.find(
+    (step) => step.name === "Prepare package assets",
   );
-  assert.ok(
-    macArchiveStep,
-    "_build.yml/mac_prepare must build the preassembled SSH runtime archive",
-  );
-  assert.match(macArchiveStep.run, /build-ssh-runtime-archive\.mjs/u);
-  assert.match(macArchiveStep.run, /bun run prepare:package-assets/u);
+  assert.ok(macAssetsStep, "_build.yml/mac_prepare must prepare the package assets");
+  assert.match(macAssetsStep.run, /bun run prepare:package-assets/u);
   const macArchiveUploadPrep = build.jobs.mac_prepare.steps.find(
     (step) => step.name === "Archive prepared macOS inputs",
   );
   assert.ok(
     build.jobs.mac_prepare.steps.indexOf(macArchiveUploadPrep) >
-      build.jobs.mac_prepare.steps.indexOf(macArchiveStep),
+      build.jobs.mac_prepare.steps.indexOf(macAssetsStep),
   );
   const packMac = build.jobs.package_mac.steps.find((step) => step.name === "Package macOS");
   assert.equal(build.jobs.package_mac.needs, "mac_prepare");
@@ -1124,10 +1391,10 @@ void test("desktop packaging ships the SSH worker and the preassembled archive",
     /- from: resources\/hostd/u,
     "poracode-hostd must ship as an extra resource for SSH and host services",
   );
-  assert.match(
+  assert.doesNotMatch(
     desktop,
-    /- from: resources\/ssh-runtime-archive/u,
-    "the preassembled archive must ship as an extra resource",
+    /ssh-runtime-archive/u,
+    "SSH machines download the published server for their own system",
   );
 });
 
@@ -1486,6 +1753,62 @@ void test("release helpers are complete and signed before build manifests freeze
   );
 });
 
+void test("Rust cleanup follows master cache producers even if another job failed", async () => {
+  const workflow = await readWorkflow("prune-rust-caches.yml");
+  assert.deepEqual(workflow.on, {
+    workflow_run: {
+      workflows: [
+        (await readWorkflow("ci.yml")).name,
+        (await readWorkflow("warm-ci-caches.yml")).name,
+        (await readWorkflow("native-ci.yml")).name,
+      ],
+      branches: ["master"],
+      types: ["completed"],
+    },
+  });
+  const job = workflow.jobs.prune;
+  assert.equal(
+    job.if,
+    "github.event.workflow_run.event == 'push' && " +
+      "github.event.workflow_run.head_repository.full_name == github.repository && " +
+      "(github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')",
+  );
+  assert.deepEqual(job.permissions, { contents: "read", actions: "write" });
+  assert.equal(job.steps[0].with.ref, undefined);
+  assert.equal(job.steps[0].with["persist-credentials"], false);
+});
+
+void test("only fully superseded Rust dependency generations are pruned", () => {
+  const previous = {
+    id: 1,
+    ref: "refs/heads/master",
+    key: "v0-rust-release-host-Windows_NT-x64-40524fec-3e757b65",
+    version: "format",
+    size_in_bytes: 123,
+    created_at: "2026-12-21T20:00:00Z",
+    last_accessed_at: "2026-12-22T11:48:00Z",
+  };
+  const latest = {
+    ...previous,
+    id: 2,
+    key: previous.key.replace("3e757b65", "994680aa"),
+    created_at: "2026-12-22T12:13:00Z",
+    last_accessed_at: "2026-12-22T12:13:00Z",
+  };
+  const keep = [
+    { version: "other" },
+    { ref: "refs/pull/42/merge" },
+    { key: previous.key.replace("40524fec", "deadbeef") },
+    { key: previous.key.replace("x64", "arm64") },
+    { key: previous.key.replace("Windows_NT", "Linux") },
+    { key: previous.key.replace("v0-rust-release-host", "wsl-services-v2") },
+    { last_accessed_at: "2026-12-22T12:14:00Z" },
+    { created_at: latest.created_at },
+  ].map((extra, i) => ({ ...previous, id: i + 3, ...extra }));
+  assert.deepEqual(supersededRustCaches([latest, ...keep, previous]), [previous]);
+  assert.deepEqual(supersededRustCaches([previous, { ...latest, size_in_bytes: 0 }]), []);
+});
+
 void test("CI caches write only on master, destroyed/doomed merge groups cancel fast, and Android uses Google Maven mirror", async () => {
   // 1. Every Swatinem/rust-cache across CI and build workflows only saves on master
   // so ephemeral pull_request / merge_group refs never thrash the 10 GB repo quota.
@@ -1494,8 +1817,9 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     "native-ci.yml",
     "_server-artifact.yml",
     "_build.yml",
-    "deploy-nightly-pwa.yml",
+    "release-nightly.yml",
     "release-pwa.yml",
+    "windows-wsl-qualification.yml",
     "warm-ci-caches.yml",
   ]) {
     const workflow = await readWorkflow(workflowName);
@@ -1512,20 +1836,29 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     }
   }
 
-  // 2. Every Gradle cache step stays read-only off master (including merge_group).
-  for (const workflowName of ["native-ci.yml", "release-mobile.yml", "warm-ci-caches.yml"]) {
+  // 2. Only Compose, release and warming jobs can write Gradle caches on master.
+  const readOnlyOffMaster = "${{ github.ref != 'refs/heads/master' }}";
+  for (const [workflowName, expected] of [
+    [
+      "native-ci.yml",
+      {
+        android: readOnlyOffMaster,
+        remote_v3_contract: true,
+        android_api37_runtime: true,
+        android_api34_runtime: true,
+      },
+    ],
+    ["release-mobile.yml", { android: readOnlyOffMaster }],
+    ["warm-gradle.yml", { warm_gradle: readOnlyOffMaster }],
+  ]) {
     const workflow = await readWorkflow(workflowName);
-    const gradleSteps = Object.values(workflow.jobs).flatMap((job) =>
-      (job.steps ?? []).filter((step) => step.uses?.startsWith("gradle/actions/setup-gradle@")),
+    const gradleSteps = Object.entries(workflow.jobs).flatMap(([id, job]) =>
+      (job.steps ?? [])
+        .filter((step) => step.uses?.startsWith("gradle/actions/setup-gradle@"))
+        .map((step) => [id, step.with?.["cache-read-only"]]),
     );
-    assert.ok(gradleSteps.length > 0, `${workflowName} should configure setup-gradle`);
-    for (const step of gradleSteps) {
-      assert.equal(
-        step.with?.["cache-read-only"],
-        "${{ github.ref != 'refs/heads/master' }}",
-        `${workflowName} Gradle cache must be read-only off master`,
-      );
-    }
+    assert.equal(gradleSteps.length, Object.keys(expected).length, workflowName);
+    assert.deepEqual(Object.fromEntries(gradleSteps), expected, workflowName);
   }
 
   // 3. Destroyed merge groups have their orphaned runs cancelled safely (candidates
@@ -1567,16 +1900,61 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     serverRustCache.with["prefix-key"],
     "${{ inputs.qualification_mode == 'fast' && 'server-fast-ci' || 'v0-rust' }}",
   );
-  assert.equal(
-    serverRustCache.with["add-job-id-key"],
-    "${{ inputs.qualification_mode != 'fast' }}",
-  );
+  assert.equal(serverRustCache.with["add-job-id-key"], false);
   const warmWorkflow = await readWorkflow("warm-ci-caches.yml");
+  const gradleWorkflow = await readWorkflow("warm-gradle.yml");
+  assert.deepEqual(gradleWorkflow.on.push.branches, ["master"]);
+  assert.ok("workflow_call" in gradleWorkflow.on);
+  assert.ok("schedule" in warmWorkflow.on && "workflow_dispatch" in warmWorkflow.on);
+  assert.equal(warmWorkflow.jobs.warm_gradle.if, "github.event_name != 'push'");
+  assert.equal(warmWorkflow.jobs.warm_gradle.uses, "./.github/workflows/warm-gradle.yml");
+  assert.deepEqual(gradleWorkflow.on.push.paths, [
+    ".github/workflows/warm-gradle.yml",
+    "android/settings.gradle.kts",
+    "android/build.gradle.kts",
+    "android/app/build.gradle.kts",
+  ]);
+  assert.ok(!warmWorkflow.on.push.paths.includes("bun.lock"));
+  const warms = (path) => warmWorkflow.on.push.paths.some((pattern) => matchesGlob(path, pattern));
+  for (const path of gradleWorkflow.on.push.paths) assert.ok(!warms(path), path);
+  for (const path of [
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "native/hostd/Cargo.toml",
+    "native/crates/poracode-paths/Cargo.toml",
+    "native/hostd/.cargo/config.toml",
+  ]) {
+    assert.ok(warms(path), path);
+  }
+  assert.ok(!warms("native/hostd/src/main.rs"));
+  const warmSteps = warmWorkflow.jobs.warm_bun_and_fast_rust.steps;
+  assert.equal(warmSteps.find((step) => step.name === "Setup Bun").with["registry-cache"], "none");
+  assert.ok(!warmSteps.some((step) => step.run?.includes("bun install")));
   const warmRustCache = warmWorkflow.jobs.warm_bun_and_fast_rust.steps.find((step) =>
     step.uses?.startsWith("Swatinem/rust-cache@"),
   );
   assert.equal(warmRustCache.with["prefix-key"], "server-fast-ci");
+  assert.equal(warmRustCache.id, "fast-rust-cache");
   assert.equal(warmRustCache.with["add-job-id-key"], false);
+  assert.equal(warmRustCache.with.key, "server-host");
+  assert.equal(
+    serverRustCache.with.key,
+    "${{ inputs.qualification_mode == 'fast' && 'server-host' || 'release-host' }}",
+  );
+  const warmHelpers = warmWorkflow.jobs.warm_bun_and_fast_rust.steps.find(
+    (step) => step.name === "Warm ci-release native helper dependencies",
+  );
+  assert.equal(warmHelpers.env.PORACODE_NATIVE_CARGO_PROFILE, "ci-release");
+  assert.equal(warmHelpers.if, "steps.fast-rust-cache.outputs.cache-hit != 'true'");
+  assert.match(
+    warmHelpers.run,
+    /prebuild-native-workspace\.mjs --set server-host --target "\$TARGET"/u,
+  );
+  const warmGradle = gradleWorkflow.jobs.warm_gradle.steps.find((step) =>
+    step.run?.includes("./gradlew"),
+  );
+  assert.match(warmGradle.run, /\btestDebugUnitTest\b/u);
   const assembleStep = serverArtifact.jobs.build.steps.find(
     (step) => step.name === "Build and assemble the server artifact",
   );
@@ -1585,6 +1963,16 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     "${{ inputs.qualification_mode == 'fast' && 'ci-release' || 'release' }}",
   );
   assert.equal(assembleStep.env.PORACODE_NATIVE_SKIP_CLEAN, "1");
+  assert.match(
+    assembleStep.run,
+    /if \[ "\$PORACODE_NATIVE_CARGO_PROFILE" = "ci-release" \]; then[\s\S]*--set server-host/u,
+  );
+  assert.doesNotMatch(assembleStep.run, /--target x86_64-apple-darwin --target/u);
+  assert.ok(
+    serverArtifact.jobs.linux_arm64_helpers.steps.every(
+      (step) => !step.run?.includes("prebuild-native-workspace"),
+    ),
+  );
   assert.equal(
     assembleStep.env.PORACODE_MAC_HOST_ARCH_ONLY,
     "${{ inputs.qualification_mode == 'fast' && '1' || '0' }}",
@@ -1595,6 +1983,41 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
   );
 
   const nativeCi = await readWorkflow("native-ci.yml");
+  const ci = await readWorkflow("ci.yml");
+  const rustCache = (job) =>
+    job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@")).with;
+  const webCache = rustCache(ci.jobs.typecheck);
+  for (const job of [
+    nativeCi.jobs.android_api37_runtime,
+    nativeCi.jobs.native_e2e_foundation,
+    (await readWorkflow("release-nightly.yml")).jobs.deploy_pwa,
+    (await readWorkflow("release-pwa.yml")).jobs.web,
+  ]) {
+    const hostCache = rustCache(job);
+    assert.equal(hostCache["prefix-key"], webCache["prefix-key"]);
+    assert.equal(hostCache["shared-key"], webCache["shared-key"] ?? "typecheck");
+  }
+  const wsl = (await readWorkflow("windows-wsl-qualification.yml")).jobs.hosted_nat;
+  const host = ci.jobs.host_services;
+  const warmHost = warmWorkflow.jobs.host_services;
+  assert.equal(warmHost.if, "github.ref == 'refs/heads/master'");
+  assert.deepEqual(warmHost.strategy.matrix.os, ["windows-latest", "macos-latest"]);
+  assert.deepEqual(warmHost.env, host.env);
+  assert.deepEqual(rustCache(warmHost), rustCache(host));
+  const warmDeps = warmHost.steps.find((step) => step.run?.includes("cargo check"));
+  const cache = warmHost.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+  assert.equal(warmDeps.if, `steps.${cache.id}.outputs.cache-hit != 'true'`);
+  assert.equal(warmDeps["working-directory"], host.defaults.run["working-directory"]);
+  const lint = host.steps.find((step) => step.name === "Lint host services");
+  assert.equal(
+    warmDeps.run.replace(/\\\s+/gu, "").trim(),
+    lint.run.replace("cargo clippy", "cargo check").replace(" -- -D warnings", "") +
+      "\ncargo build --locked -p poracode-execd -p poracode-hostd",
+  );
+  assert.equal(host.env.CARGO_PROFILE_DEV_DEBUG, "0");
+  assert.equal(wsl.env.CARGO_PROFILE_DEV_DEBUG, host.env.CARGO_PROFILE_DEV_DEBUG);
+  assert.equal(rustCache(wsl)["prefix-key"], rustCache(host)["prefix-key"]);
+  assert.equal(rustCache(wsl)["shared-key"], rustCache(host)["shared-key"] ?? "host_services");
   assert.equal(
     nativeCi.jobs.server_install_qualification.with.qualification_mode,
     "${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 'fast' || 'full' }}",
@@ -1679,12 +2102,10 @@ void test("native-helper-prepare resolves ci-release profiles, macOS fast triple
   assert.equal(isCurrent(bin, "fp-1", root, "release", { macHostArchOnly: false }), true);
   assert.equal(isCurrent(bin, "fp-1", root, "release", { macHostArchOnly: true }), false);
 
-  // prepare-execd.mjs CLI honors PORACODE_EXECD_HOST_ONLY=1 without clobbering argv.
-  const prepareExecdSource = await readFile(
-    new URL("./prepare-execd.mjs", import.meta.url),
-    "utf8",
-  );
-  assert.match(prepareExecdSource, /process\.env\.PORACODE_EXECD_HOST_ONLY === "1"/u);
+  for (const helper of ["execd", "pty-job-owner"]) {
+    const source = await readFile(new URL(`./prepare-${helper}.mjs`, import.meta.url), "utf8");
+    assert.match(source, /process\.env\.PORACODE_EXECD_HOST_ONLY === "1"/u);
+  }
 });
 
 void test("release builds use ThinLTO, skip per-helper clean, parallelize Windows arm64 helpers, and avoid off-master cache bloat", async () => {
@@ -1693,9 +2114,20 @@ void test("release builds use ThinLTO, skip per-helper clean, parallelize Window
     /\[profile\.release\][\s\S]*?(?=\n\[profile\.)/u.exec(cargoToml)?.[0] ?? "";
   assert.match(releaseProfile, /^lto\s*=\s*"thin"/mu);
   assert.match(releaseProfile, /^codegen-units\s*=\s*16/mu);
+  assert.match(releaseProfile, /^opt-level\s*=\s*"s"/mu);
+  for (const name of ["hostd", "hostdb-writer", "supervisor", "computer-use"]) {
+    assert.ok(
+      cargoToml
+        .replaceAll("\r\n", "\n")
+        .includes(`[profile.ci-release.package.poracode-${name}]\nopt-level = 0`),
+    );
+  }
 
   const build = await readWorkflow("_build.yml");
   assert.equal(build.jobs.build.env?.PORACODE_NATIVE_SKIP_CLEAN, "1");
+  for (const job of [build.jobs.build, build.jobs.mac_prepare]) {
+    assert.ok(job.steps.every((step) => !step.run?.includes("--set desktop-")));
+  }
 
   const winArm64 = build.jobs.win_arm64_helpers;
   assert.ok(winArm64, "_build.yml must define parallel win_arm64_helpers job");

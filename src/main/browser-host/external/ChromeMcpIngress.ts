@@ -88,8 +88,12 @@ export class ChromeMcpIngress {
         ? originalTarget
         : undefined;
     let tabId = initialTarget?.attachedTabId ?? null;
+    // The agent's own screenshot hides the cursor for a moment. Keep the last
+    // frame through it rather than showing one without the cursor.
+    let cursorHidden = name === "screenshot";
     const capture = async () => {
       if (
+        cursorHidden ||
         ctx.signal?.aborted ||
         !connection ||
         tabId == null ||
@@ -115,6 +119,7 @@ export class ChromeMcpIngress {
     });
     try {
       const result = await dispatchChromeTool(name, args, ctx);
+      cursorHidden = false;
       const returned =
         result && typeof result === "object"
           ? (result as {
@@ -142,6 +147,7 @@ export class ChromeMcpIngress {
       });
       return result;
     } catch (error) {
+      cursorHidden = false;
       activity?.finish({ failed: true });
       throw error;
     }

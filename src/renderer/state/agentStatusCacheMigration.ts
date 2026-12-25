@@ -22,8 +22,8 @@ export function hasCompletedDiscovery(state: PersistedAgentStatusCache): boolean
 // outdated capabilities, independently of supervisor STATUS_CACHE_VERSION.
 // Discovery interaction flags are excluded by partialize and do not
 // change the persisted format.
-// v63-v88 mirror host generations v67-v92. Reuse their unchanged rows
-// through the host codec; only affected providers need new observations.
+// Renderer v88 covered both host v92 and v93. Decode it as v92
+// so old v92 observations cannot masquerade as refreshed catalogs.
 export function migrateAgentStatusCache(
   persisted: unknown,
   version: number,
@@ -56,6 +56,13 @@ export function migrateAgentStatusCache(
     86: 90,
     87: 91,
     88: 92,
+    89: 94,
+    90: 95,
+    91: 96,
+    92: 97,
+    93: 98,
+    94: 99,
+    95: 100,
   };
   const cached = decodeAgentStatusCache({
     version: hostVersions[version] ?? 1,

@@ -7,6 +7,11 @@ import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { isTabBottomDocked } from "@/renderer/state/panelDockSelectors";
 import {
+  isRightPanelHiddenForFocus,
+  isPanelTabForeign,
+  revealRightPanelTab,
+} from "@/renderer/state/panelFocusScope";
+import {
   DOCKABLE_PANEL_TABS,
   usePanelStore,
   type PanelDockTarget,
@@ -375,7 +380,8 @@ function applyFilesPanel(
       // A docked Files renders elsewhere, so `rightPanelTab` saying "files"
       // does not mean the user is looking at it here — toggling would close
       // nothing they can see. Pull it back into this panel instead.
-      !isTabBottomDocked("files")
+      !isTabBottomDocked("files") &&
+      !isRightPanelHiddenForFocus()
     ) {
       closeAllPanels();
       return;
@@ -385,6 +391,7 @@ function applyFilesPanel(
 
   panelStore.setFilesPanelContext(context);
   panelStore.setRightPanelTab("files");
+  revealRightPanelTab("files");
 }
 
 export function openFilesPanel(projectId: string, worktreePath?: string): void {
@@ -425,7 +432,12 @@ export function openGitReview(
       gitReviewContext?.worktreePath === worktreePath;
 
     // See `applyFilesPanel`: a docked Git is not what this panel is showing.
-    if (isSameContext && rightPanelTab === "git" && !isTabBottomDocked("git")) {
+    if (
+      isSameContext &&
+      rightPanelTab === "git" &&
+      !isTabBottomDocked("git") &&
+      !isRightPanelHiddenForFocus()
+    ) {
       closeAllPanels();
       return;
     }
@@ -436,6 +448,7 @@ export function openGitReview(
     undockPanelTab("git");
     panelStore.setGitReviewAsPanel(true);
     panelStore.setRightPanelTab("git");
+    revealRightPanelTab("git");
   } else {
     panelStore.setGitReviewAsPanel(false);
     panelStore.setGitOverlayOpen(true);
@@ -457,18 +470,27 @@ export function showGitReviewPanel(
   panelStore.setGitReviewAsPanel(true);
   panelStore.setGitOverlayOpen(false);
   panelStore.setRightPanelTab("git");
+  revealRightPanelTab("git");
 }
 
 /** Open Git review as a full page, independent of the desktop panel preference. */
-export function showGitReviewPage(projectId: string, worktreePath?: string): void {
+export function showGitReviewPage(
+  projectId: string,
+  worktreePath?: string,
+  originComposerId?: string,
+): void {
   if (openInMainWindowFromThread({ kind: "review" })) return;
   const panelStore = usePanelStore.getState();
   if (isCompactLayoutViewport()) {
-    showGitReviewPanel(projectId, worktreePath);
+    showGitReviewPanel(projectId, worktreePath, originComposerId);
     panelStore.openMobileUtilityPage("workspace");
     return;
   }
-  panelStore.setGitReviewContext({ projectId, ...(worktreePath ? { worktreePath } : {}) });
+  panelStore.setGitReviewContext({
+    projectId,
+    ...(worktreePath ? { worktreePath } : {}),
+    ...(originComposerId ? { originComposerId } : {}),
+  });
   panelStore.setGitReviewAsPanel(false);
   panelStore.setGitOverlayOpen(true);
 }
@@ -478,7 +500,11 @@ export function openGitOverlay(): void {
 }
 
 /** Project/worktree scope of the focused thread, falling back to the first project. */
-function resolveCurrentThreadScope(): { projectId: string; worktreePath?: string } | null {
+function resolveCurrentThreadScope(): {
+  projectId: string;
+  worktreePath?: string;
+  threadId?: string;
+} | null {
   const appState = useAppStore.getState();
   if (appState.view.kind === "thread") {
     const paneId = resolveActivePaneId(appState.view.panes, appState.focusedPaneId);
@@ -487,6 +513,7 @@ function resolveCurrentThreadScope(): { projectId: string; worktreePath?: string
       return {
         projectId: thread.projectId,
         ...(thread.worktreePath ? { worktreePath: thread.worktreePath } : {}),
+        ...(thread.id ? { threadId: thread.id } : {}),
       };
     }
   }
@@ -516,19 +543,19 @@ function ensurePanelTabContent(tab: RightPanelTab): void {
       panelStore.setBrowserPanelOpen(true);
       return;
     case "git": {
-      if (panelStore.gitReviewContext) {
+      if (panelStore.gitReviewContext && !isPanelTabForeign("git")) {
         panelStore.setGitReviewAsPanel(true);
         panelStore.setGitOverlayOpen(false);
         return;
       }
       const scope = resolveCurrentThreadScope();
       if (!scope) return;
-      showGitReviewPanel(scope.projectId, scope.worktreePath);
+      showGitReviewPanel(scope.projectId, scope.worktreePath, scope.threadId);
       usePanelStore.getState().setRightPanelTab(previousTab);
       return;
     }
     case "files": {
-      if (panelStore.filesPanelContext) return;
+      if (panelStore.filesPanelContext && !isPanelTabForeign("files")) return;
       const scope = resolveCurrentThreadScope();
       if (!scope) return;
       showFilesPanel(scope.projectId, scope.worktreePath);
@@ -536,7 +563,7 @@ function ensurePanelTabContent(tab: RightPanelTab): void {
       return;
     }
     case "terminal": {
-      if (useDevTerminalStore.getState().isOpen) return;
+      if (useDevTerminalStore.getState().isOpen && !isPanelTabForeign("terminal")) return;
       const scope = resolveCurrentThreadScope();
       if (!scope) return;
       showTerminalPanel(scope.projectId, scope.worktreePath);

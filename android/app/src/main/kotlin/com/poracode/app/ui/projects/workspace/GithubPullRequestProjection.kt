@@ -61,6 +61,36 @@ internal data class PullRequestThreadRow(
     val isOldSide: Boolean get() = side == "LEFT"
 }
 
+internal data class PullRequestMergeQueueRow(
+    val state: String,
+    val position: Long?,
+    val estimatedTimeToMerge: Long?,
+)
+
+internal data class PullRequestMergeQueueRemovalRow(
+    val id: String,
+    val removedAt: String,
+    val reason: String?,
+)
+
+internal data class PullRequestStackLayerRow(
+    val number: Long,
+    val title: String,
+    val state: String,
+    val isDraft: Boolean,
+    val isInMergeQueue: Boolean,
+    val headBranch: String,
+    val baseBranch: String?,
+    val headSha: String?,
+)
+
+internal data class PullRequestStackRow(
+    val kind: String,
+    val number: Long?,
+    val base: String,
+    val layers: List<PullRequestStackLayerRow>,
+)
+
 internal data class PullRequestDetailsRow(
     val number: Long,
     val title: String,
@@ -78,6 +108,12 @@ internal data class PullRequestDetailsRow(
     val labels: List<PullRequestLabelRow> = emptyList(),
     val requestedReviewers: List<PullRequestReviewerRow> = emptyList(),
     val timeline: List<PullRequestTimelineRow> = emptyList(),
+    val isInMergeQueue: Boolean = false,
+    val isMergeQueueEnabled: Boolean = false,
+    val headSha: String? = null,
+    val mergeQueue: PullRequestMergeQueueRow? = null,
+    val mergeQueueRemoval: PullRequestMergeQueueRemovalRow? = null,
+    val stack: PullRequestStackRow? = null,
 )
 
 internal data class PullRequestConversationRows(
@@ -112,7 +148,20 @@ internal fun githubStatusTone(status: String, conclusion: String): GithubStatusT
 
 internal fun JsonElement?.pullRequestDetails(): PullRequestDetailsRow? {
     val details = child("details") ?: return null
+    val pr = child("pr")
     val number = details.long("number") ?: return null
+    val isInMergeQueue = if (details.containsKey("isInMergeQueue")) {
+        details.boolean("isInMergeQueue")
+    } else {
+        pr?.boolean("isInMergeQueue") == true
+    }
+    val isMergeQueueEnabled = if (details.containsKey("isMergeQueueEnabled")) {
+        details.boolean("isMergeQueueEnabled")
+    } else {
+        pr?.boolean("isMergeQueueEnabled") == true
+    }
+    val mergeQueueObj = (details["mergeQueue"] as? JsonObject) ?: (pr?.get("mergeQueue") as? JsonObject)
+    val removalObj = (details["mergeQueueRemoval"] as? JsonObject) ?: (pr?.get("mergeQueueRemoval") as? JsonObject)
     return PullRequestDetailsRow(
         number = number,
         title = details.string("title"),
@@ -130,6 +179,59 @@ internal fun JsonElement?.pullRequestDetails(): PullRequestDetailsRow? {
         labels = details.labelRows(),
         requestedReviewers = details.reviewerRows("requestedReviewers"),
         timeline = details.timelineRows(),
+        isInMergeQueue = isInMergeQueue,
+        isMergeQueueEnabled = isMergeQueueEnabled,
+        headSha = pr?.stringOrNull("headSha") ?: details.stringOrNull("headSha"),
+        mergeQueue = mergeQueueObj?.mergeQueueRow(),
+        mergeQueueRemoval = removalObj?.mergeQueueRemovalRow(),
+        stack = (details["stack"] as? JsonObject)?.stackRow(),
+    )
+}
+
+internal fun JsonElement?.pullRequestStack(): PullRequestStackRow? = child("stack")?.stackRow()
+
+private fun JsonObject.mergeQueueRow(): PullRequestMergeQueueRow? {
+    val state = stringOrNull("state") ?: return null
+    return PullRequestMergeQueueRow(
+        state = state,
+        position = long("position"),
+        estimatedTimeToMerge = long("estimatedTimeToMerge"),
+    )
+}
+
+private fun JsonObject.mergeQueueRemovalRow(): PullRequestMergeQueueRemovalRow? {
+    val id = stringOrNull("id") ?: return null
+    val removedAt = stringOrNull("removedAt") ?: return null
+    return PullRequestMergeQueueRemovalRow(
+        id = id,
+        removedAt = removedAt,
+        reason = stringOrNull("reason"),
+    )
+}
+
+private fun JsonObject.stackRow(): PullRequestStackRow? {
+    val kind = stringOrNull("kind") ?: return null
+    val base = stringOrNull("base") ?: return null
+    val layers = objects("layers").take(MAX_GITHUB_ROWS).mapNotNull { item ->
+        val number = item.long("number") ?: return@mapNotNull null
+        val headBranch = item.stringOrNull("headBranch") ?: return@mapNotNull null
+        val state = item.stringOrNull("state") ?: return@mapNotNull null
+        PullRequestStackLayerRow(
+            number = number,
+            title = item.stringOrNull("title") ?: headBranch,
+            state = state,
+            isDraft = if (item.containsKey("isDraft")) item.boolean("isDraft") else state == "draft",
+            isInMergeQueue = item.boolean("isInMergeQueue"),
+            headBranch = headBranch,
+            baseBranch = item.stringOrNull("baseBranch"),
+            headSha = item.stringOrNull("headSha"),
+        )
+    }
+    return PullRequestStackRow(
+        kind = kind,
+        number = long("number"),
+        base = base,
+        layers = layers,
     )
 }
 

@@ -231,6 +231,7 @@ private fun HomeThreadEntryList(
     val showThreadRows = !isSearching ||
         searchTab == HomeSearchTab.All ||
         searchTab == HomeSearchTab.Threads
+    val gapEntryId = remember(entries) { HomeThreadListPresentation.pinnedGapEntryId(entries) }
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(
@@ -266,6 +267,7 @@ private fun HomeThreadEntryList(
                     }
                 },
             ) { entry ->
+                if (entry.id == gapEntryId) PinnedThreadsGap()
                 when (entry) {
                     is HomeThreadListEntry.Thread -> {
                         val sameHost = entry.item.connectionId.value == selectedConnectionValue

@@ -29,8 +29,16 @@ vi.mock("./SidebarThreadRow", () => ({
       see-more
     </button>
   ),
-  SidebarThreadRow: (props: { row: { kind: string; key: string }; project: { name: string } }) => (
-    <div data-testid="row" data-kind={props.row.kind}>
+  SidebarThreadRow: (props: {
+    row: { kind: string; key: string };
+    project: { name: string };
+    gapBefore?: boolean;
+  }) => (
+    <div
+      data-testid="row"
+      data-gap-before={String(props.gapBefore ?? false)}
+      data-kind={props.row.kind}
+    >
       {props.row.key} in {props.project.name}
     </div>
   ),
@@ -142,6 +150,11 @@ describe("CompactHomeThreadList", () => {
 
     const view = render(<CompactHomeThreadList sortMode="updated" />);
     expect(rowKeys()).toEqual(["thread:pin", "thread:new", "thread:old"]);
+    expect(screen.getAllByTestId("row").map((row) => row.dataset.gapBefore)).toEqual([
+      "false",
+      "true",
+      "false",
+    ]);
     view.rerender(<CompactHomeThreadList sortMode="created" />);
     expect(rowKeys()).toEqual(["thread:pin", "thread:old", "thread:new"]);
     view.rerender(<CompactHomeThreadList sortMode="manual" />);

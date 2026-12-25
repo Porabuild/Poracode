@@ -54,6 +54,19 @@ export const PLAIN_TEXT_WINDOW_CHARS = MIN_WINDOWED_LENGTH;
 /** Large formatted items use a raw bounded viewport before full-row layout grows unbounded. */
 export const MAX_RICH_TEXT_CHARS = 65_536;
 
+/** Only the raw text window benefits from pairing appends. Markdown already paces its reveal. */
+export function inspectWindowedAppend(
+  text: string,
+  delta: string,
+  previous: PlainStreamInspection | null,
+) {
+  if (text.length < MIN_WINDOWED_LENGTH) return { batch: false, inspection: null };
+  if (text.length + delta.length >= MAX_RICH_TEXT_CHARS) return { batch: true, inspection: null };
+  const inspection = inspectPlainStream(text, previous, true);
+  // Only ]( and ![ can straddle the join.
+  return { batch: inspection.plain && !hasFormatting(text.slice(-1) + delta), inspection };
+}
+
 /** Return a bounded window without cutting an astral Unicode character in half. */
 export function plainTextWindow(text: string, requestedEnd: number) {
   const end = Math.min(text.length, Math.max(0, requestedEnd));

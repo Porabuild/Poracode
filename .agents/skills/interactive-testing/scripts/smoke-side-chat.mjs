@@ -17,7 +17,6 @@ export async function mockSideChatGate({
   const side = (expression) => evaluate(sideClient, expression, true);
   const originalView = await main("window.__poracodeDev.stores.app.getState().view");
   let before;
-  let originalStatuses;
   const bootstrap = {
     source: {
       id: "side-chat-smoke-parent",
@@ -66,8 +65,8 @@ export async function mockSideChatGate({
     assert.equal(header.titleTop, header.toolbarBottom);
   }
   try {
-    originalStatuses = await main("window.__poracodeDev.stores.agentStatuses.getState()");
     await main(`(() => {
+      window.__sideChatSmokeStatuses = window.__poracodeDev.stores.agentStatuses.getState();
       const capabilities = {
         models: [{ id: 'smoke-model', label: 'Smoke Model' }, { id: 'smoke-model-alt', label: 'Smoke Model Alternate' }],
         efforts: [], modelEfforts: {}, modes: ['agent'], approvalPolicies: [], sandboxModes: [],
@@ -377,10 +376,17 @@ export async function mockSideChatGate({
       await side("window.close()").catch(() => undefined);
       sideClient.close();
     }
-    if (originalStatuses)
-      await main(
-        `window.__poracodeDev.stores.agentStatuses.setState(${JSON.stringify(originalStatuses)})`,
-      );
+    await main(`(() => {
+      const original = window.__sideChatSmokeStatuses;
+      if (!original) return;
+      const store = window.__poracodeDev.stores.agentStatuses;
+      store.setState(original);
+      delete window.__sideChatSmokeStatuses;
+      if (store.getState().hydrateFromCache !== original.hydrateFromCache ||
+          typeof store.getState().hydrateFromCache !== 'function') {
+        throw new Error('Agent status actions were lost during smoke cleanup');
+      }
+    })()`);
     await main(`(() => {
       window.__poracodeDev.stores.app.setState({view: ${JSON.stringify(originalView)}});
       window.__poracodeDev.stores.app.getState().deleteThread(${JSON.stringify(bootstrap.source.id)});

@@ -29,6 +29,13 @@ impl Fixture {
     fn mkdir(&self, path: &str) {
         fs::create_dir_all(self.0.join(path)).expect("mkdir fixture");
     }
+    // Exact notification counts require one filesystem mutation. Creation and
+    // writing can arrive in separate FSEvents batches across the debounce window.
+    fn publish(&self, path: &str, value: &str) {
+        let staging = Fixture::new();
+        staging.write(path, value);
+        fs::rename(staging.0.join(path), self.0.join(path)).expect("publish fixture");
+    }
     fn write(&self, path: &str, value: &str) {
         fs::write(self.0.join(path), value).expect("write fixture");
     }
@@ -51,6 +58,10 @@ impl Daemon {
     fn with_env(variables: &[(&str, &Path)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-git-helper"))
             .arg("--watch-v3")
+            // These fixtures exercise normal ignore rules. Inherited command-line
+            // Git overrides intentionally force conservative status refreshes.
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS")
             .envs(variables.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -105,6 +116,11 @@ impl Daemon {
         }
     }
     fn changed_for(&self, duration: Duration) -> Vec<Value> {
+        let changes = self.changed_at(duration);
+        changes.into_iter().map(|(_, message)| message).collect()
+    }
+    /// The changes that arrive within `duration`, each with its arrival time.
+    fn changed_at(&self, duration: Duration) -> Vec<(Instant, Value)> {
         let mut messages = Vec::new();
         let deadline = Instant::now() + duration;
         while let Ok(message) = self
@@ -113,7 +129,7 @@ impl Daemon {
         {
             assert_ne!(message["kind"], "error", "{message}");
             if message["kind"] == "changed" {
-                messages.push(message);
+                messages.push((Instant::now(), message));
             }
         }
         messages
@@ -423,13 +439,20 @@ fn coalesces_real_changes_and_filters_noise_without_crossing_scopes() {
     ] {
         root.mkdir(path);
     }
+    // Slow file creation and ignored writes can span the watcher's one-second
+    // maximum debounce. Keep them out of the burst whose exact count we check.
+    let files: Vec<_> = (0..80)
+        .map(|index| {
+            fs::File::create(root.0.join(format!("src/file-{index}.ts"))).expect("create source")
+        })
+        .collect();
     let mut daemon = Daemon::new();
     daemon.watch(1, &root.0);
     daemon.watch(2, &other.0);
     // Drain setup events (macOS FSEvents can deliver pre-watch mkdirs asynchronously).
     let _ = daemon.changed_for(Duration::from_millis(800));
+    let started = Instant::now();
     for index in 0..80 {
-        root.write(&format!("src/file-{index}.ts"), "export {}\n");
         root.write(".git/index.lock", "noise");
         root.write(&format!("node_modules/a/file-{index}.js"), "noise");
         root.write(
@@ -437,16 +460,26 @@ fn coalesces_real_changes_and_filters_noise_without_crossing_scopes() {
             "noise",
         );
     }
+    let noise = daemon.changed_for(Duration::from_millis(500));
+    assert!(noise.is_empty(), "{noise:?}");
+    for mut file in files {
+        file.write_all(b"export {}\n").expect("write source");
+    }
     root.write(".git/refs/heads/main", "ref-change\n");
-    let messages = daemon.changed_for(Duration::from_millis(1000));
-    assert_eq!(messages.len(), 2, "{messages:?}");
+    let changes = daemon.changed_at(Duration::from_millis(1000));
+    // Every notice waits for a quiet window, so a scope's nth notice cannot
+    // arrive before n windows have passed. A slow machine may need more than one.
+    let window = Duration::from_millis(if cfg!(target_os = "macos") { 180 } else { 300 });
+    for scope in ["worktree", "git"] {
+        let mut windows = 0;
+        for (arrived, _) in changes.iter().filter(|(_, m)| m["scope"] == scope) {
+            windows += 1;
+            assert!(*arrived >= started + window * windows, "{changes:?}");
+        }
+        assert!(windows > 0, "no {scope} notice: {changes:?}");
+    }
+    let messages: Vec<Value> = changes.into_iter().map(|(_, message)| message).collect();
     assert!(messages.iter().all(|message| message["id"] == 1));
-    assert!(
-        messages
-            .iter()
-            .any(|message| message["scope"] == "worktree")
-    );
-    assert!(messages.iter().any(|message| message["scope"] == "git"));
     assert!(
         messages
             .iter()
@@ -455,7 +488,7 @@ fn coalesces_real_changes_and_filters_noise_without_crossing_scopes() {
     daemon.send(json!({"protocolVersion": GIT_HELPER_PROTOCOL_VERSION,"id":1,"kind":"unwatch"}));
     daemon.wait("unwatched", 1, None);
     root.write("src/late.ts", "retired\n");
-    other.write("active.ts", "live\n");
+    other.publish("active.ts", "live\n");
     daemon.wait_only_changed(2);
 }
 
@@ -485,6 +518,8 @@ fn discovers_late_git_and_linked_worktree_metadata() {
     daemon.wait("changed", 2, Some("git"));
     let _ = daemon.changed_for(Duration::from_millis(400));
     root.write(".git/worktrees/topic/index.lock", "noise");
+    root.mkdir(".git/poracode-heavy-gate/slot-0");
+    root.write(".git/poracode-heavy-gate/slot-0/heartbeat", "123");
     assert!(daemon.changed_for(Duration::from_millis(500)).is_empty());
 }
 
@@ -499,7 +534,11 @@ fn replacement_and_eof_drop_pending_notifications_and_handles() {
     daemon.wait("unwatched", 1, None);
     daemon.watch(2, &new.0);
     old.write("retired.ts", "old\n");
-    new.write("live.ts", "new\n");
+    // Check the retired watch through a full notification window before the
+    // live mutation, even if macOS replays the first batch on registration.
+    let retired = daemon.changed_for(Duration::from_millis(500));
+    assert!(retired.is_empty(), "{retired:?}");
+    new.publish("live.ts", "new\n");
     daemon.wait_only_changed(2);
     daemon.stdin.take();
     let deadline = Instant::now() + Duration::from_secs(3);

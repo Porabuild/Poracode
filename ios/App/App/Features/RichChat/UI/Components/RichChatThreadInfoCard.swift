@@ -203,12 +203,9 @@ struct RichChatThreadInfoCard: View {
         }
 
         if embedded || isExpanded {
-          VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
-              if index > 0 {
-                Divider().opacity(0.45)
-              }
-              rowView(row, isFirst: index == 0, isLast: index == model.rows.count - 1)
+          VStack(alignment: .leading, spacing: 8) {
+            ForEach(model.rows) { row in
+              rowView(row)
             }
           }
           .padding(.horizontal, 12)
@@ -221,7 +218,7 @@ struct RichChatThreadInfoCard: View {
   }
 
   @ViewBuilder
-  private func rowView(_ row: RichChatThreadInfoRow, isFirst: Bool, isLast: Bool) -> some View {
+  private func rowView(_ row: RichChatThreadInfoRow) -> some View {
     Group {
       if row.stacked {
         VStack(alignment: .leading, spacing: 3) {
@@ -263,8 +260,6 @@ struct RichChatThreadInfoCard: View {
         }
       }
     }
-    .padding(.top, isFirst ? 0 : 6)
-    .padding(.bottom, isLast ? 0 : 6)
   }
 }
 

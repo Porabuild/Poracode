@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/renderer/tailwind.css";
 import type { BackgroundTask } from "@/shared/contracts";
@@ -65,7 +65,7 @@ describe("ThreadBackgroundTasksDock Chromium layout", () => {
     cleanup();
   });
 
-  it("clamps long task headers to two lines in right and composer placements with viewport-safe hover-scrollable tooltips", async () => {
+  it("keeps panel task commands on one line and clamps expanded composer headers to two with viewport-safe hover-scrollable tooltips", async () => {
     const page = await browserPage();
     await page.viewport(720, 700);
 
@@ -104,19 +104,20 @@ describe("ThreadBackgroundTasksDock Chromium layout", () => {
         </AppProvider>,
       );
 
-      // Collapsed row with 6-line command is clamped to <= 2 lines.
+      // The panel titles the row by category and truncates the 6-line command to one line.
       const sixLineRow = screen
         .getByText(/node -e "let i = 1;/)
         .closest("button") as HTMLButtonElement;
-      const sixLineLabel = sixLineRow.querySelector<HTMLSpanElement>(".line-clamp-2")!;
-      expect(sixLineLabel.scrollHeight).toBeGreaterThan(sixLineLabel.clientHeight + 1);
-      expect(sixLineLabel.getBoundingClientRect().height).toBeLessThanOrEqual(40);
+      const sixLineLabel = within(sixLineRow).getByText(/node -e "let i = 1;/);
+      expect(within(sixLineRow).getByText("Command")).toBeTruthy();
+      expect(sixLineLabel.scrollWidth).toBeGreaterThan(sixLineLabel.clientWidth + 1);
+      expect(sixLineLabel.getBoundingClientRect().height).toBeLessThanOrEqual(20);
 
-      // Expanded row remains clamped to <= 2 lines as well.
+      // The expanded row header stays on one line as well.
       fireEvent.click(sixLineRow);
       expect(sixLineRow.getAttribute("aria-expanded")).toBe("true");
-      expect(sixLineLabel.scrollHeight).toBeGreaterThan(sixLineLabel.clientHeight + 1);
-      expect(sixLineLabel.getBoundingClientRect().height).toBeLessThanOrEqual(40);
+      expect(sixLineLabel.scrollWidth).toBeGreaterThan(sixLineLabel.clientWidth + 1);
+      expect(sixLineLabel.getBoundingClientRect().height).toBeLessThanOrEqual(20);
 
       // Short 1-line task opens no tooltip on keyboard focus.
       const shortRow = screen.getByRole("button", { name: "pnpm dev" });
@@ -127,7 +128,7 @@ describe("ThreadBackgroundTasksDock Chromium layout", () => {
       });
       shortRow.blur();
 
-      // Focusing the clamped 6-line command opens a viewport-safe tooltip containing the full command.
+      // Focusing the truncated 6-line command opens a viewport-safe tooltip containing the full command.
       fireEvent.keyDown(document.body, { key: "Tab" });
       sixLineRow.focus();
       const tooltipSix = await screen.findByRole("tooltip");
@@ -205,11 +206,34 @@ describe("ThreadBackgroundTasksDock Chromium layout", () => {
     }
   });
 
+  it("keeps short progress fully visible beside a long panel command", async () => {
+    const page = await browserPage();
+    await page.viewport(720, 700);
+    const command = `node worker.mjs ${"--flag ".repeat(60)}`.trim();
+    useAppStore.setState({
+      runtimeBackgroundTasksByThread: {
+        "thread-progress": [{ ...makeTask("progress", command), progress: "Server ready" }],
+      },
+    });
+    render(
+      <AppProvider>
+        <div className="w-[340px] bg-[var(--background)] p-3 text-foreground">
+          <ThreadBackgroundTasksDock threadId="thread-progress" placement="right" />
+        </div>
+      </AppProvider>,
+    );
+    const progress = screen.getByText("Server ready");
+    expect(progress.scrollWidth).toBeLessThanOrEqual(progress.clientWidth);
+    const commandText = screen.getByText(command);
+    expect(commandText.scrollWidth).toBeGreaterThan(commandText.clientWidth);
+    expect(commandText.clientWidth).toBeGreaterThan(40);
+  });
+
   it("caps right-panel dock list height with a vertical scrollbar when many tasks run", async () => {
     const page = await browserPage();
     await page.viewport(1280, 900);
 
-    const manyTasks = Array.from({ length: 12 }, (_, idx) =>
+    const manyTasks = Array.from({ length: 20 }, (_, idx) =>
       makeTask(`task-${idx + 1}`, `node worker-${idx + 1}.mjs --watch --verbose`),
     );
 

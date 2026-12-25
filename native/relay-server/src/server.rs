@@ -357,6 +357,7 @@ struct State {
     hosts: HashMap<String, Arc<HostLink>>,
     forward_owners: HashMap<String, String>,
     secret_bindings: HashMap<String, SecretBinding>,
+    last_binding_sweep: Instant,
     pending: HashMap<String, Arc<PendingRequest>>,
     visitors: HashMap<String, Arc<VisitorLink>>,
 }
@@ -395,6 +396,7 @@ impl Shared {
                 hosts: HashMap::new(),
                 forward_owners: HashMap::new(),
                 secret_bindings: HashMap::new(),
+                last_binding_sweep: Instant::now(),
                 pending: HashMap::new(),
                 visitors: HashMap::new(),
             }),
@@ -524,6 +526,8 @@ impl Shared {
         server_id: &str,
         secret: &str,
     ) -> bool {
+        let now = Instant::now();
+        self.sweep_secret_bindings_locked(state, now);
         let live = state
             .hosts
             .get(server_id)
@@ -541,10 +545,25 @@ impl Shared {
             server_id.to_owned(),
             SecretBinding {
                 secret: secret.to_owned(),
-                last_seen: Instant::now(),
+                last_seen: now,
             },
         );
         true
+    }
+
+    fn sweep_secret_bindings_locked(&self, state: &mut State, now: Instant) {
+        const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+        let ttl = self.config.timeouts.secret_binding_ttl;
+        if ttl.is_zero() || now.saturating_duration_since(state.last_binding_sweep) < SWEEP_INTERVAL
+        {
+            return;
+        }
+        state.last_binding_sweep = now;
+        let hosts = &state.hosts;
+        state.secret_bindings.retain(|id, binding| {
+            let live = hosts.get(id).is_some_and(|host| !host.outbound.is_closed());
+            live || now.saturating_duration_since(binding.last_seen) < ttl
+        });
     }
 
     fn touch_secret_binding(&self, server_id: &str) {
@@ -1509,6 +1528,32 @@ fn forward_host_ws_data(
     }
 }
 
+/// Removing threads stops their providers and can delete worktrees, far past
+/// the ordinary request deadline. Mirrored by the host's relay adapter.
+const THREAD_REMOVAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+fn is_thread_removal(method: &str, path: &str, body: &[u8]) -> bool {
+    if method != "POST" || body.len() > 1024 * 1024 {
+        return false;
+    }
+    let mut path = path.split_once('?').map_or(path, |(path, _)| path);
+    if let Some(rest) = path.strip_prefix("/api/environments/") {
+        match rest.split_once("/proxy") {
+            Some((id, child)) if !id.contains('/') => path = child,
+            _ => return false,
+        }
+    }
+    path.strip_prefix("/api/threads/")
+        .and_then(|rest| rest.strip_suffix("/command"))
+        .is_some_and(|thread| !thread.is_empty() && !thread.contains('/'))
+        && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|command| {
+            matches!(
+                command["kind"].as_str(),
+                Some("archive" | "delete" | "delete-worktree-group" | "remove-threads")
+            )
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_visitor_http(
     shared: Arc<Shared>,
@@ -1563,6 +1608,11 @@ fn handle_visitor_http(
         }
     }
     let path = visitor_target(&request.target, &dispatch_path);
+    let mut timeout = shared.config.timeouts.request;
+    // Zero means no deadline at all.
+    if forward.is_none() && !timeout.is_zero() && is_thread_removal(&request.method, &path, &body) {
+        timeout = timeout.max(THREAD_REMOVAL_TIMEOUT);
+    }
     let id = ids::uuid_v4();
     let frame = protocol::request_frame(
         &id,
@@ -1616,6 +1666,7 @@ fn handle_visitor_http(
         &id,
         &pending,
         receiver,
+        timeout,
     );
     shared.remove_pending(&id);
 }
@@ -1725,8 +1776,8 @@ fn pump_pending_response(
     id: &str,
     pending: &Arc<PendingRequest>,
     receiver: Receiver<PendingEvent>,
+    timeout: Duration,
 ) {
-    let timeout = shared.config.timeouts.request;
     let mut deadline = deadline_after(timeout);
     let mut opened = false;
     loop {
@@ -2355,6 +2406,7 @@ mod tests {
             "req",
             &pending,
             receiver,
+            shared.config.timeouts.request,
         );
         assert!(shared.pending_for("srv", "req").is_none());
         let frames: Vec<_> = frames.try_iter().collect();
@@ -2471,6 +2523,7 @@ mod tests {
                     "req",
                     &pending,
                     receiver,
+                    shared.config.timeouts.request,
                 );
                 let _ = done_tx.send(());
             })
@@ -2575,6 +2628,54 @@ mod tests {
         assert!(shared.register_host(&failed, &register).is_err());
         assert!(shared.is_current_host("srv", &new));
         assert!(shared.pending_for("srv", "new").is_some());
+    }
+
+    #[test]
+    fn sweep_removes_only_expired_abandoned_bindings() {
+        let config = RelayConfig {
+            secret_binding_ttl: Duration::from_secs(30),
+            ..RelayConfig::default()
+        };
+        let shared = Shared::new(&config, "http://127.0.0.1".into(), None);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let _client = TcpStream::connect(listener.local_addr().expect("address")).expect("client");
+        let (server, _) = listener.accept().expect("accept");
+        let (outbound, _frames) = Outbound::new(server, &shared.config.limits);
+        let register = RegisterFrame {
+            server_id: "live".into(),
+            secret: "secret".into(),
+            label: None,
+            origin_secret: None,
+        };
+        assert!(shared.register_host(&outbound, &register).is_ok());
+        assert!(shared.claim_secret_binding("expired", "old"));
+        assert!(shared.claim_secret_binding("fresh", "new"));
+        let now = Instant::now() + Duration::from_secs(61);
+        let mut state = lock(&shared.state);
+        state
+            .secret_bindings
+            .get_mut("fresh")
+            .expect("binding")
+            .last_seen = now;
+        shared.sweep_secret_bindings_locked(&mut state, now);
+        assert!(state.secret_bindings.contains_key("live"));
+        assert!(state.secret_bindings.contains_key("fresh"));
+        assert!(!state.secret_bindings.contains_key("expired"));
+        assert_eq!(state.last_binding_sweep, now);
+    }
+
+    #[test]
+    fn sweep_preserves_bindings_when_ttl_disabled() {
+        let config = RelayConfig {
+            secret_binding_ttl: Duration::ZERO,
+            ..RelayConfig::default()
+        };
+        let shared = Shared::new(&config, "http://127.0.0.1".into(), None);
+        assert!(shared.claim_secret_binding("srv", "secret"));
+        let now = Instant::now() + Duration::from_secs(120);
+        let mut state = lock(&shared.state);
+        shared.sweep_secret_bindings_locked(&mut state, now);
+        assert!(state.secret_bindings.contains_key("srv"));
     }
 
     #[test]

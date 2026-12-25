@@ -14,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -29,12 +30,14 @@ import com.poracode.app.model.RemoteGitSummary
 import com.poracode.app.model.RemoteProject
 import com.poracode.app.model.RemoteThread
 import com.poracode.app.model.ThreadConfig
+import com.poracode.app.model.threads.ThreadLifecycleCommand
 import com.poracode.app.protocol.BackgroundTask
 import com.poracode.app.session.browsermirror.BrowserMirrorComposition
 import com.poracode.app.session.ports.PortForwardRuntime
 import com.poracode.app.session.projects.ProjectSessionRuntime
 import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.session.threads.ThreadLifecycleController
+import kotlinx.coroutines.launch
 import com.poracode.app.ui.browsermirror.BrowserMirrorScreen
 import com.poracode.app.ui.components.EmptyStateView
 import com.poracode.app.ui.components.PoracodeDockedBar
@@ -90,6 +93,7 @@ internal fun RichChatRightPanel(
     modifier: Modifier = Modifier,
 ) {
     val colors = PoracodeTheme.colors
+    val scope = rememberCoroutineScope()
     val chatState by runtime.chat.state.collectAsStateWithLifecycle()
     val checkpointState by runtime.checkpoints.state.collectAsStateWithLifecycle()
     val sessionActionsState by runtime.sessionActions.state.collectAsStateWithLifecycle()
@@ -215,27 +219,39 @@ internal fun RichChatRightPanel(
                             showOpenRequests = false,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        // 2. Crew, Media Gallery (Images + Videos), Files, Artifacts
+                        // 2. Crew
                         RichChatCrewInspectorCard(
                             crew = readOnlyCrew,
                             threadId = threadId,
                         )
-                        RichChatMediaGalleryCard(
-                            images = galleryImages,
-                            videos = galleryVideos,
-                            runtime = runtime,
-                            threadId = threadId,
+                        // 3. Changes block (expanded by default), then metadata cards
+                        //    (default collapsed, exact Desktop order): Thread info -> Context window -> Usage
+                        RichChatChangesCard(
+                            thread = thread,
+                            projectName = projectName ?: project?.name,
+                            gitSummary = gitSummary,
+                            onOpenGit = if (hasProjectWorkspace) {
+                                { selectTab(RichChatRightPanelTab.Git) }
+                            } else {
+                                null
+                            },
+                            onUnlinkPullRequest = if (canOperate && threadLifecycleController != null) {
+                                { link ->
+                                    scope.launch {
+                                        threadLifecycleController.execute(
+                                            ThreadLifecycleCommand.UnlinkPullRequest(
+                                                threadId = threadId,
+                                                projectId = link.projectId,
+                                                repository = link.repository,
+                                                prNumber = link.number.toLong(),
+                                            ),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
                         )
-                        RichChatFilesDockCard(
-                            items = transcriptItems,
-                            threadId = threadId,
-                        )
-                        RichChatArtifactsDockCard(
-                            items = transcriptItems,
-                            threadId = threadId,
-                        )
-                        // 3. Bottom metadata cards (all default collapsed, exact Desktop order):
-                        //    Thread info -> Context window -> Usage
                         RichChatThreadInfoCard(
                             thread = thread,
                             projectName = projectName ?: project?.name,
@@ -252,6 +268,21 @@ internal fun RichChatRightPanel(
                             agentLabel = agentStatus?.label,
                             projectLocation = projectLocation,
                             expectedConnectionId = chatState.selection?.host?.connectionId?.value,
+                        )
+                        // 4. Collections that grow with the thread stay last: Media, Files, Artifacts
+                        RichChatMediaGalleryCard(
+                            images = galleryImages,
+                            videos = galleryVideos,
+                            runtime = runtime,
+                            threadId = threadId,
+                        )
+                        RichChatFilesDockCard(
+                            items = transcriptItems,
+                            threadId = threadId,
+                        )
+                        RichChatArtifactsDockCard(
+                            items = transcriptItems,
+                            threadId = threadId,
                         )
                     }
                 }

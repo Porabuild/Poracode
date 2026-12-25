@@ -123,6 +123,7 @@ function harness() {
       thread: snapshot.thread,
     }),
     isCurrent: () => current,
+    onReady: vi.fn<EventSocketConnectionContext["onReady"]>(),
     decodeInline: true,
     forceReconnect: vi.fn<EventSocketConnectionContext["forceReconnect"]>(),
     setRemoteServerFailure: vi.fn<EventSocketConnectionContext["setRemoteServerFailure"]>(),

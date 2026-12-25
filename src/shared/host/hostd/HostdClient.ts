@@ -375,7 +375,7 @@ export class HostdClient {
         token,
         "--exit-on-stdin-eof",
       ],
-      { stdio: ["pipe", "pipe", "pipe"] },
+      { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
     );
     // A process that exits before close() ends stdin can emit EPIPE here.
     child.stdin.on("error", () => undefined);

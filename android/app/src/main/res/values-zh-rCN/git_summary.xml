@@ -9,4 +9,5 @@
     <plurals name="git_summary_project_active_threads">
         <item quantity="other">%1$d 个有更改的线程</item>
     </plurals>
+    <string name="git_summary_pull_request_queued">PR #%1$d · 排队中</string>
 </resources>

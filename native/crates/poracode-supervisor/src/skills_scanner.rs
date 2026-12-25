@@ -196,36 +196,59 @@ fn read_skill(path: &Path) -> Option<DiscoveredSkill> {
 /// Returns `(None, None)` when the file has no complete `---` block, which
 /// makes the caller use its fallback name.
 fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>) {
-    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let mut lines = content.lines();
-    if lines.next().map(str::trim_end) != Some("---") {
+    let body = content.strip_prefix('\u{feff}').unwrap_or(content);
+    if !body.lines().skip(1).any(|line| line.trim() == "---") {
         return (None, None);
     }
 
     let mut name = None;
     let mut description = None;
-    let mut closed = false;
-    for line in lines {
-        let line = line.trim_end();
-        if line.trim() == "---" {
-            closed = true;
-            break;
-        }
-        let Some((key, raw_value)) = line.split_once(':') else {
-            continue;
-        };
-        let value = parse_scalar(raw_value);
-        match key.trim() {
+    for (key, value) in frontmatter_fields(content) {
+        match key {
             "name" => name = Some(value),
             "description" => description = Some(value),
             _ => {}
         }
     }
-
-    if !closed {
-        return (None, None);
-    }
     (name, description)
+}
+
+/// The top-level `key: value` lines of an opened frontmatter block, unquoted,
+/// with `>` and `|` block scalars joined. Indented keys belong to their parent.
+pub fn frontmatter_fields(content: &str) -> Vec<(&str, String)> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let mut lines = content.lines().peekable();
+    let mut fields = Vec::new();
+    if lines.next().is_none_or(|line| line.trim_end() != "---") {
+        return fields;
+    }
+    while let Some(line) = lines.next() {
+        if matches!(line.trim_end(), "---" | "...") {
+            break;
+        }
+        if line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let Some((key, raw)) = line.split_once(':') else {
+            continue;
+        };
+        let raw = raw.trim();
+        let value = if matches!(raw.strip_prefix(['>', '|']), Some("" | "-" | "+")) {
+            let mut block = Vec::new();
+            while let Some(next) =
+                lines.next_if(|next| next.is_empty() || next.starts_with(char::is_whitespace))
+            {
+                if !next.trim().is_empty() {
+                    block.push(next.trim());
+                }
+            }
+            block.join(if raw.starts_with('|') { "\n" } else { " " })
+        } else {
+            parse_scalar(raw)
+        };
+        fields.push((key.trim_end(), value));
+    }
+    fields
 }
 
 /// Decode one single-line YAML scalar, stripping matching quotes.
@@ -386,6 +409,24 @@ mod tests {
         assert_eq!(skills[0].description, "Runs: a quoted check");
         assert_eq!(skills[1].name, "single-skill");
         assert_eq!(skills[1].description, "It's quoted");
+    }
+
+    #[test]
+    fn reads_block_scalar_descriptions_and_ignores_nested_keys() {
+        let tree = TempTree::new();
+        tree.write(
+            "folded/SKILL.md",
+            "---\r\nname: folded\r\ndescription: >-\r\n  Reads the file,\r\n\r\n  then reports.\r\nmetadata:\r\n  name: nested\r\n---\r\n",
+        );
+        tree.write(
+            "literal/SKILL.md",
+            "---\nname: literal\ndescription: |\n  One\n  Two\n---\n",
+        );
+
+        let skills = scan_skills(&[tree.root()]);
+        assert_eq!(skills[0].name, "folded");
+        assert_eq!(skills[0].description, "Reads the file, then reports.");
+        assert_eq!(skills[1].description, "One\nTwo");
     }
 
     #[test]

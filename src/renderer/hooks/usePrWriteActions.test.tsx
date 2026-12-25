@@ -8,33 +8,54 @@ import { reviewClient } from "@/renderer/utils/forgeReviews";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePrWriteActions } from "./usePrWriteActions";
 
-const { bridgeMock, setPrMergeMethodMock, syncMergedPrBaseMock, toastDangerMock } = vi.hoisted(
-  () => ({
-    bridgeMock: {
-      ghMergePr: vi.fn<() => Promise<void>>(),
-      ghMergePrAtHead: vi.fn<(input: IpcProcedurePayload<"ghMergePrAtHead">) => Promise<void>>(),
-      forgeMergePr: vi.fn<() => Promise<void>>(),
-      forgeMergePrAtHead:
-        vi.fn<(input: IpcProcedurePayload<"forgeMergePrAtHead">) => Promise<void>>(),
-      forgeGetPrDetails: vi.fn<() => Promise<unknown>>(),
-      forgeClosePr: vi.fn<() => Promise<void>>(),
-      forgeReopenPr: vi.fn<() => Promise<void>>(),
-      forgeConvertPrToDraft: vi.fn<() => Promise<void>>(),
-      forgeMarkPrReady: vi.fn<() => Promise<void>>(),
-      forgeUpdatePrBranch: vi.fn<() => Promise<void>>(),
-      forgeEditPr: vi.fn<(input: IpcProcedurePayload<"forgeEditPr">) => Promise<void>>(),
-      gitPull: vi.fn<() => Promise<void>>(),
-      gitPullRebase: vi.fn<() => Promise<void>>(),
-    },
-    setPrMergeMethodMock: vi.fn<(method: string) => void>(),
-    syncMergedPrBaseMock: vi.fn<(projectId: string, pr: PrData) => Promise<void>>(),
-    toastDangerMock:
-      vi.fn<(message: string, options?: { actionProps: { onPress: () => void } }) => void>(),
-  }),
-);
+const {
+  bridgeMock,
+  setPrMergeMethodMock,
+  syncMergedPrBaseMock,
+  toastDangerMock,
+  toastSuccessMock,
+  toastInfoMock,
+} = vi.hoisted(() => ({
+  bridgeMock: {
+    ghMergePr: vi.fn<() => Promise<void>>(),
+    ghMergePrAtHead: vi.fn<(input: IpcProcedurePayload<"ghMergePrAtHead">) => Promise<void>>(),
+    forgeMergePr: vi.fn<() => Promise<void>>(),
+    forgeMergePrAtHead:
+      vi.fn<(input: IpcProcedurePayload<"forgeMergePrAtHead">) => Promise<void>>(),
+    forgeGetPrDetails: vi.fn<() => Promise<unknown>>(),
+    forgeClosePr: vi.fn<() => Promise<void>>(),
+    forgeReopenPr: vi.fn<() => Promise<void>>(),
+    forgeConvertPrToDraft: vi.fn<() => Promise<void>>(),
+    forgeMarkPrReady: vi.fn<() => Promise<void>>(),
+    forgeUpdatePrBranch: vi.fn<() => Promise<void>>(),
+    forgeEnqueuePr: vi.fn<() => Promise<void>>(),
+    forgeDequeuePr: vi.fn<() => Promise<void>>(),
+    forgeGetPrStack: vi.fn<() => Promise<{ stack: unknown }>>(),
+    forgeLinkPrStack: vi.fn<() => Promise<{ stack: unknown }>>(),
+    forgeRestackPr: vi.fn<() => Promise<{ stack: unknown; updatedCount: number }>>(),
+    forgeMergePrStack: vi.fn<
+      () => Promise<{
+        status: string;
+        completedNumbers: number[];
+        queuedNumber?: number;
+      }>
+    >(),
+    forgeEditPr: vi.fn<(input: IpcProcedurePayload<"forgeEditPr">) => Promise<void>>(),
+    gitFetch: vi.fn<() => Promise<void>>(),
+    getGitStatus: vi.fn<() => Promise<{ tracking: string; behind: number }>>(),
+    gitPull: vi.fn<() => Promise<void>>(),
+    gitPullRebase: vi.fn<() => Promise<void>>(),
+  },
+  setPrMergeMethodMock: vi.fn<(method: string) => void>(),
+  syncMergedPrBaseMock: vi.fn<(projectId: string, pr: PrData) => Promise<void>>(),
+  toastDangerMock:
+    vi.fn<(message: string, options?: { actionProps: { onPress: () => void } }) => void>(),
+  toastSuccessMock: vi.fn<(message: string) => void>(),
+  toastInfoMock: vi.fn<(message: string) => void>(),
+}));
 
 vi.mock("@heroui/react", () => ({
-  toast: { danger: toastDangerMock, info: vi.fn<(message: string) => void>() },
+  toast: { danger: toastDangerMock, info: toastInfoMock, success: toastSuccessMock },
 }));
 
 vi.mock("@/renderer/bridge", () => ({
@@ -924,6 +945,199 @@ describe("usePrWriteActions", () => {
       });
       expect(useGitStore.getState().prData[key]?.state).toBe("closed");
       expect(useGitStore.getState().prData[key]?.title).toBe("Refetched");
+    });
+  });
+
+  describe("merge queue and stacked PR actions", () => {
+    const key = "__branchname:p1:feature";
+    const queueSource: ForgeRepository = {
+      ...source,
+      capabilities: { ...source.capabilities, mergeQueue: true, stacks: true, stackActions: true },
+    };
+    const sampleStack = {
+      kind: "derived" as const,
+      base: "main",
+      layers: [
+        {
+          number: 7,
+          title: "Base",
+          state: "open" as const,
+          isDraft: false,
+          headBranch: "feature",
+          baseBranch: "main",
+        },
+        {
+          number: 8,
+          title: "Top",
+          state: "open" as const,
+          isDraft: false,
+          headBranch: "feature-2",
+          baseBranch: "feature",
+        },
+      ],
+    };
+
+    it("enqueues and dequeues a PR and keeps state unchanged on failure", async () => {
+      const start: PrData = { ...openPr, headSha: "a".repeat(40), source: queueSource };
+      useGitStore.setState({ prData: { [key]: start }, prStacks: {} });
+      bridgeMock.forgeEnqueuePr.mockResolvedValueOnce(undefined);
+      bridgeMock.forgeDequeuePr.mockResolvedValueOnce(undefined);
+      const onRefresh = vi.fn<() => void>();
+      const { result } = renderHook(() =>
+        usePrWriteActions({
+          projectLocation: { kind: "posix", path: "/repo" },
+          projectId: "p1",
+          prKey: key,
+          onRefresh,
+        }),
+      );
+
+      await act(() => result.current.handleEnqueuePr());
+      expect(bridgeMock.forgeEnqueuePr).toHaveBeenCalledWith(
+        expect.objectContaining({ prNumber: 7, expectedHeadSha: "a".repeat(40) }),
+      );
+      expect(useGitStore.getState().prData[key]).toMatchObject({
+        isMergeQueueEnabled: true,
+        isInMergeQueue: true,
+      });
+
+      await act(() => result.current.handleDequeuePr());
+      expect(bridgeMock.forgeDequeuePr).toHaveBeenCalledWith(
+        expect.objectContaining({ prNumber: 7 }),
+      );
+      expect(useGitStore.getState().prData[key]?.isInMergeQueue).toBe(false);
+      expect(useGitStore.getState().prData[key]?.mergeQueue).toBeUndefined();
+
+      bridgeMock.forgeEnqueuePr.mockRejectedValueOnce(new Error("queue refused"));
+      await act(() => result.current.handleEnqueuePr());
+      expect(useGitStore.getState().prData[key]?.isInMergeQueue).toBe(false);
+      expect(toastDangerMock).toHaveBeenCalledWith("queue refused");
+    });
+
+    it("links, restacks, and merges stacks while updating prStacks cache", async () => {
+      const start: PrData = { ...openPr, headSha: "a".repeat(40), source: queueSource };
+      useGitStore.setState({ prData: { [key]: start }, prStacks: {} });
+      bridgeMock.forgeLinkPrStack.mockResolvedValueOnce({ stack: sampleStack });
+      bridgeMock.forgeRestackPr.mockResolvedValueOnce({ stack: sampleStack, updatedCount: 2 });
+      bridgeMock.gitFetch.mockResolvedValue(undefined);
+      bridgeMock.getGitStatus.mockResolvedValue({ tracking: "origin/feature", behind: 0 });
+      bridgeMock.forgeMergePrStack
+        .mockResolvedValueOnce({ status: "queued", completedNumbers: [], queuedNumber: 7 })
+        .mockResolvedValueOnce({ status: "merged", completedNumbers: [7, 8] })
+        .mockResolvedValueOnce({ status: "partial", completedNumbers: [7] });
+
+      const onRefresh = vi.fn<() => void>();
+      const { result } = renderHook(() =>
+        usePrWriteActions({
+          projectLocation: { kind: "posix", path: "/repo" },
+          projectId: "p1",
+          prKey: key,
+          onRefresh,
+        }),
+      );
+
+      await act(() => result.current.handleLinkPrStack());
+      expect(useGitStore.getState().prStacks["p1#7"]).toEqual(sampleStack);
+      expect(toastSuccessMock).toHaveBeenCalledWith("Linked pull request stack.");
+
+      const pins = [{ number: 7, headBranch: "feature", headSha: "a".repeat(40) }];
+      await act(() => result.current.handleRestackPr(pins));
+      expect(bridgeMock.forgeRestackPr).toHaveBeenCalledWith(
+        expect.objectContaining({ prNumber: 7, expectedLayers: pins }),
+      );
+      expect(toastSuccessMock).toHaveBeenCalledWith("Restacked 2 layer(s).");
+
+      await act(() => result.current.handleMergePrStack(pins, "squash"));
+      expect(toastInfoMock).toHaveBeenCalledWith("Stack merge paused: #7 is in the merge queue.");
+      await act(() => result.current.handleMergePrStack(pins, "squash"));
+      expect(toastSuccessMock).toHaveBeenCalledWith("Merged 2 pull request(s).");
+      await act(() => result.current.handleMergePrStack(pins, "squash"));
+      expect(toastInfoMock).toHaveBeenCalledWith("Merged 1 layer(s). Refresh to check status.");
+      expect(onRefresh).toHaveBeenCalledTimes(5);
+    });
+
+    describe("local checkout after a restack", () => {
+      const pins = [{ number: 7, headBranch: "feature", headSha: "a".repeat(40) }];
+      const start: PrData = { ...openPr, headSha: "a".repeat(40), source: queueSource };
+      const checkout = { kind: "posix" as const, path: "/repo-worktree" };
+
+      async function restack(skipLocalSync = false) {
+        const onRefresh = vi.fn<() => void>();
+        const { result } = renderHook(() =>
+          usePrWriteActions({
+            projectLocation: { kind: "posix", path: "/repo" },
+            localSyncLocation: checkout,
+            skipLocalSync,
+            projectId: "p1",
+            prKey: key,
+            onRefresh,
+          }),
+        );
+        await act(() => result.current.handleRestackPr(pins));
+        return onRefresh;
+      }
+
+      beforeEach(() => {
+        useGitStore.setState({ prData: { [key]: start }, prStacks: {} });
+        bridgeMock.forgeRestackPr.mockResolvedValue({ stack: sampleStack, updatedCount: 1 });
+        bridgeMock.gitFetch.mockResolvedValue(undefined);
+        bridgeMock.getGitStatus.mockResolvedValue({ tracking: "origin/feature", behind: 2 });
+        bridgeMock.gitPullRebase.mockResolvedValue(undefined);
+      });
+
+      it("follows the rewritten remote branch", async () => {
+        const onRefresh = await restack();
+        expect(bridgeMock.getGitStatus).toHaveBeenCalledWith(
+          expect.objectContaining({ projectLocation: checkout }),
+        );
+        expect(bridgeMock.gitPullRebase).toHaveBeenCalledExactlyOnceWith({
+          projectLocation: checkout,
+          remote: "origin",
+        });
+        expect(onRefresh).toHaveBeenCalledOnce();
+      });
+
+      it("still follows it when a poll reports the new head first", async () => {
+        bridgeMock.forgeRestackPr.mockImplementation(async () => {
+          useGitStore.setState({ prData: { [key]: { ...start, headSha: "b".repeat(40) } } });
+          return { stack: sampleStack, updatedCount: 1 };
+        });
+        const onRefresh = await restack();
+        expect(toastSuccessMock).toHaveBeenCalledWith("Restacked 1 layer(s).");
+        expect(bridgeMock.gitPullRebase).toHaveBeenCalledOnce();
+        expect(onRefresh).toHaveBeenCalledOnce();
+      });
+
+      it("follows the layers a failed restack had already rewritten", async () => {
+        bridgeMock.forgeRestackPr.mockRejectedValue(new Error("Conflict while restacking PR #8"));
+        const onRefresh = await restack();
+        expect(toastDangerMock).toHaveBeenCalledExactlyOnceWith("Conflict while restacking PR #8");
+        expect(bridgeMock.gitPullRebase).toHaveBeenCalledOnce();
+        expect(onRefresh).toHaveBeenCalledOnce();
+      });
+
+      it.each([
+        ["another branch is checked out", { tracking: "origin/other", behind: 2 }],
+        ["the branch did not move", { tracking: "origin/feature", behind: 0 }],
+      ])("leaves the checkout alone when %s", async (_case, status) => {
+        bridgeMock.getGitStatus.mockResolvedValue(status);
+        const onRefresh = await restack();
+        expect(bridgeMock.gitPullRebase).not.toHaveBeenCalled();
+        expect(onRefresh).toHaveBeenCalledOnce();
+      });
+
+      it("does not touch any checkout for a review opened without one", async () => {
+        await restack(true);
+        expect(bridgeMock.gitFetch).not.toHaveBeenCalled();
+        expect(bridgeMock.gitPullRebase).not.toHaveBeenCalled();
+      });
+
+      it("reports a failed pull and still refreshes", async () => {
+        bridgeMock.gitPullRebase.mockRejectedValue(new Error("rebase stopped"));
+        const onRefresh = await restack();
+        expect(toastDangerMock).toHaveBeenCalledExactlyOnceWith("rebase stopped");
+        expect(onRefresh).toHaveBeenCalledOnce();
+      });
     });
   });
 });

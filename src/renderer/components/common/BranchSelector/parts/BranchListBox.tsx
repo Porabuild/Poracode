@@ -1,21 +1,12 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import {
-  Check,
-  GitBranch,
-  GitFork,
-  GitPullRequest,
-  Globe,
-  MessageSquare,
-  Pin,
-  Star,
-  Trash2,
-} from "lucide-react";
+import { Check, GitBranch, GitFork, Globe, MessageSquare, Pin, Star, Trash2 } from "lucide-react";
 import { Header, Label, ListBox, ListLayout, Tooltip, Virtualizer } from "@heroui/react";
 import type { Thread } from "@/shared/contracts";
 import {
   buildBranchNamePrKey,
   usePrChecksStatus,
+  usePrIsInMergeQueue,
   usePrMergeStateStatus,
   usePrMergeable,
   usePrNumber,
@@ -23,13 +14,19 @@ import {
   usePrState,
   usePrTitle,
 } from "@/renderer/state/gitSelectors";
-import { getPrStatusTone, PR_TONE_TEXT_CLASS } from "@/renderer/utils/prStatus";
+import {
+  getPrStatusTone,
+  PR_TONE_TEXT_CLASS,
+  PR_STATUS_LABEL,
+  describePrStatus,
+} from "@/renderer/utils/prStatus";
 import { getStatusTone, type StatusTone } from "@/renderer/components/providers/statusTone";
 import {
   COMPACT_DROPDOWN_ROW_HEIGHT,
   VIRTUALIZED_COMPACT_DROPDOWN_ITEM_CLASS,
 } from "../../dropdownVirtualization";
 import { PixelLoader } from "../../PixelLoader";
+import { PrStateIcon } from "../../PrStateIcon";
 import { useResponsiveMenu } from "../../ResponsiveMenuSurface";
 import type { BranchListItem } from "./useBranchList";
 import { localBranchNameFromRef } from "@/shared/worktreeBaseRef";
@@ -350,6 +347,7 @@ function BranchRowBody(props: {
 
   const prKey = worktreePath ?? buildBranchNamePrKey(projectId, branch.name);
   const prState = usePrState(prKey);
+  const prIsInMergeQueue = usePrIsInMergeQueue(prKey);
   const prChecksStatus = usePrChecksStatus(prKey);
   const prReviewDecision = usePrReviewDecision(prKey);
   const prMergeable = usePrMergeable(prKey);
@@ -402,7 +400,7 @@ function BranchRowBody(props: {
               <button
                 type="button"
                 aria-label={t`Review PR #${prNumber} for ${branch.name}`}
-                className={`flex items-center rounded border-0 bg-transparent p-0.5 transition hover:bg-[var(--row-hover)] ${PR_TONE_TEXT_CLASS[getPrStatusTone(prState, prChecksStatus, { reviewDecision: prReviewDecision, mergeable: prMergeable, mergeStateStatus: prMergeStateStatus })]}`}
+                className={`flex items-center rounded border-0 bg-transparent p-0.5 transition hover:bg-[var(--row-hover)] ${PR_TONE_TEXT_CLASS[getPrStatusTone(prState, prChecksStatus, { reviewDecision: prReviewDecision, mergeable: prMergeable, mergeStateStatus: prMergeStateStatus }, prIsInMergeQueue)]}`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
                 onClick={(e) => {
@@ -414,14 +412,43 @@ function BranchRowBody(props: {
                   });
                 }}
               >
-                <GitPullRequest className="size-3.5" />
+                <PrStateIcon
+                  state={prState}
+                  isDraft={prState === "draft"}
+                  isInMergeQueue={prIsInMergeQueue}
+                  tone={getPrStatusTone(
+                    prState,
+                    prChecksStatus,
+                    {
+                      reviewDecision: prReviewDecision,
+                      mergeable: prMergeable,
+                      mergeStateStatus: prMergeStateStatus,
+                    },
+                    prIsInMergeQueue,
+                  )}
+                  size={14}
+                />
               </button>
             </Tooltip.Trigger>
             <Tooltip.Content placement="top" className="max-w-[18rem]">
               <div className="flex min-w-0 flex-col gap-0.5">
                 <span className="truncate font-medium">{prTitle || `PR #${prNumber}`}</span>
                 <span className="text-[10px] text-muted">
-                  #{prNumber} · {prState}
+                  #{prNumber} ·{" "}
+                  {t(
+                    PR_STATUS_LABEL[
+                      describePrStatus(
+                        prState,
+                        prChecksStatus,
+                        {
+                          reviewDecision: prReviewDecision,
+                          mergeable: prMergeable,
+                          mergeStateStatus: prMergeStateStatus,
+                        },
+                        prIsInMergeQueue,
+                      )
+                    ],
+                  )}
                 </span>
               </div>
             </Tooltip.Content>
@@ -457,7 +484,7 @@ function BranchRowBody(props: {
             <button
               type="button"
               aria-label={t`Delete ${branch.name}`}
-              className="flex items-center justify-center rounded border-0 bg-transparent p-0 text-muted/55 opacity-0 transition hover:text-danger group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"
+              className="flex items-center justify-center rounded border-0 bg-transparent p-0 text-muted/55 opacity-0 transition hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"
               onPointerDown={(e) => e.stopPropagation()}
               onPointerUp={(e) => e.stopPropagation()}
               onClick={(e) => {
@@ -494,7 +521,7 @@ function RowToggle(props: {
           type="button"
           aria-label={props.label}
           aria-pressed={props.isOn}
-          className={`flex items-center justify-center rounded border-0 bg-transparent p-0 transition ${props.isOn ? "text-foreground" : "text-muted/55 opacity-0 hover:text-foreground group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"}`}
+          className={`flex items-center justify-center rounded border-0 bg-transparent p-0 transition ${props.isOn ? "text-foreground" : "text-muted/55 opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"}`}
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}
           onClick={(e) => {

@@ -50,6 +50,11 @@ import {
 } from "../composer/composerMcpServers";
 import { openAttachmentLightbox } from "../composer/ImageLightbox";
 import {
+  deliverComposerImages,
+  useComposerImageTarget,
+  type ComposerImage,
+} from "../composer/composerImageTargets";
+import {
   pluginLabelsForMcpServers,
   pluginMentionsForAvailableMcp,
   withoutPluginBackedMcpMentions,
@@ -82,7 +87,10 @@ import {
 } from "@/renderer/state/composerInputInbox";
 import { useComposerUiStore } from "@/renderer/state/composerUiStore";
 import { useGitStore } from "@/renderer/state/gitStore";
+import { resolvePickDestination } from "@/renderer/state/pickDestination";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { stageCanvasAreasInTerminal } from "@/renderer/actions/canvasAreaActions";
+import type { CanvasAreaPrompt } from "@/shared/canvasAreaPrompt";
 import { isDraftContentNonEmpty, type DraftContent } from "@/renderer/state/slices/types";
 import { useThread } from "@/renderer/state/useThread";
 import { useThreadDocksSummary } from "./useThreadDocksSummary";
@@ -1043,6 +1051,47 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     useRevertedPromptStore.getState().consume(thread.id);
     useAppStore.getState().requestComposerFocus(thread.id);
   });
+  function attachImage(file: File, area?: Partial<CanvasAreaPrompt>) {
+    void attachments
+      .addClipboardImage(file, area)
+      .catch((error: unknown) => toast.danger(friendlyError(error)));
+  }
+  // Publish the rendered presentation + collapsed state so the browser element
+  // picker can decide whether a pick should go to the terminal or the composer.
+  // Before the image target below, which asks as soon as it gets waiting images.
+  useEffect(() => {
+    setComposerUi(thread.id, { presentation: presentationMode, collapsed: isComposerCollapsed });
+  }, [thread.id, presentationMode, isComposerCollapsed, setComposerUi]);
+  useEffect(() => {
+    return () => useComposerUiStore.getState().clearComposerUi(thread.id);
+  }, [thread.id]);
+  // Sending clears the composer, so it takes no images until that settles.
+  useComposerImageTarget(thread.id, editorMounted && !isSubmitting, (images) => {
+    // Canvas prompts go where browser element picks go in a CLI thread.
+    if (images.some((image) => image.prompt) && resolvePickDestination(thread.id) === "terminal") {
+      const originThreadId = thread.id;
+      void stageCanvasAreasInTerminal(thread, images).then(
+        () => toast.success(t`Sent selection to terminal.`),
+        (error: unknown) => {
+          console.error("[canvas] failed to stage terminal input", error);
+          // By now this composer may show another thread, which must not get them.
+          if (composerMountedRef.current && composerSessionRef.current.threadId === originThreadId)
+            addComposerImages(images);
+          else deliverComposerImages(originThreadId, images);
+          toast.warning(t`Terminal not ready — added selection to composer.`);
+        },
+      );
+      return;
+    }
+    addComposerImages(images);
+  });
+  function addComposerImages(images: readonly ComposerImage[]) {
+    for (const { file, ...area } of images) attachImage(file, area);
+    if (compactLayout) return;
+    // A collapsed terminal composer would hide the new attachment.
+    setComposerCollapsed(false);
+    useAppStore.getState().requestComposerFocus(thread.id);
+  }
   const pendingComposerInputs = useComposerInputInbox((s) => s.itemsByComposer[thread.id]);
   const fallbackComposerInboxKey = thread.worktreePath
     ? worktreeComposerInboxKey(thread.projectId, thread.worktreePath)
@@ -1186,15 +1235,6 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     window.addEventListener("poracode:paste-to-composer", handlePasteToComposer);
     return () => window.removeEventListener("poracode:paste-to-composer", handlePasteToComposer);
   }, []);
-
-  // Publish the rendered presentation + collapsed state so the browser element
-  // picker can decide whether a pick should go to the terminal or the composer.
-  useEffect(() => {
-    setComposerUi(thread.id, { presentation: presentationMode, collapsed: isComposerCollapsed });
-  }, [thread.id, presentationMode, isComposerCollapsed, setComposerUi]);
-  useEffect(() => {
-    return () => useComposerUiStore.getState().clearComposerUi(thread.id);
-  }, [thread.id]);
 
   const pendingComposerFocusThreadId = useAppStore((s) => s.pendingComposerFocusThreadId);
   useEffect(() => {
@@ -1432,6 +1472,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                               idx,
                               attachmentImageUrlForPath,
                               remoteImageReadiness,
+                              thread.id,
                             );
                           }
                         }}
@@ -1446,6 +1487,9 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                       <MentionInput
                         ref={mentionRef}
                         voiceInputRef={voiceInputRef}
+                        submitsEmpty={attachments.attachments.some(
+                          (attachment) => attachment.prompt,
+                        )}
                         autoFocus={shouldAutoFocusComposer} // eslint-disable-line jsx-a11y/no-autofocus -- Electron is always desktop; the PWA enables this only for desktop-like input
                         compact
                         disabled={!(showServerComposer || showTerminalComposer)}
@@ -1496,11 +1540,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                             canSubmit,
                           )
                         }
-                        onPasteImage={(file: File) => {
-                          void attachments
-                            .addClipboardImage(file)
-                            .catch((error: unknown) => toast.danger(friendlyError(error)));
-                        }}
+                        onPasteImage={(file) => attachImage(file)}
                         onInterceptKey={(e) => {
                           if (!usesTerminalPresentation && e.key === "Enter") {
                             if (e.nativeEvent.isComposing || e.keyCode === 229) return true;
@@ -1683,12 +1723,15 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                     onSubmit={() =>
                       dictation.submitAfterDictation((afterDictation) => {
                         const segments = mentionRef.current?.serializeSegments() ?? [];
+                        const fallback = prompt.trim();
                         // The `prompt` fallback is not tied to the editor, so it
                         // must not stand in for a transcript that found no speech.
+                        // An empty one stays out: the composer clears only while
+                        // it still holds exactly what was submitted.
                         (afterDictation ? submitPromptRef.current : submitPrompt)?.(
-                          segments.length > 0 || afterDictation
+                          segments.length > 0 || afterDictation || !fallback
                             ? segments
-                            : [{ kind: "text", content: prompt.trim() }],
+                            : [{ kind: "text", content: fallback }],
                         );
                       }, canSubmit)
                     }

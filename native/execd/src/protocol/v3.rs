@@ -9,7 +9,7 @@ use base64::Engine as _;
 pub const VERSION: u64 = super::PROTOCOL_VERSION;
 pub const INVENTORY_CAPABILITY: &str = "executor-inventory-pages-v1";
 #[cfg(windows)]
-pub const CAPABILITIES: [&str; 10] = [
+pub const CAPABILITIES: [&str; 12] = [
     "windows-conpty-v2",
     "executor-inventory-v2",
     "epoch-barrier-v1",
@@ -20,9 +20,11 @@ pub const CAPABILITIES: [&str; 10] = [
     "execution-readoption-v1",
     "stream-writeback-v1",
     "pipe-custody-v1",
+    "pipe-stderr-merge-v1",
+    "pipe-stderr-tail-v1",
 ];
 #[cfg(unix)]
-pub const CAPABILITIES: [&str; 10] = [
+pub const CAPABILITIES: [&str; 12] = [
     "posix-pty-v1",
     "executor-inventory-v2",
     "epoch-barrier-v1",
@@ -33,6 +35,8 @@ pub const CAPABILITIES: [&str; 10] = [
     "lease-renewal-v1",
     "execution-readoption-v1",
     "stream-writeback-v1",
+    "pipe-stderr-merge-v1",
+    "pipe-stderr-tail-v1",
 ];
 #[cfg(not(any(windows, unix)))]
 pub const CAPABILITIES: [&str; 9] = [
@@ -252,6 +256,8 @@ fn start_mode(fields: &mut Map<String, Value>) -> Result<StartMode, ()> {
         Some(Value::String(mode)) => match mode.as_str() {
             "pty" => Ok(StartMode::Pty),
             "pipe" => Ok(StartMode::Pipe),
+            "pipe-merged" => Ok(StartMode::PipeMerged),
+            "pipe-tail" => Ok(StartMode::PipeTail),
             _ => Err(()),
         },
         Some(_) => Err(()),
@@ -285,6 +291,10 @@ pub enum Request {
         preserved_stream_generation_id: String,
     },
     Renew(Execution),
+    StderrTake {
+        execution: Execution,
+        take_id: u64,
+    },
     OutputAck {
         execution: Execution,
         committed_high_water_byte: u64,
@@ -418,6 +428,11 @@ fn parse_version(bytes: &[u8], root_id: &str, version: u64) -> Result<Request, (
             }
         }
         "renew" => Request::Renew(execution(&mut f)?),
+        "stderr-take" => {
+            let execution = execution(&mut f)?;
+            let take_id = positive(&mut f, "takeId")?;
+            Request::StderrTake { execution, take_id }
+        }
         "output-ack" => {
             let execution = execution(&mut f)?;
             let committed_high_water_byte = cursor(&mut f, "committedHighWaterByte")?;
@@ -639,8 +654,32 @@ mod tests {
             parsed_mode(start_frame(Some(json!("pipe")))),
             Ok(StartMode::Pipe)
         );
+        assert_eq!(
+            parsed_mode(start_frame(Some(json!("pipe-merged")))),
+            Ok(StartMode::PipeMerged)
+        );
+        assert_eq!(
+            parsed_mode(start_frame(Some(json!("pipe-tail")))),
+            Ok(StartMode::PipeTail)
+        );
         assert_eq!(parsed_mode(start_frame(Some(json!("screen")))), Err(()));
         assert_eq!(parsed_mode(start_frame(Some(json!(1)))), Err(()));
+    }
+
+    #[test]
+    fn a_stderr_take_names_one_execution_and_is_closed() {
+        let mut frame = json!({"v":5,"rootId":ROOT,"type":"stderr-take",
+            "operationId":INSTANCE,"operationSeq":1,"executionGenerationId":INSTANCE,
+            "leaseId":ROOT,"streamGenerationId":ROOT,"takeId":7});
+        assert!(matches!(
+            parse(frame.to_string().as_bytes(), ROOT),
+            Ok(Request::StderrTake { take_id: 7, .. })
+        ));
+        frame["takeId"] = json!(0);
+        assert!(parse(frame.to_string().as_bytes(), ROOT).is_err());
+        frame["takeId"] = json!(1);
+        frame["extra"] = json!(true);
+        assert!(parse(frame.to_string().as_bytes(), ROOT).is_err());
     }
 
     #[test]

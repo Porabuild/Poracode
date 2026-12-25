@@ -69,9 +69,33 @@ export const usePrMergeStateStatus = makePrFieldSelector("mergeStateStatus");
 export const usePrMergeable = makePrFieldSelector("mergeable");
 export const usePrBaseBranch = makePrFieldSelector("baseBranch");
 export const usePrViewerDidAuthor = makePrFieldSelector("viewerDidAuthor");
+export const usePrIsMergeQueueEnabled = makePrFieldSelector("isMergeQueueEnabled");
+export const usePrIsInMergeQueue = makePrFieldSelector("isInMergeQueue");
+export const usePrMergeQueue = makePrFieldSelector("mergeQueue");
+export const usePrStackMembership = makePrFieldSelector("stack");
 
 export function useHasPr(key: string | undefined): boolean {
   return useGitStore((s) => Boolean(key && s.prData[key]));
+}
+
+/** Why it is unknown whether a branch has a PR, or undefined once a lookup answered. */
+export function selectPrLookupError(
+  state: ReturnType<typeof useGitStore.getState>,
+  projectId: string,
+  branch: string | undefined,
+): string | undefined {
+  return branch ? state.prLookupErrors[buildBranchNamePrKey(projectId, branch)] : undefined;
+}
+
+/** Without a lookup that answered, "no PR" is a guess, so none may be offered. */
+export function isPrLookupBlocked(
+  state: ReturnType<typeof useGitStore.getState>,
+  projectId: string,
+  branch: string | undefined,
+): boolean {
+  return Boolean(
+    state.githubPollingProblems[projectId] || selectPrLookupError(state, projectId, branch),
+  );
 }
 
 export function useSourceBranch(key: string | undefined): string | null | undefined {

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -8,18 +8,21 @@ import { promisify } from "node:util";
 import { resolveSmokeRendererMode, SMOKE_RENDERER_MODES } from "./smoke-runner-cli.mjs";
 import {
   assertWithin,
+  copyFileKeepingTime,
   copyRuntimeDependencies,
-  copyTree,
   hashTree,
+  phaseTimer,
 } from "./smoke-runtime-files.mjs";
 
 const execute = promisify(execFile);
-const SOURCE_PATHS = [
+export const SOURCE_PATHS = Object.freeze([
   "src",
   "packages",
   "resources",
   "build",
   "native",
+  "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json",
+  "protocol/remote/v3/generated/ir.json",
   "scripts",
   "package.json",
   "bun.lock",
@@ -32,7 +35,10 @@ const SOURCE_PATHS = [
   "index.html",
   "public",
   ".agents/skills/interactive-testing",
-];
+]);
+
+/** Test files never reach the built app, so editing one does not make a session stale. */
+const TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/u;
 
 /** Snapshot source and build into a fresh session root; checkout rebuilds cannot change lazy children. */
 export async function prepareSmokeRuntime({
@@ -56,16 +62,20 @@ export async function prepareSmokeRuntime({
   await mkdir(root, { recursive: true });
   await mkdir(appRoot); // Reusing an old runtime would mix revisions or remove another owner's build.
   await writeFile(join(appRoot, ".smoke-owner"), ownerToken);
-  const source = await snapshotSource(repoRoot, appRoot);
+  const phases = phaseTimer();
+  const source = await phases.run("source snapshot", () => snapshotSource(repoRoot, appRoot));
   const buildRuntime = build ?? (await import("./smoke-runtime-build.mjs")).buildSmokeRuntime;
   const { dependencies } = await buildRuntime({
     repoRoot,
     appRoot,
     rendererViteHMR: mode === SMOKE_RENDERER_MODES.hmr,
     rendererProd: mode === SMOKE_RENDERER_MODES.production,
+    phases,
   });
-  await rm(join(appRoot, "node_modules"), { recursive: true, force: true });
-  const native = await copyRuntimeDependencies(repoRoot, appRoot, dependencies);
+  const native = await phases.run("runtime dependencies", async () => {
+    await rm(join(appRoot, "node_modules"), { recursive: true, force: true });
+    return copyRuntimeDependencies(repoRoot, appRoot, dependencies);
+  });
   if (dependencies.includes("electron")) await validateSmokeNativeDependencies(appRoot);
   const manifest = JSON.parse(await readFile(join(appRoot, "package.json"), "utf8"));
   await writeFile(
@@ -81,7 +91,7 @@ export async function prepareSmokeRuntime({
       2,
     )}\n`,
   );
-  const artifact = await hashTree(appRoot);
+  const artifact = await phases.run("artifact hash", () => hashTree(appRoot));
   const runtime = {
     formatVersion: 1,
     ownerToken,
@@ -94,30 +104,36 @@ export async function prepareSmokeRuntime({
     packages: native.packages,
     renderer: mode,
     rendererMode: mode,
+    timings: phases.timings,
   };
   await writeFile(join(root, "runtime-manifest.json"), `${JSON.stringify(runtime, null, 2)}\n`);
   return runtime;
 }
 
-async function sourceFiles(repoRoot) {
+export async function sourceFiles(repoRoot) {
   const { stdout: listed } = await execute(
     "git",
     ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...SOURCE_PATHS],
     { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 },
   );
-  return new Set(listed.split("\0").filter(Boolean));
+  return new Set(listed.split("\0").filter((name) => name && !TEST_FILE_RE.test(name)));
 }
 
 async function snapshotSource(repoRoot, appRoot) {
   const files = await sourceFiles(repoRoot);
+  const directories = new Set();
   for (const name of [...files].sort()) {
     const source = join(repoRoot, name);
     const target = join(appRoot, name);
     assertWithin(repoRoot, source);
     assertWithin(appRoot, target);
-    await mkdir(dirname(target), { recursive: true });
+    // This runs in the dedicated build child. Avoid a thread-pool round trip
+    // for every filesystem operation on thousands of individual source files.
+    const directory = dirname(target);
+    if (!directories.has(directory)) mkdirSync(directory, { recursive: true });
+    directories.add(directory);
     try {
-      await copyTree(source, target);
+      copyFileKeepingTime(source, target);
     } catch (error) {
       // A tracked deletion belongs to the dirty source snapshot too.
       if (error.code !== "ENOENT") throw error;
@@ -277,5 +293,10 @@ export async function removeSmokeRuntime(runtime, root) {
   }
   if (owner !== runtime.ownerToken)
     throw new Error("Refusing to remove a runtime owned by another session.");
-  await rm(runtime.appRoot, { recursive: true, force: true });
+  // Windows can hold a descendant's cwd briefly after the launcher exits.
+  await rm(runtime.appRoot, {
+    recursive: true,
+    force: true,
+    maxRetries: process.platform === "win32" ? 5 : 0,
+  });
 }

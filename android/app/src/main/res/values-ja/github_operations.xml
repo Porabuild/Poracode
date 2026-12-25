@@ -43,4 +43,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">実行 #%1$d · 試行 %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">キュー待ち</string>
+    <string name="github_pr_queued_position">キュー待ち #%1$d</string>
+    <string name="github_merge_queue_add">マージキューに追加</string>
+    <string name="github_merge_queue_remove">マージキューから削除</string>
+    <string name="github_merge_queue_confirm_notice">マージ前に最新のベースブランチに対してチェックを実行できるよう、このプルリクエストをマージキューに追加します。</string>
+    <string name="github_merge_queue_removed">マージキューから削除されました</string>
+    <string name="github_merge_queue_removed_checks_failed">マージキューから削除されました: チェック失敗</string>
+    <string name="github_merge_queue_removed_conflict">マージキューから削除されました: マージコンフリクト</string>
+    <string name="github_stack_pill">スタック %1$d/%2$d</string>
+    <string name="github_stack_title">スタックされたプルリクエスト</string>
+    <string name="github_stack_number">スタック #%1$d</string>
+    <string name="github_stack_link">GitHubでリンク</string>
+    <string name="github_stack_restack">リスタック</string>
+    <string name="github_stack_restack_confirm_title">%1$d件のプルリクエストをリスタックしますか？</string>
+    <string name="github_stack_restack_confirm_message">分離されたワークスペースで各オープンレイヤーを更新後の親ブランチへリベースし、lease付きでプッシュします。</string>
+    <string name="github_stack_merge">スタックをマージ</string>
+    <string name="github_stack_draft_blocker">下位レイヤーにドラフトPRが含まれています。</string>
+    <string name="github_stack_closed_blocker">下位レイヤーにクローズ済みPRが含まれています。</string>
+    <string name="github_stack_missing_sha_blocker">スタックをマージする前に更新してヘッドコミットを読み込んでください。</string>
+    <string name="github_linked_pull_requests">リンクされたプルリクエスト</string>
+    <string name="github_unlink_from_thread">スレッドからリンク解除</string>
 </resources>

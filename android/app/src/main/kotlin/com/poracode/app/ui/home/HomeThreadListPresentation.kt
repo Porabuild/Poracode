@@ -6,11 +6,13 @@ import com.poracode.app.session.HostPresentation
 
 internal sealed interface HomeThreadListEntry {
     val id: String
+    val isPinned: Boolean
 
     data class Thread(
         val item: HostPresentation.UnifiedThreadItem,
     ) : HomeThreadListEntry {
         override val id: String = item.id
+        override val isPinned: Boolean = item.thread.isStarred
     }
 
     data class Worktree(
@@ -22,6 +24,7 @@ internal sealed interface HomeThreadListEntry {
         val branch: String,
         val threads: List<HostPresentation.UnifiedThreadItem>,
     ) : HomeThreadListEntry {
+        override val isPinned: Boolean = threads.any { it.thread.isStarred }
         val updatedAt: String = threads.maxOfOrNull { it.thread.updatedAt }.orEmpty()
     }
 }
@@ -103,6 +106,10 @@ internal object HomeThreadListPresentation {
             }
         }
     }
+
+    /** First unpinned entry after the leading pinned ones; null when only one kind is listed. */
+    fun pinnedGapEntryId(entries: List<HomeThreadListEntry>): String? =
+        entries.firstOrNull { !it.isPinned }?.id?.takeIf { entries.first().isPinned }
 
     fun filter(
         items: List<HostPresentation.UnifiedThreadItem>,

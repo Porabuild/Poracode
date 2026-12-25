@@ -6,9 +6,7 @@ import { NativeShellListeners } from "@/shared/host/nativeShellListeners";
 // Electron-free services (Chrome bridge, computer-use ingress) are composed by
 // the shared module, while device-local SSH runs natively inside `poracode-hostd`.
 
-import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
 import { app, session as electronSession } from "electron";
 import type { PoracodePaths } from "@/shared/poracodePaths";
 import type { ShellStateStore } from "./backend/BackendStateStore";
@@ -29,6 +27,7 @@ import type { DesktopBrowserNativeControl } from "./desktopAppBackendHost";
 import { setComputerUseThreads, type DesktopResourceDirs } from "./desktopAppShell";
 import { safeStorageHealth } from "./safeStorageHealth";
 import { desktopApp, requirePoracodePaths } from "./desktopAppState";
+import { observeVisibleBalances } from "./usageLogin/visibleBalance";
 import { readSharedSettingsFile } from "@/shared/host/sharedSettingsFile";
 import { chromeNativeHostEnabled } from "@/shared/host/browser/external/chromeNativeHost";
 import { ensureMainWindow, focusBrowserExtractWindow } from "./desktopAppWindows";
@@ -49,17 +48,6 @@ export interface DesktopHostServices {
   readonly browser: DesktopBrowserNativeControl;
   /** Joins the browser watch stop and the remote gateway dispose (quit). */
   disposeBrowserGateway(): Promise<void>;
-}
-
-/**
- * Resolve the immutable release archive the artifact pipeline may ship
- * (`resources/ssh-runtime-archive/{manifest.json,<archive>}`). Local native
- * rebuilds can leave an archive with a matching JavaScript source hash.
- */
-export function resolvePreassembledSshRuntimeArchiveDir(): string | undefined {
-  if (!app.isPackaged) return undefined;
-  const dir = join(process.resourcesPath, "ssh-runtime-archive");
-  return existsSync(join(dir, "manifest.json")) ? dir : undefined;
 }
 
 export async function createDesktopHostServices(
@@ -83,6 +71,18 @@ export async function createDesktopHostServices(
     },
   );
   desktopApp.browserPanelManager = panelManager;
+  const stopBalances = observeVisibleBalances(
+    panelManager,
+    deps.paths.cacheDir,
+    (id, defaultMinutes) => {
+      const usage = readSharedSettingsFile(deps.paths.settingsPath).usage;
+      if (!usage.autoRefresh || usage.disabledProviders.includes(id)) return 0;
+      return (
+        usage.providerRefreshIntervals[id] ?? Math.max(usage.refreshIntervalMinutes, defaultMinutes)
+      );
+    },
+    (id) => deps.backendHost.call("refreshProviderUsage", { providerIds: [id], force: true }),
+  );
   const listeners = new NativeShellListeners();
   const browserMcpIngress = new BrowserMcpIngress(listeners);
   const remoteBrowserGateway = new RemoteBrowserGateway(() => desktopApp.browserPanelManager);
@@ -181,6 +181,7 @@ export async function createDesktopHostServices(
     browser,
     disposeBrowserGateway: () => {
       gatewayDisposed ??= (async () => {
+        stopBalances();
         browser.stopWatch();
         remoteBrowserGateway.dispose();
       })();

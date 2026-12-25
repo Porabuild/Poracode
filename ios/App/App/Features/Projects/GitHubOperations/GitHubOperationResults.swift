@@ -123,6 +123,12 @@ struct GitHubPullRequestSummary: Identifiable, Equatable, Sendable {
   var reviewRequested: Bool?
   var forgeSourceData: Data?
   var labels: [GitHubReviewLabel] = []
+  var isInMergeQueue: Bool? = nil
+  var isMergeQueueEnabled: Bool? = nil
+  var mergeQueuePosition: Int64? = nil
+  var mergeQueueState: String? = nil
+  var stackPosition: Int64? = nil
+  var stackSize: Int64? = nil
 
   var id: Int64 { number }
 }
@@ -249,7 +255,13 @@ enum GitHubResultProjection {
       deletions: object["deletions"]?.integerValue,
       reviewRequested: object["reviewRequested"]?.boolValue,
       forgeSourceData: source["source"].flatMap { try? JSONEncoder().encode($0) },
-      labels: labels(object["labels"])
+      labels: labels(object["labels"]),
+      isInMergeQueue: source["isInMergeQueue"]?.boolValue,
+      isMergeQueueEnabled: source["isMergeQueueEnabled"]?.boolValue,
+      mergeQueuePosition: source["mergeQueue"]?.objectValue?["position"]?.integerValue,
+      mergeQueueState: source["mergeQueue"]?.objectValue?["state"]?.stringValue,
+      stackPosition: source["stack"]?.objectValue?["position"]?.integerValue,
+      stackSize: source["stack"]?.objectValue?["size"]?.integerValue
     )
   }
 

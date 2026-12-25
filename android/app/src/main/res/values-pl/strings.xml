@@ -66,7 +66,7 @@
     <string name="failed_load_projects">Nie udało się załadować projektów</string>
     <string name="no_open_threads">Brak otwartych wątków</string>
     <string name="untitled_thread">Wątek bez tytułu</string>
-    <string name="starred">oznaczony gwiazdką</string>
+    <string name="starred">Przypięty</string>
     <string name="project_expanded">rozwinięty</string>
     <string name="project_collapsed">zwinięty</string>
     <string name="project_content_description">Projekt %1$s, %2$s</string>

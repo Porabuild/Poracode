@@ -27,6 +27,7 @@ export interface GitReviewOverlayProps {
   worktreePath?: string | undefined;
   onMergeAndRemove?: (() => void) | undefined;
   onClose: () => void;
+  threadId?: string | undefined;
 }
 
 export function GitReviewOverlay(props: GitReviewOverlayProps) {
@@ -47,6 +48,7 @@ function DesktopGitReviewOverlay(props: GitReviewOverlayProps) {
     worktreePath,
     onMergeAndRemove,
     onClose,
+    threadId,
   } = props;
   const { t } = useLingui();
   const effectiveLocation = locationOverride ?? project.location;
@@ -141,8 +143,7 @@ function DesktopGitReviewOverlay(props: GitReviewOverlayProps) {
       }
       // Manual refresh runs a full sync: git fetch + project snapshot
       // (status, branches, worktrees, gh check) + per-worktree status +
-      // source-branch info + PR data. Matches the periodic fetchRemotes path
-      // in useGitRefresh so the button surface and background loop converge.
+      // source-branch info + PR data.
       await refreshGitProject({ id: project.id, location: project.location }, "manual", "full", {
         fetchRemote: true,
       });
@@ -339,6 +340,7 @@ function DesktopGitReviewOverlay(props: GitReviewOverlayProps) {
             })
           }
           statusKey={statusKey}
+          {...(threadId ? { threadId } : {})}
         />
       }
       content={

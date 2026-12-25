@@ -9,8 +9,10 @@ enum class ForgeReviewOperation(val wireName: String) {
     ClosePr("forgeClosePr"),
     ConvertPrToDraft("forgeConvertPrToDraft"),
     CreatePr("forgeCreatePr"),
+    DequeuePr("forgeDequeuePr"),
     EditPr("forgeEditPr"),
     EditPrComment("forgeEditPrComment"),
+    EnqueuePr("forgeEnqueuePr"),
     GetPrChecks("forgeGetPrChecks"),
     GetPrDetails("forgeGetPrDetails"),
     GetPrDiff("forgeGetPrDiff"),
@@ -18,8 +20,10 @@ enum class ForgeReviewOperation(val wireName: String) {
     GetPrForBranch("forgeGetPrForBranch"),
     GetPrReviewComments("forgeGetPrReviewComments"),
     GetPrReviewGuide("forgeGetPrReviewGuide"),
+    GetPrStack("forgeGetPrStack"),
     GetPrViewedFiles("forgeGetPrViewedFiles"),
     GetRepository("forgeGetRepository"),
+    LinkPrStack("forgeLinkPrStack"),
     ListPrLabelCandidates("forgeListPrLabelCandidates"),
     ListPrReviewerCandidates("forgeListPrReviewerCandidates"),
     ListPrs("forgeListPrs"),
@@ -27,9 +31,11 @@ enum class ForgeReviewOperation(val wireName: String) {
     MarkPrReady("forgeMarkPrReady"),
     MergePr("forgeMergePr"),
     MergePrAtHead("forgeMergePrAtHead"),
+    MergePrStack("forgeMergePrStack"),
     PostPrComment("forgePostPrComment"),
     ReopenPr("forgeReopenPr"),
     RequestPrReviewers("forgeRequestPrReviewers"),
+    RestackPr("forgeRestackPr"),
     SetPrFileViewed("forgeSetPrFileViewed"),
     SetPrLabels("forgeSetPrLabels"),
     SubmitPrReview("forgeSubmitPrReview"),
@@ -80,8 +86,10 @@ private fun ForgeReviewOperation.requestCodec(): RemoteRootCodec<*> = when (this
     ForgeReviewOperation.ClosePr -> RemoteRootCodecs.procedureU2EForgeClosePrU2ERequest
     ForgeReviewOperation.ConvertPrToDraft -> RemoteRootCodecs.procedureU2EForgeConvertPrToDraftU2ERequest
     ForgeReviewOperation.CreatePr -> RemoteRootCodecs.procedureU2EForgeCreatePrU2ERequest
+    ForgeReviewOperation.DequeuePr -> RemoteRootCodecs.procedureU2EForgeDequeuePrU2ERequest
     ForgeReviewOperation.EditPr -> RemoteRootCodecs.procedureU2EForgeEditPrU2ERequest
     ForgeReviewOperation.EditPrComment -> RemoteRootCodecs.procedureU2EForgeEditPrCommentU2ERequest
+    ForgeReviewOperation.EnqueuePr -> RemoteRootCodecs.procedureU2EForgeEnqueuePrU2ERequest
     ForgeReviewOperation.GetPrChecks -> RemoteRootCodecs.procedureU2EForgeGetPrChecksU2ERequest
     ForgeReviewOperation.GetPrDetails -> RemoteRootCodecs.procedureU2EForgeGetPrDetailsU2ERequest
     ForgeReviewOperation.GetPrDiff -> RemoteRootCodecs.procedureU2EForgeGetPrDiffU2ERequest
@@ -89,8 +97,10 @@ private fun ForgeReviewOperation.requestCodec(): RemoteRootCodec<*> = when (this
     ForgeReviewOperation.GetPrForBranch -> RemoteRootCodecs.procedureU2EForgeGetPrForBranchU2ERequest
     ForgeReviewOperation.GetPrReviewComments -> RemoteRootCodecs.procedureU2EForgeGetPrReviewCommentsU2ERequest
     ForgeReviewOperation.GetPrReviewGuide -> RemoteRootCodecs.procedureU2EForgeGetPrReviewGuideU2ERequest
+    ForgeReviewOperation.GetPrStack -> RemoteRootCodecs.procedureU2EForgeGetPrStackU2ERequest
     ForgeReviewOperation.GetPrViewedFiles -> RemoteRootCodecs.procedureU2EForgeGetPrViewedFilesU2ERequest
     ForgeReviewOperation.GetRepository -> RemoteRootCodecs.procedureU2EForgeGetRepositoryU2ERequest
+    ForgeReviewOperation.LinkPrStack -> RemoteRootCodecs.procedureU2EForgeLinkPrStackU2ERequest
     ForgeReviewOperation.ListPrLabelCandidates -> RemoteRootCodecs.procedureU2EForgeListPrLabelCandidatesU2ERequest
     ForgeReviewOperation.ListPrReviewerCandidates -> RemoteRootCodecs.procedureU2EForgeListPrReviewerCandidatesU2ERequest
     ForgeReviewOperation.ListPrs -> RemoteRootCodecs.procedureU2EForgeListPrsU2ERequest
@@ -98,9 +108,11 @@ private fun ForgeReviewOperation.requestCodec(): RemoteRootCodec<*> = when (this
     ForgeReviewOperation.MarkPrReady -> RemoteRootCodecs.procedureU2EForgeMarkPrReadyU2ERequest
     ForgeReviewOperation.MergePr -> RemoteRootCodecs.procedureU2EForgeMergePrU2ERequest
     ForgeReviewOperation.MergePrAtHead -> RemoteRootCodecs.procedureU2EForgeMergePrAtHeadU2ERequest
+    ForgeReviewOperation.MergePrStack -> RemoteRootCodecs.procedureU2EForgeMergePrStackU2ERequest
     ForgeReviewOperation.PostPrComment -> RemoteRootCodecs.procedureU2EForgePostPrCommentU2ERequest
     ForgeReviewOperation.ReopenPr -> RemoteRootCodecs.procedureU2EForgeReopenPrU2ERequest
     ForgeReviewOperation.RequestPrReviewers -> RemoteRootCodecs.procedureU2EForgeRequestPrReviewersU2ERequest
+    ForgeReviewOperation.RestackPr -> RemoteRootCodecs.procedureU2EForgeRestackPrU2ERequest
     ForgeReviewOperation.SetPrFileViewed -> RemoteRootCodecs.procedureU2EForgeSetPrFileViewedU2ERequest
     ForgeReviewOperation.SetPrLabels -> RemoteRootCodecs.procedureU2EForgeSetPrLabelsU2ERequest
     ForgeReviewOperation.SubmitPrReview -> RemoteRootCodecs.procedureU2EForgeSubmitPrReviewU2ERequest
@@ -112,8 +124,10 @@ private fun ForgeReviewOperation.resultCodec(): RemoteRootCodec<*>? = when (this
     ForgeReviewOperation.ClosePr -> null
     ForgeReviewOperation.ConvertPrToDraft -> null
     ForgeReviewOperation.CreatePr -> RemoteRootCodecs.procedureU2EForgeCreatePrU2EResult
+    ForgeReviewOperation.DequeuePr -> null
     ForgeReviewOperation.EditPr -> null
     ForgeReviewOperation.EditPrComment -> null
+    ForgeReviewOperation.EnqueuePr -> null
     ForgeReviewOperation.GetPrChecks -> RemoteRootCodecs.procedureU2EForgeGetPrChecksU2EResult
     ForgeReviewOperation.GetPrDetails -> RemoteRootCodecs.procedureU2EForgeGetPrDetailsU2EResult
     ForgeReviewOperation.GetPrDiff -> RemoteRootCodecs.procedureU2EForgeGetPrDiffU2EResult
@@ -121,8 +135,10 @@ private fun ForgeReviewOperation.resultCodec(): RemoteRootCodec<*>? = when (this
     ForgeReviewOperation.GetPrForBranch -> RemoteRootCodecs.procedureU2EForgeGetPrForBranchU2EResult
     ForgeReviewOperation.GetPrReviewComments -> RemoteRootCodecs.procedureU2EForgeGetPrReviewCommentsU2EResult
     ForgeReviewOperation.GetPrReviewGuide -> RemoteRootCodecs.procedureU2EForgeGetPrReviewGuideU2EResult
+    ForgeReviewOperation.GetPrStack -> RemoteRootCodecs.procedureU2EForgeGetPrStackU2EResult
     ForgeReviewOperation.GetPrViewedFiles -> RemoteRootCodecs.procedureU2EForgeGetPrViewedFilesU2EResult
     ForgeReviewOperation.GetRepository -> RemoteRootCodecs.procedureU2EForgeGetRepositoryU2EResult
+    ForgeReviewOperation.LinkPrStack -> RemoteRootCodecs.procedureU2EForgeLinkPrStackU2EResult
     ForgeReviewOperation.ListPrLabelCandidates -> RemoteRootCodecs.procedureU2EForgeListPrLabelCandidatesU2EResult
     ForgeReviewOperation.ListPrReviewerCandidates -> RemoteRootCodecs.procedureU2EForgeListPrReviewerCandidatesU2EResult
     ForgeReviewOperation.ListPrs -> RemoteRootCodecs.procedureU2EForgeListPrsU2EResult
@@ -130,9 +146,11 @@ private fun ForgeReviewOperation.resultCodec(): RemoteRootCodec<*>? = when (this
     ForgeReviewOperation.MarkPrReady -> null
     ForgeReviewOperation.MergePr -> null
     ForgeReviewOperation.MergePrAtHead -> null
+    ForgeReviewOperation.MergePrStack -> RemoteRootCodecs.procedureU2EForgeMergePrStackU2EResult
     ForgeReviewOperation.PostPrComment -> RemoteRootCodecs.procedureU2EForgePostPrCommentU2EResult
     ForgeReviewOperation.ReopenPr -> null
     ForgeReviewOperation.RequestPrReviewers -> null
+    ForgeReviewOperation.RestackPr -> RemoteRootCodecs.procedureU2EForgeRestackPrU2EResult
     ForgeReviewOperation.SetPrFileViewed -> RemoteRootCodecs.procedureU2EForgeSetPrFileViewedU2EResult
     ForgeReviewOperation.SetPrLabels -> null
     ForgeReviewOperation.SubmitPrReview -> null

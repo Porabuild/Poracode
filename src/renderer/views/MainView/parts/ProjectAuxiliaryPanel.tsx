@@ -54,6 +54,7 @@ import { useAppStore } from "@/renderer/state/appStore";
 import { useBrowserPanelStore } from "@/renderer/state/browserPanelStore";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { useFileEditorStore, type FileEditorRootContext } from "@/renderer/state/fileEditorStore";
+import { useForeignPanelContent } from "@/renderer/state/panelFocusScope";
 import { usePanelStore, type GitReviewContext } from "@/renderer/state/panelStore";
 import {
   selectBrowserBridgeServer,
@@ -65,6 +66,7 @@ import {
   closeAllPanels,
   showFilesPanel,
   showGitReviewPanel,
+  toggleThreadInfoPanel,
   undockPanelTab,
 } from "@/renderer/actions/panelActions";
 import { showTerminalPanel } from "@/renderer/actions/terminalActions";
@@ -217,10 +219,13 @@ function ProjectAuxiliaryPanelContent(props: {
   const currentThreadProjectLocation = currentThreadProject
     ? resolveProjectLocation(currentThreadProject.location, currentThreadWorktreePath)
     : undefined;
+  const foreign = useForeignPanelContent();
   const docksInCurrentThread = useThreadDocksPanelAvailable();
-  // Media/file-only threads offer the Docks tab without making media or file
+  // Every thread offers the Thread info tab; pressing it sets the open flag.
+  const showDocksTab = currentThreadProjectId !== undefined;
+  // Media/file-only threads can render Docks without making media or file
   // presence itself an open flag. The explicit threadDocksPanelOpen state still owns dismissal.
-  const docksTabAvailable = docksInCurrentThread || props.mediaOrArtifactsInCurrentThread;
+  const docksContentAvailable = docksInCurrentThread || props.mediaOrArtifactsInCurrentThread;
 
   const gitPanelOpen = !!gitReviewContext && gitReviewAsPanel;
   const filesPanelOpen = filesPanelContext !== null;
@@ -272,7 +277,7 @@ function ProjectAuxiliaryPanelContent(props: {
     if (isBottomDocked(requestedTab)) return false;
     if (requestedTab === "subagent") return subAgentInCurrentThread;
     if (requestedTab === "sideChat") return sideChatPanelOpen && sideChatEntry !== null;
-    if (requestedTab === "docks") return docksTabAvailable;
+    if (requestedTab === "docks") return docksContentAvailable;
     // The browser panel is dismissed out-of-band when its last tab closes (the
     // browser sync clears browserPanelOpen but leaves rightPanelTab pointing at
     // "browser"), so it must honor its open flag even when no plan is present —
@@ -293,13 +298,13 @@ function ProjectAuxiliaryPanelContent(props: {
     if (docksInCurrentThread) return "docks";
     if (subAgentInCurrentThread) return "subagent";
     if (deviceWorkspaceThreadExists && !deviceWorkspaceDetached) return "devices";
-    if (filesPanelOpen && !isBottomDocked("files")) return "files";
-    if (gitPanelOpen && !isBottomDocked("git")) return "git";
+    if (filesPanelOpen && !foreign.files && !isBottomDocked("files")) return "files";
+    if (gitPanelOpen && !foreign.git && !isBottomDocked("git")) return "git";
     if (browserPanelAvailable && browserPanelOpen && !isBottomDocked("browser")) return "browser";
     if (usagePanelOpen && !isBottomDocked("usage")) return "usage";
     if (notesPanelOpen && !isBottomDocked("notes")) return "notes";
     if (portsAvailable && portsPanelOpen) return "ports";
-    if (props.includeTerminal && terminalOpen) return "terminal";
+    if (props.includeTerminal && terminalOpen && !foreign.terminal) return "terminal";
     return "git";
   }
 
@@ -437,7 +442,19 @@ function ProjectAuxiliaryPanelContent(props: {
   const projectName = resolveProjectName();
   const isHomeScope = isHomeProjectId(activeProjectScope()?.projectId);
 
+  const splitTab = rightPanelSplit?.tab;
+  const splitIsForeign =
+    (splitTab === "files" || splitTab === "git" || splitTab === "terminal") && foreign[splitTab];
+
   function resolveNextProjectScope(): PanelProjectScope | null {
+    // A draft opens its own project instead of the previous thread's checkout.
+    if (
+      (foreign.files || foreign.git || foreign.terminal) &&
+      currentProjectId &&
+      !isHomeProjectId(currentProjectId)
+    ) {
+      return { projectId: currentProjectId };
+    }
     return activeProjectScope() ?? fallbackScope();
   }
 
@@ -454,7 +471,15 @@ function ProjectAuxiliaryPanelContent(props: {
   function handleOpenGit() {
     const scope = resolveNextProjectScope();
     if (!scope) return;
-    showGitReviewPanel(scope.projectId, scope.worktreePath);
+    const matchesCurrentThread =
+      currentThreadId !== null &&
+      currentThreadProjectId === scope.projectId &&
+      currentThreadWorktreePath === scope.worktreePath;
+    showGitReviewPanel(
+      scope.projectId,
+      scope.worktreePath,
+      matchesCurrentThread ? currentThreadId : undefined,
+    );
   }
 
   function handleOpenFiles() {
@@ -500,7 +525,7 @@ function ProjectAuxiliaryPanelContent(props: {
   const renderNotesContent =
     notesPanelOpen && notesProjectId !== undefined && !isBottomDocked("notes");
   const renderPortsContent = portsAvailable && portsPanelOpen;
-  const renderDocksContent = docksTabAvailable;
+  const renderDocksContent = docksContentAvailable;
   const renderSubAgentContent = subAgentInCurrentThread;
 
   const panelContent = (
@@ -508,7 +533,12 @@ function ProjectAuxiliaryPanelContent(props: {
       activeTab={activeTab}
       onTabChange={(tab) => {
         if (tab === "subagent" && !renderSubAgentContent) return;
-        if (tab === "docks" && !renderDocksContent) return;
+        if (tab === "docks") {
+          if (currentThreadId && showDocksTab) {
+            toggleThreadInfoPanel(currentThreadId, { wasActive: false });
+          }
+          return;
+        }
         pressTab(tab, () => setRightPanelTab(tab));
       }}
       {...(renderTerminalContent
@@ -675,7 +705,7 @@ function ProjectAuxiliaryPanelContent(props: {
         ? { devicesThreadId: (deviceWorkspaceThreadId ?? currentThreadId)! }
         : {})}
       showPortsTab={portsAvailable}
-      showDocksTab={renderDocksContent}
+      showDocksTab={showDocksTab}
       showSubagentTab={renderSubAgentContent}
       {...(renderSubAgentContent
         ? {
@@ -736,7 +766,7 @@ function ProjectAuxiliaryPanelContent(props: {
         if (threadId !== null) usePanelStore.getState().setDeviceWorkspaceThreadId(threadId);
       }}
       dockedTabs={dockedTabs}
-      {...(rightPanelSplit && !isBottomDocked(rightPanelSplit.tab)
+      {...(rightPanelSplit && !splitIsForeign && !isBottomDocked(rightPanelSplit.tab)
         ? {
             splitTab: rightPanelSplit.tab,
             splitPlacement: rightPanelSplit.placement,

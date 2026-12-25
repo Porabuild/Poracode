@@ -548,8 +548,10 @@ fn request_timeout_emits_error_cancels_upstream_and_drops_late_reply() {
 fn initialize_timeout_releases_gate_without_cancel() {
     let server = MockServer::start(Arc::new(
         |request: RecordedRequest, mut stream: TcpStream| match method_of(&request).as_str() {
+            // Longer than the relay waits, which is also the time it allows the
+            // tools/list below.
             "initialize" => {
-                thread::sleep(Duration::from_millis(800));
+                thread::sleep(Duration::from_secs(5));
                 initialize_response(&request, &mut stream);
             }
             "tools/list" => respond_json(
@@ -560,7 +562,7 @@ fn initialize_timeout_releases_gate_without_cancel() {
             _ => mcp_respond(&mut stream, &request, json!({})),
         },
     ));
-    let config = relay_config_with(&server.url(), "{}", "100", "[]");
+    let config = relay_config_with(&server.url(), "{}", "2000", "[]");
     let mut relay = RelayProcess::spawn(Some(&config), &[]);
     relay.send(&request_line(&json!(1), "initialize", None));
     let line = relay.recv(TIMEOUT).expect("timeout error");

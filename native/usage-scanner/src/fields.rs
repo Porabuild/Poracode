@@ -5,6 +5,8 @@
 //! and token counts, and this module turns one parsed line into a
 //! [`ParsedRecord`].
 
+use memchr::memmem;
+use poracode_json_fields::JsonFields;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -203,142 +205,74 @@ fn dedup_key(value: &Value, fields: &[String]) -> Option<String> {
     any.then_some(key)
 }
 
-#[derive(Default)]
-struct Projection {
-    children: std::collections::BTreeMap<String, Projection>,
-    scalar: bool,
-    full: bool,
+/// Reads records for one [`FieldSpec`], keeping only the fields
+/// [`parse_record`] needs. Build it once and reuse it for every line.
+pub struct RecordParser<'a> {
+    spec: &'a FieldSpec,
+    fields: JsonFields,
+    /// The quoted usage key. A line without it cannot be a usage record.
+    usage_key: Option<memmem::Finder<'static>>,
+    unicode_escape: memmem::Finder<'static>,
 }
 
-impl Projection {
-    fn add(&mut self, path: &str, scalar: bool, full: bool) {
-        let mut node = self;
-        if !path.is_empty() {
-            for part in path.split('.') {
-                node = node.children.entry(part.to_owned()).or_default();
-            }
+impl<'a> RecordParser<'a> {
+    #[must_use]
+    pub fn new(spec: &'a FieldSpec) -> Self {
+        let mut fields = JsonFields::new(
+            token_paths(spec)
+                .into_iter()
+                .chain([spec.model_field.as_str()])
+                .chain(spec.dedup_key_fields.iter().map(String::as_str))
+                .chain(spec.timestamp_field.as_deref())
+                .chain(spec.usage_field.as_deref()),
+        );
+        if let Some(filter) = &spec.record_type {
+            fields = fields.with_subtree(&filter.field);
         }
-        node.scalar |= scalar;
-        node.full |= full;
-    }
-}
-
-struct ProjectSeed<'a>(&'a Projection);
-
-impl<'de> serde::de::DeserializeSeed<'de> for ProjectSeed<'_> {
-    type Value = Value;
-
-    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
-        if self.0.full {
-            return Value::deserialize(deserializer);
+        // `\uXXXX` is the only other JSON spelling of these characters, so a
+        // key made of them is either in the line verbatim or escaped that way.
+        let usage_key = spec
+            .usage_field
+            .as_deref()
+            .and_then(|path| path.rsplit('.').next())
+            .filter(|key| {
+                !key.is_empty()
+                    && key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
+            .map(|key| memmem::Finder::new(&format!("\"{key}\"")).into_owned());
+        Self {
+            spec,
+            fields,
+            usage_key,
+            unicode_escape: memmem::Finder::new(b"\\u"),
         }
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> serde::de::Visitor<'de> for ProjectSeed<'_> {
-    type Value = Value;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-        formatter.write_str("a JSON value")
     }
 
-    fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
-        if self.0.children.is_empty() {
-            while map
-                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
-                .is_some()
-            {}
-            return Ok(Value::Object(serde_json::Map::new()));
+    /// Parse one complete JSONL line. Malformed lines and non-records are `None`.
+    #[must_use]
+    pub fn parse_line(&self, line: &[u8]) -> Option<ParsedRecord> {
+        if let Some(key) = &self.usage_key
+            && key.find(line).is_none()
+            && self.unicode_escape.find(line).is_none()
+        {
+            return None;
         }
-        let mut object = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if let Some(child) = self.0.children.get(&key) {
-                object.insert(key, map.next_value_seed(ProjectSeed(child))?);
-            } else {
-                map.next_value::<serde::de::IgnoredAny>()?;
-            }
+        let text = std::str::from_utf8(line).ok()?.trim();
+        if !text.starts_with('{') {
+            return None;
         }
-        Ok(Value::Object(object))
+        parse_record(&self.fields.parse_str(text).ok()?, self.spec)
     }
 
-    fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut seq: S) -> Result<Value, S::Error> {
-        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-        Ok(Value::Null)
+    /// Parse one record from a line too large to hold in memory.
+    pub fn parse_stream<R: std::io::Read>(
+        &self,
+        reader: R,
+    ) -> Result<Option<ParsedRecord>, serde_json::Error> {
+        Ok(parse_record(&self.fields.parse_reader(reader)?, self.spec))
     }
-
-    fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Value, E> {
-        Ok(if self.0.scalar {
-            Value::Bool(value)
-        } else {
-            Value::Null
-        })
-    }
-
-    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Value, E> {
-        Ok(if self.0.scalar {
-            Value::from(value)
-        } else {
-            Value::Null
-        })
-    }
-
-    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Value, E> {
-        Ok(if self.0.scalar {
-            Value::from(value)
-        } else {
-            Value::Null
-        })
-    }
-
-    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Value, E> {
-        Ok(if self.0.scalar {
-            Value::from(value)
-        } else {
-            Value::Null
-        })
-    }
-
-    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Value, E> {
-        Ok(if self.0.scalar {
-            Value::from(value)
-        } else {
-            Value::Null
-        })
-    }
-
-    fn visit_unit<E: serde::de::Error>(self) -> Result<Value, E> {
-        Ok(Value::Null)
-    }
-}
-
-/// Project only the fields needed by parse_record from a potentially large JSON line.
-pub fn parse_record_stream<R: std::io::Read>(
-    reader: R,
-    spec: &FieldSpec,
-) -> Result<Option<ParsedRecord>, serde_json::Error> {
-    use serde::de::DeserializeSeed;
-    let mut projection = Projection::default();
-    projection.add(&spec.model_field, true, false);
-    for path in token_paths(spec) {
-        projection.add(path, true, false);
-    }
-    for path in &spec.dedup_key_fields {
-        projection.add(path, true, false);
-    }
-    if let Some(path) = &spec.timestamp_field {
-        projection.add(path, true, false);
-    }
-    if let Some(path) = &spec.usage_field {
-        projection.add(path, false, false);
-    }
-    if let Some(filter) = &spec.record_type {
-        projection.add(&filter.field, false, true);
-    }
-    let mut deserializer = serde_json::Deserializer::from_reader(reader);
-    let value = ProjectSeed(&projection).deserialize(&mut deserializer)?;
-    deserializer.end()?;
-    Ok(parse_record(&value, spec))
 }
 
 /// Parse an RFC 3339 timestamp into Unix epoch milliseconds.
@@ -486,7 +420,9 @@ mod tests {
         });
         let bytes = serde_json::to_vec(&value).expect("encode");
         assert_eq!(
-            parse_record_stream(bytes.as_slice(), &spec()).expect("stream"),
+            RecordParser::new(&spec())
+                .parse_stream(bytes.as_slice())
+                .expect("stream"),
             parse_record(&value, &spec())
         );
         struct FailedRead;
@@ -495,8 +431,69 @@ mod tests {
                 Err(std::io::Error::other("read failed"))
             }
         }
-        let error = parse_record_stream(FailedRead, &spec()).expect_err("read error");
+        let error = RecordParser::new(&spec())
+            .parse_stream(FailedRead)
+            .expect_err("read error");
         assert!(error.is_io());
+    }
+
+    #[test]
+    fn line_parser_matches_a_full_parse() {
+        let usage = r#""message":{"id":"m","model":"a","usage":{"input_tokens":3}}"#;
+        let lines = [
+            format!(r#"{{"type":"assistant",{usage}}}"#),
+            format!("  {{\"type\":\"assistant\",{usage}}}\r\n"),
+            // Last duplicate wins, at the top level and nested.
+            format!(r#"{{"type":"user","type":"assistant",{usage}}}"#),
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":1},"usage":{"input_tokens":7}}}"#.into(),
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":1},"usage":null}}"#.into(),
+            // Escaped spellings of the keys the line filter and projection use.
+            r#"{"type":"assistant","message":{"\u0075sage":{"input_tokens":5}}}"#.into(),
+            r#"{"t\u0079pe":"assistant","message":{"usage":{"input_tokens":5}}}"#.into(),
+            // The key only appears as text, or the usage has the wrong type.
+            r#"{"type":"assistant","message":{"content":"\"usage\""}}"#.into(),
+            r#"{"type":"assistant","message":{"content":"usage"}}"#.into(),
+            r#"{"type":"assistant","message":{"usage":[1]}}"#.into(),
+            r#"{"type":"assistant","message":[{"usage":{}}]}"#.into(),
+            format!(r#"{{"type":"assistant",{usage}"#),
+            format!(r#"{{"type":"assistant",{usage}}} x"#),
+            format!(r#"[{{"type":"assistant",{usage}}}]"#),
+            String::new(),
+        ];
+        let without_usage_field = FieldSpec {
+            usage_field: None,
+            ..spec()
+        };
+        for spec in [spec(), without_usage_field] {
+            let parser = RecordParser::new(&spec);
+            for line in &lines {
+                let full = serde_json::from_str::<Value>(line.trim())
+                    .ok()
+                    .and_then(|value| parse_record(&value, &spec));
+                assert_eq!(parser.parse_line(line.as_bytes()), full, "{line}");
+            }
+        }
+        assert!(
+            RecordParser::new(&spec())
+                .parse_line(b"{\"x\":\"\xff\",\"message\":{\"usage\":{}},\"type\":\"assistant\"}")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn odd_values_in_skipped_fields_do_not_discard_the_record() {
+        for skipped in [
+            r#""cut \ud83d""#,
+            "1e999",
+            &format!("{}{}", "[".repeat(200), "]".repeat(200)),
+        ] {
+            let line = format!(
+                r#"{{"type":"assistant","content":{skipped},"message":{{"usage":{{"input_tokens":3}}}}}}"#
+            );
+            let spec = spec();
+            let record = RecordParser::new(&spec).parse_line(line.as_bytes());
+            assert_eq!(record.map(|record| record.tokens.input), Some(3), "{line}");
+        }
     }
 
     #[test]

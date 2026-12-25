@@ -35,9 +35,11 @@ machine; it is kept in sync with the code by
 
 - The browser/PWA client, the CLI, and the native iOS and Android apps send
   no product analytics and no crash reports. The standalone server has no
-  analytics. Its supervisor may send scrubbed crash reports only when the
+  analytics. On the desktop and the standalone server, the Node process that
+  runs JavaScript SDK providers may send scrubbed crash reports, only when the
   shared settings on that data root were opted in (for example, from the
-  desktop). Native crash dumps are only ever sent by the desktop main process.
+  desktop). The Rust host sends no crash reports. Native crash dumps are only
+  ever sent by the desktop main process.
 
 ## Product analytics (PostHog, direct)
 

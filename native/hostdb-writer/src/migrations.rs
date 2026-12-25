@@ -3,6 +3,8 @@
 //! `databaseRegistryDigestText`, `computeDatabaseRegistryDigest`) and the
 //! migrate-mode bootstrap in `src/host/db/connection.ts`.
 
+#[cfg(test)]
+mod contention_tests;
 mod profile;
 pub mod sql;
 pub use profile::validate_managed_profile;
@@ -15,17 +17,16 @@ use std::path::Path;
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 
-use rusqlite::Connection;
-use rusqlite::{OptionalExtension, ffi};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, ffi};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::base_schema::{BASE_SCHEMA_DDL, BASE_SCHEMA_DDL_SHA256};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 84;
+pub const LATEST_SCHEMA_VERSION: i64 = 85;
 pub const REGISTRY_FORMAT_VERSION: i64 = 1;
 pub const PINNED_REGISTRY_DIGEST: &str =
-    "81c37286e54fe75fd6b94d5221da0fb9bf559d753b8b06b91c7e7f654f2fa096";
+    "46744a590a56db03444360c2fd0f415b8f90b01caab81203e529d3bc2ff3f516";
 const REGISTRY_MAGIC: &str = "poracode-database-registry/v1";
 
 /// `(version, name, rollback)` in `DATABASE_MIGRATIONS` order.
@@ -195,6 +196,7 @@ pub const REGISTRY_MIGRATIONS: &[(i64, &str, &str)] = &[
         "terminal stream write-back ledger",
         "rollback-compatible",
     ),
+    (85, "thread pull request links", "rollback-compatible"),
 ];
 
 /// Canonical registry text (format 1), byte-for-byte matching
@@ -336,6 +338,14 @@ fn apply_one(conn: &Connection, version: i64) -> Result<(), String> {
     }
 }
 
+/// Start a transaction that already holds the write lock. Startup shares the
+/// file with a running host, and a deferred transaction that reads before it
+/// writes fails at once, ignoring the busy timeout, when another connection
+/// commits in between. Taking the lock first waits for that commit instead.
+fn write_transaction(conn: &Connection) -> Result<Transaction<'_>, String> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|e| e.to_string())
+}
+
 /// Mirror of `runDatabaseMigrations`: each migration in its own transaction,
 /// writing `app_state.schema_version` at the end of each.
 pub fn run_database_migrations(conn: &Connection, stored_version: i64) -> Result<(), String> {
@@ -344,7 +354,13 @@ pub fn run_database_migrations(conn: &Connection, stored_version: i64) -> Result
         if *version <= stored_version {
             continue;
         }
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let tx = write_transaction(conn)?;
+        // Another connection may have migrated while this one waited.
+        let current = checked_schema_version(&tx)?;
+        assert_supported_schema_version(current)?;
+        if *version <= current {
+            continue;
+        }
         apply_one(&tx, *version)?;
         write_schema_version(&tx, *version)?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -390,8 +406,22 @@ const SAFE_COLUMN_REPAIRS: &[(&str, &str, &str)] = &[
 /// transaction from `migrate_connection`).
 pub fn repair_safe_schema_drift(conn: &Connection) -> Result<(), String> {
     sql::workspace_grants_preflight(conn)?;
+    let mut columns = std::collections::HashMap::new();
+    let mut repair_column = |table: &'static str, column: &str, definition: &str| {
+        let names = columns
+            .entry(table)
+            .or_insert_with(|| column_names(conn, table));
+        if !names.contains(column) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+            ))
+            .map_err(|e| e.to_string())?;
+            names.insert(column.to_owned());
+        }
+        Ok::<(), String>(())
+    };
     for (table, column, definition) in SAFE_COLUMN_REPAIRS {
-        add_column_if_missing(conn, table, column, definition)?;
+        repair_column(table, column, definition)?;
     }
     create_runtime_item_parent_index(conn)?;
     let schema = read_stored_schema_version(conn);
@@ -399,17 +429,16 @@ pub fn repair_safe_schema_drift(conn: &Connection) -> Result<(), String> {
         create_runtime_goal_index(conn)?;
     }
     if schema >= 70 {
-        add_column_if_missing(conn, "threads", "interrupted_turn", "TEXT")?;
+        repair_column("threads", "interrupted_turn", "TEXT")?;
     }
     if schema >= 74 {
-        add_column_if_missing(conn, "threads", "error_message", "TEXT")?;
+        repair_column("threads", "error_message", "TEXT")?;
     }
     if schema >= 80 {
-        add_column_if_missing(conn, "thread_terminal_scrollback", "column_changes", "TEXT")?;
+        repair_column("thread_terminal_scrollback", "column_changes", "TEXT")?;
     }
     if schema >= 82 {
-        add_column_if_missing(
-            conn,
+        repair_column(
             "thread_terminal_scrollback",
             "generation_boundaries",
             "TEXT",
@@ -561,7 +590,7 @@ fn migrate_on_connection_with_wal(conn: &Connection, wal: bool) -> Result<i64, S
     // A new database has no intermediate version to preserve. Recheck
     // emptiness inside the transaction in case another opener initialized it.
     let bootstrap = if !has_state && page_count == 0 {
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let tx = write_transaction(conn)?;
         let empty: bool = tx
             .query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)",
@@ -584,6 +613,8 @@ fn migrate_on_connection_with_wal(conn: &Connection, wal: bool) -> Result<i64, S
           ON thread_runtime_items (thread_id) WHERE type = 'tool_call';
         CREATE INDEX IF NOT EXISTS idx_runtime_inline_image_blob_hash
           ON runtime_inline_image_blobs (blob_hash);
+        CREATE INDEX IF NOT EXISTS idx_threads_catalog_updated ON threads(updated_at, id);
+        CREATE INDEX IF NOT EXISTS idx_threads_catalog_created ON threads(created_at, id);
     ";
     if let Some(tx) = bootstrap {
         for &(version, _, _) in REGISTRY_MIGRATIONS {
@@ -597,7 +628,7 @@ fn migrate_on_connection_with_wal(conn: &Connection, wal: bool) -> Result<i64, S
         tx.commit().map_err(|e| e.to_string())?;
     } else {
         run_database_migrations(conn, stored)?;
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let tx = write_transaction(conn)?;
         repair_safe_schema_drift(&tx)?;
         tx.commit().map_err(|e| e.to_string())?;
         sql::ensure_conversation_search_generation(conn)?;
@@ -627,7 +658,7 @@ mod tests {
     };
     use crate::base_schema::BASE_SCHEMA_DDL;
     use rusqlite::Connection;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn fresh_db() -> Result<Connection, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
@@ -638,25 +669,59 @@ mod tests {
         Ok(conn)
     }
 
+    /// A database left at `stored`, as an older app would have.
+    pub(super) fn database_at(
+        path: &Path,
+        stored: i64,
+    ) -> Result<Connection, Box<dyn std::error::Error>> {
+        let db = Connection::open(path)?;
+        configure_connection(&db, false)?;
+        db.execute_batch(BASE_SCHEMA_DDL)?;
+        for &(version, _, _) in REGISTRY_MIGRATIONS {
+            if version > stored {
+                break;
+            }
+            super::apply_one(&db, version)?;
+            super::write_schema_version(&db, version)?;
+        }
+        Ok(db)
+    }
+
+    #[test]
+    fn repairs_multiple_missing_columns_in_one_table() -> Result<(), String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        super::migrate_on_connection(&conn)?;
+        conn.execute_batch(
+            "ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN search_settings;",
+        )
+        .map_err(|e| e.to_string())?;
+
+        super::repair_safe_schema_drift(&conn)?;
+        let columns = super::column_names(&conn, "projects");
+        assert!(columns.contains("icon"));
+        assert!(columns.contains("search_settings"));
+        super::repair_safe_schema_drift(&conn)
+    }
+
     #[test]
     fn registry_digest_matches_pinned_value() {
-        assert_eq!(REGISTRY_MIGRATIONS.len(), 81);
+        assert_eq!(REGISTRY_MIGRATIONS.len(), 82);
         assert_eq!(registry_digest(), PINNED_REGISTRY_DIGEST);
         assert_eq!(
             PINNED_REGISTRY_DIGEST,
-            "81c37286e54fe75fd6b94d5221da0fb9bf559d753b8b06b91c7e7f654f2fa096"
+            "46744a590a56db03444360c2fd0f415b8f90b01caab81203e529d3bc2ff3f516"
         );
         let text = registry_text();
         assert!(text.starts_with("poracode-database-registry/v1\nformatVersion\t1\n"));
         assert!(text.ends_with('\n'));
-        assert_eq!(text.lines().count(), 5 + 81);
+        assert_eq!(text.lines().count(), 5 + 82);
     }
 
     #[test]
-    fn fresh_migration_reaches_schema_84() -> Result<(), String> {
+    fn fresh_migration_reaches_schema_85() -> Result<(), String> {
         let conn = fresh_db()?;
         run_database_migrations(&conn, 0)?;
-        assert_eq!(read_stored_schema_version(&conn), 84);
+        assert_eq!(read_stored_schema_version(&conn), 85);
         // Spot-check objects from across the registry.
         for table in [
             "thread_runtime_gap_notices",
@@ -670,6 +735,7 @@ mod tests {
             "memory_entries",
             "thread_cross_host_read_grants",
             "thread_terminal_stream_ledger",
+            "thread_pull_requests",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -757,16 +823,7 @@ mod tests {
         for stored in [80, 83] {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("state.sqlite");
-            let db = Connection::open(&path)?;
-            configure_connection(&db, false)?;
-            db.execute_batch(BASE_SCHEMA_DDL)?;
-            for &(version, _, _) in REGISTRY_MIGRATIONS {
-                if version > stored {
-                    break;
-                }
-                super::apply_one(&db, version)?;
-                super::write_schema_version(&db, version)?;
-            }
+            let db = database_at(&path, stored)?;
             db.execute_batch(
                 "INSERT INTO projects(id,name,location_kind,created_at) VALUES ('p','test','local','t');
                  INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
@@ -807,11 +864,35 @@ mod tests {
     }
 
     #[test]
+    fn catalog_date_indexes_support_seek_on_new_and_reopened_databases()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let conn = Connection::open_in_memory()?;
+        for _ in 0..2 {
+            super::migrate_on_connection(&conn)?;
+            for order in ["updated", "created"] {
+                let index = format!("idx_threads_catalog_{order}");
+                let plan: String = conn.query_row(
+                    &format!(
+                        "EXPLAIN QUERY PLAN SELECT id FROM threads
+                        WHERE ({order}_at, id) < (?1, ?2)
+                        ORDER BY {order}_at DESC, id DESC LIMIT 100"
+                    ),
+                    ["2026-01-01", "t1"],
+                    |row| row.get(3),
+                )?;
+                assert!(plan.contains(&index), "{plan}");
+                conn.execute_batch(&format!("DROP INDEX {index}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn migration_is_idempotent_at_latest_version() -> Result<(), String> {
         let conn = fresh_db()?;
         run_database_migrations(&conn, 0)?;
-        run_database_migrations(&conn, 84)?;
-        assert_eq!(read_stored_schema_version(&conn), 84);
+        run_database_migrations(&conn, 85)?;
+        assert_eq!(read_stored_schema_version(&conn), 85);
         Ok(())
     }
 

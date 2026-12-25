@@ -1,6 +1,15 @@
 fn main() -> std::io::Result<()> {
     generate_ssh_scripts()?;
-    poracode_winres::embed("Poracode Host Daemon")
+    generate_contract_schemas()?;
+    poracode_winres::embed_bin(Some("poracode-hostd"), "Poracode Backend")?;
+    if cfg!(feature = "windows-desktop") {
+        poracode_winres::embed_bin(Some("poracode-profile-owner"), "Poracode Profile Lock")?;
+        poracode_winres::embed_bin(
+            Some("poracode-shell-listener"),
+            "Poracode Desktop Connections",
+        )?;
+    }
+    Ok(())
 }
 
 fn generate_ssh_scripts() -> std::io::Result<()> {
@@ -46,6 +55,7 @@ fn generate_ssh_scripts() -> std::io::Result<()> {
         (&scripts, "REMOTE_HOSTD_ENV_SCRIPT"),
         (&scripts, "PROBE_REMOTE_RUNTIME_SCRIPT"),
         (&scripts, "PREPARE_REMOTE_UPLOAD_SCRIPT"),
+        (&scripts, "RELEASE_REMOTE_RUNTIME_SCRIPT"),
         (&scripts, "INSTALL_REMOTE_RUNTIME_SCRIPT"),
         (&scripts, "LAUNCH_REMOTE_SERVER_SCRIPT"),
         (&scripts, "PAIR_REMOTE_SERVER_SCRIPT"),
@@ -87,4 +97,47 @@ fn generate_ssh_scripts() -> std::io::Result<()> {
     let out =
         PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| invalid("Missing OUT_DIR".into()))?);
     fs::write(out.join("ssh_remote_scripts.rs"), generated)
+}
+
+/// The request schemas of the published remote contract, each kept as text so
+/// only the one a request needs is parsed.
+fn generate_contract_schemas() -> std::io::Result<()> {
+    use std::{collections::BTreeMap, env, fs, path::PathBuf};
+
+    let invalid = |message: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+    let directory = |name| env::var_os(name).map(PathBuf::from);
+    let path = directory("CARGO_MANIFEST_DIR")
+        .ok_or_else(|| invalid("Missing CARGO_MANIFEST_DIR"))?
+        .join("../../protocol/remote/v3/generated/ir.json");
+    println!("cargo:rerun-if-changed={}", path.display());
+    let contract: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+    let table = |name: &str, list: &str, key: &str, schema: &str| {
+        let entries: BTreeMap<&str, String> = contract[list]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some((entry[key].as_str()?, entry.pointer(schema)?.to_string())))
+            .collect();
+        if entries.is_empty() {
+            return Err(invalid("The remote contract has no request schemas"));
+        }
+        let rows: Vec<_> = entries.into_iter().collect();
+        Ok(format!("const {name}: &[(&str, &str)] = &{rows:?};\n"))
+    };
+    let settings = contract["routes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|route| route["id"] == "settings-read")
+        .and_then(|route| route.pointer("/response/jsonSchema"))
+        .ok_or_else(|| invalid("The remote contract has no settings reply"))?
+        .to_string();
+    let generated = [
+        table("ROUTES", "routes", "id", "/request/jsonSchema")?,
+        table("PROCEDURES", "procedures", "name", "/request")?,
+        format!("const SETTINGS_REPLY: &str = {settings:?};\n"),
+    ]
+    .concat();
+    let out = directory("OUT_DIR").ok_or_else(|| invalid("Missing OUT_DIR"))?;
+    fs::write(out.join("contract_schemas.rs"), generated)
 }

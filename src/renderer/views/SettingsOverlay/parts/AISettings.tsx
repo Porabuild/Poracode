@@ -387,7 +387,7 @@ export function GenConfigSection(props: {
   );
 }
 
-export function PresentationModeToggle(props: {
+function PresentationModeToggle(props: {
   ariaLabel: string;
   value: ThreadPresentationMode;
   isDisabled?: boolean;

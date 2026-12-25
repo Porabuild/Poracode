@@ -14,6 +14,7 @@ enum ThreadLifecycleAction: Equatable, Sendable {
   case archive
   case unarchive
   case delete
+  case unlinkPullRequest
 }
 
 enum ThreadLifecycleFailure: Equatable, Sendable {

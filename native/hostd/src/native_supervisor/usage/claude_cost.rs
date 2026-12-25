@@ -59,14 +59,10 @@ fn scanner_binary() -> Option<PathBuf> {
             }
         }
     }
-    // The packaged host lives in resources/hostd/<target>/.
-    if parent.file_name()? != target || parent.parent()?.file_name()? != "hostd" {
+    if parent.file_name()? != target {
         return None;
     }
-    let path = parent
-        .parent()?
-        .parent()?
-        .join("wsl-helpers")
+    let path = crate::packaged_assets::helpers_dir(Some(&exe), None)?
         .join("usage-scanner")
         .join(target)
         .join(name);
@@ -235,6 +231,8 @@ mod tests {
             .collect(),
             now_ms: now,
             isolated_home: true,
+            home: Some(dir.path().to_path_buf()),
+            wsl: None,
         };
         let mut snapshot = json!({"status":"ok"});
         enrich(&mut snapshot, &ctx, dir.path(), &tokio::sync::Notify::new());

@@ -53,10 +53,10 @@ it("renders single-line, thread-notification, and error-copy toasts with compact
   render(<AppToastProvider />);
 
   act(() => {
-    toast.success("Chat starred", { timeout: 0 });
+    toast.success("Chat pinned to top", { timeout: 0 });
   });
 
-  const singleTitle = await screen.findByText("Chat starred");
+  const singleTitle = await screen.findByText("Chat pinned to top");
   const singleToast = singleTitle.closest('[data-slot="toast"]');
   expect(singleToast).not.toBeNull();
   await expectSettledInViewport(singleToast!);
@@ -71,7 +71,7 @@ it("renders single-line, thread-notification, and error-copy toasts with compact
     toast.clear();
   });
   await waitFor(() => {
-    expect(screen.queryByText("Chat starred")).not.toBeInTheDocument();
+    expect(screen.queryByText("Chat pinned to top")).not.toBeInTheDocument();
   });
 
   let openCalls = 0;
@@ -81,10 +81,7 @@ it("renders single-line, thread-notification, and error-copy toasts with compact
   act(() => {
     toast.success("Redesign in-app notifications", {
       description: "Finished · poracode",
-      actionProps: withToastBodyPress(
-        { children: "Open", onPress: onOpen, variant: "secondary" },
-        onOpen,
-      ),
+      actionProps: withToastBodyPress({}, onOpen),
       timeout: 0,
     });
   });
@@ -103,13 +100,18 @@ it("renders single-line, thread-notification, and error-copy toasts with compact
     const contentRect = threadToast!
       .querySelector('[data-slot="toast-content"]')!
       .getBoundingClientRect();
-    const openRect = screen.getByRole("button", { name: "Open" }).getBoundingClientRect();
+    const closeRect = threadToast!
+      .querySelector('[data-slot="toast-close"]')!
+      .getBoundingClientRect();
     expect(rect.width).toBeLessThanOrEqual(360);
     expect(rect.height).toBeLessThanOrEqual(64);
-    expect(openRect.top).toBeLessThan(contentRect.bottom);
-    expect(openRect.bottom).toBeGreaterThan(contentRect.top);
-    expect(openRect.left).toBeGreaterThanOrEqual(contentRect.right - 2);
+    expect(closeRect.top).toBeLessThan(contentRect.bottom);
+    expect(closeRect.bottom).toBeGreaterThan(contentRect.top);
+    expect(closeRect.left).toBeGreaterThanOrEqual(contentRect.right - 2);
   });
+
+  expect(screen.queryByRole("button", { name: "Open" })).not.toBeInTheDocument();
+  expect(getComputedStyle(hitButton!).cursor).toBe("default");
 
   await clickInBrowser(hitButton!);
   expect(openCalls).toBe(1);
@@ -193,10 +195,7 @@ it.each(["light", "dark"] as const)(
       act(() => {
         toast.success("Contrast heading", {
           description: "Finished · poracode",
-          actionProps: withToastBodyPress(
-            { children: "Open", onPress: () => undefined, variant: "secondary" },
-            () => undefined,
-          ),
+          actionProps: withToastBodyPress({}, () => undefined),
           timeout: 0,
         });
       });
@@ -253,10 +252,7 @@ it("keeps toasts bounded and touch-friendly inside a compact 375px viewport", as
     act(() => {
       toast.success("A long mobile notification title that truncates cleanly", {
         description: "Finished · poracode-mobile-workspace",
-        actionProps: withToastBodyPress(
-          { children: "Open", onPress: () => undefined, variant: "secondary" },
-          () => undefined,
-        ),
+        actionProps: withToastBodyPress({}, () => undefined),
         timeout: 0,
       });
     });
@@ -271,11 +267,11 @@ it("keeps toasts bounded and touch-friendly inside a compact 375px viewport", as
 
     await waitFor(() => {
       const rect = toastEl.getBoundingClientRect();
-      const openRect = screen.getByRole("button", { name: "Open" }).getBoundingClientRect();
+      const closeRect = toastEl.querySelector('[data-slot="toast-close"]')!.getBoundingClientRect();
       expect(rect.left).toBeGreaterThanOrEqual(8);
       expect(rect.right).toBeLessThanOrEqual(375);
       expect(rect.width).toBeLessThanOrEqual(355);
-      expect(openRect.height).toBeGreaterThanOrEqual(36);
+      expect(closeRect.height).toBeGreaterThanOrEqual(36);
       expect(getComputedStyle(regionEl).insetInlineEnd).toBe("12px");
     });
 

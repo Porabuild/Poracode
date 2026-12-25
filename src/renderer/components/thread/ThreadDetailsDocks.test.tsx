@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentStatus, Thread, UsageSnapshot } from "@/shared/contracts";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
+import { useGitStore } from "@/renderer/state/gitStore";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
@@ -636,5 +637,44 @@ describe("Thread details", () => {
     const dasharray = circles[1]!.getAttribute("stroke-dasharray") ?? "";
     const [progress, circumference] = dasharray.split(" ").map(Number);
     expect(progress).toBeCloseTo(circumference!, 5);
+  });
+
+  it("keeps linked pull requests out of ThreadWorkspaceDock", () => {
+    useGitStore.setState({ prData: {}, prDetails: {} });
+    useAppStore.setState({
+      threads: [
+        {
+          ...thread,
+          pullRequests: [
+            {
+              projectId: "p1",
+              repository: "owner/repo",
+              number: 6,
+              url: "https://example.test/pr/6",
+              source: "manual",
+              title: "Linked PR 6",
+              state: "open",
+              isDraft: false,
+              isInMergeQueue: true,
+              mergeQueue: { state: "awaiting-checks", position: 1 },
+              linkedAt: "2026-10-19",
+              updatedAt: "2026-10-19",
+            },
+          ],
+        },
+      ],
+    });
+
+    render(
+      <AppProvider>
+        <ThreadWorkspaceDock threadId="t1" />
+      </AppProvider>,
+    );
+    const info = within(screen.getByRole("region", { name: "Thread info" }));
+    fireEvent.click(info.getByRole("button", { name: "Thread info" }));
+
+    expect(info.getByText("Repository")).toBeInTheDocument();
+    expect(info.queryByText("Pull requests")).toBeNull();
+    expect(info.queryByText("Linked PR 6")).toBeNull();
   });
 });

@@ -52,8 +52,8 @@ pub use acp_client::PROTOCOL_VERSION as ACP_PROTOCOL_VERSION;
 pub use acp_client::{
     AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, AcpProcess,
     AgentCapabilities, AgentInfo, ClientInfo, ContentBlock, InitializeResponse, McpCapabilities,
-    McpServer, NoopHandler, PromptCapabilities, PromptResponse, RpcError, SessionCapabilities,
-    SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
+    McpServer, NoopHandler, PromptCapabilities, PromptResponse, ResourceContents, RpcError,
+    SessionCapabilities, SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
 };
 pub use acp_manifest::{AcpProviderManifest, ManifestError};
 pub use admission::{
@@ -79,8 +79,8 @@ pub use codex_client::{
 };
 pub use devin_client::{
     DEVIN_PROTOCOL_VERSION, DevinClient, DevinClientError, DevinEvent, DevinInitialize,
-    DevinRpcError, DevinSession, DevinStartSession, DevinStreamError, DevinToolCallPhase,
-    DevinToolCallUpdate, DevinTurnCompletion, DevinTurnStatus,
+    DevinRequestError, DevinRpcError, DevinSession, DevinStartSession, DevinStreamError,
+    DevinToolCallPhase, DevinToolCallUpdate, DevinTurnCompletion, DevinTurnStatus,
 };
 pub use dispatcher::{
     DispatcherError, ProviderClass, ProviderRuntimeDispatcher, RuntimeLane, RuntimeLaunchPlan,
@@ -126,7 +126,7 @@ pub use session_registry::{
 pub use sidecar::{
     DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_CONCURRENT_SESSIONS, SIDECAR_PROTOCOL_VERSION,
     SidecarEvent, SidecarLifecycle, SidecarLifecycleError, SidecarLifecycleState, SidecarPolicy,
-    SidecarRequest, SidecarToolCallStatus, SidecarWireError,
+    SidecarRequest, SidecarWireError,
 };
 pub use skills_scanner::{
     DiscoveredSkill, MAX_SKILL_FILE_BYTES, MAX_SKILL_SCAN_DEPTH, SKILL_FILE_NAME, scan_skills,
@@ -134,7 +134,7 @@ pub use skills_scanner::{
 pub use subagents::{
     MAX_ACTIVE_CHILDREN_PER_PARENT, MAX_RETAINED_SETTLED_RUNS_PER_PARENT,
     MAX_RETAINED_TRANSCRIPT_CHARS, SubagentError, SubagentRegistry, SubagentRegistryLimits,
-    SubagentRun, SubagentRunStatus,
+    SubagentRun, SubagentRunStatus, splice_tail,
 };
 pub use tool_filter::McpToolFilterPolicy;
 pub use workflow_dag::{

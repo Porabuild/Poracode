@@ -323,6 +323,14 @@ const sidebarShortcutIdSchema = z.union([
 ]);
 export type SidebarShortcutId = z.infer<typeof sidebarShortcutIdSchema>;
 
+/**
+ * Every dock kind in default order: live work, then its result (changes and
+ * where they live), then the one-line status rows, then the lists that grow
+ * with the thread. Growing lists stay last so they never push the rest away.
+ * Keep `crossagents`/`workflows` right after `agents` and `changes` right
+ * before `info`; any other default stamps a newer settings document version
+ * that older apps refuse to read.
+ */
 export const THREAD_DOCK_KINDS = [
   "vision",
   "goal",
@@ -331,12 +339,13 @@ export const THREAD_DOCK_KINDS = [
   "crossagents",
   "workflows",
   "backgroundTasks",
-  "images",
-  "files",
-  "artifacts",
+  "changes",
   "info",
   "context",
   "usage",
+  "images",
+  "files",
+  "artifacts",
 ] as const;
 export type ThreadDockKind = (typeof THREAD_DOCK_KINDS)[number];
 export const SPLIT_AGENT_THREAD_DOCK_KINDS = ["crossagents", "workflows"] as const;
@@ -393,10 +402,27 @@ export function threadDocksOrderRequiresV5(order: readonly ThreadDockKind[]): bo
   );
 }
 
-/** Drops `crossagents` and `workflows` from a normalized order for V3/V4 disk serialization. */
+/**
+ * Whether `order` places the `changes` dock outside its default slot right
+ * before `info`. Orders where `changes` sits immediately before `info` are
+ * losslessly representable in legacy V3/V4/V5 settings files by omitting it
+ * on disk.
+ */
+export function threadDocksOrderRequiresV6(order: readonly ThreadDockKind[]): boolean {
+  const normalized = normalizeThreadDocksOrder(order);
+  const infoIndex = normalized.indexOf("info");
+  return !(infoIndex > 0 && normalized[infoIndex - 1] === "changes");
+}
+
+/** Drops `changes` from a normalized order for V5 disk serialization. */
+export function stripChangesThreadDock(order: readonly ThreadDockKind[]): ThreadDockKind[] {
+  return normalizeThreadDocksOrder(order).filter((kind) => kind !== "changes");
+}
+
+/** Drops `crossagents`, `workflows`, and `changes` from a normalized order for V3/V4 disk serialization. */
 export function stripSplitAgentThreadDocks(order: readonly ThreadDockKind[]): ThreadDockKind[] {
   return normalizeThreadDocksOrder(order).filter(
-    (kind) => !SPLIT_AGENT_THREAD_DOCK_KIND_SET.has(kind),
+    (kind) => !SPLIT_AGENT_THREAD_DOCK_KIND_SET.has(kind) && kind !== "changes",
   );
 }
 
@@ -438,10 +464,92 @@ export function normalizeThreadDocksOrder(order: readonly ThreadDockKind[]): Thr
   if (!normalized.includes("info") && normalized.includes("context")) {
     normalized.splice(normalized.indexOf("context"), 0, "info");
   }
+  // Compatibility: orders saved before the "changes" dock split out of "info"
+  // stay valid; insert it immediately before "info". Moving it elsewhere
+  // stamps V6 in settings_authority.
+  if (!normalized.includes("changes") && normalized.includes("info")) {
+    normalized.splice(normalized.indexOf("info"), 0, "changes");
+  }
   for (const kind of THREAD_DOCK_KINDS) {
     if (!normalized.includes(kind)) normalized.push(kind);
   }
   return normalized;
+}
+
+const RETIRED_DEFAULT_ACTIVITY_DOCKS = [
+  "goal",
+  "plan",
+  "agents",
+  "crossagents",
+  "workflows",
+  "backgroundTasks",
+] as const satisfies readonly ThreadDockKind[];
+const RETIRED_DEFAULT_COLLECTION_DOCKS = [
+  "images",
+  "files",
+  "artifacts",
+] as const satisfies readonly ThreadDockKind[];
+const RETIRED_DEFAULT_DETAIL_DOCKS = [
+  "changes",
+  "info",
+  "context",
+  "usage",
+] as const satisfies readonly ThreadDockKind[];
+
+/**
+ * Normalized forms of the defaults shipped before collections moved last. Every
+ * whole-document save stored the default explicitly, and normalization placed
+ * the later `vision` dock differently depending on which default was on disk.
+ */
+const RETIRED_DEFAULT_THREAD_DOCK_ORDERS: readonly (readonly ThreadDockKind[])[] = [
+  [
+    "vision",
+    ...RETIRED_DEFAULT_ACTIVITY_DOCKS,
+    ...RETIRED_DEFAULT_COLLECTION_DOCKS,
+    ...RETIRED_DEFAULT_DETAIL_DOCKS,
+  ],
+  [
+    ...RETIRED_DEFAULT_ACTIVITY_DOCKS,
+    "vision",
+    ...RETIRED_DEFAULT_COLLECTION_DOCKS,
+    ...RETIRED_DEFAULT_DETAIL_DOCKS,
+  ],
+  [
+    ...RETIRED_DEFAULT_ACTIVITY_DOCKS,
+    ...RETIRED_DEFAULT_COLLECTION_DOCKS,
+    "vision",
+    ...RETIRED_DEFAULT_DETAIL_DOCKS,
+  ],
+  [
+    ...RETIRED_DEFAULT_ACTIVITY_DOCKS,
+    ...RETIRED_DEFAULT_COLLECTION_DOCKS,
+    ...RETIRED_DEFAULT_DETAIL_DOCKS,
+    "vision",
+  ],
+  // The first default had none of the later docks, so they arrive in current order.
+  [
+    ...RETIRED_DEFAULT_ACTIVITY_DOCKS,
+    "vision",
+    ...RETIRED_DEFAULT_DETAIL_DOCKS,
+    ...RETIRED_DEFAULT_COLLECTION_DOCKS,
+  ],
+];
+
+/**
+ * Normalizes a loaded order and moves an untouched retired default to the
+ * current one. An order the user arranged is kept, even if it matches a retired
+ * default.
+ */
+export function migrateThreadDocksOrder(
+  order: readonly ThreadDockKind[],
+  customized: boolean,
+): ThreadDockKind[] {
+  const normalized = normalizeThreadDocksOrder(order);
+  if (customized) return normalized;
+  const untouched = RETIRED_DEFAULT_THREAD_DOCK_ORDERS.some((retired) =>
+    retired.every((kind, index) => kind === normalized[index]),
+  );
+  return untouched ? [...THREAD_DOCK_KINDS] : normalized;
 }
 
 export function reorderVisibleThreadDocks(
@@ -610,6 +718,11 @@ export const sharedSettingsSchema = z.object({
   /** User-defined order for right-panel docks and their composer bubbles. */
   threadDocksOrder: z.array(z.enum(THREAD_DOCK_KINDS)),
   /**
+   * Whether the user arranged `threadDocksOrder`. Unset in files written before
+   * this field existed; those keep any order that is not a retired default.
+   */
+  threadDocksOrderCustomized: z.boolean(),
+  /**
    * Where a browser element-picker selection is delivered for a terminal-native
    * (CLI) thread. "ask" shows a chooser on pick (but a collapsed composer always
    * routes straight to the terminal); "terminal" always types it into the PTY
@@ -660,10 +773,12 @@ export const sharedSettingsSchema = z.object({
   /** Enable the desktop's remote access server for paired mobile/browser clients. */
   remoteAccessEnabled: z.boolean(),
   /**
-   * Retired: the desktop listens on the LAN whenever remote access is enabled, so
-   * this no longer gates anything. Kept so older settings files stay valid.
+   * Retired: Node ignored this flag. Keep older settings valid without
+   * treating a stale value as an explicit choice for remoteAccessLanAllowed.
    */
   remoteAccessLanEnabled: z.boolean(),
+  /** Allow local network connections when Remote Access is enabled. */
+  remoteAccessLanAllowed: z.boolean(),
   /**
    * Advertise a Tailscale MagicDNS HTTPS URL for remote access. When enabled and
    * the local Tailscale daemon is healthy, the app runs `tailscale serve` to
@@ -1027,6 +1142,7 @@ export const defaultSharedSettings: SharedSettings = {
   followUpBehavior: "steer",
   threadDocksPlacement: "right",
   threadDocksOrder: [...THREAD_DOCK_KINDS],
+  threadDocksOrderCustomized: false,
   cliPickerTarget: "ask",
   staleThreadUnloadMinutes: 60,
   autoArchiveDoneAfterDays: 3,
@@ -1044,6 +1160,7 @@ export const defaultSharedSettings: SharedSettings = {
   closeToTray: true,
   remoteAccessEnabled: false,
   remoteAccessLanEnabled: false,
+  remoteAccessLanAllowed: true,
   remoteAccessTailscaleHttps: false,
   remoteAccessAdvertisedUrl: "",
   threadRemoveAction: "archive",

@@ -28,11 +28,12 @@ describe("Agent Vision picture-in-picture", () => {
     let element: HTMLVideoElement | null = null;
     const trackStop = vi.fn<() => void>();
     const draw = vi.fn<() => void>();
+    const clear = vi.fn<() => void>();
     const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
     vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
       drawImage: draw,
-      clearRect: vi.fn<() => void>(),
+      clearRect: clear,
     } as unknown as CanvasRenderingContext2D);
     Object.defineProperty(HTMLCanvasElement.prototype, "captureStream", {
       configurable: true,
@@ -80,10 +81,15 @@ describe("Agent Vision picture-in-picture", () => {
     await toggleAgentVisionPictureInPicture(ownerId, "thread", vision);
     expect(isAgentVisionPictureInPicture(ownerId, "thread")).toBe(true);
     expect(fixture.subscribe).toHaveBeenCalledWith(ownerId, "thread", expect.any(Function));
-    const onFrame = fixture.subscribe.mock.calls[0]![2] as (frame: AgentVision) => void;
+    const onFrame = fixture.subscribe.mock.calls[0]![2] as (frame: AgentVision | null) => void;
     onFrame({ ...vision, source: "computer" });
     await Promise.resolve();
     expect(draw).toHaveBeenCalledTimes(2);
+    const { image: _image, ...withoutImage } = vision;
+    onFrame(withoutImage);
+    expect(clear).not.toHaveBeenCalled();
+    onFrame(null);
+    expect(clear).toHaveBeenCalledOnce();
     await document.exitPictureInPicture();
     expect(isAgentVisionPictureInPicture(ownerId, "thread")).toBe(false);
     expect(fixture.stop).toHaveBeenCalledOnce();

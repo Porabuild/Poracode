@@ -9,11 +9,7 @@ use serde_json::{Map, Value, json};
 #[cfg(any(target_os = "macos", test))]
 use unicode_normalization::UnicodeNormalization;
 
-use crate::native_supervisor::binary_exec::resolve_binary;
-
-#[cfg(target_os = "macos")]
-use super::super::secrets::read_mac_keychain_password;
-use super::super::secrets::{find_windows_credential_matching, read_windows_credential_target};
+use super::claude_token;
 use super::{
     CollectorContext, HttpReply, clamp_percent, http_request, json_f64, parse_retry_after,
     simple_snapshot, to_epoch_ms,
@@ -21,7 +17,15 @@ use super::{
 
 // ── Claude ─────────────────────────────────────────────────────────────────
 
-const CLAUDE_USAGE_ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
+const CLAUDE_ENDPOINTS: ClaudeEndpoints<'_> = ClaudeEndpoints {
+    usage: "https://api.anthropic.com/api/oauth/usage",
+    token: claude_token::TOKEN_ENDPOINT,
+};
+
+struct ClaudeEndpoints<'a> {
+    usage: &'a str,
+    token: &'a str,
+}
 const CLAUDE_OAUTH_BETA: &str = "oauth-2025-04-20";
 const CLAUDE_RATE_LIMIT_COOLDOWN_MS: u64 = 5 * 60_000;
 
@@ -149,13 +153,7 @@ fn scoped_claude_keychain(ctx: &CollectorContext) -> Option<ClaudeCreds> {
         .env_overrides
         .get("CLAUDE_SECURESTORAGE_CONFIG_DIR")
         .cloned()
-        .or_else(|| {
-            if ctx.isolated_home {
-                None
-            } else {
-                std::env::var("CLAUDE_SECURESTORAGE_CONFIG_DIR").ok()
-            }
-        });
+        .or_else(|| ctx.process_env("CLAUDE_SECURESTORAGE_CONFIG_DIR"));
     let user = ctx
         .env_var("USER")
         .or_else(|| {
@@ -183,20 +181,31 @@ fn scoped_claude_keychain(ctx: &CollectorContext) -> Option<ClaudeCreds> {
         return None;
     }
     services.iter().find_map(|service| {
-        let blob = read_mac_keychain_password(service, Some(account))?;
+        let blob = ctx.mac_keychain(service, Some(account))?;
         parse_claude_creds_blob(&blob, None)
     })
 }
 
-fn resolve_claude_creds(ctx: &CollectorContext) -> Option<ClaudeCreds> {
+/// The first usable credentials, renewing a file's token when it is due. A
+/// token the server `rejected` is renewed or passed over.
+fn resolve_claude_creds(
+    ctx: &CollectorContext,
+    token_endpoint: &str,
+    rejected: Option<&str>,
+) -> Option<ClaudeCreds> {
+    let other = |creds: &ClaudeCreds| rejected != Some(creds.access_token.as_str());
+    let from_file = |dir: &Path, email: Option<String>| {
+        let path = dir.join(".credentials.json");
+        claude_token::current(&ctx.http, token_endpoint, &path, ctx.now_ms, rejected)
+            .and_then(|raw| parse_claude_creds_blob(&raw, email))
+            .filter(other)
+    };
     if let Some(custom_dir) = ctx.env_var("CLAUDE_CONFIG_DIR") {
-        if let Ok(raw) = fs::read_to_string(Path::new(&custom_dir).join(".credentials.json"))
-            && let Some(creds) = parse_claude_creds_blob(&raw, None)
-        {
+        if let Some(creds) = from_file(Path::new(&custom_dir), None) {
             return Some(creds);
         }
         #[cfg(target_os = "macos")]
-        return scoped_claude_keychain(ctx);
+        return scoped_claude_keychain(ctx).filter(other);
         #[cfg(not(target_os = "macos"))]
         return None;
     }
@@ -215,28 +224,30 @@ fn resolve_claude_creds(ctx: &CollectorContext) -> Option<ClaudeCreds> {
 
     if let Some(home) = ctx.home_dir() {
         for dir in [home.join(".claude"), home.join(".config").join("claude")] {
-            if let Ok(raw) = fs::read_to_string(dir.join(".credentials.json"))
-                && let Some(creds) = parse_claude_creds_blob(&raw, email_fallback.clone())
-            {
+            if let Some(creds) = from_file(&dir, email_fallback.clone()) {
                 return Some(creds);
             }
         }
     }
 
-    if let Some(blob) = find_windows_credential_matching(|target, secret| {
+    if let Some(blob) = ctx.find_windows_credential(|target, secret| {
         let lower_secret = secret.to_ascii_lowercase();
         let lower_target = target.to_ascii_lowercase();
         lower_secret.contains("claudeaioauth")
             || (lower_target.contains("claude") && lower_secret.contains("accesstoken"))
-    }) && let Some(creds) = parse_claude_creds_blob(&blob, email_fallback.clone())
+    }) && let Some(creds) = parse_claude_creds_blob(&blob, email_fallback.clone()).filter(other)
     {
         return Some(creds);
     }
     #[cfg(target_os = "macos")]
-    if let Some(creds) = scoped_claude_keychain(ctx) {
+    if let Some(creds) = scoped_claude_keychain(ctx).filter(other) {
         return Some(creds);
     }
-    None
+    ctx.wsl()?
+        .outputs(r#"cat "$HOME/.claude/.credentials.json" 2>/dev/null"#)
+        .filter(|raw| !claude_token::expired(raw, ctx.now_ms))
+        .filter_map(|raw| parse_claude_creds_blob(&raw, email_fallback.clone()))
+        .find(other)
 }
 
 fn normalize_claude_percent(val: &Value) -> Option<f64> {
@@ -374,22 +385,38 @@ pub fn parse_claude_usage(
 }
 
 pub fn collect_claude(ctx: &CollectorContext) -> Value {
-    let Some(creds) = resolve_claude_creds(ctx) else {
+    collect_claude_from(ctx, &CLAUDE_ENDPOINTS)
+}
+
+fn collect_claude_from(ctx: &CollectorContext, endpoints: &ClaudeEndpoints<'_>) -> Value {
+    let Some(mut creds) = resolve_claude_creds(ctx, endpoints.token, None) else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
-    let auth_header = format!("Bearer {}", creds.access_token);
-    let reply = match http_request(
-        &ctx.http,
-        "GET",
-        CLAUDE_USAGE_ENDPOINT,
-        &[
-            ("Authorization", &auth_header),
-            ("anthropic-beta", CLAUDE_OAUTH_BETA),
-            ("Accept", "application/json"),
-            ("User-Agent", "claude-code/2.1.0"),
-        ],
-        None,
-    ) {
+    let request = |access_token: &str| {
+        let auth_header = format!("Bearer {access_token}");
+        http_request(
+            &ctx.http,
+            "GET",
+            endpoints.usage,
+            &[
+                ("Authorization", &auth_header),
+                ("anthropic-beta", CLAUDE_OAUTH_BETA),
+                ("Accept", "application/json"),
+                ("User-Agent", "claude-code/2.1.0"),
+            ],
+            None,
+        )
+    };
+    let mut reply = request(&creds.access_token);
+    if reply
+        .as_ref()
+        .is_ok_and(|reply| matches!(reply.status, 401 | 403))
+        && let Some(renewed) = resolve_claude_creds(ctx, endpoints.token, Some(&creds.access_token))
+    {
+        creds = renewed;
+        reply = request(&creds.access_token);
+    }
+    let reply = match reply {
         Ok(r) => r,
         Err(err) => {
             return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
@@ -453,15 +480,30 @@ struct CodexCreds {
 }
 
 fn resolve_codex_creds(ctx: &CollectorContext) -> Option<CodexCreds> {
-    let auth_path = if let Some(home) = ctx.env_var("CODEX_HOME") {
+    let explicit = ctx.env_var("CODEX_HOME");
+    let auth_path = if let Some(home) = &explicit {
         PathBuf::from(home).join("auth.json")
     } else if ctx.isolated_home {
         return None;
     } else {
         ctx.home_dir()?.join(".codex").join("auth.json")
     };
-    let raw = fs::read_to_string(auth_path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
+    let native = fs::read_to_string(auth_path)
+        .ok()
+        .and_then(|raw| parse_codex_creds(&raw));
+    // A named home is authoritative, even when it holds no token.
+    native.or_else(|| {
+        if explicit.is_some() {
+            return None;
+        }
+        ctx.wsl()?
+            .outputs(r#"cat "$HOME/.codex/auth.json" 2>/dev/null"#)
+            .find_map(|raw| parse_codex_creds(&raw))
+    })
+}
+
+fn parse_codex_creds(raw: &str) -> Option<CodexCreds> {
+    let val: Value = serde_json::from_str(raw).ok()?;
     let access_token = val["tokens"]["access_token"]
         .as_str()
         .map(str::trim)
@@ -773,11 +815,21 @@ fn resolve_copilot_token(ctx: &CollectorContext) -> Option<String> {
             .filter(|s| !s.is_empty())
     {
         let target = format!("copilot-cli/{host}:{login}");
-        if let Some(tok) = read_windows_credential_target(&target) {
+        if let Some(tok) = ctx.windows_credential(&target) {
             return Some(tok);
         }
     }
-    None
+    ctx.wsl()?.outputs("gh auth token 2>/dev/null").next()
+}
+
+#[test]
+fn free_copilot_sku_takes_precedence_over_individual_account_type() {
+    let free = json!({"copilot_plan":"individual","access_type_sku":"free_limited_copilot"});
+    assert_eq!(parse_copilot_usage(&free, 0)["plan"], "Copilot Free");
+    assert_eq!(
+        parse_copilot_usage(&json!({"copilot_plan":"individual"}), 0)["plan"],
+        "Copilot Pro"
+    );
 }
 
 fn copilot_plan_label(raw: Option<&str>) -> Option<String> {
@@ -796,7 +848,6 @@ fn copilot_plan_label(raw: Option<&str>) -> Option<String> {
 }
 
 pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
-    let plan = copilot_plan_label(body["copilot_plan"].as_str());
     let plan_kind = body["copilot_plan"]
         .as_str()
         .map(|s| s.trim().to_ascii_lowercase())
@@ -805,6 +856,13 @@ pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
         .as_str()
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
+    // GitHub also calls free personal accounts "individual". The SKU
+    // distinguishes those from paid personal plans.
+    let plan = if sku_kind == "free_limited_copilot" {
+        copilot_plan_label(Some("free"))
+    } else {
+        copilot_plan_label(body["copilot_plan"].as_str())
+    };
     let mut windows = Vec::new();
     let paid_reset = to_epoch_ms(&body["quota_reset_date"]);
     let premium = body.pointer("/quota_snapshots/premium_interactions");
@@ -815,17 +873,16 @@ pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
     {
         let entitlement = json_f64(&q["entitlement"]);
         let remaining = json_f64(&q["remaining"]);
-        let used_pct = json_f64(&q["percent_remaining"])
-            .map(|r| 100.0 - r)
-            .or_else(|| {
-                if let (Some(e), Some(r)) = (entitlement, remaining)
-                    && e > 0.0
-                {
-                    Some(((e - r) / e) * 100.0)
-                } else {
-                    None
-                }
-            });
+        let used_pct = if entitlement.is_some_and(|e| e <= 0.0) {
+            None
+        } else {
+            json_f64(&q["percent_remaining"]).map(|r| 100.0 - r).or(
+                match (entitlement, remaining) {
+                    (Some(e), Some(r)) if e > 0.0 => Some(((e - r) / e) * 100.0),
+                    _ => None,
+                },
+            )
+        };
         if let Some(pct) = used_pct {
             let mut w = Map::new();
             w.insert("id".into(), json!("monthly"));
@@ -888,8 +945,48 @@ pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
     Value::Object(snap)
 }
 
+#[test]
+fn zero_copilot_entitlement_does_not_report_exhausted_quota() {
+    let body = json!({
+        "copilot_plan": "free",
+        "quota_snapshots": {
+            "premium_interactions": {"entitlement": 0, "remaining": 0, "percent_remaining": 0}
+        }
+    });
+    assert_eq!(parse_copilot_usage(&body, 0)["windows"], json!([]));
+}
+
+// Ask gh to perform the authenticated read itself. Never export its token,
+// inherit a project directory, or use the default account for a custom home.
+#[cfg(target_os = "macos")]
+fn github_cli_quota(ctx: &CollectorContext) -> Option<Value> {
+    use crate::native_supervisor::binary_exec::{
+        command_for_binary, run_command_with_output_limit,
+    };
+    if ctx.isolated_home || ctx.provider_id != "copilot" || ctx.env_var("COPILOT_HOME").is_some() {
+        return None;
+    }
+    let gh = ctx.resolve_cli("gh")?;
+    let args = ["api", "--hostname", "github.com", "/copilot_internal/user"].map(String::from);
+    let mut cmd = command_for_binary(&gh, &args);
+    cmd.current_dir(ctx.home_dir()?)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1");
+    let output =
+        run_command_with_output_limit(cmd, std::time::Duration::from_secs(10), 256 * 1024).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let body: Value = serde_json::from_slice(&output.stdout).ok()?;
+    Some(copilot_snapshot(ctx, &body))
+}
+
 pub fn collect_copilot(ctx: &CollectorContext) -> Value {
     let Some(token) = resolve_copilot_token(ctx) else {
+        #[cfg(target_os = "macos")]
+        if let Some(snap) = github_cli_quota(ctx) {
+            return snap;
+        }
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     let auth_header = format!("token {token}");
@@ -948,7 +1045,11 @@ pub fn collect_copilot(ctx: &CollectorContext) -> Value {
             None,
         );
     };
-    let snap = parse_copilot_usage(&parsed, ctx.now_ms);
+    copilot_snapshot(ctx, &parsed)
+}
+
+fn copilot_snapshot(ctx: &CollectorContext, parsed: &Value) -> Value {
+    let snap = parse_copilot_usage(parsed, ctx.now_ms);
     if snap["windows"].as_array().is_some_and(Vec::is_empty) && snap.get("plan").is_none() {
         return simple_snapshot(
             &ctx.provider_id,
@@ -963,177 +1064,7 @@ pub fn collect_copilot(ctx: &CollectorContext) -> Value {
 
 // ── Gemini ─────────────────────────────────────────────────────────────────
 
-const GEMINI_LOAD_ENDPOINT: &str = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
-const GEMINI_QUOTA_ENDPOINT: &str =
-    "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
-const GEMINI_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
-const GEMINI_LOAD_BODY: &str = r#"{"metadata":{"ideType":"GEMINI_CLI","pluginType":"GEMINI"}}"#;
-
-struct GeminiCreds {
-    access_token: String,
-    refresh_token: Option<String>,
-    expiry_ms: Option<u64>,
-    email: Option<String>,
-}
-
-fn gemini_config_dir(ctx: &CollectorContext) -> Option<PathBuf> {
-    if let Some(custom) = ctx.env_var("GEMINI_CLI_HOME") {
-        let p = PathBuf::from(custom);
-        return Some(if p.file_name().is_some_and(|n| n == ".gemini") {
-            p
-        } else {
-            p.join(".gemini")
-        });
-    }
-    if let Some(custom) = ctx.env_var("GEMINI_HOME") {
-        let p = PathBuf::from(custom);
-        return Some(if p.file_name().is_some_and(|n| n == ".gemini") {
-            p
-        } else {
-            p.join(".gemini")
-        });
-    }
-    if ctx.isolated_home {
-        return None;
-    }
-    ctx.home_dir().map(|h| h.join(".gemini"))
-}
-
-fn resolve_gemini_creds(ctx: &CollectorContext) -> Option<GeminiCreds> {
-    let dir = gemini_config_dir(ctx)?;
-    let raw = fs::read_to_string(dir.join("oauth_creds.json")).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    let access_token = val["access_token"]
-        .as_str()
-        .or_else(|| val["accessToken"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let refresh_token = val["refresh_token"]
-        .as_str()
-        .or_else(|| val["refreshToken"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let expiry_ms = to_epoch_ms(&val["expiry_date"]).or_else(|| to_epoch_ms(&val["expiresAt"]));
-    let email = fs::read_to_string(dir.join("google_accounts.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|g| {
-            g["active"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        });
-    Some(GeminiCreds {
-        access_token,
-        refresh_token,
-        expiry_ms,
-        email,
-    })
-}
-
-fn extract_oauth_client_pair_from_js(content: &str) -> Option<(String, String)> {
-    let find_quoted_after = |key: &str, hay: &str| -> Option<(String, usize)> {
-        let pos = hay.find(key)?;
-        let after = &hay[pos + key.len()..];
-        let eq = after.find('=')?;
-        let rhs = after[eq + 1..].trim_start();
-        let quote = rhs.chars().next().filter(|c| *c == '\'' || *c == '"')?;
-        let rest = &rhs[1..];
-        let end = rest.find(quote)?;
-        Some((rest[..end].to_owned(), pos + key.len() + eq + 2 + end))
-    };
-    let (client_id, end_id) = find_quoted_after("OAUTH_CLIENT_ID", content)?;
-    let tail = &content[end_id..content.len().min(end_id + 400)];
-    let (client_secret, _) = find_quoted_after("OAUTH_CLIENT_SECRET", tail)?;
-    Some((client_id, client_secret))
-}
-
-fn discover_gemini_oauth_client() -> Option<(String, String)> {
-    let bin = resolve_binary("gemini")?;
-    let mut roots = Vec::new();
-    if let Some(parent) = bin.parent() {
-        roots.push(parent.to_path_buf());
-        if let Some(gp) = parent.parent() {
-            roots.push(gp.join("node_modules/@google/gemini-cli-core"));
-            roots.push(
-                gp.join("lib/node_modules/@google/gemini-cli/node_modules/@google/gemini-cli-core"),
-            );
-        }
-    }
-    if let Ok(canon) = fs::canonicalize(&bin)
-        && let Some(p) = canon.parent()
-    {
-        for anc in p.ancestors().take(5) {
-            roots.push(anc.join("node_modules/@google/gemini-cli-core"));
-            roots.push(anc.to_path_buf());
-        }
-    }
-    let rels = [
-        "dist/src/code_assist/oauth2.js",
-        "src/code_assist/oauth2.js",
-        "oauth2.js",
-    ];
-    for root in roots {
-        for rel in rels {
-            if let Ok(text) = fs::read_to_string(root.join(rel))
-                && let Some(pair) = extract_oauth_client_pair_from_js(&text)
-            {
-                return Some(pair);
-            }
-        }
-    }
-    None
-}
-
-fn gemini_refresh_matches_source(ctx: &CollectorContext, refresh_token: &str) -> bool {
-    resolve_gemini_creds(ctx)
-        .and_then(|creds| creds.refresh_token)
-        .is_some_and(|current| current == refresh_token)
-}
-
-fn refresh_gemini_access_token(
-    ctx: &CollectorContext,
-    refresh_token: &str,
-) -> Result<Option<String>, ()> {
-    if !gemini_refresh_matches_source(ctx, refresh_token) {
-        return Err(());
-    }
-    let fresh = exchange_gemini_token(ctx, refresh_token);
-    gemini_refresh_matches_source(ctx, refresh_token)
-        .then_some(fresh)
-        .ok_or(())
-}
-
-fn exchange_gemini_token(ctx: &CollectorContext, refresh_token: &str) -> Option<String> {
-    let (client_id, client_secret) = discover_gemini_oauth_client()?;
-    let encoded: String = form_urlencoded::Serializer::new(String::new())
-        .append_pair("client_id", &client_id)
-        .append_pair("client_secret", &client_secret)
-        .append_pair("refresh_token", refresh_token)
-        .append_pair("grant_type", "refresh_token")
-        .finish();
-    let reply = http_request(
-        &ctx.http,
-        "POST",
-        GEMINI_TOKEN_ENDPOINT,
-        &[("Content-Type", "application/x-www-form-urlencoded")],
-        Some(&encoded),
-    )
-    .ok()?;
-    if !(200..300).contains(&reply.status) {
-        return None;
-    }
-    let parsed: Value = serde_json::from_str(&reply.body).ok()?;
-    parsed["access_token"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
+// Retain offline normalization for previously recorded quota payloads.
 fn gemini_tier_label(tier: &Value) -> Option<String> {
     if tier.is_null() {
         return None;
@@ -1308,110 +1239,40 @@ pub fn parse_gemini_usage(load: &Value, quota: Option<&Value>, now_ms: u64) -> V
     Value::Object(snap)
 }
 
+fn gemini_browser_balance(raw: &str, now_ms: u64) -> Option<(u64, u64, u64)> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let cents = value["cents"]
+        .as_u64()
+        .filter(|n| *n <= 9_007_199_254_740_991)?;
+    let gcp = value["gcpCents"]
+        .as_u64()
+        .filter(|n| *n <= 9_007_199_254_740_991)?;
+    let captured = value["capturedAt"].as_u64()?;
+    if !super::super::fresh_balance(captured, now_ms) {
+        return None;
+    }
+    Some((cents, gcp, captured))
+}
+
 pub fn collect_gemini(ctx: &CollectorContext) -> Value {
-    let Some(mut creds) = resolve_gemini_creds(ctx) else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    };
-    if creds
-        .expiry_ms
-        .is_some_and(|exp| exp <= ctx.now_ms.saturating_add(60_000))
-        && let Some(ref rt) = creds.refresh_token
+    // A confirmed browser reading belongs only to the default desktop account.
+    // Never read CLI OAuth tokens or call private Code Assist quota endpoints.
+    if ctx.provider_id == "gemini"
+        && !ctx.isolated_home
+        && ctx.env_var("GEMINI_CLI_HOME").is_none()
+        && ctx.env_var("GEMINI_HOME").is_none()
     {
-        match refresh_gemini_access_token(ctx, rt) {
-            Ok(Some(token)) => creds.access_token = token,
-            Ok(None) => {}
-            Err(()) => {
-                return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-            }
-        }
-    }
-
-    let post_with = |tok: &str, url: &str, body: &str| -> Result<HttpReply, String> {
-        let auth = format!("Bearer {tok}");
-        http_request(
-            &ctx.http,
-            "POST",
-            url,
-            &[
-                ("Authorization", &auth),
-                ("Content-Type", "application/json"),
-                ("Accept", "application/json"),
-            ],
-            Some(body),
-        )
-    };
-
-    let mut load_res = match post_with(&creds.access_token, GEMINI_LOAD_ENDPOINT, GEMINI_LOAD_BODY)
-    {
-        Ok(r) => r,
-        Err(err) => {
-            return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
-        }
-    };
-    if (load_res.status == 401 || load_res.status == 403)
-        && let Some(ref rt) = creds.refresh_token
-        && let Ok(Some(fresh)) = refresh_gemini_access_token(ctx, rt)
-    {
-        creds.access_token = fresh;
-        if let Ok(retried) = post_with(&creds.access_token, GEMINI_LOAD_ENDPOINT, GEMINI_LOAD_BODY)
+        if let Some(raw) = ctx.secret("aiStudioPrepay")
+            && let Some((cents, gcp, captured)) = gemini_browser_balance(&raw, ctx.now_ms)
         {
-            load_res = retried;
+            return json!({"providerId":ctx.provider_id,"status":"ok","windows":[],
+                "fetchedAt":ctx.now_ms,"credits":{"balance":cents as f64 / 100.0,
+                "currency":"USD","label":"Gemini API prepay","capturedAt":captured,
+                "additional":[{"balance":gcp as f64 / 100.0,"currency":"USD","label":"Eligible GCP credits"}]}});
         }
+        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     }
-    if load_res.status == 401 || load_res.status == 403 {
-        return simple_snapshot(
-            &ctx.provider_id,
-            "auth-missing",
-            ctx.now_ms,
-            Some(&format!("token rejected ({})", load_res.status)),
-            None,
-        );
-    }
-    if load_res.status == 429 {
-        return simple_snapshot(
-            &ctx.provider_id,
-            "rate-limited",
-            ctx.now_ms,
-            None,
-            parse_retry_after(&load_res.headers, ctx.now_ms),
-        );
-    }
-    if !(200..300).contains(&load_res.status) {
-        return simple_snapshot(
-            &ctx.provider_id,
-            "error",
-            ctx.now_ms,
-            Some(&format!("HTTP {}", load_res.status)),
-            None,
-        );
-    }
-    let Ok(load_json) = serde_json::from_str::<Value>(&load_res.body) else {
-        return simple_snapshot(
-            &ctx.provider_id,
-            "error",
-            ctx.now_ms,
-            Some("invalid JSON response"),
-            None,
-        );
-    };
-
-    let quota_body = if let Some(proj) = load_json["cloudaicompanionProject"].as_str() {
-        json!({ "project": proj }).to_string()
-    } else {
-        "{}".to_owned()
-    };
-    let quota_json = post_with(&creds.access_token, GEMINI_QUOTA_ENDPOINT, &quota_body)
-        .ok()
-        .filter(|r| (200..300).contains(&r.status))
-        .and_then(|r| serde_json::from_str::<Value>(&r.body).ok());
-
-    let mut snap = parse_gemini_usage(&load_json, quota_json.as_ref(), ctx.now_ms);
-    if let Some(email) = creds.email
-        && let Some(obj) = snap.as_object_mut()
-    {
-        obj.insert("authenticatedAs".into(), json!(email));
-    }
-    ctx.with_provider_id(snap)
+    simple_snapshot(&ctx.provider_id, "unsupported", ctx.now_ms, None, None)
 }
 
 // ── Command Code ───────────────────────────────────────────────────────────
@@ -1427,23 +1288,34 @@ fn resolve_commandcode_token(ctx: &CollectorContext) -> Option<(String, Option<S
     {
         for rel in [".commandcode/auth.json", ".commandcode/credentials.json"] {
             if let Ok(raw) = fs::read_to_string(home.join(rel))
-                && let Ok(val) = serde_json::from_str::<Value>(&raw)
-                && let Some(key) = val["apiKey"]
-                    .as_str()
-                    .or_else(|| val["api_key"].as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                && let Some(found) = parse_commandcode_auth(&raw)
             {
-                let user_name = val["userName"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                return Some((key.to_owned(), user_name));
+                return Some(found);
             }
         }
     }
-    None
+    let wsl = ctx.wsl()?;
+    if let Some(key) = wsl.variable("COMMAND_CODE_API_KEY") {
+        return Some((key, None));
+    }
+    wsl.outputs(r#"cat "$HOME/.commandcode/auth.json" 2>/dev/null"#)
+        .find_map(|raw| parse_commandcode_auth(&raw))
+}
+
+/// The key and, when recorded, the account name.
+fn parse_commandcode_auth(raw: &str) -> Option<(String, Option<String>)> {
+    let val: Value = serde_json::from_str(raw).ok()?;
+    let key = val["apiKey"]
+        .as_str()
+        .or_else(|| val["api_key"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let user_name = val["userName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some((key.to_owned(), user_name))
 }
 
 fn commandcode_plan_spec(plan_id: &str) -> Option<(&'static str, f64)> {
@@ -1745,32 +1617,39 @@ fn resolve_devin_token(ctx: &CollectorContext) -> Option<(String, Option<String>
     let cred_path = if let Some(dir) = ctx.env_var("DEVIN_CONFIG_DIR") {
         PathBuf::from(dir).join("credentials.toml")
     } else if !ctx.isolated_home {
-        ctx.home_dir()?.join(".local/share/devin/credentials.toml")
+        let root = if cfg!(windows) {
+            ctx.env_var("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or(ctx.home_dir()?.join("AppData/Roaming"))
+        } else {
+            ctx.env_var("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .unwrap_or(ctx.home_dir()?.join(".local/share"))
+        };
+        root.join("devin/credentials.toml")
     } else {
         return None;
     };
     let raw = fs::read_to_string(cred_path).ok()?;
-    let mut api_key: Option<String> = None;
-    let mut base_url: Option<String> = None;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
-            if val.is_empty() {
-                continue;
-            }
-            if matches!(key, "api_key" | "apiKey" | "key" | "token") {
-                api_key = Some(val);
-            } else if matches!(key, "base_url" | "baseUrl") {
-                base_url = Some(val);
-            }
-        }
+    parse_devin_credentials(&raw)
+}
+
+fn parse_devin_credentials(raw: &str) -> Option<(String, Option<String>)> {
+    let doc = raw.parse::<toml_edit::DocumentMut>().ok()?;
+    let field = |name: &str| {
+        doc.get(name)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(key) = field("windsurf_api_key") {
+        return Some((key.to_owned(), field("api_server_url").map(str::to_owned)));
     }
-    api_key.map(|k| (k, base_url))
+    let key = ["api_key", "apiKey", "key", "token"]
+        .iter()
+        .find_map(|name| field(name))?;
+    let base = ["base_url", "baseUrl"].iter().find_map(|name| field(name));
+    Some((key.to_owned(), base.map(str::to_owned)))
 }
 
 pub fn parse_devin_usage(data: &Value, now_ms: u64) -> Value {
@@ -1866,7 +1745,12 @@ pub fn collect_devin(ctx: &CollectorContext) -> Value {
             None,
         );
     };
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
         return simple_snapshot(
             &ctx.provider_id,
             "error",
@@ -1882,9 +1766,11 @@ pub fn collect_devin(ctx: &CollectorContext) -> Value {
     let body = json!({
         "metadata": {
             "apiKey": api_key,
-            "ideName": "windsurf",
-            "ideVersion": "1.0.0",
-            "extensionVersion": "1.0.0",
+            "ideName": "devin",
+            "ideVersion": "1.108.2",
+            "extensionName": "devin",
+            "extensionVersion": "1.108.2",
+            "locale": "en",
         }
     })
     .to_string();
@@ -1944,6 +1830,38 @@ pub fn collect_devin(ctx: &CollectorContext) -> Value {
 }
 
 #[cfg(test)]
+mod devin_credentials_tests {
+    use super::parse_devin_credentials;
+
+    #[test]
+    fn reads_native_toml_fields_only() {
+        let credentials = parse_devin_credentials(
+            "windsurf_api_key = 'fixture-key'\napi_server_url = 'https://example.com'\nother = 'ignored'",
+        );
+        assert_eq!(
+            credentials,
+            Some((
+                "fixture-key".to_owned(),
+                Some("https://example.com".to_owned())
+            ))
+        );
+        assert_eq!(
+            parse_devin_credentials(
+                "token = 'legacy'\nbase_url = 'https://example.com'\napi_server_url = 'https://other.example'"
+            ),
+            Some(("legacy".to_owned(), Some("https://example.com".to_owned())))
+        );
+        assert_eq!(
+            parse_devin_credentials(
+                "windsurf_api_key = 'native'\ntoken = 'legacy'\nbase_url = 'https://other.example'"
+            ),
+            Some(("native".to_owned(), None))
+        );
+        assert!(parse_devin_credentials("windsurf_api_key = [").is_none());
+    }
+}
+
+#[cfg(test)]
 mod claude_keychain_tests {
     use super::{claude_keychain_account, claude_keychain_services};
 
@@ -1983,8 +1901,109 @@ mod claude_keychain_tests {
 }
 
 #[cfg(test)]
-mod gemini_refresh_tests {
-    use super::{CollectorContext, gemini_refresh_matches_source};
+mod gemini_billing_tests {
+    use super::CollectorContext;
+
+    #[test]
+    fn browser_balance_rejects_invalid_and_expired_snapshots() {
+        use super::gemini_browser_balance;
+        assert_eq!(
+            gemini_browser_balance(r#"{"cents":123,"gcpCents":456,"capturedAt":100}"#, 101),
+            Some((123, 456, 100))
+        );
+        for raw in [
+            r#"{"cents":-1,"gcpCents":0,"capturedAt":100}"#,
+            r#"{"cents":1.5,"gcpCents":0,"capturedAt":100}"#,
+            r#"{"cents":9007199254740992,"gcpCents":0,"capturedAt":100}"#,
+            r#"{"cents":1,"gcpCents":1,"capturedAt":102}"#,
+            r#"{"cents":1,"gcpCents":1,"capturedAt":0}"#,
+            r#"{}"#,
+        ] {
+            assert_eq!(gemini_browser_balance(raw, 101), None);
+        }
+        assert_eq!(
+            gemini_browser_balance(r#"{"cents":1,"gcpCents":1,"capturedAt":100}"#, 86_400_100),
+            None
+        );
+    }
+
+    #[test]
+    fn confirmed_balances_are_read_only_by_the_default_profile() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut ctx = CollectorContext {
+            provider_id: "gemini".into(),
+            secrets: std::sync::Arc::new(super::super::super::secrets::UsageSecretStore::new(
+                dir.path().to_path_buf(),
+            )),
+            http: ureq::Agent::config_builder().build().into(),
+            env_overrides: [
+                ("GEMINI_CLI_HOME".into(), String::new()),
+                ("GEMINI_HOME".into(), String::new()),
+            ]
+            .into_iter()
+            .collect(),
+            now_ms: 101,
+            isolated_home: false,
+            home: Some(dir.path().to_path_buf()),
+            wsl: None,
+        };
+        assert!(super::super::local_activity::read(&ctx).is_none());
+        assert_eq!(super::collect_gemini(&ctx)["status"], "auth-missing");
+        assert!(
+            ctx.secrets
+                .set_key_base64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                .is_ok()
+        );
+        ctx.set_secret(
+            "aiStudioPrepay",
+            r#"{"cents":123,"gcpCents":456,"capturedAt":100}"#,
+        );
+        let snapshot = super::collect_gemini(&ctx);
+        assert_eq!(snapshot["credits"]["balance"], 1.23);
+        assert_eq!(snapshot["credits"]["additional"][0]["balance"], 4.56);
+        assert_eq!(snapshot["credits"]["capturedAt"], 100);
+        ctx.isolated_home = true;
+        assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
+        ctx.isolated_home = false;
+        ctx.provider_id = "gemini:test".into();
+        assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
+        Ok(())
+    }
+
+    #[test]
+    fn api_key_selection_does_not_use_stale_oauth_credentials()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let config = dir.path().join(".gemini");
+        std::fs::create_dir(&config)?;
+        std::fs::write(
+            config.join("settings.json"),
+            r#"{"security":{"auth":{"selectedType":"gemini-api-key"}}}"#,
+        )?;
+        std::fs::write(
+            config.join("oauth_creds.json"),
+            r#"{"access_token":"stale"}"#,
+        )?;
+        let ctx = CollectorContext {
+            provider_id: "gemini:test".into(),
+            secrets: std::sync::Arc::new(super::super::super::secrets::UsageSecretStore::new(
+                dir.path().to_path_buf(),
+            )),
+            http: ureq::Agent::config_builder().build().into(),
+            env_overrides: [(
+                "GEMINI_CLI_HOME".into(),
+                dir.path().to_string_lossy().into_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            now_ms: 0,
+            isolated_home: true,
+            home: Some(dir.path().to_path_buf()),
+            wsl: None,
+        };
+        assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
+        Ok(())
+    }
 
     #[test]
     fn refresh_rejects_rotated_or_removed_credentials() -> Result<(), Box<dyn std::error::Error>> {
@@ -2010,16 +2029,88 @@ mod gemini_refresh_tests {
             .collect(),
             now_ms: 0,
             isolated_home: true,
+            home: Some(dir.path().to_path_buf()),
+            wsl: None,
         };
-        assert!(gemini_refresh_matches_source(&ctx, "first-refresh"));
+        assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
         std::fs::write(
             &path,
             r#"{"access_token":"second","refresh_token":"second-refresh"}"#,
         )?;
-        assert!(super::refresh_gemini_access_token(&ctx, "first-refresh").is_err());
-        assert!(gemini_refresh_matches_source(&ctx, "second-refresh"));
+        assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
         std::fs::remove_file(path)?;
-        assert!(super::refresh_gemini_access_token(&ctx, "second-refresh").is_err());
+        assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod claude_renewal_tests {
+    use super::super::test_server::{context, server};
+    use super::*;
+
+    fn run(expires_at: u64, stored: &str) -> (Value, Value, Vec<String>) {
+        let (base, seen) = server(|request| {
+            if request.starts_with("POST /token") {
+                (
+                    200,
+                    r#"{"access_token":"fresh","refresh_token":"rotated","expires_in":60000}"#,
+                )
+            } else if request.contains("Bearer revoked") {
+                (401, "{}")
+            } else {
+                (200, r#"{"five_hour":{"utilization":10}}"#)
+            }
+        });
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join(".credentials.json");
+        let credentials = json!({"claudeAiOauth": {
+            "accessToken": stored,
+            "refreshToken": "original",
+            "expiresAt": expires_at,
+            "subscriptionType": "max",
+        }});
+        fs::write(&path, credentials.to_string()).expect("credentials");
+        let mut ctx = context("claude", home.path());
+        ctx.env_overrides.insert(
+            "CLAUDE_CONFIG_DIR".into(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        let (usage, token) = (format!("{base}/usage"), format!("{base}/token"));
+        let snapshot = collect_claude_from(
+            &ctx,
+            &ClaudeEndpoints {
+                usage: &usage,
+                token: &token,
+            },
+        );
+        let file = serde_json::from_str(&fs::read_to_string(path).expect("file")).expect("json");
+        let requests = seen.lock().unwrap().clone();
+        (snapshot, file, requests)
+    }
+
+    #[test]
+    fn an_expiring_token_is_renewed_before_use_and_stored() {
+        let (snapshot, file, requests) = run(1_000_000 + 60_000, "old");
+        assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        assert_eq!(file["claudeAiOauth"]["accessToken"], "fresh");
+        assert_eq!(file["claudeAiOauth"]["refreshToken"], "rotated");
+        assert_eq!(file["claudeAiOauth"]["expiresAt"], 1_000_000 + 60_000_000);
+        assert_eq!(file["claudeAiOauth"]["subscriptionType"], "max");
+        assert_eq!(requests.len(), 2);
+    }
+
+    #[test]
+    fn a_rejected_token_is_renewed_and_a_working_one_left_alone() {
+        let (snapshot, file, requests) = run(999_000_000, "revoked");
+        assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        assert_eq!(file["claudeAiOauth"]["accessToken"], "fresh");
+        assert_eq!(requests.len(), 3);
+
+        let (snapshot, file, requests) = run(999_000_000, "working");
+        assert_eq!(snapshot["status"], "ok");
+        assert_eq!(file["claudeAiOauth"]["refreshToken"], "original");
+        assert_eq!(requests.len(), 1);
     }
 }

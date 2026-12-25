@@ -8,20 +8,18 @@ use serde_json::{Value, json};
 use super::private_mcp::PrivateMcpFile;
 use super::user_mcp::{UserMcpServer, UserMcpTransport};
 
-fn helper_path() -> Result<PathBuf, String> {
+/// The packaged extension `name` that a CLI loads to reach MCP servers.
+pub(super) fn helper_path(name: &str) -> Result<String, String> {
     let root = std::env::var_os("PORACODE_WSL_HELPERS_DIR")
         .map(PathBuf::from)
         .or_else(|| {
             let exe = std::env::current_exe().ok()?;
-            let target = exe.parent()?;
-            let hostd = target.parent()?;
-            let resources = hostd.parent()?;
-            (hostd.file_name()? == "hostd" && resources.file_name()? == "resources")
-                .then(|| resources.join("wsl-helpers"))
+            crate::packaged_assets::helpers_dir(Some(&exe), None)
         });
-    let path = root.map(|root| root.join("pi-mcp-extension.mjs"));
-    path.filter(|path| path.is_absolute() && path.is_file())
-        .ok_or_else(|| "Packaged Pi MCP extension is unavailable.".to_owned())
+    root.map(|root| root.join(name))
+        .filter(|path| path.is_absolute() && path.is_file())
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .ok_or_else(|| format!("Packaged MCP extension {name} is unavailable."))
 }
 
 fn server_payload(servers: &[McpServer], users: &[UserMcpServer]) -> Vec<Value> {
@@ -44,7 +42,8 @@ fn server_payload(servers: &[McpServer], users: &[UserMcpServer]) -> Vec<Value> 
                     "url":url, "headers":headers.iter().map(|entry| (entry.name.clone(), entry.value.clone())).collect::<BTreeMap<_, _>>() }),
             ),
         };
-        payload.push(json!({"id":name, "name":name, "timeoutMs":30000, "transport":transport}));
+        payload.push(json!({"id":name, "name":name,
+            "timeoutMs":super::providers::builtin_mcp_timeout_ms(name), "transport":transport}));
     }
     for server in users {
         let transport = match &server.transport {
@@ -92,17 +91,14 @@ pub(super) fn pi_mcp_launch(
     if servers.is_empty() && users.is_empty() {
         return Ok((Vec::new(), BTreeMap::new()));
     }
-    let path = helper_path()?;
-    let path = path
-        .to_str()
-        .ok_or("Pi MCP extension path is not valid UTF-8.")?;
+    let path = helper_path("pi-mcp-extension.mjs")?;
     let payload = json!({"version":1, "servers":server_payload(servers, users)});
     let config = stage_payload(&payload, files)?;
     let config = config
         .to_str()
         .ok_or("Pi MCP configuration path is not valid UTF-8.")?;
     Ok((
-        vec!["--extension".to_owned(), path.to_owned()],
+        vec!["--extension".to_owned(), path],
         BTreeMap::from([("PORACODE_PI_MCP_FILE".to_owned(), config.to_owned())]),
     ))
 }
@@ -131,6 +127,16 @@ mod tests {
         let oversized = json!("x".repeat(4 * 1024 * 1024));
         assert!(stage_payload(&oversized, &mut files).is_err());
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn pi_waits_for_slow_app_controls_calls() {
+        let servers = [McpServer::Http {
+            name: "poracode".into(),
+            url: "http://127.0.0.1:1234/mcp".into(),
+            headers: Vec::new(),
+        }];
+        assert_eq!(server_payload(&servers, &[])[0]["timeoutMs"], 1_860_000);
     }
 
     #[test]

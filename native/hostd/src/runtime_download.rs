@@ -31,6 +31,9 @@ struct Request {
     max_bytes: u64,
     #[serde(default)]
     sha256: Option<String>,
+    /// Ask for JSON from an address that also serves a page.
+    #[serde(default)]
+    json: bool,
 }
 
 /// Serve one bounded download request from stdin and emit JSONL events to
@@ -97,6 +100,7 @@ pub(crate) fn download_verified(
         temp_path,
         max_bytes: max_bytes.min(MAX_DOWNLOAD_BYTES),
         sha256: sha256.map(str::to_owned),
+        json: false,
     };
     download_with_hooks(request, cancel, &mut |ev| {
         if ev.get("kind").and_then(serde_json::Value::as_str) == Some("progress") {
@@ -160,6 +164,14 @@ fn download_with_hooks(
         let response = agent
             .get(current.as_str())
             .header("Accept-Encoding", "identity")
+            .header(
+                "Accept",
+                if request.json {
+                    "application/json"
+                } else {
+                    "*/*"
+                },
+            )
             .call()
             .map_err(|_| DownloadError::new("download-failed"))?;
         let status = response.status().as_u16();
@@ -557,6 +569,7 @@ mod tests {
             temp_path: directory.path().join("runtime.tmp"),
             max_bytes: 1024,
             sha256: None,
+            json: false,
         };
         assert!(validate_request(&request).is_err());
         let outside_sibling = Request {

@@ -3,7 +3,7 @@
 //! Collects real provider quota snapshots across built-in providers and
 //! `settings.agentInstances` profiles behind a declarative collector table,
 //! unseals `lc-safe:v1:` secrets from `provider-secrets.json`, reads native
-//! OS credential vaults, persists `usage-cache.json` (v21), computes
+//! OS credential vaults, persists `usage-cache.json` (v22), computes
 //! `ringLayouts`, and emits `provider-usage` / `provider-usage-all` events.
 
 mod claude_cost;
@@ -35,7 +35,7 @@ use collectors::{
 use ring_layouts::compute_ring_layouts;
 use secrets::UsageSecretStore;
 
-pub const USAGE_CACHE_VERSION: u32 = 21;
+pub const USAGE_CACHE_VERSION: u32 = 22;
 const DEFAULT_REFRESH_INTERVAL_MS: u64 = 5 * 60_000;
 const MIN_REFRESH_INTERVAL_MS: u64 = 2 * 60_000;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS: u64 = 5 * 60_000;
@@ -60,23 +60,25 @@ impl CachedUsage {
         if (id.contains(':') && self.scope.is_none()) || &self.scope != scope {
             return None;
         }
+        if let Some(captured) = self.value.pointer("/credits/capturedAt")
+            && !fresh_balance(captured.as_u64()?, epoch_ms_now())
+        {
+            return None;
+        }
         Some(&self.value)
     }
 }
 
+fn fresh_balance(captured: u64, now: u64) -> bool {
+    captured > 0 && captured <= now && now - captured < 86_400_000
+}
+
 fn profile_scope(id: &str, settings: &Value) -> Option<String> {
-    if id == "gemini" {
-        return Some(sha256_hex(
-            &collectors::default_gemini_credential_generation()
-                .unwrap_or_else(|| "unavailable".into()),
-        ));
-    }
-    if id == "claude" {
-        return std::env::var("CLAUDE_CONFIG_DIR")
-            .ok()
-            .map(|dir| dir.trim().to_owned())
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| sha256_hex(&dir));
+    if let Some(spec) = BUILTIN_COLLECTORS.iter().find(|spec| spec.id == id) {
+        return spec
+            .account
+            .and_then(|account| account(settings))
+            .map(|account| sha256_hex(&account));
     }
     id.split_once(':')?;
     let profiles = settings.get("agentInstances")?.as_object()?;
@@ -199,6 +201,8 @@ struct UsageInner {
     rate_limit_attempts: Mutex<HashMap<String, u32>>,
     in_flight: Mutex<HashMap<String, Arc<InFlightEntry>>>,
     shutdown: AtomicBool,
+    /// Set for good: no credential is read and no quota is asked for.
+    collection_disabled: AtomicBool,
     timer_wakeup: Condvar,
     timer_lock: Mutex<RefreshState>,
 }
@@ -244,6 +248,7 @@ impl UsageService {
             rate_limit_attempts: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashMap::new()),
             shutdown: AtomicBool::new(false),
+            collection_disabled: AtomicBool::new(false),
             timer_wakeup: Condvar::new(),
             timer_lock: Mutex::new(RefreshState::default()),
         });
@@ -279,8 +284,19 @@ impl UsageService {
         }
     }
 
-    pub fn set_secret_storage_key(&self, key_b64: &str) {
-        self.inner.secrets.set_key_base64(key_b64);
+    /// Turn collection off before anything asks for usage.
+    pub fn disable_collection(&self) {
+        self.inner
+            .collection_disabled
+            .store(true, Ordering::Release);
+    }
+
+    /// What every read answers while collection is off.
+    fn disabled_response(&self) -> Option<Value> {
+        self.inner
+            .collection_disabled
+            .load(Ordering::Acquire)
+            .then(|| json!({ "snapshots": [], "fromCache": false }))
     }
 
     pub fn secret_store(&self) -> &Arc<UsageSecretStore> {
@@ -343,9 +359,11 @@ impl UsageService {
     }
 
     pub fn get_provider_usage(&self, params: &Value) -> Result<Value, String> {
+        if let Some(response) = self.disabled_response() {
+            return Ok(response);
+        }
         self.ensure_auto_refresh_started();
         let settings_doc = if self.inner.snapshots.lock().is_ok_and(|g| g.is_empty()) {
-            self.inner.load_cache_from_disk();
             self.inner.read_settings_and_prune_cache()
         } else {
             self.inner.read_settings_doc()
@@ -380,9 +398,15 @@ impl UsageService {
     }
 
     pub fn refresh_provider_usage(&self, params: &Value) -> Result<Value, String> {
+        if let Some(response) = self.disabled_response() {
+            return Ok(response);
+        }
         self.ensure_auto_refresh_started();
         let requested_ids = parse_requested_provider_ids(params);
         let force = params["force"].as_bool() == Some(true);
+        if force {
+            secrets::forget_keychain_refusals();
+        }
         if is_mock_agents_mode() {
             let settings_doc = self.inner.read_settings_doc();
             let selected_ids = self
@@ -481,7 +505,7 @@ impl UsageInner {
         if let Ok(encoded) = serde_json::to_string(&cache) {
             let tmp = path.with_extension("tmp");
             if fs::write(&tmp, &encoded).is_ok() {
-                let _ = fs::rename(&tmp, &path);
+                let _ = crate::private_file::rename(&tmp, &path);
             }
         }
     }
@@ -524,7 +548,7 @@ impl UsageInner {
         settings_doc: &Value,
         requested_ids: Option<&[String]>,
     ) -> Vec<CollectionTarget> {
-        let profile_targets = extract_profile_targets(settings_doc, &self.secrets);
+        let profile_targets = extract_profile_targets(settings_doc, &self.secrets, &self.base_dir);
         let mut by_id: BTreeMap<String, CollectionTarget> = BTreeMap::new();
         for spec in BUILTIN_COLLECTORS {
             by_id.insert(
@@ -532,7 +556,11 @@ impl UsageInner {
                 CollectionTarget {
                     provider_id: spec.id.to_owned(),
                     spec,
-                    env_overrides: BTreeMap::new(),
+                    env_overrides: collectors::default_env_overrides(
+                        spec.id,
+                        settings_doc,
+                        &self.secrets,
+                    ),
                     isolated_home: false,
                 },
             );
@@ -581,7 +609,7 @@ impl UsageInner {
             return req.to_vec();
         }
         let mut ids: Vec<String> = BUILTIN_COLLECTORS.iter().map(|c| c.id.to_owned()).collect();
-        for prof in extract_profile_targets(settings_doc, &self.secrets) {
+        for prof in extract_profile_targets(settings_doc, &self.secrets, &self.base_dir) {
             if !(prof.spec.id == "claude" && !prof.isolated_home)
                 && !ids.contains(&prof.provider_id)
             {
@@ -609,6 +637,22 @@ impl UsageInner {
             apply_cost_visibility(snap, settings);
         }
         out
+    }
+
+    /// The distributions of enabled WSL projects.
+    fn wsl_project_distros(&self) -> Vec<String> {
+        let projects = self.db.execute_op("read_projects", &json!({}));
+        projects
+            .ok()
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|project| project["disabled"] != true)
+            .filter(|project| project["location"]["kind"] == "wsl")
+            .filter_map(|project| project["location"]["distro"].as_str())
+            .map(str::to_owned)
+            .collect()
     }
 
     fn needs_background_refresh(&self, settings_doc: &Value, selected_ids: &[String]) -> bool {
@@ -805,6 +849,7 @@ impl UsageInner {
         };
 
         let targets = self.build_targets(&settings_doc, requested_ids);
+        let wsl = Arc::new(collectors::WslSignIns::system(self.wsl_project_distros()));
         let now_ms = epoch_ms_now();
 
         let worker_count = targets.len().clamp(1, 6);
@@ -848,8 +893,23 @@ impl UsageInner {
                             env_overrides: target.env_overrides.clone(),
                             now_ms: epoch_ms_now(),
                             isolated_home: target.isolated_home,
+                            home: None,
+                            wsl: Some(Arc::clone(&wsl)),
                         };
-                        let mut snap = (target.spec.collect)(&ctx);
+                        let mut collect = target.spec.collect;
+                        if let Some(explicit) = collectors::explicit_collector(&target.provider_id)
+                        {
+                            if force && !background {
+                                collect = explicit;
+                            } else if prev_snap.is_some() {
+                                // Passive refresh cannot supersede a user-requested report.
+                                if let Ok(mut r) = results.lock() {
+                                    r[idx] = Some(target.provider_id.clone());
+                                }
+                                continue;
+                            }
+                        }
+                        let mut snap = collect(&ctx);
 
                         // Rate-limit exponential backoff escalation when server omits Retry-After.
                         if snap["status"].as_str() == Some("rate-limited") {
@@ -885,7 +945,23 @@ impl UsageInner {
                             map.remove(&target.provider_id);
                         }
 
+                        // A periodic quota refresh must not rescan conversation logs
+                        // or erase the last explicit activity read for this profile.
+                        let activity = if force && !background {
+                            collectors::local_activity::read(&ctx)
+                        } else {
+                            prev_snap
+                                .as_ref()
+                                .and_then(|s| s.get("localActivity"))
+                                .cloned()
+                        };
                         let mut final_snap = retain_on_transient_failure(prev_snap, snap);
+                        if let Some(obj) = final_snap.as_object_mut() {
+                            obj.remove("localActivity");
+                            if let Some(activity) = activity {
+                                obj.insert("localActivity".into(), activity);
+                            }
+                        }
                         if target.spec.id == "claude" && estimates_enabled(&settings_doc) {
                             // A scanner already runs bounded parallel workers. Avoid multiplying
                             // their memory footprint across concurrent profile refreshes.
@@ -970,9 +1046,12 @@ impl UsageInner {
         let collected = self.cached_snapshots_for(&completed_ids, &current);
         if !self.shutdown.load(Ordering::Acquire) {
             self.write_cache_to_disk();
+            // Clients replace their store on this event, even for a single
+            // card refresh. Only the caller's direct reply is request-scoped.
+            let visible = self.resolve_target_ids(&current, None);
             self.events.publish(json!({
                 "type": "provider-usage-all",
-                "snapshots": collected,
+                "snapshots": self.cached_snapshots_for(&visible, &current),
             }));
         }
 
@@ -1176,6 +1255,18 @@ fn is_mock_agents_mode() -> bool {
     std::env::var("PORACODE_MOCK_AGENTS").is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"))
 }
 
+/// Whether this host process may collect usage. A development session, such as
+/// managed QA, can ask for none; a packaged app ignores the request.
+#[must_use]
+pub fn collection_enabled_from_env() -> bool {
+    collection_enabled(|name| std::env::var(name).ok())
+}
+
+fn collection_enabled(var: impl Fn(&str) -> Option<String>) -> bool {
+    var("PORACODE_DISABLE_USAGE_COLLECTION").as_deref() != Some("1")
+        || !super::launch_guard::is_dev_session(&var)
+}
+
 pub fn ensure_cache_dir_for_base(base_dir: &Path) -> PathBuf {
     let dir = base_dir.join("cache");
     let _ = fs::create_dir_all(&dir);
@@ -1205,6 +1296,103 @@ mod tests {
         let events = Arc::new(EventBus::new());
         let svc = UsageService::new(dir.path().to_path_buf(), db, None, events);
         (dir, svc)
+    }
+
+    #[test]
+    fn only_a_development_session_can_turn_collection_off() {
+        let enabled = |vars: &[(&str, &str)]| {
+            collection_enabled(|name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+        };
+        let off = ("PORACODE_DISABLE_USAGE_COLLECTION", "1");
+        assert!(!enabled(&[off, ("PORACODE_IS_DEV", "1")]));
+        assert!(!enabled(&[
+            off,
+            ("VITE_DEV_SERVER_URL", "http://127.0.0.1:1")
+        ]));
+        assert!(enabled(&[off]));
+        assert!(enabled(&[("PORACODE_IS_DEV", "1")]));
+    }
+
+    #[test]
+    fn disabled_collection_answers_nothing_and_starts_no_worker() {
+        let (dir, svc) = test_usage_service();
+        let cached = json!({ "providerId": "claude", "status": "ok", "fetchedAt": 1 });
+        svc.inner.snapshots.lock().unwrap().insert(
+            "claude".to_owned(),
+            CachedUsage {
+                scope: None,
+                value: cached,
+            },
+        );
+        svc.disable_collection();
+        let empty = json!({ "snapshots": [], "fromCache": false });
+        let params = json!({ "providerIds": ["claude"], "force": true });
+        assert_eq!(svc.get_provider_usage(&params).unwrap(), empty);
+        assert_eq!(svc.refresh_provider_usage(&params).unwrap(), empty);
+        assert_eq!(svc.refresh_provider_usage(&json!({})).unwrap(), empty);
+        assert!(svc.timer_thread.lock().unwrap().is_none());
+        assert!(!dir.path().join("cache").join("usage-cache.json").exists());
+    }
+
+    #[test]
+    fn empty_usage_reads_do_not_restore_retired_disk_entries() {
+        let (_dir, svc) = test_usage_service();
+        svc.clean_shutdown();
+        svc.inner.snapshots.lock().unwrap().insert(
+            "claude".into(),
+            CachedUsage {
+                value: json!({"providerId": "claude", "status": "ok"}),
+                scope: None,
+            },
+        );
+        svc.inner
+            .rate_limit_attempts
+            .lock()
+            .unwrap()
+            .insert("claude".into(), 3);
+        svc.inner.write_cache_to_disk();
+        svc.inner.snapshots.lock().unwrap().clear();
+        svc.inner.rate_limit_attempts.lock().unwrap().clear();
+        svc.get_provider_usage(&json!({})).unwrap();
+        assert!(svc.inner.snapshots.lock().unwrap().is_empty());
+        assert!(svc.inner.rate_limit_attempts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn scoped_refresh_broadcasts_all_visible_usage_but_returns_only_the_requested_card() {
+        let (_dir, svc) = test_usage_service();
+        let (_id, rx) = svc.inner.events.subscribe_v3(true);
+        for id in ["qwen", "kimi"] {
+            svc.inner.snapshots.lock().expect("cache").insert(id.to_owned(),CachedUsage {
+                value: json!({"providerId":id,"status":"rate-limited","windows":[],"rateLimitedUntil":epoch_ms_now()+60000,"fetchedAt":epoch_ms_now()}),
+                scope:None,
+            });
+        }
+        let result = svc
+            .inner
+            .collect_and_publish(Some(&["qwen".into()]), false, false)
+            .expect("scoped refresh");
+        assert_eq!(result["snapshots"].as_array().expect("reply").len(), 1);
+        assert_eq!(result["snapshots"][0]["providerId"], "qwen");
+        let mut seen = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let crate::events::BusMessage::Shared(_, v)
+            | crate::events::BusMessage::Desktop(_, v) = msg
+                && v["type"] == "provider-usage-all"
+            {
+                seen = v["snapshots"]
+                    .as_array()
+                    .expect("snapshots")
+                    .iter()
+                    .map(|s| s["providerId"].clone())
+                    .collect();
+            }
+        }
+        assert!(seen.contains(&json!("qwen")) && seen.contains(&json!("kimi")));
     }
 
     #[test]
@@ -1298,7 +1486,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = UsageSecretStore::new(dir.path().to_path_buf());
         let key_bytes = [0x42u8; 32];
-        store.set_key_base64(&STANDARD.encode(key_bytes));
+        store
+            .set_key_base64(&STANDARD.encode(key_bytes))
+            .expect("key");
 
         store
             .set_usage_secret("qoder", "cookie", "session=abc123; Path=/")
@@ -1469,7 +1659,9 @@ mod tests {
     fn extracts_profile_targets_and_decrypts_sealed_env() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = UsageSecretStore::new(dir.path().to_path_buf());
-        store.set_key_base64(&STANDARD.encode([7u8; 32]));
+        store
+            .set_key_base64(&STANDARD.encode([7u8; 32]))
+            .expect("key");
         let sealed = store.encrypt_value("secret-home").unwrap();
 
         let settings = json!({
@@ -1483,7 +1675,7 @@ mod tests {
                 }
             }
         });
-        let targets = extract_profile_targets(&settings, &store);
+        let targets = extract_profile_targets(&settings, &store, dir.path());
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].provider_id, "codex:work");
         assert!(targets[0].isolated_home);
@@ -1494,6 +1686,68 @@ mod tests {
                 .map(String::as_str),
             Some("secret-home")
         );
+    }
+
+    #[test]
+    fn a_grok_profile_is_read_from_its_own_managed_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = UsageSecretStore::new(dir.path().to_path_buf());
+        // "old" is saved under the provider's former name.
+        let settings = json!({
+            "agentInstances": {
+                "work": {"driver": "grok", "environment": {"XAI_API_KEY": {"value": "ambient"}}},
+                "old": {"driver": "cursor"}
+            }
+        });
+        let mut targets = extract_profile_targets(&settings, &store, dir.path());
+        targets.sort_by(|a, b| a.provider_id.cmp(&b.provider_id));
+        let ids: Vec<&str> = targets
+            .iter()
+            .map(|target| target.provider_id.as_str())
+            .collect();
+        assert_eq!(ids, ["grok:old", "grok:work"]);
+        for (target, id) in targets.iter().zip(["old", "work"]) {
+            let home = target.env_overrides["GROK_HOME"].replace('\\', "/");
+            assert!(home.contains("/.poracode/grok-profiles/"), "{home}");
+            assert!(home.ends_with(&format!("/{id}")), "{home}");
+            assert_eq!(target.env_overrides["XAI_API_KEY"], "");
+            assert!(target.isolated_home);
+        }
+    }
+
+    #[test]
+    fn a_grok_sdk_key_reaches_its_own_account_alone() {
+        let (_dir, svc) = test_usage_service();
+        let seal = |key: &str| svc.inner.secrets.encrypt_value(key).expect("sealed");
+        svc.inner
+            .secrets
+            .set_key_base64(&STANDARD.encode([7u8; 32]))
+            .expect("key");
+        let settings = json!({
+            "agentSettings": {"grok": {"sdkApiKey": seal("saved-key")}},
+            "agentInstances": {
+                "work": {"driver": "grok",
+                    "environment": {"GROK_BUILD_API_KEY": {"value": seal("work-key")}}},
+                "bare": {"driver": "grok"}
+            }
+        });
+        let targets = svc.inner.build_targets(&settings, None);
+        let overrides = |id: &str| {
+            let target = targets.iter().find(|target| target.provider_id == id);
+            target.expect(id).env_overrides.clone()
+        };
+        assert_eq!(overrides("grok")["CURSOR_API_KEY"], "saved-key");
+        assert_eq!(overrides("grok:work")["CURSOR_API_KEY"], "work-key");
+        assert_eq!(overrides("grok:bare")["CURSOR_API_KEY"], "");
+        assert!(!overrides("claude").contains_key("CURSOR_API_KEY"));
+
+        // A replaced key is another account, and neither form of it is kept.
+        let scope = profile_scope("grok", &settings).expect("scope");
+        let mut changed = settings.clone();
+        changed["agentSettings"]["grok"]["sdkApiKey"] = json!(seal("other-key"));
+        assert_ne!(profile_scope("grok", &changed), Some(scope.clone()));
+        assert!(!scope.contains("saved-key"));
+        assert_eq!(profile_scope("grok", &json!({})), None);
     }
 
     #[test]
@@ -1562,6 +1816,10 @@ mod tests {
             "refreshIntervalMinutes": 10,
             "providerRefreshIntervals": {"muse": 3, "muse:work": 7, "codex": 120}
         }});
+        assert_eq!(
+            provider_refresh_interval_ms(&settings, "gemini"),
+            30 * 60_000
+        );
         assert_eq!(provider_refresh_interval_ms(&settings, "muse"), 3 * 60_000);
         assert_eq!(
             provider_refresh_interval_ms(&settings, "muse:work"),
@@ -1714,6 +1972,17 @@ mod tests {
             scope: scope(),
         };
         assert!(cached.for_provider("gemini", &scope()).is_some());
+        let stale = CachedUsage {
+            value: json!({"providerId":"gemini","credits":{"capturedAt":1}}),
+            scope: scope(),
+        };
+        assert!(stale.for_provider("gemini", &scope()).is_none());
+        let generation = collectors::gemini_credential_generation(home.path());
+        let legacy = CachedUsage {
+            value: json!({"providerId": "gemini", "windows": [{"id": "gemini:pro"}]}),
+            scope: Some(sha256_hex(generation.strip_prefix("billing-v1:").unwrap())),
+        };
+        assert!(legacy.for_provider("gemini", &scope()).is_none());
         let replacement = dir.join("replacement");
         fs::write(&replacement, b"new").unwrap();
         fs::remove_file(&credential).unwrap();
@@ -1744,6 +2013,34 @@ mod tests {
             assert_eq!(targets.len(), 1);
             assert!(targets[0].isolated_home);
         }
+    }
+
+    #[test]
+    fn readings_from_before_version_22_are_dropped() {
+        // Version 21 could hold another account's figures for a Grok profile
+        // and the Muse CLI's own error text.
+        let (dir, svc) = test_usage_service();
+        let cache_path = dir.path().join("cache/usage-cache.json");
+        fs::create_dir_all(cache_path.parent().expect("folder")).expect("folder");
+        let old = json!({"version": 21, "snapshots": [{"providerId": "claude", "status": "ok",
+            "windows": [], "fetchedAt": epoch_ms_now()}]});
+        fs::write(&cache_path, old.to_string()).expect("cache");
+        let reloaded = UsageService::new(
+            dir.path().to_path_buf(),
+            svc.inner.db.clone(),
+            None,
+            svc.inner.events.clone(),
+        );
+        assert!(
+            reloaded
+                .inner
+                .snapshots
+                .lock()
+                .expect("snapshots")
+                .is_empty()
+        );
+        reloaded.clean_shutdown();
+        svc.clean_shutdown();
     }
 
     #[test]

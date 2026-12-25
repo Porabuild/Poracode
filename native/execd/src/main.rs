@@ -6,6 +6,7 @@ mod posix_runtime;
 mod protocol;
 mod pty_bridge;
 mod recovery;
+mod stderr_tail;
 mod store;
 mod terminal_events;
 #[cfg(windows)]
@@ -119,6 +120,13 @@ fn serve(provisioning: Provisioning, _path: PathBuf) -> bool {
     false
 }
 fn main() -> ExitCode {
+    // A launcher in a new Windows process group can pass its Ctrl+C ignore
+    // flag through this windowless executor to every new ConPTY session.
+    // SAFETY: null restores normal inheritance before any child or worker starts.
+    #[cfg(windows)]
+    unsafe {
+        let _ = windows::Win32::System::Console::SetConsoleCtrlHandler(None, false);
+    }
     if run() {
         ExitCode::SUCCESS
     } else {

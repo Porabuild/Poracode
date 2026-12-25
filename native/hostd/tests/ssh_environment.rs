@@ -11,7 +11,6 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -524,10 +523,9 @@ fn host_stop_shuts_down_live_host_control_server() -> Result<(), Box<dyn std::er
         .with_settings(settings)
         .with_auth(auth),
     );
-    let shutdown_called = Arc::new(AtomicBool::new(false));
-    let shutdown_flag = Arc::clone(&shutdown_called);
+    let (shutdown_tx, shutdown_rx) = mpsc::channel();
     svc.start_host_control(Some(Arc::new(move || {
-        shutdown_flag.store(true, Ordering::SeqCst);
+        let _ = shutdown_tx.send(());
     })))
     .map_err(io::Error::other)?;
 
@@ -537,7 +535,9 @@ fn host_stop_shuts_down_live_host_control_server() -> Result<(), Box<dyn std::er
     assert!(stop_out.status.success());
     let stop_stdout = String::from_utf8(stop_out.stdout)?;
     assert_eq!(stop_stdout.trim(), "stopped");
-    assert!(shutdown_called.load(Ordering::SeqCst));
+    // Host control flushes the reply before invoking the callback. The CLI
+    // can exit first, so observe both events before tearing down the server.
+    shutdown_rx.recv_timeout(Duration::from_secs(5))?;
 
     svc.shutdown();
     let mut lease = lease;

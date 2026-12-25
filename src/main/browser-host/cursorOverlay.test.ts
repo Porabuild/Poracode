@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CdpSession } from "./cdp/session";
-import { setCursorOverlayVisible, withCursorOverlayHidden } from "./cursorOverlay";
+import {
+  isCursorOverlayHidden,
+  setCursorOverlayVisible,
+  withCursorOverlayHidden,
+} from "./cursorOverlay";
 
 type RuntimeEvaluateResponse = { result: { type: string; value: boolean } };
 type Send = (method: string, params?: Record<string, unknown>) => Promise<RuntimeEvaluateResponse>;
@@ -38,6 +42,20 @@ describe("withCursorOverlayHidden", () => {
     expect(events).toEqual(["hide", "capture", "restore"]);
     expect(expressions[0]).toContain("#__poracode_cursor__");
     expect(expressions[0]).toContain("[data-poracode-cursor-ripple]");
+  });
+
+  it("reports the cursor as hidden until the page has repainted it", async () => {
+    vi.useFakeTimers();
+    const cdp = createCdp([], []);
+    expect(isCursorOverlayHidden(cdp)).toBe(false);
+    await withCursorOverlayHidden(cdp, async () => {
+      await withCursorOverlayHidden(cdp, async () => "inner");
+      vi.advanceTimersByTime(1000);
+      expect(isCursorOverlayHidden(cdp)).toBe(true);
+    });
+    expect(isCursorOverlayHidden(cdp)).toBe(true);
+    vi.advanceTimersByTime(1000);
+    expect(isCursorOverlayHidden(cdp)).toBe(false);
   });
 
   it("restores presence visuals when capture fails", async () => {

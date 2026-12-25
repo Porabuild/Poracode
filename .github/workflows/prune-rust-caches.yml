@@ -1,0 +1,37 @@
+name: Prune superseded Rust caches
+
+on:
+  workflow_run:
+    # Each producer saves independently. A later device failure does not invalidate a saved cache.
+    workflows: [CI, Warm CI caches, Native clients]
+    branches: [master]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency: prune-master-rust-caches
+
+jobs:
+  prune:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')
+    permissions:
+      contents: read
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out only the default branch cleanup script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/prune-rust-caches.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Remove superseded master Rust archives by ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/prune-rust-caches.mjs

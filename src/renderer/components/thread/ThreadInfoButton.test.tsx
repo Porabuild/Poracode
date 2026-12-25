@@ -299,4 +299,66 @@ describe("ThreadInfoButton", () => {
       rightPanelTab: "docks",
     });
   });
+
+  it("shows linked PR status without buttons in tooltips and allows opening PRs in the interactive rail card", async () => {
+    useAppStore.setState({
+      threads: [
+        {
+          ...thread,
+          pullRequests: [
+            {
+              projectId: "project-1",
+              repository: "owner/repo",
+              number: 101,
+              url: "https://example.test/pr/101",
+              source: "created",
+              title: "Queued PR one",
+              state: "open",
+              isDraft: false,
+              isInMergeQueue: true,
+              mergeQueue: { state: "awaiting-checks", position: 1 },
+              stack: { kind: "native", number: 2, position: 1, size: 2, base: "main" },
+              linkedAt: "2026-10-19",
+              updatedAt: "2026-10-19",
+            },
+            {
+              projectId: "project-1",
+              repository: "owner/repo",
+              number: 102,
+              url: "https://example.test/pr/102",
+              source: "manual",
+              title: "Second PR",
+              state: "merged",
+              isDraft: false,
+              linkedAt: "2026-10-19",
+              updatedAt: "2026-10-19",
+            },
+          ],
+        },
+        otherThread,
+      ],
+    });
+    const first = renderInfoButton({ threadId: thread.id });
+    fireEvent.pointerMove(document.body, { pointerType: "mouse" });
+    fireEvent.pointerEnter(tooltipTrigger(), { pointerType: "mouse" });
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Pull requests");
+    expect(tooltip).toHaveTextContent("Queued #1");
+    expect(within(tooltip).queryByRole("button")).toBeNull();
+    first.unmount();
+
+    const { ThreadInfoPreview } = await import("./ThreadInfoButton");
+    render(
+      <AppProvider>
+        <ThreadInfoPreview threadId={thread.id} interactive />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Queued PR one/ }));
+    expect(usePanelStore.getState().prReviewContext).toEqual({
+      projectId: "project-1",
+      prNumber: 101,
+      prKey: "__review:project-1#101",
+      skipLocalSync: true,
+    });
+  });
 });

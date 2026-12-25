@@ -3,6 +3,7 @@ import { act, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PaneVisibility } from "@/renderer/paneVisibility";
 import { installFakeFrameClock, type FakeFrameClock } from "@/renderer/testUtils/fakeFrameClock";
+import { advanceStreamReveal, INITIAL_STREAM_REVEAL_RATE } from "@/shared/streamReveal";
 import { readStreamRevealProgress } from "./streamRevealProgress";
 import { useSmoothStreamedText } from "./useSmoothStreamedText";
 
@@ -139,7 +140,10 @@ describe("useSmoothStreamedText", () => {
       }
 
       expect(emissionStates.length).toBeGreaterThanOrEqual(minEmissions);
-      expect(emissionStates.every((s) => s.timers === 1 && s.frames === 0)).toBe(true);
+      // Frame 0 of short cadences (<= 60 ms) takes one measurement frame before sleeping.
+      const checkedStates = intervalMs <= 60 ? emissionStates.slice(1) : emissionStates;
+      expect(checkedStates.length).toBeGreaterThanOrEqual(Math.max(1, minEmissions - 1));
+      expect(checkedStates.every((s) => s.timers === 1 && s.frames === 0)).toBe(true);
       expect(frameClock.rafCallCount()).toBeLessThanOrEqual(maxRafCalls);
     },
   );
@@ -207,6 +211,81 @@ describe("useSmoothStreamedText", () => {
     expect(result.current.length).toBeGreaterThan(first.length);
   });
 
+  it.each([144, 240, 360])(
+    "keeps the same 55ms reveal sequence with fewer frame requests at %i Hz",
+    (hz) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let clock = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => clock);
+      const { result, rerender, unmount } = renderHook(
+        ({ text }) => useSmoothStreamedText(text, true, 55),
+        { initialProps: { text: "A" } },
+      );
+      try {
+        const target = "A".repeat(10_000);
+        rerender({ text: target });
+        let state = { shown: 1, velocity: 0, arrivalRate: INITIAL_STREAM_REVEAL_RATE };
+        let visible = 1;
+        let deadline = 0;
+        let callbacks = 0;
+        for (let frame = 0; frame < hz; frame++) {
+          const now = (frame * 1_000) / hz;
+          vi.advanceTimersByTime(Math.floor(now) - Math.floor(clock));
+          clock = now;
+          state = advanceStreamReveal(state, target.length, frame === 0 ? 0.016 : 1 / hz);
+          if (now + 0.5 >= deadline) {
+            visible = Math.floor(state.shown);
+            deadline += 55;
+          }
+          callbacks += frames.size;
+          flushFrame(now);
+          expect(result.current).toBe(target.slice(0, visible));
+        }
+        expect(callbacks).toBeLessThan(hz * 0.75);
+      } finally {
+        unmount();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([31, 39])("does not reveal a burst arriving at %i ms retroactively", (arrival) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let clock = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const { result, rerender, unmount } = renderHook(
+      ({ text }) => useSmoothStreamedText(text, true, 55),
+      { initialProps: { text: "A" } },
+    );
+    try {
+      const first = "A".repeat(200);
+      const burst = first + "B".repeat(10_000);
+      rerender({ text: first });
+      let state = advanceStreamReveal(
+        { shown: 1, velocity: 0, arrivalRate: INITIAL_STREAM_REVEAL_RATE },
+        first.length,
+        0.016,
+      );
+      flushFrame(clock);
+      for (let ms = 1; ms <= 55; ms++) {
+        clock++;
+        vi.advanceTimersByTime(1);
+        if (ms === arrival) {
+          rerender({ text: burst });
+          state.arrivalRate = 2_500;
+        }
+        if (ms % 5 === 0) {
+          state = advanceStreamReveal(state, ms < arrival ? first.length : burst.length, 0.005);
+          flushFrame(clock);
+        }
+      }
+      expect(result.current).toBe(burst.slice(0, Math.floor(state.shown)));
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("skips missed emission slots instead of bursting after a delayed frame", () => {
     const { result, rerender } = renderHook(
       ({ text }) => useSmoothStreamedText(text, true, 1_000 / 60),
@@ -220,6 +299,70 @@ describe("useSmoothStreamedText", () => {
     expect(result.current).toBe(delayed);
     flushFrame(1_116.67);
     expect(result.current.length).toBeGreaterThan(delayed.length);
+  });
+
+  describe("pending high-refresh wake", () => {
+    const target = "A".repeat(10_000);
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.spyOn(performance, "now").mockReturnValue(4);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function renderPendingStream() {
+      const hook = renderHook(
+        ({ text, streaming, interval }) => useSmoothStreamedText(text, streaming, interval),
+        { initialProps: { text: "A", streaming: true, interval: 55 } },
+      );
+      hook.rerender({ text: target, streaming: true, interval: 55 });
+      flushFrame(0);
+      flushFrame(4);
+      expect(frames.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(1);
+      return hook;
+    }
+
+    it.each([
+      { text: target, streaming: false, action: "completion" },
+      { text: "New", streaming: true, action: "replacement" },
+    ])("cancels on $action", ({ text, streaming }) => {
+      const { result, rerender } = renderPendingStream();
+      rerender({ text, streaming, interval: 55 });
+      expect(result.current).toBe(text);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(frames.size).toBe(0);
+    });
+
+    it("cancels when hidden", () => {
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+      renderPendingStream();
+      visibility.mockReturnValue("hidden");
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(frames.size).toBe(0);
+    });
+
+    it("cancels on unmount", () => {
+      renderPendingStream().unmount();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(frames.size).toBe(0);
+    });
+
+    it("resumes on the next frame when the cadence changes", () => {
+      const { result, rerender } = renderPendingStream();
+      const previous = result.current;
+      rerender({ text: target, streaming: true, interval: 0 });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(frames.size).toBe(1);
+      flushFrame(8);
+      expect(result.current.length).toBeGreaterThan(previous.length);
+    });
   });
 
   it("applies cadence changes without waiting for the previous deadline", () => {

@@ -1,4 +1,8 @@
-import { usePrMergeStateStatus } from "@/renderer/state/gitSelectors";
+import {
+  usePrIsInMergeQueue,
+  usePrMergeStateStatus,
+  usePrState,
+} from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePrDetailScope } from "./prDetailScope";
 
@@ -7,10 +11,13 @@ export function usePrBehindBase() {
   const scope = usePrDetailScope();
   const details = useGitStore((s) => s.prDetails[scope.cacheKey]);
   const mergeStateStatus = usePrMergeStateStatus(scope.prKey);
-  const state = useGitStore((s) => s.prData[scope.prKey]?.state);
+  const state = usePrState(scope.prKey);
+  const prIsInMergeQueue = usePrIsInMergeQueue(scope.prKey);
+  const isInMergeQueue = details?.isInMergeQueue ?? prIsInMergeQueue ?? false;
   const capabilities = (details?.source ?? scope.source)?.capabilities;
   return {
-    behind: state === "open" && mergeStateStatus === "BEHIND" && details !== undefined,
+    behind:
+      state === "open" && !isInMergeQueue && mergeStateStatus === "BEHIND" && details !== undefined,
     baseBranch: details?.baseBranch,
     canUpdate: !capabilities || capabilities.updateBranch || capabilities.rebaseBranch,
     disabled: scope.readOnly || scope.actions.prLoading,

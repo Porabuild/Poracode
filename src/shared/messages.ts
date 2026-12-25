@@ -139,6 +139,11 @@ const messages = {
     'Couldn\'t access the GitHub account "{login}". Run "gh auth login" and try again.',
   "github.accountHostMismatch":
     'The GitHub account "{login}" belongs to {host}, which does not match this project\'s GitHub remote.',
+  "github.noAccountAccess":
+    'None of the signed-in GitHub accounts can access {repository}. Run "gh auth login" with an account that can, or check the remote.',
+  "github.rateLimited": "GitHub's rate limit was reached. Try again later.",
+  "github.repositoryNotVisible":
+    "The current GitHub account can't access {repository}, or it doesn't exist.",
 
   // ── Git: branch / switch ──────────────────────────────────
   "git.switch.dirtyWorktree": "Cannot switch branches — commit or stash your changes first",
@@ -306,6 +311,11 @@ const messages = {
 
   // ── Grok Build SDK ────────────────────────────────────────────────
   "grok.runtimeUnavailable": "The selected Grok Build runtime is unavailable.",
+  "cursor.apiKeyRequired":
+    "The Grok Build SDK requires an API key. Configure it in Poracode or set CURSOR_API_KEY.",
+  "supervisor.sdkProfileKeyRequired": "The selected SDK profile requires {variable}.",
+  "supervisor.mcpUnsupportedByVersion":
+    "This {agent} version cannot use MCP servers, so this chat started without them: {servers}.",
   "cursor.retiredSession":
     "This conversation uses the retired Cursor CLI or ACP runtime and cannot be resumed. Its history is still available.",
   "cursor.terminalUnavailable":
@@ -498,12 +508,40 @@ const pullDirtyWorktreePattern =
 const acpAuthenticationUnverifiedPattern =
   /^(.+) reported authentication success, but Poracode could not verify it\. Configure \1 directly, then try again\.$/;
 const followUpQueueItemNotFoundPattern = /^Queued follow-up not found: (.+)\.$/;
+const sdkProfileKeyPattern = /^The selected SDK profile requires ([A-Z0-9_]+)\.$/;
+const mcpUnsupportedPattern =
+  /^This (.+) version cannot use MCP servers, so this chat started without them: (.+)\.$/;
+
+function mcpUnsupportedParams(raw: string): Record<string, string> {
+  const [, agent = "", servers = ""] = raw.match(mcpUnsupportedPattern) ?? [];
+  return { agent, servers };
+}
 
 const errorPatterns: Array<{
   test: RegExp;
   key: MessageKey;
   params?: (raw: string) => Record<string, string>;
 }> = [
+  {
+    test: /^Couldn't access the GitHub account "[^"]+"\. Run "gh auth login"/,
+    key: "github.accountUnavailable",
+    params: (raw) => ({ login: raw.match(/account "([^"]+)"/)?.[1] ?? "" }),
+  },
+  {
+    test: /^None of the signed-in GitHub accounts can access \S+\. Run "gh auth login"/,
+    key: "github.noAccountAccess",
+    params: (raw) => ({ repository: raw.match(/can access (\S+)\. Run/)?.[1] ?? "" }),
+  },
+  {
+    test: /^The current GitHub account can't access \S+, or it doesn't exist\.$/,
+    key: "github.repositoryNotVisible",
+    params: (raw) => ({ repository: raw.match(/can't access (\S+), or/)?.[1] ?? "" }),
+  },
+  {
+    test: /Could not resolve to a Repository with the name '[^']+'/,
+    key: "github.repositoryNotVisible",
+    params: (raw) => ({ repository: raw.match(/with the name '([^']+)'/)?.[1] ?? "" }),
+  },
   {
     test: /^Profile "([\s\S]*)" needs account owner "([\s\S]*)"\. Reassign its account before changing or removing the owner\.$/,
     key: "profile.dependencyUnavailable",
@@ -513,6 +551,16 @@ const errorPatterns: Array<{
     },
   },
 
+  {
+    test: sdkProfileKeyPattern,
+    key: "supervisor.sdkProfileKeyRequired",
+    params: (raw) => ({ variable: raw.match(sdkProfileKeyPattern)?.[1] ?? "" }),
+  },
+  {
+    test: mcpUnsupportedPattern,
+    key: "supervisor.mcpUnsupportedByVersion",
+    params: mcpUnsupportedParams,
+  },
   { test: /^Steer was cancelled before the message was sent\.$/, key: "supervisor.steer.cleared" },
   { test: /^Steer was replaced by a newer message\.$/, key: "supervisor.steer.replaced" },
   { test: /^The replacement message could not be sent\.$/, key: "supervisor.steer.notAdmitted" },
@@ -807,6 +855,19 @@ export function friendlyErrorWithDetail(err: unknown): { summary: string; detail
   }
 
   return { summary: localizeCatalogMessage(rawSummary), details };
+}
+
+/**
+ * Translate a host refusal that is shown as stored text (a thread's error or a
+ * chat error row), preserving unmatched provider prose.
+ */
+export function localizeHostMessage(raw: string, resolve: MessageResolver = msg): string {
+  const variable = raw.match(sdkProfileKeyPattern)?.[1];
+  if (variable) return resolve("supervisor.sdkProfileKeyRequired", { variable }) ?? raw;
+  if (mcpUnsupportedPattern.test(raw)) {
+    return resolve("supervisor.mcpUnsupportedByVersion", mcpUnsupportedParams(raw)) ?? raw;
+  }
+  return localizeMessageSource(raw, resolve) ?? raw;
 }
 
 /** Translate static catalog sources, preserving unmatched provider prose. */

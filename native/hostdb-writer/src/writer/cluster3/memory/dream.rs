@@ -1,5 +1,6 @@
 use super::super::{op_insert_dream_run, op_set_meta, op_upsert_suggestion};
 use super::learning::Observation;
+use super::transcript::sanitize_memory_summary;
 use super::{
     Connection, Entry, OpResult, RepoKeys, Value, entries, failed, json, parse, remove, sql_failed,
     statement,
@@ -63,8 +64,21 @@ pub(in super::super) fn context(db: &Connection) -> OpResult<Value> {
     let tx = db.unchecked_transaction().map_err(sql_failed)?;
     let mut rows = model_rows(&tx)?;
     tx.commit().map_err(sql_failed)?;
-    rows["revision"] = Value::String(revision(&rows)?);
+    // The revision covers the stored rows; the model sees them without secrets.
+    let stored = revision(&rows)?;
+    redact(&mut rows["pending"], "statement");
+    redact(&mut rows["existing"], "summary");
+    rows["revision"] = Value::String(stored);
     Ok(rows)
+}
+
+fn redact(notes: &mut Value, field: &str) {
+    for note in notes.as_array_mut().into_iter().flatten() {
+        if let Some(text) = note[field].as_str() {
+            let clean: String = sanitize_memory_summary(text).chars().take(220).collect();
+            note[field] = Value::String(clean);
+        }
+    }
 }
 
 #[derive(Deserialize)]

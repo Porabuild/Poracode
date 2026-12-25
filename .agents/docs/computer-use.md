@@ -14,22 +14,23 @@ displays status; it never starts native automation processes.
 
 ```text
 agent MCP client
-  -> ComputerUseMcpIngress (authenticated loopback MCP server)
-  -> toolRegistry / dispatch / toolArgs
+  -> computer_use/mcp_http.rs (authenticated loopback MCP server)
+  -> tools.rs / dispatch.rs
   -> CompositeComputerUseDriver
        -> HelperComputerUseDriver -> persistent NDJSON Rust helper
-  -> ComputerUseActivityTracker -> ComputerUseDesktopOverlay
+  -> activity events -> ComputerUseActivityTracker -> ComputerUseDesktopOverlay
 ```
 
-- `src/host/computer-use/ComputerUseMcpIngress.ts` — authentication,
-  enabled-thread scope, dispatch, activity events. Composed by
-  `src/host/hostServices/composeHostServices.ts`.
-- `src/host/computer-use/mcp/` — tool schemas (`toolSpecs.ts`), argument
-  normalization, result formatting, agent instructions (`instructions.ts`).
-- `src/host/computer-use/drivers/` — helper host, compatibility handshake,
-  binary lookup, and helper lifetime management (`composite.ts`).
-- `src/host/computer-use/ComputerUseActivityTracker.ts` — reduces overlapping
-  session/action events to `hidden`, `badge`, or `takeover` overlay state.
+- `native/hostd/src/computer_use/mcp_http.rs` — authentication, enabled-thread
+  scope, and the loopback MCP server. `mod.rs` composes the service.
+- `native/hostd/src/computer_use/tools.rs` — tool schemas, argument
+  normalization, and agent instructions. `dispatch.rs` runs tools and formats
+  results.
+- `native/hostd/src/computer_use/driver.rs` — helper host, compatibility
+  handshake, binary lookup, and helper lifetime management.
+- `src/main/computer-use/ComputerUseActivityTracker.ts` — reduces overlapping
+  session/action events to `hidden`, `badge`, or `takeover` overlay state. The
+  events arrive from the host as `computer-use-activity` native events.
 - `src/main/computer-use/ComputerUseDesktopOverlay.ts` — per-display overlay
   windows, the scoped Escape shortcut, and the badge's exit button. The badge
   window hugs the chip and takes mouse events; the exit link is intercepted in
@@ -43,15 +44,16 @@ agent MCP client
   points; `ax/snapshot.rs` batched attribute reads and the bounded tree walk;
   `ax/press.rs` resolving a coordinate or request into an acted-on element and
   observing the result; `ax/webcontent.rs` getting a browser to expose its
-  page. Shared element logic (including the page wait) is in the helper's
-  `src/elements/`.
+  page. Shared element logic (including the page wait) is in
+  `native/computer-use-helper/src/elements/`.
 - `scripts/prepare-computer-use-helper.mjs` — builds and stages platform
   binaries under `resources/computer-use-helper/`.
 
 The host supplies the helper root and a persistent state directory. Packaged
 apps use `process.resourcesPath/computer-use-helper`; `bun run dev` stages a Cargo
 development build under `resources/computer-use-helper-dev`; release packaging
-uses `resources/computer-use-helper`. Linux portal restore data lives in the
+uses `resources/computer-use-helper`. A standalone host looks next to its
+executable, or uses `PORACODE_COMPUTER_USE_HELPER_ROOT`. Linux portal restore data lives in the
 app's computer-use state directory, not the repository.
 
 ## Plugin layers
@@ -84,8 +86,9 @@ and passive requests use separate lanes, so request ids are the only
 correlation. Logs go to stderr.
 
 The protocol version is mirrored by `COMPUTER_USE_HELPER_PROTOCOL_VERSION`
-(`src/shared/contracts/computerUse.ts`) and `PROTOCOL_VERSION`
-(`native/computer-use-helper/src/protocol/version.rs`). Change both and the
+(`src/shared/contracts/computerUse.ts` and
+`native/hostd/src/computer_use/types.rs`) and `PROTOCOL_VERSION`
+(`native/computer-use-helper/src/protocol/version.rs`). Change all three and the
 fixture in `native/computer-use-helper/fixtures/` whenever an action input,
 result, capability, error, or envelope changes incompatibly. Bump the bundled
 computer-use plugin version for every deployed helper behavior change. The
@@ -128,9 +131,10 @@ and the only mode an agent may choose on its own; `activate_window` and explicit
   and then defer to the user; neither mentions `mode:"foreground"` or
   `activate_window`. Ordering is not enough: once an agent has tried every route
   a hint lists, a takeover left in the text reads as the sanctioned next step.
-  The helper's `tests/protocol_roundtrip.rs` locks this. The MCP instructions must state the
+  `native/computer-use-helper/tests/protocol_roundtrip.rs` locks this. The MCP instructions must state the
   background-only rule before any takeover mention
-  (`src/host/computer-use/mcp/instructions.test.ts`), and `toolSpecs.ts`
+  (`computer_use_mcp_instructions` in `tools.rs`; no test checks the order), and
+  `tools.rs`
   documents `mode:"foreground"` as a parameter. Helper startup failures never suggest a takeover.
 - **Never claim a delivery the app dropped.** A background route the target
   ignores must refuse. Reporting `delivered:"background"` for input that
@@ -234,7 +238,7 @@ content from the accessibility tree until an assistive client asks for it.
   walk that returns a lone node or a childless web area re-asks and re-walks,
   and the page is awaited for up to 750 ms. Truncated walks are left alone, since
   a childless web area there may just be cut. Windows and Linux run the same
-  bounded wait through the helper's `src/elements/page.rs` with their own page roles; a page
+  bounded wait through `native/computer-use-helper/src/elements/page.rs` with their own page roles; a page
   that never arrives is cached per process and reported as `page_not_exposed`.
   Electron may first expose no web area at all, so a recognized shell polls up
   to ~2.5 s on the first complete walk.
@@ -306,9 +310,9 @@ page; Chromium/Electron windows on macOS always prefer the page.
 
 Accessibility trees report asynchronously: Chromium keeps returning pre-action
 values for several hundred milliseconds. `OBSERVATION_SETTLE_MS` in
-`src/host/computer-use/mcp/dispatch.ts` waits before an `observe` capture, and
+`native/hostd/src/computer_use/dispatch.rs` waits before an `observe` capture, and
 the instructions tell the agent to re-read once rather than treat an unchanged
-tree as failure. Tests override it via `ToolContext.observationSettleMs`.
+tree as failure. Tests override it via `ToolContext.observation_settle_ms`.
 
 MCP action results omit the helper's lane labels (`mode:"interactive"` /
 `mode:"passive"`), which testers misread as a foreground hint; the takeover
@@ -377,9 +381,9 @@ keep their normal brightness and opaque cover. Source of truth for the contract:
   and appends an audit line to `/Library/Logs/Poracode/locked-computer-use.log`.
   An unlock that cannot be audited is denied. Builds without a team ID always
   deny.
-- **Helper.** `locked_use_begin` only works when the helper and its parent are
-  signed by the same team (`hello.lockedUse.signed`); the standalone CLI server
-  under plain `node` is therefore unsigned and unavailable. It starts the guard,
+- **Helper.** `locked_use_begin` only works when the helper and its parent
+  (`poracode-hostd`) are signed by the same team (`hello.lockedUse.signed`); an
+  unsigned host is therefore unavailable. It starts the guard,
   mints a single-use 30 s approval held only in memory, wakes the display, and
   submits loginwindow's `UserPasswordTextField`: the macOS 26+ lock screen only
   builds that field after a click, ignores an empty submission, and does not
@@ -405,7 +409,7 @@ keep their normal brightness and opaque cover. Source of truth for the contract:
   leaves protection in place. Guard exit, helper shutdown, host shutdown, the session cap,
   `computer_use.disable`, turn end, and idle all relock. Foreground input stays
   refused during a session.
-- **Host.** The ingress begins a session only when the screen is locked, the
+- **Host.** The host (`computer_use/locked_use.rs`) begins a session only when the screen is locked, the
   setting is on, the plug-in is installed, the thread's turn is running, and
   Computer Use is enabled for that thread; one thread owns the session. Begin
   and end are audited in `locked-use-audit.jsonl` in the computer-use state
@@ -449,9 +453,10 @@ Changing this guidance bumps `resources/plugins/computer-use/plugin.json`.
 
 ## Adding or changing an action
 
-1. Add the provider-agnostic tool schema and instructions under
-   `src/host/computer-use/mcp/`, then extend `ComputerUseDriver` and its
-   helper/composite implementations.
+1. Add the provider-agnostic tool schema and instructions in
+   `native/hostd/src/computer_use/tools.rs` and the handling in `dispatch.rs`,
+   then extend `ComputerUseDriver` and its helper/composite implementations in
+   `driver.rs`.
 2. Add the wire input/result type and dispatcher branch in the Rust helper. Keep
    OS-specific parsing and behavior inside the relevant backend.
 3. Return an accurate delivery or refusal: never claim background delivery for

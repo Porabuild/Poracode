@@ -1,5 +1,7 @@
 use poracode_hostd::db::EmbeddedDb;
-use poracode_hostd::native_supervisor::execd_client::{ExecdClientConfig, ExecdRecovery};
+use poracode_hostd::native_supervisor::execd_client::{
+    ExecdClient, ExecdClientConfig, ExecdRecovery,
+};
 use poracode_hostd::ownership::{CustodyGuard, EnvironmentWritePermit};
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
@@ -99,12 +101,7 @@ impl ExecdRecovery for Journal {
     }
 }
 
-fn legacy_witness(path: &Path, store: &Path) -> Result<(String, i64, String), String> {
-    let reader = connect(path, false)?;
-    // Only the pre-upgrade journal with a matching, authenticated executor may seed a binding.
-    if poracode_hostdb_writer::writer::custody::validate_offline_snapshot(&reader)? != 6 {
-        return Err(CONFLICT.into());
-    }
+fn legacy_store(store: &Path) -> Result<Connection, String> {
     let executor = connect(store, false)?;
     let version: i64 = executor
         .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -115,6 +112,68 @@ fn legacy_witness(path: &Path, store: &Path) -> Result<(String, i64, String), St
     if version != 5 || app != 1346721860 {
         return Err(CONFLICT.into());
     }
+    Ok(executor)
+}
+
+// Before managed recovery the desktop could start a v5 executor with a random
+// root, independently of the v6 writer. Keep its entire directory (including
+// rollback journal) only when it never accepted work. A live executor holds an
+// exclusive SQLite lock, so the read fails closed. The profile fence spans
+// inspection and rename. A crash after rename leaves an unused writer alone.
+fn archive_unused_store(state_dir: &Path) -> Result<(), String> {
+    let executor = legacy_store(&state_dir.join("custody.sqlite3"))?;
+    let integrity: String = executor
+        .pragma_query_value(None, "quick_check", |r| r.get(0))
+        .map_err(|_| CONFLICT)?;
+    let unused: bool = executor
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM state s JOIN instances i ON i.id=s.incarnation_instance
+         WHERE s.id=1 AND s.highest_epoch=1 AND s.highest_incarnation=1 AND s.highest_seq=0
+         AND s.admitted_count=0 AND s.readoption_count=0 AND s.saturated=0)
+         AND (SELECT count(*) FROM instances)=1
+         AND NOT EXISTS(SELECT 1 FROM executions) AND NOT EXISTS(SELECT 1 FROM readoptions)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| CONFLICT)?;
+    if integrity != "ok" || !unused {
+        return Err(CONFLICT.into());
+    }
+    drop(executor);
+    let archive = state_dir.with_file_name(format!("execd-state.legacy-{}", Uuid::new_v4()));
+    std::fs::rename(state_dir, archive).map_err(|e| e.to_string())
+}
+
+fn legacy_witness(path: &Path, store: &Path) -> Result<(String, i64, Option<String>), String> {
+    let reader = connect(path, false)?;
+    if poracode_hostdb_writer::writer::custody::validate_offline_snapshot(&reader)? != 6 {
+        return Err(CONFLICT.into());
+    }
+    // Keep the existing writer root and epoch even if no executor was ever
+    // provisioned. Any history still requires the authenticated store below.
+    let unused: bool = reader
+        .query_row(
+            "SELECT highest_assigned=0 AND NOT EXISTS(SELECT 1 FROM execution_claims)
+         AND NOT EXISTS(SELECT 1 FROM execution_operations)
+         AND NOT EXISTS(SELECT 1 FROM executor_instances)
+         AND NOT EXISTS(SELECT 1 FROM executor_provisions)
+         AND NOT EXISTS(SELECT 1 FROM executor_contradictions)
+         AND NOT EXISTS(SELECT 1 FROM wsl_recovery_distros)
+         FROM execution_sequence WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| CONFLICT)?;
+    if unused {
+        return reader
+            .query_row(
+                "SELECT root_id,root_epoch FROM execution_authority WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, None)),
+            )
+            .map_err(|_| CONFLICT.into());
+    }
+    let executor = legacy_store(store)?;
     let (root,id,epoch,authority,seq,instance):(String,String,i64,String,i64,String) = executor.query_row(
         "SELECT root_id,store_id,highest_epoch,authority,highest_seq,incarnation_instance FROM state WHERE id=1",
         [],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(|_|CONFLICT)?;
@@ -131,10 +190,29 @@ fn legacy_witness(path: &Path, store: &Path) -> Result<(String, i64, String), St
            AND NOT EXISTS(SELECT 1 FROM executor_instances WHERE executor_store_id<>?2
              OR highest_accepted_epoch>?3 OR highest_admitted_operation_seq>?5)",
         params![root,id,epoch,authority,seq,instance], |r|r.get::<_,i64>(0)).map_err(|_|CONFLICT)?;
-    Ok((root, current, id))
+    Ok((root, current, Some(id)))
 }
 
-pub(super) fn configure(
+/// Connects the managed executor, and keeps what replacing a lost one takes.
+pub(super) fn managed_client(
+    binary: Option<PathBuf>,
+    db: &Arc<EmbeddedDb>,
+    database: &Path,
+    root: &Path,
+    guard: CustodyGuard,
+    permit: EnvironmentWritePermit,
+) -> Result<ExecdClient, String> {
+    let (db, database, root) = (Arc::clone(db), database.to_owned(), root.to_owned());
+    let open = move || {
+        let mut config = ExecdClientConfig::new(root.join("execd-state"));
+        config.execd_binary.clone_from(&binary);
+        configure(&mut config, &db, &database, &root, guard, permit.clone())?;
+        Ok(config)
+    };
+    Ok(ExecdClient::new(open()?)?.with_reconnect(open))
+}
+
+fn configure(
     config: &mut ExecdClientConfig,
     db: &Arc<EmbeddedDb>,
     database: &Path,
@@ -154,16 +232,18 @@ pub(super) fn configure(
         _ => return Err(CONFLICT.into()),
     }
     let store = config.state_dir.join("custody.sqlite3");
-    let has_store = regular(&store)?;
+    let mut has_store = regular(&store)?;
     let has_writer = regular(&path)?;
     let host = guard.host_root_id_hex();
     let writer_path = path.to_str().ok_or(CONFLICT)?;
     if !regular(&binding)? {
-        let legacy = match (has_store, has_writer) {
-            (false, false) => None,
-            (true, true) => Some(legacy_witness(&path, &store)?),
-            _ => return Err(CONFLICT.into()),
-        };
+        let legacy = has_writer
+            .then(|| legacy_witness(&path, &store))
+            .transpose()?;
+        if has_store && legacy.as_ref().is_none_or(|row| row.2.is_none()) {
+            archive_unused_store(&config.state_dir)?;
+            has_store = false;
+        }
         let mut options = std::fs::OpenOptions::new();
         #[cfg(unix)]
         {
@@ -187,7 +267,7 @@ pub(super) fn configure(
                 Uuid::new_v4().to_string(),
                 legacy.as_ref().map(|row| &row.0),
                 legacy.as_ref().map_or(0, |row| row.1),
-                legacy.as_ref().map(|row| &row.2)
+                legacy.as_ref().and_then(|row| row.2.as_ref())
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -294,6 +374,8 @@ pub(super) fn configure(
 #[cfg(test)]
 mod tests {
     mod legacy;
+    mod loss;
+    mod survivors;
     use super::*;
     use poracode_hostd::ownership::OwnerLease;
 
@@ -473,16 +555,63 @@ mod tests {
         assert!(new.is_execd_connected());
         assert!(!new.thread_scopes_clear("survivor"));
         assert!(new.thread_scopes_clear("unrelated"));
+        let seed = Connection::open(&database).map_err(|e| e.to_string())?;
+        seed.execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('survivor','p','test','codex','{}','working','working','2026-01-01','2026-01-01'),
+                     ('unrelated','p','test','codex','{}','working','working','2026-01-01','2026-01-01');
+        ").map_err(|e|e.to_string())?;
+        let read = |id: &str| {
+            db.execute_op("read_thread", &json!({"id":id}))
+                .map_err(|e| e.to_string())
+        };
+        let events = Arc::new(poracode_hostd::events::EventBus::new());
+        let owner = Arc::clone(&db);
+        let bus = Arc::clone(&events);
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&attempts);
+        new.reconcile_startup(
+            |blocked, managed| db.reconcile_startup_threads(blocked, managed),
+            move |ids| {
+                let first = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                let result = crate::project_retired_threads(&owner, &bus, ids);
+                if first {
+                    assert!(result.is_err());
+                    let conn = Connection::open(&database).map_err(|e| e.to_string())?;
+                    conn.execute_batch("DROP TRIGGER fail_release")
+                        .map_err(|e| e.to_string())?;
+                }
+                result
+            },
+        )?;
+        seed.execute_batch(
+            "CREATE TRIGGER fail_release BEFORE UPDATE ON threads WHEN OLD.id='survivor'
+            BEGIN SELECT RAISE(ABORT, 'fixture projection failure'); END;",
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(read("survivor")?["status"], "error");
+        assert_eq!(read("unrelated")?["status"], "inactive");
+        let (subscription, messages) = events.subscribe_v3(true);
         std::fs::write(root.join("finish"), []).map_err(|e| e.to_string())?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !new.thread_scopes_clear("survivor") {
-            assert!(new.is_execd_connected());
-            assert!(
-                std::time::Instant::now() < deadline,
-                "Missing orphan retirement"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let message = messages
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|e| e.to_string())?;
+        events.unsubscribe(&subscription);
+        use poracode_hostd::events::BusMessage;
+        let (BusMessage::Shared(_, state) | BusMessage::Desktop(_, state)) = message else {
+            return Err("Missing recovery status".into());
+        };
+        assert_eq!(state["type"], "thread-state");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(state["threadId"], "survivor");
+        assert_eq!(state["status"], "inactive");
+        assert_eq!(state["interruptedTurn"], "restart");
+        assert_eq!(state["errorMessage"], "");
+        assert_eq!(read("survivor")?["status"], "inactive");
+        assert!(new.is_execd_connected());
+        assert!(new.thread_scopes_clear("survivor"));
         new.clean_shutdown()?;
         drop(handle);
         drop(old);

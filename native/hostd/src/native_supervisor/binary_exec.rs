@@ -214,6 +214,45 @@ pub fn collect_sanitized_env_with_merged_path() -> BTreeMap<String, String> {
     env_map
 }
 
+/// PTY output is drawn by an xterm, whatever terminal the host was started from.
+pub fn set_terminal_type(env: &mut BTreeMap<String, String>) {
+    env.insert("TERM".to_owned(), "xterm-256color".to_owned());
+    env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
+}
+
+/// Agents reach this host's MCP servers on loopback, so a configured proxy must
+/// not capture those requests.
+pub fn bypass_proxy_for_loopback(env: &mut BTreeMap<String, String>) {
+    let proxied = env.iter().any(|(key, value)| {
+        ["http_proxy", "https_proxy", "all_proxy"]
+            .iter()
+            .any(|name| key.eq_ignore_ascii_case(name))
+            && !value.is_empty()
+    });
+    if !proxied {
+        return;
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    let saved = env
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("no_proxy"))
+        .flat_map(|(_, value)| value.split(','));
+    for host in saved.chain(["127.0.0.1", "localhost", "::1"]) {
+        let host = host.trim();
+        if !host.is_empty() && !hosts.iter().any(|known| known.eq_ignore_ascii_case(host)) {
+            hosts.push(host.to_owned());
+        }
+    }
+    // `*` already bypasses everything.
+    if hosts.iter().any(|host| host == "*") {
+        return;
+    }
+    let hosts = hosts.join(",");
+    env.retain(|key, _| !key.eq_ignore_ascii_case("no_proxy"));
+    env.insert("NO_PROXY".to_owned(), hosts.clone());
+    env.insert("no_proxy".to_owned(), hosts);
+}
+
 #[cfg(windows)]
 pub fn is_windows_app_execution_alias(path: &Path) -> bool {
     let norm = path
@@ -454,7 +493,11 @@ fn strip_dp0_prefix(token: &str) -> Option<&str> {
             return Some(&trimmed[prefix.len()..]);
         }
     }
-    None
+    // `%~dp0` ends in a backslash itself.
+    lower
+        .strip_prefix("%~dp0")
+        .filter(|rest| !rest.is_empty())
+        .map(|_| &trimmed["%~dp0".len()..])
 }
 
 fn split_cmd_tokens(line: &str) -> Vec<String> {
@@ -594,6 +637,60 @@ pub fn resolve_launch_command(command: &str, args: &[String]) -> (String, Vec<St
     let resolved = resolve_binary(command).unwrap_or_else(|| PathBuf::from(command));
     let (prog, final_args) = resolve_launch_for_binary(&resolved, args);
     (prog.to_string_lossy().into_owned(), final_args)
+}
+
+/// Resolve a command an agent asks the host to run. Without arguments, agents
+/// send a whole shell line, such as `git status && ls`, as the command.
+pub fn resolve_shell_line(command: &str, args: &[String]) -> (String, Vec<String>) {
+    if !args.is_empty() || resolve_binary(command).is_some() {
+        return resolve_launch_command(command, args);
+    }
+    #[cfg(windows)]
+    {
+        use base64::Engine as _;
+
+        let shell = resolve_binary("pwsh")
+            .unwrap_or_else(|| windows_system_command(r"WindowsPowerShell\v1.0\powershell.exe"));
+        // -EncodedCommand otherwise reports 1 for any failing native command.
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; {command}\nif (-not $?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; exit 1 }}"
+        );
+        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+        let args = [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+        ];
+        let args = args.map(str::to_owned).into_iter().chain([encoded]);
+        (shell.to_string_lossy().into_owned(), args.collect())
+    }
+    #[cfg(not(windows))]
+    {
+        let bash = Path::new("/bin/bash");
+        let shell = if bash.is_file() {
+            "/bin/bash"
+        } else {
+            "/bin/sh"
+        };
+        (shell.to_owned(), vec!["-c".to_owned(), command.to_owned()])
+    }
+}
+
+/// Whether launching `command` goes through a Windows shell, which re-parses
+/// the arguments.
+pub fn launches_through_shell(command: &str) -> bool {
+    let (program, _) = resolve_launch_command(command, &[]);
+    cfg!(windows)
+        && Path::new(&program)
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .is_some_and(|stem| {
+                ["cmd", "powershell", "pwsh"]
+                    .iter()
+                    .any(|shell| stem.eq_ignore_ascii_case(shell))
+            })
 }
 
 pub fn hidden_command(program: impl AsRef<OsStr>) -> Command {
@@ -873,6 +970,17 @@ pub fn run_command_with_input(
     run_command_bounded(cmd, timeout, input, cancel, 1024 * 1024)
 }
 
+/// [`run_command_with_input`] for replies that can be large, such as diffs.
+pub fn run_command_with_io(
+    cmd: Command,
+    timeout: Duration,
+    input: &[u8],
+    max_output_bytes: usize,
+) -> Result<Output, String> {
+    let cancel = tokio::sync::Notify::new();
+    run_command_bounded(cmd, timeout, input, &cancel, max_output_bytes)
+}
+
 fn run_command_bounded(
     cmd: Command,
     timeout: Duration,
@@ -880,6 +988,19 @@ fn run_command_bounded(
     cancel: &tokio::sync::Notify,
     max_output_bytes: usize,
 ) -> Result<Output, String> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .name("poracode-probe".to_owned())
+                .spawn_scoped(scope, move || {
+                    run_command_bounded(cmd, timeout, input, cancel, max_output_bytes)
+                })
+                .map_err(|error| format!("Failed starting probe worker: {error}"))?;
+            worker
+                .join()
+                .map_err(|_| "Probe worker failed".to_owned())?
+        });
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let mut cmd = cmd;
@@ -894,19 +1015,41 @@ fn run_command_bounded(
     })
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("Failed to create probe runtime: {e}"))?;
     runtime.block_on(async move {
-        let mut cmd = tokio::process::Command::from(cmd);
-        cmd.kill_on_drop(true);
-        let mut child = cmd
+        #[cfg(windows)]
+        let job = probe_job::Job::new()?;
+        #[cfg(not(windows))]
+        let mut child = tokio::process::Command::from(cmd)
+            .kill_on_drop(true)
             .spawn()
             .map_err(|e| format!("Failed to spawn process: {e}"))?;
+        #[cfg(windows)]
+        let mut child = job.spawn(cmd)?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("Missing stdout pipe")?;
         let stderr = child.stderr.take().ok_or("Missing stderr pipe")?;
+        #[cfg(windows)]
+        let (stdin, stdout, stderr) = {
+            use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
+            let pipe_error = |e| format!("Failed opening probe pipe: {e}");
+            (
+                stdin
+                    .map(ChildStdin::from_std)
+                    .transpose()
+                    .map_err(pipe_error)?,
+                ChildStdout::from_std(stdout).map_err(pipe_error)?,
+                ChildStderr::from_std(stderr).map_err(pipe_error)?,
+            )
+        };
         async fn read_pipe(
             pipe: impl tokio::io::AsyncRead + Unpin,
             max_output_bytes: usize,
@@ -922,15 +1065,9 @@ fn run_command_bounded(
             Ok(buf)
         }
         let exchange = async {
-            let (stdout, stderr, status, ()) = tokio::try_join!(
+            let (stdout, stderr, ()) = tokio::try_join!(
                 read_pipe(stdout, max_output_bytes),
                 read_pipe(stderr, max_output_bytes),
-                async {
-                    child
-                        .wait()
-                        .await
-                        .map_err(|e| format!("Failed waiting for process: {e}"))
-                },
                 async {
                     if let Some(mut stdin) = stdin {
                         stdin
@@ -945,6 +1082,19 @@ fn run_command_bounded(
                     Ok::<(), String>(())
                 }
             )?;
+            #[cfg(not(windows))]
+            let status = child.wait().await;
+            #[cfg(windows)]
+            let status = match child.try_wait() {
+                Ok(Some(status)) => Ok(status),
+                Err(error) => Err(error),
+                // A child can close both pipes before exiting. Terminating the
+                // job also wakes this wait on cancellation or deadline expiry.
+                Ok(None) => tokio::task::spawn_blocking(move || child.wait())
+                    .await
+                    .map_err(|e| format!("Probe wait worker failed: {e}"))?,
+            };
+            let status = status.map_err(|e| format!("Failed waiting for process: {e}"))?;
             Ok(Output {
                 status,
                 stdout,
@@ -958,6 +1108,18 @@ fn run_command_bounded(
         match result {
             Ok(Ok(output)) => Ok(output),
             result => {
+                #[cfg(unix)]
+                if let Some(pid) = child.id()
+                    && let Ok(pgid) = libc::pid_t::try_from(pid)
+                {
+                    // SAFETY: the probe owns the unreaped process group.
+                    unsafe {
+                        libc::killpg(pgid, libc::SIGKILL);
+                    }
+                }
+                #[cfg(windows)]
+                job.terminate();
+                #[cfg(not(windows))]
                 let _ = child.kill().await;
                 match result {
                     Ok(Err(error)) => Err(error),
@@ -968,10 +1130,110 @@ fn run_command_bounded(
     })
 }
 
+#[cfg(windows)]
+pub(super) mod probe_job {
+    use std::mem::DropGuard;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::{ChildExt, CommandExt};
+    use std::process::{Child, Command};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
+    use windows::Win32::System::Threading::{CREATE_SUSPENDED, ResumeThread};
+    use windows::core::PCWSTR;
+
+    pub struct Job(OwnedHandle);
+
+    impl Job {
+        pub fn new() -> Result<Self, String> {
+            // SAFETY: the unnamed job handle is transferred to OwnedHandle.
+            let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
+                .map_err(|e| format!("Failed creating probe job: {e}"))?;
+            let job = Self(unsafe { OwnedHandle::from_raw_handle(handle.0) });
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: limits points to a valid extended limit structure.
+            unsafe {
+                SetInformationJobObject(
+                    HANDLE(job.0.as_raw_handle()),
+                    JobObjectExtendedLimitInformation,
+                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of_val(&limits) as u32,
+                )
+            }
+            .map_err(|e| format!("Failed configuring probe job: {e}"))?;
+            Ok(job)
+        }
+
+        pub fn spawn(&self, mut cmd: Command) -> Result<Child, String> {
+            // Hold the initial thread until the job owns the entire future tree.
+            let child = cmd
+                .creation_flags(CREATE_SUSPENDED.0 | super::CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Failed to spawn process: {e}"))?;
+            let child = DropGuard::new(child, |mut child| {
+                let _ = child.kill();
+                let _ = child.wait();
+            });
+            // SAFETY: the job and child own the handles through assignment and resume.
+            unsafe {
+                AssignProcessToJobObject(
+                    HANDLE(self.0.as_raw_handle()),
+                    HANDLE(child.as_raw_handle()),
+                )
+            }
+            .map_err(|error| format!("Failed assigning probe job: {error}"))?;
+            // SAFETY: this is the live, suspended primary thread of the assigned child.
+            if unsafe { ResumeThread(HANDLE(child.main_thread_handle().as_raw_handle())) } != 1 {
+                return Err("Failed to resume probe process".to_owned());
+            }
+            Ok(DropGuard::dismiss(child))
+        }
+
+        pub fn terminate(&self) {
+            // SAFETY: the job handle is owned by this guard.
+            let _ = unsafe { TerminateJobObject(HANDLE(self.0.as_raw_handle()), 1) };
+        }
+    }
+}
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_inherited_terminal_type_is_replaced() {
+        let mut env = BTreeMap::from([("TERM".to_owned(), "dumb".to_owned())]);
+        set_terminal_type(&mut env);
+        assert_eq!(env["TERM"], "xterm-256color");
+    }
+
+    #[test]
+    fn bounded_probe_can_run_inside_an_existing_runtime() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            #[cfg(windows)]
+            let cmd = {
+                let mut cmd = Command::new("cmd.exe");
+                cmd.args(["/d", "/c", "echo", "ok"]);
+                cmd
+            };
+            #[cfg(unix)]
+            let cmd = {
+                let mut cmd = Command::new("sh");
+                cmd.args(["-c", "printf ok"]);
+                cmd
+            };
+            let output = run_command_with_timeout(cmd, Duration::from_secs(10)).unwrap();
+            assert!(output.status.success());
+            assert!(String::from_utf8_lossy(&output.stdout).contains("ok"));
+        });
+    }
     #[cfg(windows)]
     #[test]
     fn wsl_resolves_only_in_the_system_directory() {
@@ -1178,6 +1440,12 @@ SET "CLI_JS=%~dp0\node_modules\npm\bin\npm-cli.js"
 "%~dp0\app\muse.exe" %*
 "#;
         assert_eq!(extract_windows_cmd_shim_script(exe_wrapper), None);
+
+        let managed_install = "@ECHO off\r\nSETLOCAL\r\nSET \"node=node\"\r\n\"%node%\" \"%~dp0pi-launcher.js\" %*\r\nEXIT /B %ERRORLEVEL%\r\n";
+        assert_eq!(
+            extract_windows_cmd_shim_script(managed_install).as_deref(),
+            Some("pi-launcher.js")
+        );
     }
 
     #[cfg(windows)]

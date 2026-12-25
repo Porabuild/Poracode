@@ -152,6 +152,7 @@ export function selectSharedSettings(state: SharedSettings): SharedSettingsInput
     cliPickerTarget: state.cliPickerTarget,
     threadDocksPlacement: state.threadDocksPlacement,
     threadDocksOrder: state.threadDocksOrder,
+    threadDocksOrderCustomized: state.threadDocksOrderCustomized,
     staleThreadUnloadMinutes: state.staleThreadUnloadMinutes,
     autoArchiveDoneAfterDays: state.autoArchiveDoneAfterDays,
     scrollSpeed: state.scrollSpeed,
@@ -166,6 +167,7 @@ export function selectSharedSettings(state: SharedSettings): SharedSettingsInput
     closeToTray: state.closeToTray,
     remoteAccessEnabled: state.remoteAccessEnabled,
     remoteAccessLanEnabled: state.remoteAccessLanEnabled,
+    remoteAccessLanAllowed: state.remoteAccessLanAllowed,
     remoteAccessTailscaleHttps: state.remoteAccessTailscaleHttps,
     remoteAccessAdvertisedUrl: state.remoteAccessAdvertisedUrl,
     threadRemoveAction: state.threadRemoveAction,
@@ -249,7 +251,75 @@ export function loadFallbackSettings(): SharedSettings {
 let pendingSharedSettingsWrite: Promise<void> | undefined;
 let queuedSharedSettingsWrite: SharedSettingsInput | undefined;
 let latestSharedSettingsWriteResult: { ok: true } | { ok: false; error: unknown } = { ok: true };
+let deferredExternalSharedSettings: Partial<SharedSettings> | undefined;
+let localSettingsWriteGeneration = 0;
 let initialReadSettled: Promise<void> = Promise.resolve();
+
+function valuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!valuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bRecord, key)) return false;
+    if (!valuesEqual(aRecord[key], bRecord[key])) return false;
+  }
+  return true;
+}
+
+function partialDiffersFromCurrent(partial: Partial<SharedSettings>): boolean {
+  const current = requireBinding().getSettings();
+  for (const [key, value] of Object.entries(partial) as [keyof SharedSettings, unknown][]) {
+    if (value === undefined) continue;
+    if (!valuesEqual(current[key], value)) return true;
+  }
+  return false;
+}
+
+function reconcileDeferredExternalSettings(): void {
+  const deferred = deferredExternalSharedSettings;
+  deferredExternalSharedSettings = undefined;
+  if (!deferred) return;
+  if (latestSharedSettingsWriteResult.ok && !partialDiffersFromCurrent(deferred)) return;
+  let bridge: ReturnType<typeof readBridge>;
+  try {
+    bridge = readBridge();
+  } catch {
+    return;
+  }
+  if (typeof bridge.getSharedSettings !== "function") return;
+  const reconcileGeneration = localSettingsWriteGeneration;
+  void bridge
+    .getSharedSettings()
+    .then((authoritative) => {
+      if (
+        pendingSharedSettingsWrite !== undefined ||
+        queuedSharedSettingsWrite !== undefined ||
+        localSettingsWriteGeneration !== reconcileGeneration
+      ) {
+        return;
+      }
+      const normalized = normalizeSharedSettings(authoritative);
+      const store = requireBinding();
+      store.mergeState(normalized, true);
+      cacheSettingsSnapshot(selectSharedSettings(store.getSettings()));
+    })
+    .catch(() => {
+      // A later push or write will reconcile if the host is temporarily unavailable.
+    });
+}
 
 function drainSharedSettingsWrites(): void {
   if (pendingSharedSettingsWrite || !queuedSharedSettingsWrite) return;
@@ -257,6 +327,7 @@ function drainSharedSettingsWrites(): void {
     while (queuedSharedSettingsWrite) {
       const settings = queuedSharedSettingsWrite;
       queuedSharedSettingsWrite = undefined;
+      deferredExternalSharedSettings = undefined;
       await readBridge()
         .setSharedSettings(settings)
         .then(() => {
@@ -270,7 +341,11 @@ function drainSharedSettingsWrites(): void {
     pendingSharedSettingsWrite = undefined;
     // A setter can run after the loop observes an empty queue but before this
     // finalizer. Recheck so that update cannot be stranded.
-    drainSharedSettingsWrites();
+    if (queuedSharedSettingsWrite) {
+      drainSharedSettingsWrites();
+      return;
+    }
+    reconcileDeferredExternalSettings();
   });
 }
 
@@ -297,6 +372,7 @@ export function persistSettings(settings: SharedSettingsInput): void {
     // Whole-document writes must stay ordered. Coalesce changes that arrive
     // while one write is in flight so a slower older IPC call can never land
     // after the newest settings and resurrect stale plugin/provider state.
+    localSettingsWriteGeneration += 1;
     queuedSharedSettingsWrite = settings;
     drainSharedSettingsWrites();
   }
@@ -401,6 +477,17 @@ export function whenSharedSettingsHydrated(): Promise<void> {
  * WITHOUT writing back through the bridge, so external updates never echo.
  */
 export function applyExternalSharedSettings(partial: Partial<SharedSettings>): void {
+  // While a managed whole-document write is in flight or queued, an incoming
+  // settings-changed IPC event can carry an earlier snapshot echoed back after
+  // a newer optimistic local edit was already applied. Skip it so the UI does
+  // not flicker backward; the queued newest write will commit the true state.
+  if (
+    (pendingSharedSettingsWrite !== undefined || queuedSharedSettingsWrite !== undefined) &&
+    !settingsBridgeWriteIsBounded()
+  ) {
+    deferredExternalSharedSettings = partial;
+    return;
+  }
   const store = requireBinding();
   store.mergeState(partial, true);
   cacheSettingsSnapshot(selectSharedSettings(store.getSettings()));

@@ -1,12 +1,15 @@
-import type { AgentStatus } from "@/shared/contracts";
+import { isAgentProfileKind, type AgentStatus } from "@/shared/contracts";
 import { agentStatusNeedsAuthAttention } from "@/shared/agentSelection";
 import { getSettingsInstalledAgents } from "@/shared/agentStatus";
 import { localMachineKey } from "@/shared/machines";
 import { effectiveProviderOrder } from "@/shared/machineSettings";
 import {
+  getProviderManifest,
   getProviderModelPickerRank,
   isRetiredPickerKind,
+  providerProfileDisplayName,
 } from "@/renderer/components/providers/providerManifest";
+import { i18n } from "@/renderer/i18n/i18n";
 import { agentManagementHostForMachine } from "@/renderer/components/providers/settings/agentManagementHost";
 import { useRemoteHostCanWrite } from "@/renderer/components/providers/settings/AgentSettingsHostContext";
 import {
@@ -113,7 +116,17 @@ export function useMachineOrderedProviders() {
     { machineScopeModes, machineSettings, providerOrder },
     selectedMachine.id,
   );
-  const installedAgents = getMachineInstalledAgents(pools, selectedMachine);
+  const installedAgents = getMachineInstalledAgents(pools, selectedMachine).map((agent) => {
+    if (!isAgentProfileKind(agent.kind)) return agent;
+    const manifest = getProviderManifest(agent.kind);
+    if (!manifest) return agent;
+    const provider = i18n._(manifest.label);
+    if (agent.label.startsWith(`${provider} `)) return agent;
+    return {
+      ...agent,
+      label: `${provider} ${providerProfileDisplayName(agent.label, agent.kind)}`,
+    };
+  });
   const byKind = new Map(installedAgents.map((agent) => [agent.kind, agent]));
   const orderedAgents = resolveDisplayedKinds(installedAgents, activeOrder)
     .map((kind) => byKind.get(kind))

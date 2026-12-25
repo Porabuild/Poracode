@@ -54,7 +54,7 @@ import {
 import { getManagedRootCatalogStatus } from "@/renderer/state/managedRootCatalog/rootCatalogStore";
 import {
   activate,
-  dbUpsertProject,
+  dbUpsertProjects,
   externalClientFor,
   forwardedCommands,
   getSqlite,
@@ -275,6 +275,8 @@ describe("F3 centralized root create+launch ownership", () => {
   }, 60_000);
 
   it("carries the worktree launch fields through the SDK start entry", async () => {
+    // The fixture's Git service discovers registered checkouts from existing rows.
+    seedThread("t-wt", "p-1", "/tmp/repo-wt");
     await activate();
     const row = useAppStore.getState().createThread({
       threadId: "t-wt-launch",
@@ -1010,10 +1012,7 @@ describe("O4/N2 managed project-order recovery over the real host", () => {
       }),
     ).toBe(true);
     await vi.waitFor(
-      () =>
-        expect(rootProjects().map((project) => project.id)).toEqual(
-          hostManualProjectOrder().filter((id) => id !== HOME_PROJECT_ID),
-        ),
+      () => expect(rootProjects().map((project) => project.id)).toEqual(hostManualProjectOrder()),
       { timeout: 10_000 },
     );
     expect(toast.danger).toHaveBeenCalledExactlyOnceWith("Project not found.");
@@ -1062,10 +1061,7 @@ describe("O4/N2 managed project-order recovery over the real host", () => {
         }),
       ).toBe(true);
       await vi.waitFor(
-        () =>
-          expect(rootProjects().map((project) => project.id)).toEqual(
-            hostManualProjectOrder().filter((id) => id !== HOME_PROJECT_ID),
-          ),
+        () => expect(rootProjects().map((project) => project.id)).toEqual(hostManualProjectOrder()),
         { timeout: 10_000 },
       );
       // The recovery walk did run and consumed the one injected failure; the
@@ -1198,11 +1194,7 @@ describe("bounded catalog changes + project command results adoption (managed)",
   }, 60_000);
 
   it("returns a bounded project-command result for 2,000 rich projects without a full catalog read", async () => {
-    getSqlite().transaction(() => {
-      for (let index = 0; index < 2_000; index += 1) {
-        dbUpsertProject(representativeProject(index), index);
-      }
-    })();
+    dbUpsertProjects(Array.from({ length: 2_000 }, (_, index) => representativeProject(index)));
     await activate();
     await vi.waitFor(() => expect(getManagedRootCatalogStatus().status).toBe("ready"));
 

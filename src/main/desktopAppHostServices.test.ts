@@ -13,7 +13,11 @@ vi.mock("electron", () => ({
 }));
 
 vi.mock("./browser", () => ({
-  BrowserPanelManager: class {},
+  BrowserPanelManager: class {
+    addEventListener() {
+      return () => {};
+    }
+  },
   BrowserMcpIngress: class {},
 }));
 
@@ -61,19 +65,7 @@ vi.mock("./desktopAppWindows", () => ({
   focusBrowserExtractWindow: vi.fn<() => void>(),
 }));
 
-vi.mock(import("node:fs"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  existsSync: (path) => String(path).endsWith("manifest.json"),
-}));
-
-import {
-  createDesktopHostServices,
-  resolvePreassembledSshRuntimeArchiveDir,
-} from "./desktopAppHostServices";
-
-it("ignores a leftover SSH release archive in a development checkout", () => {
-  expect(resolvePreassembledSshRuntimeArchiveDir()).toBeUndefined();
-});
+import { createDesktopHostServices } from "./desktopAppHostServices";
 
 describe("desktop computer-use exit", () => {
   beforeEach(() => {

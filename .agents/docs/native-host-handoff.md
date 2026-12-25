@@ -1,5 +1,7 @@
 # Rust migration handoff (Phases 5–8 complete)
 
+> Historical record. Paths named below may no longer exist.
+
 ## Status summary
 
 Phases 5–8 completed across the stacked branch sequence off `poracode/native-host-default` (`#1651` / `2b8bc12e490`):

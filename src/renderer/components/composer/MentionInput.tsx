@@ -100,6 +100,25 @@ interface MentionState {
   query: string;
 }
 
+function sameThreadMentions(a: readonly ThreadMentionItem[], b: readonly ThreadMentionItem[]) {
+  return (
+    a === b ||
+    (a.length === b.length &&
+      a.every((item, index) => {
+        const other = b[index]!;
+        return (
+          item === other ||
+          (item.threadId === other.threadId &&
+            item.updatedAt === other.updatedAt &&
+            item.title === other.title &&
+            (item.projectName ?? "") === (other.projectName ?? "") &&
+            (item.environmentName ?? "") === (other.environmentName ?? "") &&
+            (item.worktreeName ?? "") === (other.worktreeName ?? ""))
+        );
+      }))
+  );
+}
+
 export function SelectionPreview({ text }: { text: string }) {
   const { t } = useLingui();
   const compact = useCompactLayout();
@@ -171,6 +190,8 @@ export const MentionInput = forwardRef<
     commandListId?: string;
     commandActiveDescendant?: string;
     submitOnEnter?: boolean;
+    /** Enter submits an empty editor too: an attachment already carries its own prompt. */
+    submitsEmpty?: boolean;
     /**
      * Called before MentionInput's own key handling (after the mention popover
      * absorbs navigation keys). Ctrl/Cmd+Enter is offered before the popover.
@@ -196,6 +217,7 @@ export const MentionInput = forwardRef<
     commandListId,
     commandActiveDescendant,
     submitOnEnter = true,
+    submitsEmpty = false,
     onInterceptKey,
     voiceInputRef,
   } = props;
@@ -204,17 +226,6 @@ export const MentionInput = forwardRef<
   const pluginMentions = props.pluginMentions ?? EMPTY_PLUGIN_MENTIONS;
   const threadMentions = props.threadMentions ?? EMPTY_THREAD_MENTIONS;
   const crewMentions = props.crewMentions ?? EMPTY_CREW_MENTIONS;
-  // Stable dependency key: which MCP mentions are offered, independent of the
-  // array's per-render identity (mirrors the old boolean flags in the effect).
-  const mcpMentionKey = mcpMentions.map((item) => `${item.id}:${item.enabled}`).join(",");
-  const pluginMentionKey = pluginMentions.map((item) => item.id).join(",");
-  const threadMentionKey = threadMentions
-    .map(
-      (item) =>
-        `${item.threadId}:${item.updatedAt}:${item.title}:${item.projectName ?? ""}:${item.environmentName ?? ""}:${item.worktreeName ?? ""}`,
-    )
-    .join(",");
-  const crewMentionKey = crewMentions.map((item) => `${item.label}:${item.detail ?? ""}`).join(",");
   const editorRef = useRef<HTMLDivElement>(null);
   const [pluginIconTargets, setPluginIconTargets] = useState<HTMLElement[]>([]);
   const [selectionPreviewTargets, setSelectionPreviewTargets] = useState<HTMLElement[]>([]);
@@ -236,14 +247,25 @@ export const MentionInput = forwardRef<
     mention !== null,
     projectId,
   );
-  const results = buildMentionResults(
-    fileResults,
-    mention?.query ?? "",
-    mcpMentions,
-    pluginMentions,
-    threadMentions,
-    crewMentions,
-  );
+  // Pasting still needs the full list even while the menu is closed.
+  const mcpMentionKey = mention
+    ? mcpMentions.map((item) => `${item.id}:${item.enabled}`).join(",")
+    : "";
+  const pluginMentionKey = mention ? pluginMentions.map((item) => item.id).join(",") : "";
+  const crewMentionKey = mention
+    ? crewMentions.map((item) => `${item.label}:${item.detail ?? ""}`).join(",")
+    : "";
+  const menuThreads = mention ? threadMentions : EMPTY_THREAD_MENTIONS;
+  const results = mention
+    ? buildMentionResults(
+        fileResults,
+        mention.query,
+        mcpMentions,
+        pluginMentions,
+        menuThreads,
+        crewMentions,
+      )
+    : [];
 
   // Restart keyboard navigation at the top whenever the query or the result
   // set changes, tracked as a render snapshot instead of a sync setState in
@@ -253,7 +275,7 @@ export const MentionInput = forwardRef<
     files: fileResults,
     mcp: mcpMentionKey,
     plugin: pluginMentionKey,
-    thread: threadMentionKey,
+    thread: menuThreads,
     crew: crewMentionKey,
   });
   if (
@@ -261,7 +283,7 @@ export const MentionInput = forwardRef<
     prevMentionResults.files !== fileResults ||
     prevMentionResults.mcp !== mcpMentionKey ||
     prevMentionResults.plugin !== pluginMentionKey ||
-    prevMentionResults.thread !== threadMentionKey ||
+    !sameThreadMentions(prevMentionResults.thread, menuThreads) ||
     prevMentionResults.crew !== crewMentionKey
   ) {
     setPrevMentionResults({
@@ -269,7 +291,7 @@ export const MentionInput = forwardRef<
       files: fileResults,
       mcp: mcpMentionKey,
       plugin: pluginMentionKey,
-      thread: threadMentionKey,
+      thread: menuThreads,
       crew: crewMentionKey,
     });
     setActiveIndex(0);
@@ -1007,7 +1029,11 @@ export const MentionInput = forwardRef<
       if (!editorRef.current) return;
       const segments = serializeToSegments(editorRef.current);
       // An empty editor can still send while dictation is about to fill it.
-      if (flattenSegments(segments).length > 0 || voiceInputRef?.current?.isDictating?.()) {
+      if (
+        submitsEmpty ||
+        flattenSegments(segments).length > 0 ||
+        voiceInputRef?.current?.isDictating?.()
+      ) {
         onSubmit(segments);
       }
       return;

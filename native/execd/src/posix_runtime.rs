@@ -6,6 +6,7 @@
 use crate::protocol::{
     Action, Authority, Execution, Identity, Request, Start, StartMode, StartRules, v3,
 };
+use crate::stderr_tail::{MAX_STDERR_TAIL_BYTES, StderrTail, reply_fields};
 use crate::store::{Readoption, Store, StoreOpenError};
 use crate::terminal_events::{ScannedOutput, TerminalOsc, TerminalRules, live_frames};
 #[cfg(target_os = "linux")]
@@ -233,12 +234,13 @@ pub(crate) struct SpawnedPty {
     pub master: File,
 }
 
-/// A non-PTY child. stdout and stderr share one pipe so the existing
-/// single-cursor output framing stays ordered; stdin is a separate pipe.
+/// A non-PTY child. Only stdout carries the provider protocol.
 pub(crate) struct SpawnedPipe {
     pub pid: u32,
     pub reader: File,
     pub writer: File,
+    /// The child's stderr, when the caller keeps its tail.
+    pub errors: Option<File>,
 }
 
 pub(crate) enum SpawnedStdio {
@@ -255,14 +257,20 @@ impl SpawnedStdio {
     }
 
     /// Split into the child pid, the parent-side output reader, the
-    /// parent-side input writer, and whether resize applies.
-    fn into_parts(self) -> Result<(u32, File, File, bool), ()> {
+    /// parent-side input writer, whether resize applies, and a kept stderr.
+    fn into_parts(self) -> Result<(u32, File, File, bool, Option<File>), ()> {
         match self {
             Self::Pty(spawned) => {
                 let writer = spawned.master.try_clone().map_err(|_| ())?;
-                Ok((spawned.pid, spawned.master, writer, true))
+                Ok((spawned.pid, spawned.master, writer, true, None))
             }
-            Self::Pipe(spawned) => Ok((spawned.pid, spawned.reader, spawned.writer, false)),
+            Self::Pipe(spawned) => Ok((
+                spawned.pid,
+                spawned.reader,
+                spawned.writer,
+                false,
+                spawned.errors,
+            )),
         }
     }
 }
@@ -272,7 +280,9 @@ fn spawn_held(start: &Start) -> Result<(SpawnedStdio, UnixStream), ()> {
     let gate = Some((reader.as_raw_fd(), writer.as_raw_fd()));
     let spawned = match start.mode {
         StartMode::Pty => SpawnedStdio::Pty(spawn_pty(start, gate)?),
-        StartMode::Pipe => SpawnedStdio::Pipe(spawn_posix_pipe(start, gate)?),
+        StartMode::Pipe | StartMode::PipeMerged | StartMode::PipeTail => {
+            SpawnedStdio::Pipe(spawn_posix_pipe(start, gate)?)
+        }
     };
     Ok((spawned, writer))
 }
@@ -679,11 +689,16 @@ fn spawn_pty(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<SpawnedPty, 
     })
 }
 
-/// Spawn `start` with piped stdio in its own session. The child calls
-/// `setsid`, binds the pipe ends to stdin/stdout/stderr (stderr shares
-/// stdout so the framed output stream stays single-cursor), then execs.
+/// Spawn in a separate session. Match Windows pipe mode by keeping diagnostics
+/// out of the protocol stream, even when a diagnostic is itself valid JSON,
+/// unless the caller asked for a command's output and errors together. A kept
+/// stderr gets a pipe of its own.
 fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<SpawnedPipe, ()> {
     let child = ChildCommand::new(start)?;
+    let stderr = File::options()
+        .write(true)
+        .open("/dev/null")
+        .map_err(|_| ())?;
     let (stdin_read, stdin_write) = pipe_pair()?;
     let (stdout_read, stdout_write) = match pipe_pair() {
         Ok(pair) => pair,
@@ -694,6 +709,31 @@ fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<Spawn
             }
             return Err(());
         }
+    };
+    let errors = if start.mode == StartMode::PipeTail {
+        match pipe_pair() {
+            // SAFETY: both descriptors are new and owned only here.
+            Ok((read, write)) => {
+                Some(unsafe { (File::from_raw_fd(read), File::from_raw_fd(write)) })
+            }
+            Err(()) => {
+                unsafe {
+                    for fd in [stdin_read, stdin_write, stdout_read, stdout_write] {
+                        libc::close(fd);
+                    }
+                }
+                return Err(());
+            }
+        }
+    } else {
+        None
+    };
+    let stderr_fd = if start.mode == StartMode::PipeMerged {
+        stdout_write
+    } else {
+        errors
+            .as_ref()
+            .map_or_else(|| stderr.as_raw_fd(), |(_, write)| write.as_raw_fd())
     };
     let pid = fork_child(gate);
     if pid < 0 {
@@ -711,7 +751,7 @@ fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<Spawn
             }
             if libc::dup2(stdin_read, 0) < 0
                 || libc::dup2(stdout_write, 1) < 0
-                || libc::dup2(stdout_write, 2) < 0
+                || libc::dup2(stderr_fd, 2) < 0
             {
                 libc::_exit(127);
             }
@@ -726,7 +766,51 @@ fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<Spawn
         pid: pid as u32,
         reader: unsafe { File::from_raw_fd(stdout_read) },
         writer: unsafe { File::from_raw_fd(stdin_write) },
+        // Drops the parent's write end, so the child's exit ends the pipe.
+        errors: errors.map(|(read, _write)| read),
     })
+}
+
+/// Keeps a child's stderr drained. Dropping it ends the thread even while a
+/// descendant still holds the pipe, so nothing ever waits for one.
+struct StderrDrain {
+    tail: StderrTail,
+    _stop: File,
+}
+
+fn drain_stderr(mut errors: File) -> Result<StderrDrain, ()> {
+    let (stopped, stop) = pipe_pair()?;
+    // SAFETY: both descriptors are new and owned only here.
+    let (stopped, stop) = unsafe { (File::from_raw_fd(stopped), File::from_raw_fd(stop)) };
+    let tail = StderrTail::default();
+    let kept = tail.clone();
+    thread::spawn(move || {
+        let mut buffer = [0u8; MAX_STDERR_TAIL_BYTES];
+        loop {
+            let mut waits = [errors.as_raw_fd(), stopped.as_raw_fd()].map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            // SAFETY: both descriptors stay open for the life of this thread.
+            if unsafe { libc::poll(waits.as_mut_ptr(), 2, -1) } < 0 {
+                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                break;
+            }
+            if waits[1].revents != 0 {
+                break;
+            }
+            match std::io::Read::read(&mut errors, &mut buffer) {
+                Ok(0) => break,
+                Ok(n) => kept.push(&buffer[..n]),
+                Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(StderrDrain { tail, _stop: stop })
 }
 
 fn posix_session_identity() -> Result<String, ()> {
@@ -1160,6 +1244,7 @@ struct Controller {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     session: CustodySession,
     input_thread: Option<JoinHandle<()>>,
+    errors: Option<StderrDrain>,
     retained: Retained,
     osc: TerminalOsc,
     rules: TerminalRules,
@@ -1337,6 +1422,15 @@ fn same_launch(a: &Execution, b: &Execution) -> bool {
 }
 fn same_live(a: &Execution, b: &Execution) -> bool {
     same_execution(a, b) && a.stream_id.eq_ignore_ascii_case(&b.stream_id)
+}
+/// Whether a request names this ended execution. A host that connects after a
+/// crash knows the launch and its lease from the inventory, but not the stream.
+fn same_final(a: &Execution, b: &Execution) -> bool {
+    if crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION {
+        same_execution(a, b)
+    } else {
+        same_launch(a, b)
+    }
 }
 fn launch_refusal(recorded: bool) -> Value {
     // Only a committed refusal can release the host's pending claim.
@@ -2080,6 +2174,28 @@ impl Daemon {
                     self.reject_control(&execution, "stale execution control");
                 }
             }
+            Request::StderrTake { execution, take_id } => {
+                // Like an acknowledgement, a stale request is never an error:
+                // only the live owner gets the text, anyone else an empty tail.
+                let current_id = self.current.as_ref().map(|c| c.id).unwrap_or(0);
+                let bytes = self
+                    .controllers
+                    .get(&execution.generation_id.to_ascii_lowercase())
+                    .filter(|controller| {
+                        same_live(&controller.execution, &execution)
+                            && !controller.orphaned
+                            && controller.owner_connection == current_id
+                            && self.active.is_some()
+                            && Instant::now() < controller.lease_deadline
+                    })
+                    .and_then(|controller| controller.errors.as_ref())
+                    .map(|errors| errors.tail.take())
+                    .unwrap_or_default();
+                let _ = self.send_frame(
+                    "stderr",
+                    merge(execution.fields(), reply_fields(take_id, &bytes)),
+                );
+            }
             Request::OutputAck {
                 execution,
                 committed_high_water_byte,
@@ -2102,8 +2218,7 @@ impl Daemon {
                             .release(controller.retained.acknowledge(committed_high_water_byte));
                     }
                 } else if let Some(record) = self.finals.get_mut(&key)
-                    && same_launch(&record.execution, &execution)
-                    && (!v6 || same_live(&record.execution, &execution))
+                    && same_final(&record.execution, &execution)
                 {
                     if v6 && committed_high_water_byte > record.output.from {
                         let high = committed_high_water_byte.min(record.output.to);
@@ -2127,10 +2242,7 @@ impl Daemon {
             } => {
                 let key = execution.generation_id.to_ascii_lowercase();
                 if let Some(record) = self.finals.get(&key)
-                    && same_launch(&record.execution, &execution)
-                    && (crate::protocol::protocol_version()
-                        != crate::protocol::INVENTORY_PROTOCOL_VERSION
-                        || same_live(&record.execution, &execution))
+                    && same_final(&record.execution, &execution)
                 {
                     let position = committed_high_water_byte.max(record.output.from);
                     if position < record.output.to {
@@ -2993,8 +3105,9 @@ fn start_controller(
     events: &EventSender,
 ) -> Result<Controller, ()> {
     let generation = execution.generation_id.to_ascii_lowercase();
-    let (pid, reader, writer, tty) = spawned.into_parts()?;
+    let (pid, reader, writer, tty, errors) = spawned.into_parts()?;
     let reader_master = reader.try_clone().map_err(|_| ())?;
+    let errors = errors.map(drain_stderr).transpose()?;
     let write_master = writer;
     let flow = Arc::new(ReaderFlow::new(&events.shared.budget));
 
@@ -3167,6 +3280,7 @@ fn start_controller(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         session,
         input_thread: Some(input_thread),
+        errors,
         retained: Retained::new(),
         osc: TerminalOsc::new(),
         rules: TerminalRules::new(rules),
@@ -4079,13 +4193,13 @@ mod tests {
                 exited = true;
             }
         }
-        let empty = if exited {
-            let _ = controller.custody_empty();
+        // A killed job stays visible until its new parent reaps it, so poll as the
+        // runtime does.
+        let mut empty = false;
+        while exited && !empty && Instant::now() < deadline {
+            empty = controller.custody_empty();
             thread::sleep(Duration::from_millis(30));
-            controller.custody_empty()
-        } else {
-            false
-        };
+        }
         let child_exited = child_fd.as_ref().is_some_and(|fd| {
             let mut poll = libc::pollfd {
                 fd: fd.as_raw_fd(),
@@ -4121,10 +4235,78 @@ mod tests {
     }
 
     #[test]
+    fn merged_pipe_mode_returns_stderr_with_stdout_in_order() {
+        let read = |mode| {
+            let start = Start {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo one; echo two >&2; echo three".into()],
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                env: std::collections::BTreeMap::new(),
+                cols: 80,
+                rows: 24,
+                mode,
+            };
+            let mut spawned = spawn_posix_pipe(&start, None).unwrap();
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut spawned.reader, &mut text).unwrap();
+            let mut status = 0;
+            assert_eq!(
+                unsafe { libc::waitpid(spawned.pid as i32, &mut status, 0) },
+                spawned.pid as i32
+            );
+            text
+        };
+        assert_eq!(read(StartMode::PipeMerged), "one\ntwo\nthree\n");
+        assert_eq!(read(StartMode::Pipe), "one\nthree\n");
+    }
+
+    #[test]
+    fn a_stderr_flood_is_drained_and_only_its_end_is_kept() {
+        let start = Start {
+            command: "/bin/sh".into(),
+            // Far more than a pipe holds, then the reply, while a detached
+            // child keeps the stderr pipe open.
+            args: vec![
+                "-c".into(),
+                "i=0; while [ $i -lt 20000 ]; do echo 0123456789012345678901234567890 >&2; \
+                 i=$((i+1)); done; echo last-words >&2; sleep 30 >/dev/null & echo done"
+                    .into(),
+            ],
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+            mode: StartMode::PipeTail,
+        };
+        let mut spawned = spawn_posix_pipe(&start, None).unwrap();
+        let errors = drain_stderr(spawned.errors.take().unwrap()).unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut spawned.reader, &mut text).unwrap();
+        assert_eq!(text, "done\n");
+        let mut status = 0;
+        assert_eq!(
+            unsafe { libc::waitpid(spawned.pid as i32, &mut status, 0) },
+            spawned.pid as i32
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut kept = Vec::new();
+        while !kept.ends_with(b"last-words\n") {
+            assert!(Instant::now() < deadline, "the tail never arrived");
+            kept.extend(errors.tail.take());
+            thread::sleep(Duration::from_millis(10));
+        }
+        let tail = errors.tail.clone();
+        // Ending the drain waits for no one, the pipe's other holder included.
+        drop(errors);
+        assert!(tail.take().len() <= MAX_STDERR_TAIL_BYTES);
+        kill_group(spawned.pid, libc::SIGKILL);
+    }
+
+    #[test]
     fn pipe_mode_round_trips_raw_stdin_and_retires_the_group_on_close() {
         let start = Start {
             command: "/bin/sh".into(),
-            args: vec!["-c".into(), "cat".into()],
+            args: vec!["-c".into(), "echo diagnostic >&2; exec cat".into()],
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
             env: std::collections::BTreeMap::new(),
             cols: 80,

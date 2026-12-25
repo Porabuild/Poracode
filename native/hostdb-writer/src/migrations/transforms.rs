@@ -511,7 +511,7 @@ fn antigravity_variant(model: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// `(model, effort?)` mirroring `normalizePersistedAntigravityModelSelection`.
-fn normalize_persisted_antigravity(
+pub fn normalize_persisted_antigravity(
     model: &str,
     effort: Option<&str>,
     acp_origin: bool,
@@ -2413,6 +2413,22 @@ fn rehome_project_watches(
                 != 0;
         let prefer_duplicate =
             !canonical_active && (duplicate_active || (!canonical_enabled && duplicate_enabled));
+        // The losing row is deleted below: never discard a selection a newer
+        // app wrote.
+        let loser = if prefer_duplicate {
+            &canonical
+        } else {
+            &duplicate
+        };
+        if let Some(raw) = loser.get("config").and_then(Value::as_str) {
+            let config: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+            if config
+                .get("selectionBinding")
+                .is_some_and(|binding| !crate::reader::is_recognized_selection_binding(binding))
+            {
+                return Err(crate::reader::UNSUPPORTED_SELECTION.to_owned());
+            }
+        }
         if prefer_duplicate {
             conn.execute(
                 "DELETE FROM pr_watches WHERE project_id = ? AND pr_number = ?",
@@ -2988,123 +3004,154 @@ pub(crate) fn read_runtime_payload_origin(
 }
 
 fn backfill_runtime_inline_images(conn: &Connection) -> Result<(), String> {
-    let rows: Vec<(String, String, String)> = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT thread_id, item_id, payload FROM thread_runtime_items
-                 WHERE payload IS NOT NULL AND octet_length(payload) >= ?
-                 ORDER BY thread_id ASC, item_id ASC",
-            )
-            .map_err(|e| e.to_string())?;
-        let mapped = stmt
-            .query_map([INLINE_IMAGE_REF_MIN_BYTES as i64], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        let mut collected = Vec::new();
-        for row in mapped {
-            collected.push(row.map_err(|e| e.to_string())?);
-        }
-        collected
-    };
-    for (thread_id, item_id, payload_raw) in rows {
-        let Some(parsed) = parse_json(&payload_raw) else {
-            continue;
-        };
-        if parsed.is_null() || !(parsed.is_object() || parsed.is_array()) {
-            continue;
-        }
-        let existing_refs = read_item_refs(conn, &thread_id, &item_id)?;
-        let mut refs: Vec<(String, String)> = Vec::new();
-        let mut next_payload = parsed.clone();
-        // Retained verified stubs (previous === current at migration start).
-        for (path_json, blob_hash) in &existing_refs {
-            let Some(path) = parse_stored_path(path_json) else {
-                continue;
-            };
-            let prev = read_at_path(&parsed, &path).cloned();
-            let cur = read_at_path(&next_payload, &path).cloned();
-            if let (Some(prev), Some(cur)) = (prev, cur)
-                && prev == cur
-                && let Some(stub) = is_persisted_stub(&cur)
-                && stub.get("hash").and_then(Value::as_str) == Some(blob_hash.as_str())
-            {
-                refs.push((path_json.clone(), blob_hash.clone()));
-            }
-        }
-        let mut locations: Vec<(Vec<Value>, String, ImageClassification)> = Vec::new();
-        collect_deep_locations(&next_payload, &mut Vec::new(), 0, &mut locations);
-        for (path, value, classification) in locations {
-            if path.is_empty() {
-                continue;
-            }
-            let Some(extracted) = extract_canonical_inline_image(&value, &classification) else {
-                continue;
-            };
-            conn.execute(
-                "INSERT OR IGNORE INTO runtime_inline_image_blobs
-                   (blob_hash, encoding, header, mime, raw_bytes, inline_utf8_bytes, width, height)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                params![
-                    extracted.hash,
-                    extracted.encoding,
-                    extracted.header,
-                    extracted.mime,
-                    extracted.raw_bytes,
-                    extracted.inline_utf8_bytes,
-                    extracted.width,
-                    extracted.height
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-            let mut stub = Map::new();
-            stub.insert("$poracodeInlineImageBlob".to_string(), Value::from(1));
-            stub.insert("hash".to_string(), Value::String(extracted.hash.clone()));
-            stub.insert("mime".to_string(), Value::String(extracted.mime.clone()));
-            stub.insert(
-                "bytes".to_string(),
-                Value::from(extracted.inline_utf8_bytes),
-            );
-            if extracted.width.is_some() && extracted.height.is_some() {
-                stub.insert(
-                    "width".to_string(),
-                    Value::from(extracted.width.unwrap_or(0)),
-                );
-                stub.insert(
-                    "height".to_string(),
-                    Value::from(extracted.height.unwrap_or(0)),
-                );
-                stub.insert("oriented".to_string(), Value::from(1));
-            }
-            set_at_path(&mut next_payload, &path, Value::Object(stub));
-            refs.push((json_string(&Value::Array(path)), extracted.hash));
-        }
-        if refs.is_empty() {
-            continue;
-        }
-        let persisted = json_string(&next_payload);
-        if persisted == payload_raw {
-            continue;
-        }
-        let prior_origin = read_runtime_payload_origin(conn, &thread_id, &item_id);
-        conn.execute(
-            "UPDATE thread_runtime_items SET payload = ? WHERE thread_id = ? AND item_id = ?",
-            params![persisted, thread_id, item_id],
+    const BATCH_SIZE: i64 = 128;
+    let mut first = conn
+        .prepare(
+            "SELECT thread_id, item_id, payload FROM thread_runtime_items
+             WHERE payload IS NOT NULL AND octet_length(payload) >= ?
+             ORDER BY thread_id ASC, item_id ASC LIMIT ?",
         )
         .map_err(|e| e.to_string())?;
-        sync_item_image_refs(conn, &thread_id, &item_id, &refs, &existing_refs)?;
-        if let Some((key, version)) = prior_origin {
+    let mut next = conn
+        .prepare(
+            "SELECT thread_id, item_id, payload FROM thread_runtime_items
+             WHERE payload IS NOT NULL AND octet_length(payload) >= ?
+               AND (thread_id, item_id) > (?, ?)
+             ORDER BY thread_id ASC, item_id ASC LIMIT ?",
+        )
+        .map_err(|e| e.to_string())?;
+    let read_row = |row: &rusqlite::Row<'_>| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    };
+    let mut cursor: Option<(String, String)> = None;
+    loop {
+        let mapped = match &cursor {
+            Some((thread_id, item_id)) => next.query_map(
+                params![
+                    INLINE_IMAGE_REF_MIN_BYTES as i64,
+                    thread_id,
+                    item_id,
+                    BATCH_SIZE
+                ],
+                read_row,
+            ),
+            None => first.query_map(
+                params![INLINE_IMAGE_REF_MIN_BYTES as i64, BATCH_SIZE],
+                read_row,
+            ),
+        }
+        .map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        for row in mapped {
+            let row = row.map_err(|e| e.to_string())?;
+            bytes += row.2.len();
+            rows.push(row);
+            if bytes >= 4 * 1024 * 1024 {
+                break;
+            }
+        }
+        let Some((thread_id, item_id, _)) = rows.last() else {
+            break;
+        };
+        cursor = Some((thread_id.clone(), item_id.clone()));
+        for (thread_id, item_id, payload_raw) in rows {
+            let Some(parsed) = parse_json(&payload_raw) else {
+                continue;
+            };
+            if parsed.is_null() || !(parsed.is_object() || parsed.is_array()) {
+                continue;
+            }
+            let existing_refs = read_item_refs(conn, &thread_id, &item_id)?;
+            let mut refs: Vec<(String, String)> = Vec::new();
+            let mut next_payload = parsed;
+            // Retained verified stubs (previous === current at migration start).
+            for (path_json, blob_hash) in &existing_refs {
+                let Some(path) = parse_stored_path(path_json) else {
+                    continue;
+                };
+                if let Some(cur) = read_at_path(&next_payload, &path)
+                    && let Some(stub) = is_persisted_stub(cur)
+                    && stub.get("hash").and_then(Value::as_str) == Some(blob_hash.as_str())
+                {
+                    refs.push((path_json.clone(), blob_hash.clone()));
+                }
+            }
+            let mut locations: Vec<(Vec<Value>, String, ImageClassification)> = Vec::new();
+            collect_deep_locations(&next_payload, &mut Vec::new(), 0, &mut locations);
+            for (path, value, classification) in locations {
+                if path.is_empty() {
+                    continue;
+                }
+                let Some(extracted) = extract_canonical_inline_image(&value, &classification)
+                else {
+                    continue;
+                };
+                conn.execute(
+                    "INSERT OR IGNORE INTO runtime_inline_image_blobs
+                       (blob_hash, encoding, header, mime, raw_bytes, inline_utf8_bytes, width, height)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![
+                        extracted.hash,
+                        extracted.encoding,
+                        extracted.header,
+                        extracted.mime,
+                        extracted.raw_bytes,
+                        extracted.inline_utf8_bytes,
+                        extracted.width,
+                        extracted.height
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+                let mut stub = Map::new();
+                stub.insert("$poracodeInlineImageBlob".to_string(), Value::from(1));
+                stub.insert("hash".to_string(), Value::String(extracted.hash.clone()));
+                stub.insert("mime".to_string(), Value::String(extracted.mime.clone()));
+                stub.insert(
+                    "bytes".to_string(),
+                    Value::from(extracted.inline_utf8_bytes),
+                );
+                if extracted.width.is_some() && extracted.height.is_some() {
+                    stub.insert(
+                        "width".to_string(),
+                        Value::from(extracted.width.unwrap_or(0)),
+                    );
+                    stub.insert(
+                        "height".to_string(),
+                        Value::from(extracted.height.unwrap_or(0)),
+                    );
+                    stub.insert("oriented".to_string(), Value::from(1));
+                }
+                set_at_path(&mut next_payload, &path, Value::Object(stub));
+                refs.push((json_string(&Value::Array(path)), extracted.hash));
+            }
+            if refs.is_empty() {
+                continue;
+            }
+            let persisted = json_string(&next_payload);
+            if persisted == payload_raw {
+                continue;
+            }
+            let prior_origin = read_runtime_payload_origin(conn, &thread_id, &item_id);
             conn.execute(
-                "INSERT INTO thread_runtime_item_payload_origins
-                   (thread_id, item_id, format_owner_key, origin_format_version)
-                 VALUES (?, ?, ?, ?)",
-                params![thread_id, item_id, key, version],
+                "UPDATE thread_runtime_items SET payload = ? WHERE thread_id = ? AND item_id = ?",
+                params![persisted, thread_id, item_id],
             )
             .map_err(|e| e.to_string())?;
+            sync_item_image_refs(conn, &thread_id, &item_id, &refs, &existing_refs)?;
+            if let Some((key, version)) = prior_origin {
+                conn.execute(
+                    "INSERT INTO thread_runtime_item_payload_origins
+                       (thread_id, item_id, format_owner_key, origin_format_version)
+                     VALUES (?, ?, ?, ?)",
+                    params![thread_id, item_id, key, version],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
     }
     Ok(())
@@ -3713,7 +3760,53 @@ type _DeterministicMap = BTreeMap<String, String>;
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use super::{ImageKind, classify_inline_image, match_context_suffix};
+    use super::{Connection, ImageKind, classify_inline_image, match_context_suffix, params};
+
+    #[test]
+    fn inline_image_backfill_covers_multiple_batches() -> Result<(), String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        crate::migrations::migrate_on_connection(&conn)?;
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, location_kind, location_path, created_at)
+             VALUES ('p', 'P', 'posix', '/tmp/p', '2026-01-01');
+             INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at)
+             VALUES ('a', 'p', 'A', 'claude', '{}', 'inactive', 'none', '2026-01-01', '2026-01-01'),
+                    ('b', 'p', 'B', 'claude', '{}', 'inactive', 'none', '2026-01-01', '2026-01-01');",
+        )
+        .map_err(|e| e.to_string())?;
+        let image = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg'><desc>{}</desc></svg>",
+            "x".repeat(9000)
+        );
+        let payload = serde_json::json!({"image": image}).to_string();
+        for index in 0..130 {
+            conn.execute(
+                "INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload)
+                 VALUES (?, ?, ?, 'user_message', 'completed', ?)",
+                params![if index < 129 { "a" } else { "b" }, format!("i{index:03}"), index, payload],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        super::backfill_runtime_inline_images(&conn)?;
+        super::backfill_runtime_inline_images(&conn)?;
+        let refs: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM thread_runtime_item_image_refs",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let blobs: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM runtime_inline_image_blobs",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(refs, 130);
+        assert_eq!(blobs, 1);
+        Ok(())
+    }
 
     #[test]
     fn context_suffix_matching_is_utf8_boundary_safe() {
@@ -3781,5 +3874,32 @@ mod tests {
                 .kind,
             ImageKind::RawSvg
         );
+    }
+
+    #[test]
+    fn a_project_merge_keeps_a_watch_selection_from_a_newer_app() -> Result<(), String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        crate::migrations::migrate_on_connection(&conn)?;
+        conn.execute_batch(
+            r#"INSERT INTO projects (id, name, location_kind, location_path, created_at)
+             VALUES ('keep', 'P', 'posix', '/tmp/p', '2026-01-01'),
+                    ('drop', 'P', 'posix', '/tmp/p', '2026-01-02');
+             INSERT INTO pr_watches (project_id, pr_number, head_branch, config)
+             VALUES ('keep', 7, 'topic', '{"model":"m"}'),
+                    ('drop', 7, 'topic', '{"model":"m","selectionBinding":{"version":2}}');"#,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let refused = super::rehome_project_watches(&conn, "drop", "keep");
+
+        assert_eq!(
+            refused,
+            Err(crate::reader::UNSUPPORTED_SELECTION.to_owned())
+        );
+        let watches: i64 = conn
+            .query_row("SELECT count(*) FROM pr_watches", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(watches, 2);
+        Ok(())
     }
 }

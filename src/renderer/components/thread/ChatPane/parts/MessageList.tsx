@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -39,6 +40,7 @@ import {
   growingStreamLength,
   selectCompletedTurnForEntry,
   selectRuntimeItemById,
+  selectThreadEmbeddedImageReads,
   selectThreadUserAttachmentImagePaths,
   type ChatTimelineEntry,
 } from "../chatPaneSelectors";
@@ -59,6 +61,8 @@ import {
   type ImageViewSource,
 } from "./items/imageViewSource";
 import { isToolLikeItem } from "./items/toolCallCategorization";
+import { makeScrollByAbsolute } from "./absoluteScrollBy";
+import { ContentSizeCommitSignal } from "./ContentSizeCommitSignal";
 import { useTimelineMeasurements } from "./useTimelineMeasurements";
 import { useIosChatScroll } from "./useIosChatScroll";
 import { HistoryPagingFeedback } from "./HistoryPagingFeedback";
@@ -120,7 +124,8 @@ interface MessageListProps {
    * late provider events cannot append onto a truncated timeline.
    */
   canRevertCheckpoints?: boolean;
-  checkpointGuard?: CheckpointGuard;
+  checkpointProjectId?: string;
+  checkpointWorktreePath?: string | undefined;
   checkpointActions?: CheckpointRevertActions | undefined;
   projectLocation?: ProjectLocation | undefined;
   /** Measure inline images when the pane's content is narrower than its scroller. */
@@ -192,7 +197,8 @@ export function MessageList({
   drawDistance,
   bottomInset,
   canRevertCheckpoints = true,
-  checkpointGuard,
+  checkpointProjectId,
+  checkpointWorktreePath,
   checkpointActions,
   projectLocation,
   measureInlineImageRows = false,
@@ -249,6 +255,7 @@ export function MessageList({
   });
   const virtualSizeBoxRef = useRef<HTMLDivElement | null>(null);
   usePromptReserveFloor({ anchorKey, listRef, contentElementRef: virtualSizeBoxRef });
+  const [keyExtractor] = useState(createEntryKeyExtractor);
   const [pendingRevert, setPendingRevert] = useState<{
     itemId: string;
     userItemId: string;
@@ -288,6 +295,7 @@ export function MessageList({
         ".legend-list-content-container",
       );
       scrollElementRef.current = scrollElement ?? null;
+      if (scrollElement) makeScrollByAbsolute(scrollElement);
       if (iosTouchScroll) setScrollNodeForIos(scrollElement ?? null);
       virtualSizeBoxRef.current = contentElement ?? null;
       if (contentElement) {
@@ -372,6 +380,9 @@ export function MessageList({
     ) => {
       const instance = listRef.current;
       if (!element || !instance) return null;
+      // A removed row's observer can still report. Nothing is left to resize, and
+      // LegendList itself drops that height only while `getFixedItemSize` is set.
+      if (instance.getState().indexByKey(itemKey) === undefined) return null;
       const height = observedSize?.height ?? element.offsetHeight;
       // A streamed store delta and the live-row ResizeObserver can report the
       // same painted size in either order. Let the first path update LegendList
@@ -519,6 +530,28 @@ export function MessageList({
   const pendingCheckpoint = useAppStore((state) =>
     pendingRevert ? state.fileCheckpointsByThread[threadId]?.[pendingRevert.itemId] : undefined,
   );
+  const checkpointThreads = useAppStore((state) =>
+    pendingRevert && checkpointProjectId !== undefined ? state.threads : undefined,
+  );
+  const checkpointGuard = useMemo((): CheckpointGuard => {
+    if (!checkpointThreads) return DEFAULT_CHECKPOINT_GUARD;
+    let sharedThreadCount = 0;
+    for (const thread of checkpointThreads) {
+      if (
+        thread.id !== threadId &&
+        !thread.archived &&
+        thread.projectId === checkpointProjectId &&
+        (thread.worktreePath ?? "") === (checkpointWorktreePath ?? "")
+      ) {
+        sharedThreadCount += 1;
+      }
+    }
+    return {
+      scopeLabel: checkpointWorktreePath ? "this worktree" : "the main project tree",
+      hasSharedTree: sharedThreadCount > 0,
+      sharedThreadCount,
+    };
+  }, [checkpointThreads, checkpointProjectId, checkpointWorktreePath, threadId]);
 
   return (
     <ToolCallEntranceScope key={threadId} threadId={threadId}>
@@ -550,7 +583,7 @@ export function MessageList({
           )
         }
         initialScrollAtEnd
-        keyExtractor={(entry) => entry.id}
+        keyExtractor={keyExtractor}
         {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
         {...(bottomInset ? { contentInsetEndAdjustment: bottomInset } : {})}
         maintainScrollAtEnd={
@@ -566,9 +599,6 @@ export function MessageList({
           data: true,
           size: !(iosTouchScroll && iosTouchScrolling),
         }}
-        {...(onContentHeightNotification || onStartReached
-          ? { onContentSizeCommit: notifyContentHeight }
-          : {})}
         {...(drawDistance !== undefined
           ? { drawDistance }
           : iosTouchScroll
@@ -648,6 +678,9 @@ export function MessageList({
           : {})}
         style={{ width: "100%", ...scrollStyle }}
       />
+      {onContentHeightNotification || onStartReached ? (
+        <ContentSizeCommitSignal listRef={listRef} onCommit={notifyContentHeight} />
+      ) : null}
       {historyPhase && iosScrollElement ? (
         <HistoryPagingFeedback
           scrollElement={iosScrollElement}
@@ -661,7 +694,7 @@ export function MessageList({
         isOpen={pendingRevert !== null}
         dontAskAgain={dontAskAgain}
         isInFlight={revertInFlight}
-        checkpointGuard={checkpointGuard ?? DEFAULT_CHECKPOINT_GUARD}
+        checkpointGuard={checkpointGuard}
         canRestoreFiles={projectLocation !== undefined && pendingCheckpoint !== undefined}
         errorMessage={revertError ?? undefined}
         onDontAskAgainChange={setDontAskAgain}
@@ -784,6 +817,12 @@ const VirtualChatListRow = memo(function VirtualChatListRow({
     </div>
   );
 });
+
+/** LegendList's size cache keeps a closed list's rows, and what their renderer
+ * captured, for as long as its `keyExtractor` lives. Create one per mount. */
+function createEntryKeyExtractor() {
+  return (entry: ChatTimelineEntry) => entry.id;
+}
 
 function CompletedTurnIndicator({
   threadId,
@@ -943,6 +982,7 @@ function getFixedTimelineEntrySize(
   if (
     !item ||
     !isToolLikeItem(item) ||
+    selectThreadEmbeddedImageReads(state, threadId).has(item.id) ||
     !imageViewRendersInline(item.payload, userAttachmentPaths)
   ) {
     return undefined;

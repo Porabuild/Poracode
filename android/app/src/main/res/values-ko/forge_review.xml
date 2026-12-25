@@ -52,4 +52,7 @@
     <string name="forge_review_timeline_renamed">%1$s에서 %2$s(으)로 이름 변경됨</string>
     <string name="forge_review_timeline_system">시스템 이벤트</string>
     <string name="forge_review_timeline_separator">" · "</string>
+    <string name="forge_review_timeline_queued">병합 대기열에 추가됨</string>
+    <string name="forge_review_timeline_dequeued">병합 대기열에서 제거됨</string>
+    <string name="forge_review_timeline_dequeued_reason">병합 대기열에서 제거됨: %1$s</string>
 </resources>

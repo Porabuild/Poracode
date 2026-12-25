@@ -3,16 +3,13 @@
 //! `session/set_model` sweep -> `session/delete`/`close`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use super::binary::{build_probe_command, kill_and_wait};
+use super::binary::{build_probe_command, spawn_interactive_probe};
 use super::capabilities::{
     build_context_size_capabilities, canonicalize_effort_id, humanize_acp_mode_name,
     humanize_model_id, make_model_option, sort_efforts_canonical,
@@ -20,7 +17,7 @@ use super::capabilities::{
 
 const MAX_MODEL_THOUGHT_LEVEL_PROBES: usize = 40;
 const PER_MODEL_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
-const SLASH_COMMANDS_GRACE: Duration = Duration::from_millis(1_500);
+const SLASH_COMMANDS_GRACE: Duration = Duration::from_millis(2_000);
 const MAX_GROUP_DEPTH: usize = 8;
 const MAX_GROUP_COUNT: usize = 64;
 const MAX_GROUP_ENTRIES: usize = 20_000;
@@ -35,10 +32,14 @@ pub struct AcpProbeOptions<'a> {
     pub cwd: Option<&'a Path>,
     pub timeout: Duration,
     pub client_capabilities_meta: Option<Value>,
+    /// Bound model selection requests within the existing session deadline.
+    pub model_probe_limit: usize,
     pub preserve_empty_model_efforts: bool,
     pub sweep_via_unstable_set_model: bool,
     pub model_label_fn: Option<ModelLabelFn>,
     pub extract_model_thought_levels_fn: Option<ExtractModelThoughtLevelsFn>,
+    /// Opt in only for providers with a documented noninteractive cached-token method.
+    pub authenticate_cached_token: bool,
 }
 
 impl<'a> Default for AcpProbeOptions<'a> {
@@ -49,10 +50,12 @@ impl<'a> Default for AcpProbeOptions<'a> {
             cwd: None,
             timeout: Duration::from_secs(20),
             client_capabilities_meta: None,
+            model_probe_limit: MAX_MODEL_THOUGHT_LEVEL_PROBES,
             preserve_empty_model_efforts: false,
             sweep_via_unstable_set_model: false,
             model_label_fn: None,
             extract_model_thought_levels_fn: None,
+            authenticate_cached_token: false,
         }
     }
 }
@@ -100,11 +103,17 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
     env.entry("TERM".to_owned())
         .or_insert_with(|| "xterm-256color".to_owned());
 
-    let fallback_cwd =
-        super::binary::user_home_dir().unwrap_or_else(|| Path::new(".").to_path_buf());
+    let in_distro = super::probe_scope::current().is_some();
+    let fallback_cwd = if in_distro {
+        Path::new(super::probe_scope::PROBE_CWD).to_path_buf()
+    } else {
+        super::binary::empty_probe_dir()
+            .or_else(super::binary::user_home_dir)
+            .unwrap_or_else(|| Path::new(".").to_path_buf())
+    };
     let effective_cwd = opts
         .cwd
-        .filter(|p| p.is_dir())
+        .filter(|p| !in_distro && p.is_dir())
         .unwrap_or(fallback_cwd.as_path());
 
     let mut cmd = build_probe_command(bin, opts.args, &env, Some(effective_cwd));
@@ -112,26 +121,14 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-
-    let (tx, rx) = mpsc::channel::<Value>();
-    let _reader = thread::Builder::new()
-        .name("acp-probe-stdout".to_owned())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                let trimmed = line.trim();
-                if trimmed.starts_with('{')
-                    && let Ok(val) = serde_json::from_str::<Value>(trimmed)
-                {
-                    let _ = tx.send(val);
-                }
-                line.clear();
-            }
-        });
+    let probe = spawn_interactive_probe(cmd, "acp-probe-stdout", |line| {
+        if line.starts_with('{') {
+            serde_json::from_str::<Value>(line).ok()
+        } else {
+            None
+        }
+    })?;
+    let rx = &probe.rx;
 
     let deadline = Instant::now() + opts.timeout;
     let mut next_id: u64 = 1;
@@ -148,8 +145,7 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
             "params": params,
         }))
         .ok()?;
-        writeln!(stdin, "{payload}").ok()?;
-        stdin.flush().ok()?;
+        probe.send(&payload)?;
         Some(id)
     };
 
@@ -211,36 +207,45 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
         obj.insert("_meta".into(), meta.clone());
     }
 
-    let Some(init_id) = send_req(
+    let init_id = send_req(
         "initialize",
         json!({
             "protocolVersion": 1,
             "clientCapabilities": client_caps,
             "clientInfo": { "name": "poracode", "version": env!("CARGO_PKG_VERSION") },
         }),
-    ) else {
-        drop(stdin);
-        kill_and_wait(&mut child);
-        return None;
-    };
+    )?;
 
-    let Some(init_msg) = wait_resp(
+    let init_msg = wait_resp(
         init_id,
         deadline,
         &mut slash_commands,
         &mut latest_config_options,
-    ) else {
-        drop(stdin);
-        kill_and_wait(&mut child);
-        return None;
-    };
+    )?;
     if init_msg.get("error").is_some_and(|e| !e.is_null()) {
-        drop(stdin);
-        kill_and_wait(&mut child);
         return None;
     }
 
     let init_res = &init_msg["result"];
+    let mut authenticated_meta = None;
+    if opts.authenticate_cached_token
+        && init_res["authMethods"].as_array().is_some_and(|methods| {
+            methods
+                .iter()
+                .any(|method| method["id"].as_str() == Some("cached_token"))
+        })
+        && let Some(id) = send_req("authenticate", json!({ "methodId": "cached_token" }))
+    {
+        // A failed cached-token attempt still permits session/new, as in the
+        // provider's normal discovery flow. Never try interactive methods.
+        authenticated_meta = wait_resp(
+            id,
+            deadline,
+            &mut slash_commands,
+            &mut latest_config_options,
+        )
+        .and_then(|message| message["result"]["_meta"].as_object().cloned());
+    }
     let auth_methods = init_res["authMethods"]
         .as_array()
         .cloned()
@@ -264,6 +269,9 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
     };
 
     let mut merged_meta = init_res.get("_meta").and_then(Value::as_object).cloned();
+    if let Some(meta) = authenticated_meta {
+        merged_meta.get_or_insert_with(Map::new).extend(meta);
+    }
     let init_models = read_unstable_initialize_models(init_res.get("_meta"));
     if slash_commands.is_empty()
         && let Some(cmds) = init_res["commands"].as_array()
@@ -317,7 +325,7 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
         let grace_deadline = (Instant::now() + SLASH_COMMANDS_GRACE).min(deadline);
         while Instant::now() < grace_deadline {
             let rem = grace_deadline.saturating_duration_since(Instant::now());
-            let Ok(msg) = rx.recv_timeout(rem.min(Duration::from_millis(100))) else {
+            let Ok(msg) = rx.recv_timeout(rem) else {
                 break;
             };
             if msg.get("id").is_none() || msg["id"].is_null() {
@@ -376,7 +384,10 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
             modes = m;
             approval_policies = pols;
         }
-    } else if let Some(um) = init_models.as_ref() {
+    } else if let Some(um) = init_models.as_ref()
+        // Signed out, what the agent announced is not what it can run.
+        && auth_state.as_deref() != Some("missing")
+    {
         let (mapped, meta_map) = map_acp_models(um, label_fn);
         models = mapped;
         model_metadata = meta_map;
@@ -462,7 +473,7 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
         if can_sweep && let Some(ref sid) = session_id {
             let mut swept = 0usize;
             for m in &models {
-                if swept >= MAX_MODEL_THOUGHT_LEVEL_PROBES || Instant::now() >= sweep_deadline {
+                if swept >= opts.model_probe_limit || Instant::now() >= sweep_deadline {
                     break;
                 }
                 let Some(mid) = m["id"].as_str() else {
@@ -567,8 +578,7 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
             &mut latest_config_options,
         );
     }
-    drop(stdin);
-    kill_and_wait(&mut child);
+    drop(probe);
 
     // Aggregate swept efforts, thinking, fast, context
     let mut all_efforts: Vec<String> = Vec::new();
@@ -1096,16 +1106,24 @@ pub fn map_acp_modes(modes_obj: &Value) -> (Vec<String>, Vec<Value>) {
             continue;
         };
         let norm_id = normalize_acp_mode_id(raw_id);
-        let raw_name = entry["name"].as_str().unwrap_or(norm_id);
+        let name = entry["name"].as_str().filter(|s| !s.trim().is_empty());
+        // The agent's own name for a mode labels it, known id or not.
+        let labelled = |id: &'static str, fallback: &str| {
+            let label = name.map_or_else(|| fallback.to_owned(), humanize_acp_mode_name);
+            ("agent", Some((id, label)))
+        };
         let (mode, policy): (&str, Option<(&str, String)>) = match norm_id {
-            "default" => ("agent", Some(("default", "Default".to_owned()))),
-            "autoEdit" => ("agent", Some(("auto_edit", "Auto Edit".to_owned()))),
-            "auto" => ("agent", Some(("auto", "Auto".to_owned()))),
-            "yolo" => ("agent", Some(("never", "Trusted".to_owned()))),
+            "default" => labelled("default", "Default"),
+            "autoEdit" => labelled("auto_edit", "Auto Edit"),
+            "auto" => labelled("auto", "Auto"),
+            "yolo" => labelled("never", "Trusted"),
             "plan" => ("plan", None),
             "agent" => ("agent", None),
-            "autopilot" => ("agent", Some(("autopilot", "Autopilot".to_owned()))),
-            _ => ("agent", Some((norm_id, humanize_acp_mode_name(raw_name)))),
+            "autopilot" => labelled("autopilot", "Autopilot"),
+            _ => (
+                "agent",
+                Some((norm_id, humanize_acp_mode_name(name.unwrap_or(norm_id)))),
+            ),
         };
         if seen_modes.insert(mode.to_owned()) {
             modes.push(mode.to_owned());
@@ -1119,7 +1137,7 @@ pub fn map_acp_modes(modes_obj: &Value) -> (Vec<String>, Vec<Value>) {
     (modes, policies)
 }
 
-fn map_acp_slash_commands(commands: &[Value]) -> Vec<Value> {
+pub(crate) fn map_acp_slash_commands(commands: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for cmd in commands {
         let Some(name) = cmd["name"].as_str().filter(|s| !s.is_empty()) else {
@@ -1237,6 +1255,75 @@ mod tests {
     use super::*;
 
     #[test]
+    fn account_details_from_authenticate_are_kept() {
+        const AGENT: &str = r#"
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  const reply = (result) =>
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+  if (method === 'initialize') {
+    reply({ protocolVersion: 1, authMethods: [{ id: 'cached_token' }], _meta: { a: 'init' } });
+  } else if (method === 'authenticate') {
+    reply({ _meta: { email: 'someone@example.test', a: 'auth' } });
+  } else {
+    reply({ sessionId: 's1' });
+  }
+});
+"#;
+        let dir = tempfile::tempdir().expect("fixture");
+        let script = dir.path().join("agent.js");
+        std::fs::write(&script, AGENT).expect("agent script");
+        let script = script.to_string_lossy().into_owned();
+        let node = super::super::binary::resolve_binary("node").expect("node");
+        let probed = probe_acp_capabilities(
+            &node,
+            &AcpProbeOptions {
+                args: &[&script],
+                timeout: std::time::Duration::from_secs(20),
+                authenticate_cached_token: true,
+                ..AcpProbeOptions::default()
+            },
+        )
+        .expect("probe");
+        assert_eq!(
+            probed.acp_meta,
+            Some(json!({"a": "auth", "email": "someone@example.test"}))
+        );
+    }
+
+    #[test]
+    fn a_signed_out_agent_lists_no_models() {
+        const AGENT: &str = r#"
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  const send = (body) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...body }) + '\n');
+  if (method === 'initialize') {
+    const modelState = { availableModels: [{ modelId: 'm1', name: 'One' }] };
+    send({ result: { protocolVersion: 1, _meta: { modelState } } });
+  } else {
+    send({ error: { code: -32000, message: 'Authentication required' } });
+  }
+});
+"#;
+        let dir = tempfile::tempdir().expect("fixture");
+        let script = dir.path().join("agent.js");
+        std::fs::write(&script, AGENT).expect("agent script");
+        let script = script.to_string_lossy().into_owned();
+        let node = super::super::binary::resolve_binary("node").expect("node");
+        let probed = probe_acp_capabilities(
+            &node,
+            &AcpProbeOptions {
+                args: &[&script],
+                timeout: std::time::Duration::from_secs(20),
+                ..AcpProbeOptions::default()
+            },
+        )
+        .expect("probe");
+        assert_eq!(probed.auth_state.as_deref(), Some("missing"));
+        assert!(probed.models.is_empty(), "{:?}", probed.models);
+    }
+
+    #[test]
     fn duplicate_model_ids_keep_first_option_and_metadata() {
         let options = json!({"options": [
             {"value": "auto", "name": "Auto", "_meta": {"rate": 1}},
@@ -1301,6 +1388,7 @@ mod tests {
             "availableModes": [
                 { "id": "default", "name": "Default" },
                 { "id": "yolo", "name": "YOLO" },
+                { "id": "auto" },
                 { "id": "plan", "name": "Plan" }
             ]
         });
@@ -1310,7 +1398,8 @@ mod tests {
             policies,
             vec![
                 json!({ "id": "default", "label": "Default" }),
-                json!({ "id": "never", "label": "Trusted" }),
+                json!({ "id": "never", "label": "YOLO" }),
+                json!({ "id": "auto", "label": "Auto" }),
             ]
         );
     }

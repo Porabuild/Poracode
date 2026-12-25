@@ -68,7 +68,8 @@ public static class PoracodeProcessSnapshot {
             if (name == null) throw new InvalidOperationException();
             string lower = name.ToLowerInvariant();
             string stem = lower.EndsWith(".exe", StringComparison.Ordinal) ? lower.Substring(0, lower.Length - 4) : lower;
-            bool known = stem == "poracode-hostd" || stem == "poracode-supervisor" ||
+            bool known = stem == "execd-v1" || stem.StartsWith("poracode-", StringComparison.Ordinal) ||
+              stem == "claude" || stem == "codex" || stem == "gemini" || stem == "opencode" || stem == "cursor-agent" || stem == "agy" || stem == "aider" || stem == "qoder" || stem == "kimi" || stem == "grok" ||
               stem == "node" || stem == "xcodebuild" || stem == "swift-frontend" || stem == "swiftc" ||
               stem == "clang" || stem == "clang++" ||
               stem == "gradle" || stem == "gradlew" || stem == "javac" || stem == "kotlinc" ||
@@ -132,7 +133,9 @@ export function parseWindowsProcessTable(output: string): WindowsProcessRow[] | 
 }
 
 class WindowsProcessProbe {
-  private child: ChildProcessWithoutNullStreams | undefined;
+  private connection:
+    | { child: ChildProcessWithoutNullStreams; lines: ReturnType<typeof createInterface> }
+    | undefined;
   private pending: Promise<WindowsProcessRow[] | null> | undefined;
   private ready = false;
   private retryAfter = 0;
@@ -148,9 +151,10 @@ class WindowsProcessProbe {
     await this.pending;
     if (this.references > 0) return;
     this.last = undefined;
-    const child = this.child;
-    if (!child) return;
-    this.child = undefined;
+    if (!this.connection) return;
+    const { child, lines } = this.connection;
+    this.connection = undefined;
+    lines.close();
     this.ready = false;
     await new Promise<void>((resolve) => {
       const timeout = setTimeout(() => child.kill(), 1_000);
@@ -174,7 +178,7 @@ class WindowsProcessProbe {
   }
 
   private request(): Promise<WindowsProcessRow[] | null> {
-    if (!this.child) {
+    if (!this.connection) {
       const executable = join(
         process.env.SystemRoot ?? "C:\\Windows",
         "System32",
@@ -182,7 +186,7 @@ class WindowsProcessProbe {
         "v1.0",
         "powershell.exe",
       );
-      this.child = spawn(
+      const child = spawn(
         executable,
         [
           "-NoLogo",
@@ -193,28 +197,30 @@ class WindowsProcessProbe {
         ],
         { windowsHide: true },
       );
-      const child = this.child;
+      // PowerShell can split CRLF across reads. Keep framing state between requests.
+      const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      this.connection = { child, lines };
       child.on("error", () => {});
       child.stdin.on("error", () => {});
       child.stderr.resume();
       child.once("close", () => {
-        if (this.child === child) {
-          this.child = undefined;
+        if (this.connection?.child === child) {
+          this.connection = undefined;
           this.ready = false;
         }
       });
     }
-    const child = this.child;
+    const { child, lines } = this.connection;
     return new Promise((resolve) => {
-      const lines = createInterface({ input: child.stdout });
       const finish = (rows: WindowsProcessRow[] | null) => {
         clearTimeout(timeout);
-        lines.close();
+        lines.off("line", onLine);
         child.off("close", failed);
         child.off("error", failed);
         child.stdin.off("error", failed);
         if (!rows) {
-          this.child = undefined;
+          this.connection = undefined;
+          lines.close();
           this.ready = false;
           this.retryAfter = Date.now() + 30_000;
           child.kill();
@@ -226,7 +232,7 @@ class WindowsProcessProbe {
       child.once("close", failed);
       child.once("error", failed);
       child.stdin.once("error", failed);
-      lines.on("line", (line) => {
+      const onLine = (line: string) => {
         if (!this.ready && line === "ready") {
           this.ready = true;
           child.stdin.write("sample\n");
@@ -235,7 +241,8 @@ class WindowsProcessProbe {
           if (rows) this.last = { at: performance.now(), rows };
           finish(rows);
         }
-      });
+      };
+      lines.on("line", onLine);
       if (this.ready) child.stdin.write("sample\n");
     });
   }

@@ -135,7 +135,7 @@ export function WorktreeGroupHeader({
       role="button"
       tabIndex={0}
       aria-label={t`Delete worktree ${props.worktreeBranch}`}
-      className={`absolute inset-0 flex items-center justify-center rounded text-muted/55 opacity-0 transition group-hover:opacity-100 ${stacked ? "hover:bg-[var(--row-hover)] hover:text-danger" : "hover:text-danger"}`}
+      className={`absolute inset-0 flex items-center justify-center rounded text-muted/55 opacity-0 transition focus-visible:bg-[var(--row-hover)] focus-visible:opacity-100 group-hover:opacity-100 ${stacked ? "hover:bg-[var(--row-hover)] hover:text-danger" : "hover:text-danger"}`}
       onClick={(event) => {
         event.stopPropagation();
         props.onDeleteWorktree();

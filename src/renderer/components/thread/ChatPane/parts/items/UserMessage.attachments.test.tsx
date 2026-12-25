@@ -10,6 +10,7 @@ const lightbox = vi.hoisted(() => ({
       index: number,
       imageUrlForPath?: (path: string) => string,
       readiness?: RemoteImageReadiness,
+      composerId?: string,
     ) => void
   >(),
 }));
@@ -59,7 +60,7 @@ function thread(remoteServerId?: string): Thread {
   };
 }
 
-function userMessage(): RuntimeChatItem {
+function userMessage(followUp?: string): RuntimeChatItem {
   return {
     id: "user-1",
     type: "user_message",
@@ -76,6 +77,7 @@ function userMessage(): RuntimeChatItem {
           name: "screenshot.png",
           source: "attachment",
         },
+        ...(followUp ? [{ kind: "text", text: followUp }] : []),
       ],
     },
   };
@@ -140,7 +142,8 @@ it("opens the full-size original, not the thumbnail, from an own-host attachment
   renderMessage(pendingReadiness());
 
   fireEvent.click(screen.getByRole("button", { name: "Preview screenshot.png" }));
-  const [attachments, index, imageUrlForPath] = lightbox.open.mock.calls[0]!;
+  const [attachments, index, imageUrlForPath, , composerId] = lightbox.open.mock.calls[0]!;
+  expect(composerId).toBe(threadId);
   expect(attachmentImageUrl(attachments[index]!, imageUrlForPath)).toBe(toLocalFileUrl(imagePath));
 });
 
@@ -311,4 +314,25 @@ it("paints a remote optimistic user message draft asset immediately and transiti
     if (prevRevoke) Object.defineProperty(URL, "revokeObjectURL", prevRevoke);
     else Reflect.deleteProperty(URL, "revokeObjectURL");
   }
+});
+
+it("shows a canvas prompt on its image instead of in the message", () => {
+  render(
+    <AppProvider>
+      <UserMessage
+        threadId={threadId}
+        item={userMessage(
+          "\n\nCanvas area 1 of 1 (the last attached image), from https://shop.test/cart:\nMake this bigger\n",
+        )}
+        checkpointRevert={null}
+      />
+    </AppProvider>,
+  );
+  const chip = screen.getByRole("button", { name: "Preview screenshot.png" });
+  expect(chip).toHaveTextContent("Make this bigger");
+  expect(screen.getByText("Make this bigger")).toHaveAttribute(
+    "title",
+    "Make this bigger\nhttps://shop.test/cart",
+  );
+  expect(document.querySelector("[data-user-message-content]")).toHaveTextContent(/^look at this$/);
 });

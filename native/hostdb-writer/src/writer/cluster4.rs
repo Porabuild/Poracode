@@ -34,6 +34,7 @@ pub fn execute(conn: &Connection, op: &str, params: &Value) -> Option<OpResult<V
         "transition_schedule_retry" => Some(runs::retry(conn, params)),
         "delete_schedule_runs" => Some(op_delete_runs(conn, params)),
         "interrupt_schedule_runs" => Some(op_interrupt_runs(conn, params)),
+        "normalize_schedule_ids" => Some(op_normalize_schedule_ids(conn)),
         "upsert_pr_watch_reviewed" => Some(reviewed_watch(conn, params)),
         "upsert_pr_watch" => Some(op_upsert_pr_watch(conn, params)),
         "delete_pr_watch" => Some(op_delete_pr_watch(conn, params)),
@@ -109,8 +110,26 @@ fn reviewed_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
     Ok(Value::Null)
 }
 
+/// A model selection written by a newer app must survive a full save from this
+/// one, whose read projection no longer carries it.
+fn guard_stored_config(conn: &Connection, sql: &str, key: impl rusqlite::Params) -> OpResult<()> {
+    let stored: Option<Option<String>> = conn
+        .query_row(sql, key, |row| row.get(0))
+        .optional()
+        .map_err(sql_failed)?;
+    match stored.flatten() {
+        Some(raw) => super::mirror::guard_json(&raw),
+        None => Ok(()),
+    }
+}
+
 fn op_upsert_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
     let task = nested(params, "task")?;
+    guard_stored_config(
+        conn,
+        "SELECT config FROM scheduled_tasks WHERE id=?",
+        [text_field(task, "id")],
+    )?;
     conn.execute(
         "INSERT INTO scheduled_tasks (\
            id, name, prompt, agent_kind, config, recurrence, enabled, project_id, \
@@ -162,6 +181,30 @@ fn op_upsert_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
         ],
     )
     .map_err(sql_failed)?;
+    Ok(Value::Null)
+}
+
+/// Early native hosts created `sched_<uuid>` ids, which clients refuse. Keep
+/// the uuid, moving the run history with it.
+fn op_normalize_schedule_ids(conn: &Connection) -> OpResult<Value> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON")
+        .map_err(sql_failed)?;
+    for (table, column) in [
+        ("scheduled_tasks", "id"),
+        ("scheduled_task_runs", "schedule_id"),
+    ] {
+        tx.execute(
+            &format!(
+                "UPDATE {table} SET {column} = substr({column}, 7) \
+                 WHERE {column} GLOB 'sched_????????-????-????-????-????????????'"
+            ),
+            [],
+        )
+        .map_err(sql_failed)?;
+    }
+    tx.commit().map_err(sql_failed)?;
     Ok(Value::Null)
 }
 
@@ -415,6 +458,14 @@ fn reviewed_watch(conn: &Connection, input: &Value) -> OpResult<Value> {
 
 fn op_upsert_pr_watch(conn: &Connection, params: &Value) -> OpResult<Value> {
     let watch = nested(params, "watch")?;
+    guard_stored_config(
+        conn,
+        "SELECT config FROM pr_watches WHERE project_id=? AND pr_number=?",
+        params![
+            text_field(watch, "projectId"),
+            watch.get("prNumber").and_then(Value::as_i64)
+        ],
+    )?;
     conn.execute(
         "INSERT INTO pr_watches (\
            project_id, pr_number, head_branch, worktree_path, watch_enabled, \

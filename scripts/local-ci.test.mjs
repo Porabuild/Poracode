@@ -211,6 +211,12 @@ void test("local CI acquires a shared slot before emulating CI and releases it a
 
 void test("test shards receive their prebuilt native helpers on a clean runner", () => {
   const { jobs } = parse(readFileSync(".github/workflows/ci.yml", "utf8"));
+  assert.equal(jobs.test_native_helpers.env.CARGO_PROFILE_DEV_DEBUG, "0");
+  const perfSteps = jobs.test_native_helpers.steps.filter((step) =>
+    step.name.includes("optimized git-helper"),
+  );
+  assert.equal(perfSteps.length, 2);
+  for (const step of perfSteps) assert.equal(step.if, jobs.test_perf.if);
   const upload = jobs.test_native_helpers.steps.find((step) =>
     step.uses?.startsWith("actions/upload-artifact@"),
   );
@@ -234,6 +240,17 @@ void test("test shards receive their prebuilt native helpers on a clean runner",
       );
     }
   }
+});
+
+void test("local CI includes Rust quality checks only for matching changes", () => {
+  const qualitySteps = (path) =>
+    plan([path])
+      .find((job) => job.id === "test_native_helpers")
+      .steps.filter((step) => step.cmd.includes("quality/Cargo.toml"));
+  const [step] = qualitySteps("native/crates/poracode-framing/src/lib.rs");
+  assert.equal(step.cwd, "native");
+  assert.match(step.cmd, /quality\/fuzz\/Cargo\.toml/u);
+  assert.deepEqual(qualitySteps("src/renderer/app.tsx"), []);
 });
 
 void test("local helper matrices match the PR runner selection", () => {

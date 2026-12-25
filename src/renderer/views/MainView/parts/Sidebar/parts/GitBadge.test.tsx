@@ -134,6 +134,30 @@ describe("GitBadge", () => {
     expect(actions.showOpenPr).toBe(false);
   });
 
+  it("renders amber warning styling and Queued label when an open PR is in the merge queue", () => {
+    useGitStore.setState({
+      worktreeStatuses: { "/wt/feature": makeStatus() },
+      ghAvailable: { "project-1": true },
+      prData: {
+        "/wt/feature": {
+          ...basePr,
+          number: 4,
+          state: "open",
+          isInMergeQueue: true,
+          mergeQueue: { state: "QUEUED", position: 2 },
+        },
+      },
+    });
+
+    render(<GitBadge projectId="project-1" projectName="feature/pr" worktreePath="/wt/feature" />);
+
+    const badge = screen.getByRole("button", { name: "Git status for feature/pr: Queued" });
+    const icon = badge.querySelector("svg");
+
+    expect(icon).not.toBeNull();
+    expect(icon).toHaveClass("text-warning");
+  });
+
   it("falls back to a worktree fork icon when a clean worktree has no PR", () => {
     useGitStore.setState({
       worktreeStatuses: { "/wt/feature": makeStatus() },
@@ -627,5 +651,48 @@ describe("GitBadge", () => {
     expect(screen.getByText("+5")).toBeInTheDocument();
     expect(screen.getByText("-1")).toBeInTheDocument();
     expect(dirtyCompact.querySelector(".lucide-triangle-alert")).toBeNull();
+  });
+
+  it("hides the PR icon when hidePrIcon is set while preserving diff stats and worktree fork fallback", () => {
+    useGitStore.setState({
+      worktreeStatuses: { "/wt/feature": makeStatus({ totalInsertions: 17, totalDeletions: 10 }) },
+      ghAvailable: { "project-1": true },
+      prData: { "/wt/feature": basePr },
+    });
+
+    const { rerender } = render(
+      <GitBadge
+        projectId="project-1"
+        projectName="feature/pr"
+        worktreePath="/wt/feature"
+        fallbackToWorktreeIcon
+        hidePrIcon
+      />,
+    );
+
+    const badgeWithDiff = screen.getByRole("button", { name: "Git status for feature/pr" });
+    expect(badgeWithDiff.querySelector(".lucide-git-pull-request")).toBeNull();
+    expect(screen.getByText("+17")).toBeInTheDocument();
+    expect(screen.getByText("-10")).toBeInTheDocument();
+    expect(badgeWithDiff.querySelector(".lucide-git-fork")).not.toBeNull();
+
+    act(() => {
+      useGitStore.setState({
+        worktreeStatuses: { "/wt/feature": makeStatus() },
+      });
+      rerender(
+        <GitBadge
+          projectId="project-1"
+          projectName="feature/pr"
+          worktreePath="/wt/feature"
+          fallbackToWorktreeIcon
+          hidePrIcon
+        />,
+      );
+    });
+
+    const badgeClean = screen.getByRole("button", { name: "Git status for feature/pr" });
+    expect(badgeClean.querySelector(".lucide-git-pull-request")).toBeNull();
+    expect(badgeClean.querySelector(".lucide-git-fork")).not.toBeNull();
   });
 });

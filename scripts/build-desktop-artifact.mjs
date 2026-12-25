@@ -27,6 +27,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanRuntimeExternals } from "./runtime-externals.mjs";
 import { prepareDesktopCli } from "./prepare-desktop-cli.mjs";
+import { WINDOWS_HOSTD_ROLES } from "./lib/native-helper-prepare.mjs";
 import { preparePackagedDeviceHub } from "./prepare-device-hub.mjs";
 import { pinInstalledVersions, readRuntimeClosure } from "./runtime-closure.mjs";
 import { npmInvocation, releaseScratchRoot } from "./server-host-tools.mjs";
@@ -216,6 +217,9 @@ export function verifyDesktopNativeHelpers(resourceRoot, arches, platform = "win
     verifyStagedHelperTargets(resourceRoot, helper, hostTargets);
   }
   if (platform === "win") {
+    for (const binary of WINDOWS_HOSTD_ROLES) {
+      verifyStagedHelperTargets(resourceRoot, { dir: "hostd", binary }, hostTargets);
+    }
     for (const helper of WINDOWS_WSL_LINUX_HELPERS) {
       verifyStagedHelperTargets(resourceRoot, helper, ["linux-x64", "linux-arm64"]);
     }
@@ -425,6 +429,8 @@ async function main() {
     ...process.env,
     PORACODE_CHANNEL: channel,
     PORACODE_RELEASE_CHANNEL: channel,
+    PORACODE_RELEASE_BUILD: "1",
+    PORACODE_NATIVE_CARGO_PROFILE: process.env.PORACODE_NATIVE_CARGO_PROFILE || "release",
   };
 
   // 1. Build dist artifacts unless caller already did it.
@@ -811,14 +817,6 @@ extraResources:${desktopCliResources}${ptyOwnerResources}${execdResources}${cred
     to: plugins
     filter:
       - "**/*"
-  # Immutable preassembled SSH runtime archive (C3/S3). Built by
-  # scripts/build-ssh-runtime-archive.mjs from the frozen closure before
-  # packaging; the desktop loader prefers it and only stages a bundle when it
-  # is absent or built from different sources.
-  - from: resources/ssh-runtime-archive
-    to: ssh-runtime-archive
-    filter:
-      - "**/*"
   - from: build/icon${runtimeIconSuffix}.png
     to: app-icon.png
   - from: build/tray-icon${iconSuffix}.ico
@@ -859,7 +857,7 @@ win:
   # change their bytes after verification, so they are not Authenticode-signed here.
   signExts:
     - "!execd-v1.exe"
-    - "!pty-job-owner-v1.exe"
+    - "!poracode-pty-job-owner.exe"
   target:
     - target: nsis
       arch:

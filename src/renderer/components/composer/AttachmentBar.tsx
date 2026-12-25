@@ -139,9 +139,11 @@ function AttachmentImage(props: {
   readonly imageUrlForPath?: ((path: string) => string) | undefined;
   readonly readiness?: RemoteImageReadiness | undefined;
   readonly className: string;
+  /** Chips and previews paint at different sizes, so they never share a cached thumbnail. */
+  readonly thumbVariant: "chip" | "preview";
   readonly alt: string;
 }) {
-  const { attachment, imageUrlForPath, readiness, className, alt } = props;
+  const { attachment, imageUrlForPath, readiness, className, thumbVariant, alt } = props;
   const sourceAuthority = useAttachmentImageAuthority(attachment.source?.remoteServerId);
   const needsPathLookup = attachment.isImage && attachment.previewUrl === undefined;
   const isDraftAsset = needsPathLookup && isClientDraftAsset(attachment.path);
@@ -179,7 +181,11 @@ function AttachmentImage(props: {
   // repaints (a turn's working indicator), an async decode is re-rastered
   // low-quality, then sharp. Decode synchronously and paint a device-pixel
   // thumbnail so there is no large raster left to rescale.
-  const { displaySrc, onLoad } = useDownsampledImageSrc(url, ATTACHMENT_THUMB_CSS_PX);
+  const { displaySrc, onLoad, onError } = useDownsampledImageSrc(url, ATTACHMENT_THUMB_CSS_PX, {
+    cacheVariant: thumbVariant,
+    // Like the chip's `object-position`: the middle of a long capture is often blank.
+    ...(thumbVariant === "chip" ? { align: "start" } : {}),
+  });
   // The watched node has to stay mounted. Swapping a skeleton for an <img>
   // rebinds the viewport observer; its first report says the new node is off
   // screen, the fetch is dropped, and the placeholder comes back. That cycle
@@ -193,6 +199,7 @@ function AttachmentImage(props: {
         decoding="sync"
         draggable={false}
         onLoad={onLoad}
+        onError={onError}
         {...(url ? { src: displaySrc } : { "aria-hidden": true })}
       />
       {url ? null : <Skeleton className="absolute inset-0" role="img" aria-label={alt} />}
@@ -219,17 +226,16 @@ function AttachmentChip(props: {
     imageUrlForPath,
     remoteImageReadiness,
   } = props;
-  const isPicked = !!att.selector;
-  const labelText = isPicked ? att.selector! : att.name;
-  const showLabel = isPicked || !att.isImage || !hideImageName;
-  const tooltip = isPicked
-    ? att.sourceUrl
-      ? `${att.selector}\n${att.sourceUrl}`
-      : att.selector
-    : undefined;
-  const labelClass = isPicked
-    ? "poracode-attachment-chip__name poracode-attachment-chip__selector"
-    : "poracode-attachment-chip__name";
+  /** What the user said or picked about this image, shown instead of its name. */
+  const note = att.prompt ?? att.selector;
+  const labelText = note ?? att.name;
+  const showLabel = !!note || !att.isImage || !hideImageName;
+  const tooltip = note ? [note, att.sourceUrl].filter(Boolean).join("\n") : undefined;
+  const labelClass = att.prompt
+    ? "poracode-attachment-chip__name poracode-attachment-chip__prompt"
+    : att.selector
+      ? "poracode-attachment-chip__name poracode-attachment-chip__selector"
+      : "poracode-attachment-chip__name";
 
   const content = (
     <>
@@ -239,6 +245,7 @@ function AttachmentChip(props: {
           imageUrlForPath={imageUrlForPath}
           readiness={remoteImageReadiness}
           className="poracode-attachment-chip__thumb"
+          thumbVariant="chip"
           alt={att.name}
         />
       ) : (
@@ -322,6 +329,7 @@ function ImagePreview(props: {
       imageUrlForPath={imageUrlForPath}
       readiness={remoteImageReadiness}
       className="poracode-attachment-image-preview__img"
+      thumbVariant="preview"
       alt={att.name}
     />
   );
@@ -377,13 +385,13 @@ export function AttachmentBar(props: {
   const className =
     layout === "inset"
       ? "poracode-attachment-bar poracode-attachment-bar--inset"
-      : "poracode-attachment-bar";
+      : "poracode-attachment-bar poracode-attachment-bar--flush";
 
   return (
     <div className={className}>
       {leading}
       {attachments.map((att) =>
-        imagesAsPreview && att.isImage && !att.selector ? (
+        imagesAsPreview && att.isImage && !att.selector && !att.prompt ? (
           <ImagePreview
             key={att.id}
             attachment={att}

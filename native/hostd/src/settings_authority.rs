@@ -3,7 +3,7 @@
 //!
 //! Mirrors `src/backend/settings/SettingsAuthority.ts`,
 //! `settingsSubjects.ts`, `settingsDocument.ts`, and `settingsCompatWrites.ts`:
-//! - Preserves `SETTINGS_DOCUMENT_VERSION` compatibility (V3 / V4 / V5) and
+//! - Preserves `SETTINGS_DOCUMENT_VERSION` compatibility (V3 / V4 / V5 / V6) and
 //!   stamps `$poracodeSettingsVersion` + `threadDocksOrder` disk compatibility
 //!   forms identically to the TypeScript authority.
 //! - Maintains per-subject content-hash revisions (`missing` / `s1:<sha256>`)
@@ -19,6 +19,7 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -30,9 +31,11 @@ use uuid::Uuid;
 
 use crate::events::EventBus;
 
-/// Highest document version stamped by this authority (split agent docks moved
-/// out of their default slots).
-pub const SETTINGS_DOCUMENT_VERSION: u64 = 5;
+/// Highest document version stamped by this authority (the `changes` dock moved
+/// out of its default slot right before `info`).
+pub const SETTINGS_DOCUMENT_VERSION: u64 = 6;
+/// Document version stamped when split agent docks moved out of their default slots.
+pub const SETTINGS_DOCUMENT_SPLIT_DOCKS_VERSION: u64 = 5;
 /// Document version stamped when saved crews exceed pre-v16 limits.
 pub const SETTINGS_DOCUMENT_CREWS_VERSION: u64 = 4;
 /// Base document version stamped for V3-compatible settings documents.
@@ -56,7 +59,7 @@ pub const CREW_BINDING_V2_MAX_PARALLEL: u64 = 4;
 pub const MAX_SETTINGS_TRANSACTION_BYTES: usize = 16 * 1024 * 1024;
 
 /// Canonical thread dock kinds (`THREAD_DOCK_KINDS`).
-pub const THREAD_DOCK_KINDS: [&str; 13] = [
+pub const THREAD_DOCK_KINDS: [&str; 14] = [
     "vision",
     "goal",
     "plan",
@@ -64,12 +67,13 @@ pub const THREAD_DOCK_KINDS: [&str; 13] = [
     "crossagents",
     "workflows",
     "backgroundTasks",
-    "images",
-    "files",
-    "artifacts",
+    "changes",
     "info",
     "context",
     "usage",
+    "images",
+    "files",
+    "artifacts",
 ];
 
 /// Split agent dock kinds omitted on V3/V4 disk serialization when adjacent to `agents`.
@@ -261,6 +265,26 @@ pub struct SettingsSnapshot {
     pub counters: BTreeMap<String, u64>,
 }
 
+impl SettingsSnapshot {
+    /// Shows a managed setting that was never saved as empty, with the revision
+    /// its first edit has to name.
+    #[must_use]
+    pub(crate) fn with_managed_defaults(mut self) -> Self {
+        for field in managed_fields() {
+            if !self.settings.contains_key(field) {
+                self.settings
+                    .insert(field.to_owned(), managed_default(field));
+                let subject = SettingsSubject::Field {
+                    field: field.to_owned(),
+                };
+                self.revisions
+                    .insert(subject.id(), SETTINGS_MISSING_REVISION.to_owned());
+            }
+        }
+        self
+    }
+}
+
 /// Write policy enforced by [`SettingsAuthority`] mutations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettingsWriteOptions {
@@ -434,6 +458,10 @@ struct AuthorityState {
     sequence: u64,
     document_version: u64,
     subject_counters: HashMap<String, u64>,
+    /// Subjects changed on disk by something else, not yet reported.
+    adopted_subjects: Vec<SettingsSubject>,
+    /// The settings before the first of those edits.
+    before_adoption: Option<Map<String, Value>>,
 }
 
 /// Listener callback invoked after a settings commit with the authority mutex released.
@@ -444,6 +472,7 @@ pub struct SettingsAuthority {
     authority_id: String,
     root: PathBuf,
     settings_path: PathBuf,
+    sequence: AtomicU64,
     state: Mutex<AuthorityState>,
     commit_listeners: Mutex<Vec<SettingsCommitListener>>,
 }
@@ -451,9 +480,14 @@ pub struct SettingsAuthority {
 impl SettingsAuthority {
     /// Open (or initialize in memory if absent) the authority for `root`.
     /// Existing `<root>/settings.json` is validated fail-closed on JSON syntax,
-    /// regular-file status (no symlinks), and document version (`1..=5`).
+    /// regular-file status (no symlinks), and document version (`1..=6`).
     pub fn open(root: impl AsRef<Path>) -> Result<Self, SettingsAuthorityError> {
         Self::open_with_legacy_db(root, None)
+    }
+
+    /// The host data root this authority serves.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     /// Open the authority for `root`, falling back to legacy SQLite
@@ -495,6 +529,7 @@ impl SettingsAuthority {
             authority_id: Uuid::new_v4().to_string(),
             root,
             settings_path,
+            sequence: AtomicU64::new(0),
             state: Mutex::new(AuthorityState {
                 raw,
                 settings,
@@ -502,6 +537,8 @@ impl SettingsAuthority {
                 sequence: 0,
                 document_version,
                 subject_counters: HashMap::new(),
+                adopted_subjects: Vec::new(),
+                before_adoption: None,
             }),
             commit_listeners: Mutex::new(Vec::new()),
         })
@@ -536,11 +573,43 @@ impl SettingsAuthority {
     }
 
     pub fn sequence(&self) -> u64 {
-        self.lock_state().sequence
+        self.sequence.load(Ordering::Acquire)
     }
 
     pub fn persisted_contents(&self) -> Option<String> {
         self.lock_state().persisted_contents.clone()
+    }
+
+    pub(crate) fn locked_use_flags(&self) -> Option<(bool, bool)> {
+        let state = self.lock_state();
+        if state.settings.is_empty() {
+            return None;
+        }
+        let flag = |key: &str| {
+            state
+                .settings
+                .get(key)
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        Some((
+            flag("computerUseLockedUse"),
+            flag("computerUseLockedUseDimDisplay"),
+        ))
+    }
+
+    pub(crate) fn persisted_settings_for_keys(&self, keys: &[&str]) -> Option<Value> {
+        let state = self.lock_state();
+        if state.sequence == 0 && state.persisted_contents.is_none() {
+            return None;
+        }
+        let mut selected = Map::new();
+        for &key in keys {
+            if let Some(value) = state.settings.get(key) {
+                selected.insert(key.to_owned(), value.clone());
+            }
+        }
+        Some(Value::Object(selected))
     }
 
     /// Monotonic per-subject write counter (`0` if untouched since `open`).
@@ -607,7 +676,7 @@ impl SettingsAuthority {
             check_transaction_size(val)?;
         }
 
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         let current = build_subject_state(&state.settings, &state.subject_counters, &subject);
         if let Some(expected) = expected_revision
             && current.revision != expected
@@ -649,30 +718,44 @@ impl SettingsAuthority {
         Ok(committed)
     }
 
-    /// Replace the full settings view (preserving unknown disk fields and
-    /// enforcing optional optimistic `expected_sequence` and `privacy` protection).
+    /// Save the preferences of a window that sends every setting it holds
+    /// (preserving unknown disk fields and enforcing optional optimistic
+    /// `expected_sequence` and `privacy` protection). Settings that have an
+    /// editor or an owner of their own keep their saved value, because the
+    /// window's copy may be old.
     pub fn update_full(
         &self,
         incoming: Map<String, Value>,
         expected_sequence: Option<u64>,
         allow_privacy_write: bool,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
-        self.update_full_with_options(
+        self.write_full(
             incoming,
             expected_sequence,
             SettingsWriteOptions {
                 allow_privacy_write,
                 allow_owner_managed_write: true,
             },
+            true,
         )
     }
 
     /// Replace the full settings view with explicit [`SettingsWriteOptions`].
     pub fn update_full_with_options(
         &self,
+        incoming: Map<String, Value>,
+        expected_sequence: Option<u64>,
+        options: SettingsWriteOptions,
+    ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
+        self.write_full(incoming, expected_sequence, options, false)
+    }
+
+    fn write_full(
+        &self,
         mut incoming: Map<String, Value>,
         expected_sequence: Option<u64>,
         options: SettingsWriteOptions,
+        keep_managed: bool,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
         let encoded_len = serde_json::to_vec(&Value::Object(incoming.clone()))
             .map(|buf| buf.len())
@@ -685,7 +768,7 @@ impl SettingsAuthority {
         }
 
         incoming.remove(SETTINGS_DOCUMENT_VERSION_KEY);
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         if let Some(expected) = expected_sequence
             && state.sequence != expected
         {
@@ -700,6 +783,31 @@ impl SettingsAuthority {
                     state.sequence
                 ),
             });
+        }
+
+        // A caller that names no sequence may not have seen an edit made to the
+        // file. It keeps each edited setting it did not change itself.
+        if expected_sequence.is_none()
+            && let Some(seen) = &state.before_adoption
+        {
+            for subject in diff_top_level_fields(seen, &state.settings) {
+                let SettingsSubject::Field { field } = subject else {
+                    continue;
+                };
+                if seen.contains_key(&field)
+                    && !canonical_option_eq(incoming.get(&field), seen.get(&field))
+                {
+                    continue;
+                }
+                match state.settings.get(&field) {
+                    Some(edited) => incoming.insert(field, edited.clone()),
+                    None => incoming.remove(&field),
+                };
+            }
+        }
+
+        if keep_managed {
+            keep_managed_settings(&state.settings, &mut incoming);
         }
 
         // Enforce telemetry consent protection if `privacy` would be altered.
@@ -774,7 +882,7 @@ impl SettingsAuthority {
         expected_sequence: Option<u64>,
         options: SettingsWriteOptions,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         if let Some(expected) = expected_sequence
             && state.sequence != expected
         {
@@ -810,10 +918,13 @@ impl SettingsAuthority {
             }
         }
 
+        check_agent_settings_shape(&patch)?;
         let mut next_raw = state.raw.clone();
         for (key, value) in patch {
             next_raw.insert(key, value);
         }
+        // Callers read settings without the secrets and send whole maps back.
+        keep_secrets(&state.raw, &mut next_raw);
         let next_settings = decode_settings_update(&next_raw)?;
         let changed_fields = diff_top_level_fields(&state.settings, &next_settings);
         let prev_subjects = collect_all_subjects(&state.settings)?;
@@ -850,7 +961,7 @@ impl SettingsAuthority {
         let next_raw = parse_raw_settings_json(contents)?;
         let next_settings = decode_settings_update(&next_raw)?;
 
-        let mut state = self.lock_state();
+        let mut state = self.lock_state_for_write()?;
         if let Some(expected) = expected_contents
             && state.persisted_contents.as_deref() != expected
         {
@@ -917,7 +1028,7 @@ impl SettingsAuthority {
         }
 
         let (result, commit_for_bus) = {
-            let mut state = self.lock_state();
+            let mut state = self.lock_state_for_write()?;
             let declared_subjects: Vec<SettingsSubject> =
                 parsed.edits.iter().map(|e| e.subject.clone()).collect();
             let mut conflict_revisions = build_snapshot(&self.authority_id, &state).revisions;
@@ -968,6 +1079,16 @@ impl SettingsAuthority {
                     agents.remove(agent_kind);
                 }
             }
+            // As for a patch: what a client built without the secrets keeps them.
+            let edited: Map<String, Value> = declared_subjects
+                .iter()
+                .filter_map(|subject| {
+                    let field = subject.top_level_field();
+                    Some((field.to_owned(), next_raw.get(field)?.clone()))
+                })
+                .collect();
+            check_agent_settings_shape(&edited)?;
+            keep_secrets(&state.raw, &mut next_raw);
             let next_settings = decode_settings_update(&next_raw)?;
             assert_only_declared_subjects_changed(
                 &state.settings,
@@ -1019,6 +1140,51 @@ impl SettingsAuthority {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Locks the state and takes in an edit made to the file since the last
+    /// commit, by the user or a sync tool. The write then builds on that edit,
+    /// and its revision checks see it. A file that cannot be read as settings
+    /// stays as it is and fails the write.
+    fn lock_state_for_write(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, AuthorityState>, SettingsAuthorityError> {
+        let mut state = self.lock_state();
+        let contents = read_settings_file(&self.settings_path)?;
+        if contents == state.persisted_contents {
+            return Ok(state);
+        }
+        let Some(contents) = contents else {
+            // The next commit writes a deleted file again.
+            state.persisted_contents = None;
+            return Ok(state);
+        };
+        let raw = parse_raw_settings_json(&contents)?;
+        let settings = decode_settings_map(&raw)?;
+        let affected = collect_affected_subjects(
+            &diff_top_level_fields(&state.settings, &settings),
+            &collect_all_subjects(&state.settings)?,
+            &collect_all_subjects(&settings)?,
+        );
+        if !affected.is_empty() {
+            state.sequence += 1;
+            if state.before_adoption.is_none() {
+                state.before_adoption = Some(state.settings.clone());
+            }
+        }
+        for subject in affected {
+            if settings_subject_revision(&state.settings, &subject)
+                != settings_subject_revision(&settings, &subject)
+            {
+                *state.subject_counters.entry(subject.id()).or_insert(0) += 1;
+                state.adopted_subjects.push(subject);
+            }
+        }
+        state.document_version = settings_document_version_for(&settings);
+        state.raw = raw;
+        state.settings = settings;
+        state.persisted_contents = Some(contents);
+        Ok(state)
+    }
+
     fn commit_state(
         &self,
         state: &mut AuthorityState,
@@ -1057,6 +1223,12 @@ impl SettingsAuthority {
         changed_subjects: Vec<SettingsSubject>,
         affected_subjects: Vec<SettingsSubject>,
     ) -> Result<SettingsCommitResult, SettingsAuthorityError> {
+        // Checked here so that no writer can orphan a profile's account owner.
+        crate::agent_profiles::assert_dependencies(
+            &crate::agent_profiles::saved_instances(&state.settings),
+            &crate::agent_profiles::saved_instances(&next_settings),
+        )
+        .map_err(SettingsAuthorityError::invalid)?;
         let dir_sync_err = atomic_replace_settings_file(
             &self.root,
             &self.settings_path,
@@ -1078,9 +1250,15 @@ impl SettingsAuthority {
         let document_version = settings_document_version_for(&next_settings);
         state.sequence += 1;
         let sequence = state.sequence;
+        self.sequence.store(sequence, Ordering::Release);
 
         // Increment monotonic per-subject counters for subjects whose revision changed.
         let mut revisions = BTreeMap::new();
+        state.before_adoption = None;
+        for subject in std::mem::take(&mut state.adopted_subjects) {
+            let revision = settings_subject_revision(&next_settings, &subject);
+            revisions.insert(subject.id(), revision);
+        }
         for subject in &affected_subjects {
             let id = subject.id();
             let old_rev = settings_subject_revision(&state.settings, subject);
@@ -1202,12 +1380,27 @@ pub fn normalize_thread_docks_order(order: &[String]) -> Vec<String> {
     {
         normalized.insert(idx, "info".to_owned());
     }
+    if !normalized.iter().any(|k| k == "changes")
+        && let Some(idx) = normalized.iter().position(|k| k == "info")
+    {
+        normalized.insert(idx, "changes".to_owned());
+    }
     for kind in THREAD_DOCK_KINDS {
         if !normalized.iter().any(|k| k == kind) {
             normalized.push(kind.to_owned());
         }
     }
     normalized
+}
+
+/// Whether `order` places `changes` outside its default slot right before
+/// `info` (requiring V6).
+pub fn thread_docks_order_requires_v6(order: &[String]) -> bool {
+    let normalized = normalize_thread_docks_order(order);
+    let Some(info_idx) = normalized.iter().position(|k| k == "info") else {
+        return true;
+    };
+    !(info_idx > 0 && normalized.get(info_idx - 1).map(String::as_str) == Some("changes"))
 }
 
 /// Whether `order` places `crossagents` or `workflows` outside their default
@@ -1221,11 +1414,19 @@ pub fn thread_docks_order_requires_v5(order: &[String]) -> bool {
         && normalized.get(agents_idx + 2).map(String::as_str) == Some("workflows"))
 }
 
-/// Drops `crossagents` and `workflows` from a normalized order for V3/V4 disk serialization.
+/// Drops `changes` from a normalized order for V5 disk serialization.
+pub fn strip_changes_thread_dock(order: &[String]) -> Vec<String> {
+    normalize_thread_docks_order(order)
+        .into_iter()
+        .filter(|kind| kind != "changes")
+        .collect()
+}
+
+/// Drops `crossagents`, `workflows`, and `changes` from a normalized order for V3/V4 disk serialization.
 pub fn strip_split_agent_thread_docks(order: &[String]) -> Vec<String> {
     normalize_thread_docks_order(order)
         .into_iter()
-        .filter(|kind| !SPLIT_AGENT_THREAD_DOCK_KINDS.contains(&kind.as_str()))
+        .filter(|kind| !SPLIT_AGENT_THREAD_DOCK_KINDS.contains(&kind.as_str()) && kind != "changes")
         .collect()
 }
 
@@ -1249,7 +1450,7 @@ pub fn saved_crews_exceed_legacy_limits(crews: &[Value]) -> bool {
     })
 }
 
-/// Compute the lowest `SETTINGS_DOCUMENT_VERSION` (3, 4, or 5) whose readers
+/// Compute the lowest `SETTINGS_DOCUMENT_VERSION` (3, 4, 5, or 6) whose readers
 /// accept the given settings map (`settingsDocumentVersionFor`).
 pub fn settings_document_version_for(settings: &Map<String, Value>) -> u64 {
     if let Some(order_arr) = settings.get("threadDocksOrder").and_then(Value::as_array) {
@@ -1258,8 +1459,11 @@ pub fn settings_document_version_for(settings: &Map<String, Value>) -> u64 {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        if thread_docks_order_requires_v5(&order) {
+        if thread_docks_order_requires_v6(&order) {
             return SETTINGS_DOCUMENT_VERSION;
+        }
+        if thread_docks_order_requires_v5(&order) {
+            return SETTINGS_DOCUMENT_SPLIT_DOCKS_VERSION;
         }
     }
     if let Some(crews) = settings.get("crews").and_then(Value::as_array)
@@ -1280,7 +1484,8 @@ pub fn settings_document_version_for(settings: &Map<String, Value>) -> u64 {
 }
 
 /// Prepare the disk JSON object with `$poracodeSettingsVersion` stamped and
-/// `threadDocksOrder` downgraded to V3/V4 form when `version < 5`.
+/// `threadDocksOrder` downgraded to V3/V4 form when `version < 5` or V5 form
+/// when `version < 6`.
 pub fn raw_settings_document_for_disk(
     raw: &Map<String, Value>,
     settings: &Map<String, Value>,
@@ -1291,7 +1496,7 @@ pub fn raw_settings_document_for_disk(
         SETTINGS_DOCUMENT_VERSION_KEY.to_owned(),
         Value::from(version),
     );
-    if version < SETTINGS_DOCUMENT_VERSION
+    if version < SETTINGS_DOCUMENT_SPLIT_DOCKS_VERSION
         && let Some(order_arr) = settings.get("threadDocksOrder").and_then(Value::as_array)
     {
         let order: Vec<String> = order_arr
@@ -1300,6 +1505,19 @@ pub fn raw_settings_document_for_disk(
             .map(str::to_owned)
             .collect();
         let stripped = strip_split_agent_thread_docks(&order)
+            .into_iter()
+            .map(Value::String)
+            .collect();
+        out.insert("threadDocksOrder".to_owned(), Value::Array(stripped));
+    } else if version < SETTINGS_DOCUMENT_VERSION
+        && let Some(order_arr) = settings.get("threadDocksOrder").and_then(Value::as_array)
+    {
+        let order: Vec<String> = order_arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let stripped = strip_changes_thread_dock(&order)
             .into_iter()
             .map(Value::String)
             .collect();
@@ -1573,6 +1791,7 @@ fn parse_raw_settings_json(contents: &str) -> Result<Map<String, Value>, Setting
                 1 | 2
                     | SETTINGS_DOCUMENT_BASE_VERSION
                     | SETTINGS_DOCUMENT_CREWS_VERSION
+                    | SETTINGS_DOCUMENT_SPLIT_DOCKS_VERSION
                     | SETTINGS_DOCUMENT_VERSION
             )
         ) && version.is_u64();
@@ -1582,7 +1801,136 @@ fn parse_raw_settings_json(contents: &str) -> Result<Map<String, Value>, Setting
             });
         }
     }
-    Ok(obj.clone())
+    let mut obj = obj.clone();
+    retired_kinds::adopt(&mut obj);
+    Ok(obj)
+}
+
+fn managed_fields() -> impl Iterator<Item = &'static str> {
+    OWNER_MANAGED_FIELDS
+        .into_iter()
+        .chain(["mcpServers", "agentInstances"])
+}
+
+fn managed_default(field: &str) -> Value {
+    match field {
+        "acpRegistryInstalledAgents" | "agentHookSupport" | "agentInstances" => {
+            Value::Object(Map::new())
+        }
+        _ => Value::Array(Vec::new()),
+    }
+}
+
+/// Mirrors `mergeManagedSharedSettings`: `incoming` keeps every saved setting
+/// that preferences cannot change.
+fn keep_managed_settings(saved: &Map<String, Value>, incoming: &mut Map<String, Value>) {
+    for field in managed_fields() {
+        let value = saved.get(field).cloned();
+        incoming.insert(
+            field.to_owned(),
+            value.unwrap_or_else(|| managed_default(field)),
+        );
+    }
+    keep_secrets(saved, incoming);
+}
+
+/// Keep the stored agent secrets of the global and every machine scope. Only
+/// the dedicated secret writer may set or clear them.
+fn keep_secrets(saved: &Map<String, Value>, incoming: &mut Map<String, Value>) {
+    keep_agent_secrets(saved, incoming);
+    let machines = |settings: &Map<String, Value>| -> Vec<String> {
+        settings
+            .get("machineSettings")
+            .and_then(Value::as_object)
+            .map(|machines| machines.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    let mut names = machines(saved);
+    names.extend(machines(incoming));
+    let none = Map::new();
+    for name in names {
+        let stored = saved
+            .get("machineSettings")
+            .and_then(|machines| machines[&name].as_object())
+            .unwrap_or(&none);
+        let mut entry = incoming
+            .get("machineSettings")
+            .and_then(|machines| machines[&name].as_object())
+            .cloned();
+        let known = entry.is_some();
+        let settings = entry.get_or_insert_default();
+        keep_agent_secrets(stored, settings);
+        if (known || !settings.is_empty())
+            && let Some(machines) = incoming
+                .entry("machineSettings")
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+        {
+            machines.insert(name, Value::Object(entry.unwrap_or_default()));
+        }
+    }
+}
+
+/// A patch replaces these maps whole. A value of another shape has nowhere to
+/// keep the stored secrets, so it is refused.
+fn check_agent_settings_shape(patch: &Map<String, Value>) -> Result<(), SettingsAuthorityError> {
+    let objects = |value: &Value| {
+        value
+            .as_object()
+            .is_some_and(|entries| entries.values().all(Value::is_object))
+    };
+    let agents = patch.get("agentSettings").is_none_or(objects);
+    let machines = patch.get("machineSettings").is_none_or(|machines| {
+        objects(machines)
+            && machines
+                .as_object()
+                .into_iter()
+                .flat_map(Map::values)
+                .all(|machine| machine.get("agentSettings").is_none_or(objects))
+    });
+    if agents && machines {
+        return Ok(());
+    }
+    Err(SettingsAuthorityError::invalid(
+        "Agent settings must be an object for each agent.",
+    ))
+}
+
+/// Agent settings that clients never read: the secrets, and a key older builds
+/// saved. A write that was built from such a read keeps them.
+pub(crate) fn withheld_agent_settings() -> impl Iterator<Item = (&'static str, &'static str)> {
+    use crate::native_supervisor::providers::account_support as accounts;
+    accounts::SENSITIVE_AGENT_SETTINGS
+        .into_iter()
+        .chain(accounts::RETIRED_AGENT_SECRETS)
+}
+
+/// Keep the stored secrets of the `agentSettings` in one scope.
+fn keep_agent_secrets(saved: &Map<String, Value>, incoming: &mut Map<String, Value>) {
+    for (agent, key) in withheld_agent_settings() {
+        let stored = saved
+            .get("agentSettings")
+            .and_then(|agents| agents[agent].get(key));
+        if let Some(stored) = stored {
+            let agents = incoming
+                .entry("agentSettings")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(agents) = agents.as_object_mut()
+                && let Some(values) = agents
+                    .entry(agent)
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+            {
+                values.insert(key.to_owned(), stored.clone());
+            }
+        } else if let Some(values) = incoming
+            .get_mut("agentSettings")
+            .and_then(|agents| agents.get_mut(agent))
+            .and_then(Value::as_object_mut)
+        {
+            values.remove(key);
+        }
+    }
 }
 
 fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), SettingsAuthorityError> {
@@ -1632,6 +1980,7 @@ fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), Setting
         "closeToTray",
         "remoteAccessEnabled",
         "remoteAccessLanEnabled",
+        "remoteAccessLanAllowed",
         "remoteAccessTailscaleHttps",
         "autoMarkDoneOnPrMerge",
         "homeScopeEnabled",
@@ -1639,6 +1988,7 @@ fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), Setting
         "colorfulProjectBadges",
         "newsLineEnabled",
         "newsLineActivity",
+        "threadDocksOrderCustomized",
         "autoShowTerminalPanel",
         "computerUseLockedUse",
         "computerUseLockedUseDimDisplay",
@@ -2390,6 +2740,13 @@ pub fn read_compat_shared_object(
     settings: Option<&SettingsAuthority>,
     db: Option<&crate::db::EmbeddedDb>,
 ) -> Result<(Value, i64), String> {
+    if let Some(auth) = settings {
+        let state = auth.lock_state();
+        if state.sequence > 0 || state.persisted_contents.is_some() {
+            let version = i64::try_from(state.sequence).unwrap_or(i64::MAX);
+            return Ok((Value::Object(state.settings.clone()), version));
+        }
+    }
     let doc = read_compat_settings_doc(settings, db)?;
     let obj = doc
         .get("settings")
@@ -2405,9 +2762,68 @@ pub fn read_compat_shared_object(
     Ok((obj, ver))
 }
 
+/// The settings a paired client may change.
+static REMOTE_SETTINGS_KEYS: std::sync::LazyLock<HashSet<String>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("remote_settings_keys.json")).unwrap_or_default()
+    });
+
+/// What a paired client may read, as `remoteSettingsSchema` does: the settings
+/// it may change and two it only displays, without agent secrets. Everything
+/// else, such as MCP definitions and profiles, stays on the host.
+pub(crate) fn remote_settings_view(settings: &Value) -> Value {
+    let mut view: Map<String, Value> = settings
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| {
+            REMOTE_SETTINGS_KEYS.contains(*key)
+                || matches!(key.as_str(), "newsLineEnabled" | "newsLineActivity")
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if let Some(agents) = view.get_mut("agentSettings") {
+        for (agent, key) in withheld_agent_settings() {
+            if let Some(values) = agents.get_mut(agent).and_then(Value::as_object_mut) {
+                values.remove(key);
+            }
+        }
+    }
+    Value::Object(view)
+}
+
+/// [`remote_settings_view`] of the document [`read_compat_settings_doc`] returns,
+/// for the reads that keep its shape.
+pub(crate) fn remote_settings_document(doc: &Value) -> Value {
+    let view = remote_settings_view(&doc["settings"][crate::db::SETTINGS_KEY]);
+    let mut settings = view.clone();
+    settings[crate::db::SETTINGS_KEY] = view.clone();
+    json!({
+        "settings": settings,
+        "appState": { crate::db::SETTINGS_KEY: view },
+        "version": doc["version"],
+        "settingsVersion": doc["settingsVersion"],
+    })
+}
+
 /// Merge a top-level patch into `<root>/settings.json` via [`SettingsAuthority`]
 /// (or legacy SQLite when [`SettingsAuthority`] is unset), enforcing forbidden
 /// secret-key checks, optimistic CAS, and `EventBus` broadcast.
+/// The part of `patch` that a paired client may change. Other settings start
+/// processes or open the host to the network, so they are dropped here, as the
+/// client's own schema does. Secret keys stay in, for the write to refuse.
+/// `protocol.test.ts` keeps the key list equal to `REMOTE_SETTINGS_KEYS`.
+pub(crate) fn remote_settings_patch(patch: &Value) -> Value {
+    let mut patch = patch.clone();
+    if let Some(fields) = patch.as_object_mut() {
+        fields.retain(|key, value| {
+            REMOTE_SETTINGS_KEYS.contains(key)
+                || crate::db::find_forbidden_setting_key(&json!({ key.as_str(): value })).is_some()
+        });
+    }
+    patch
+}
+
 pub fn write_compat_settings_patch(
     settings: Option<&SettingsAuthority>,
     db: Option<&crate::db::EmbeddedDb>,
@@ -2542,654 +2958,8 @@ pub fn write_compat_settings_patch(
         })
 }
 
+mod retired_kinds;
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-
-    #[test]
-    fn rejects_invalid_common_settings_on_read_and_write() {
-        for (field, value) in [
-            ("themeMode", json!(42)),
-            ("windowsShellArguments", json!([])),
-            ("remoteAccessEnabled", json!("true")),
-            ("threadDocksOrder", json!(["agents", "unknown"])),
-            (
-                "privacy",
-                json!({"crashReports": false, "nativeCrashDumps": "yes"}),
-            ),
-        ] {
-            let write_dir = tempfile::tempdir().expect("write tempdir");
-            let auth = SettingsAuthority::open(write_dir.path()).expect("open");
-            let error = auth
-                .update_subject(
-                    SettingsSubject::Field {
-                        field: field.to_owned(),
-                    },
-                    Some(value.clone()),
-                    None,
-                    true,
-                )
-                .expect_err("invalid update");
-            assert_eq!(error.http_status(), 400);
-            assert!(!auth.settings_path().exists());
-            let read_dir = tempfile::tempdir().expect("read tempdir");
-            let raw = json!({(field): value});
-            fs::write(read_dir.path().join("settings.json"), raw.to_string())
-                .expect("write fixture");
-            let error = SettingsAuthority::open(read_dir.path())
-                .err()
-                .expect("invalid file");
-            assert_eq!(error.http_status(), 500);
-        }
-    }
-
-    #[test]
-    fn v3_v4_v5_version_stamping_and_thread_docks_compat() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = SettingsAuthority::open(dir.path()).expect("open");
-
-        // 1. Default / ordinary update stamps V3 and strips default-adjacent split docks on disk.
-        let default_docks: Vec<Value> = THREAD_DOCK_KINDS
-            .iter()
-            .map(|s| Value::String((*s).to_owned()))
-            .collect();
-        let res = auth
-            .update_subject(
-                SettingsSubject::Field {
-                    field: "threadDocksOrder".to_owned(),
-                },
-                Some(Value::Array(default_docks)),
-                Some(SETTINGS_MISSING_REVISION),
-                false,
-            )
-            .expect("write default docks");
-        assert_eq!(res.document_version, SETTINGS_DOCUMENT_BASE_VERSION);
-        let disk_raw: Value =
-            serde_json::from_str(&fs::read_to_string(auth.settings_path()).expect("read disk"))
-                .expect("json");
-        assert_eq!(disk_raw[SETTINGS_DOCUMENT_VERSION_KEY], json!(3));
-        let disk_docks = disk_raw["threadDocksOrder"]
-            .as_array()
-            .expect("docks array");
-        assert!(
-            !disk_docks
-                .iter()
-                .any(|v| v == "crossagents" || v == "workflows")
-        );
-        // In-memory read re-inserts split docks right after `agents`.
-        let mem = auth
-            .read_subject(&SettingsSubject::Field {
-                field: "threadDocksOrder".to_owned(),
-            })
-            .expect("read");
-        let mem_docks = mem.value.expect("val");
-        let mem_strs: Vec<&str> = mem_docks
-            .as_array()
-            .expect("arr")
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        let agents_idx = mem_strs
-            .iter()
-            .position(|s| *s == "agents")
-            .expect("agents");
-        assert_eq!(mem_strs[agents_idx + 1], "crossagents");
-        assert_eq!(mem_strs[agents_idx + 2], "workflows");
-
-        // 2. Exceeding 24 crews stamps V4.
-        let crews: Vec<Value> = (0..25)
-            .map(|i| {
-                json!({
-                    "id": format!("crew-{i}"),
-                    "name": format!("Crew {i}"),
-                    "lead": { "agentKind": "claude", "model": "opus" },
-                    "roles": [{ "id": "r1", "label": "R1", "selection": { "agentKind": "claude", "model": "opus" } }],
-                    "policy": "crew-only"
-                })
-            })
-            .collect();
-        let res_v4 = auth
-            .update_subject(
-                SettingsSubject::Field {
-                    field: "crews".to_owned(),
-                },
-                Some(Value::Array(crews)),
-                Some(SETTINGS_MISSING_REVISION),
-                false,
-            )
-            .expect("write v4 crews");
-        assert_eq!(res_v4.document_version, SETTINGS_DOCUMENT_CREWS_VERSION);
-
-        // 3. Reordering split agent docks outside `agents` slot stamps V5 and preserves them on disk.
-        let mut custom_docks: Vec<String> = THREAD_DOCK_KINDS
-            .iter()
-            .filter(|s| **s != "workflows")
-            .map(|s| (*s).to_owned())
-            .collect();
-        custom_docks.push("workflows".to_owned());
-        let rev_docks = auth
-            .read_subject(&SettingsSubject::Field {
-                field: "threadDocksOrder".to_owned(),
-            })
-            .expect("read docks")
-            .revision;
-        let res_v5 = auth
-            .update_subject(
-                SettingsSubject::Field {
-                    field: "threadDocksOrder".to_owned(),
-                },
-                Some(Value::Array(
-                    custom_docks.into_iter().map(Value::String).collect(),
-                )),
-                Some(&rev_docks),
-                false,
-            )
-            .expect("write v5 docks");
-        assert_eq!(res_v5.document_version, SETTINGS_DOCUMENT_VERSION);
-        let disk_v5: Value =
-            serde_json::from_str(&fs::read_to_string(auth.settings_path()).expect("read disk"))
-                .expect("json");
-        assert_eq!(disk_v5[SETTINGS_DOCUMENT_VERSION_KEY], json!(5));
-        assert!(
-            disk_v5["threadDocksOrder"]
-                .as_array()
-                .expect("arr")
-                .iter()
-                .any(|v| v == "workflows")
-        );
-
-        // Re-opening preserves V5 and unknown disk fields.
-        let reopened = SettingsAuthority::open(dir.path()).expect("reopen");
-        assert_eq!(reopened.read_full().expect("full").document_version, 5);
-    }
-
-    #[test]
-    fn preserves_unknown_fields_and_rejects_unsupported_versions() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs::write(
-            dir.path().join("settings.json"),
-            r#"{"$poracodeSettingsVersion":3,"futureSetting":{"flag":true},"themeMode":"light"}"#,
-        )
-        .expect("seed");
-        let auth = SettingsAuthority::open(dir.path()).expect("open");
-        auth.update_subject(
-            SettingsSubject::Field {
-                field: "themeMode".to_owned(),
-            },
-            Some(json!("dark")),
-            None,
-            false,
-        )
-        .expect("update themeMode");
-        let disk: Value =
-            serde_json::from_str(&fs::read_to_string(auth.settings_path()).expect("disk"))
-                .expect("json");
-        assert_eq!(disk["futureSetting"]["flag"], json!(true));
-        assert_eq!(disk["themeMode"], json!("dark"));
-
-        let bad_dir = tempfile::tempdir().expect("bad dir");
-        fs::write(
-            bad_dir.path().join("settings.json"),
-            r#"{"$poracodeSettingsVersion":99,"themeMode":"dark"}"#,
-        )
-        .expect("write v99");
-        let err = SettingsAuthority::open(bad_dir.path())
-            .err()
-            .expect("must reject v99");
-        assert!(matches!(
-            err,
-            SettingsAuthorityError::UnsupportedVersion { .. }
-        ));
-    }
-
-    #[test]
-    fn telemetry_consent_privacy_write_protection() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = SettingsAuthority::open(dir.path()).expect("open");
-
-        // 1. Untrusted/agent/MCP caller cannot update `privacy` via update_subject.
-        let err = auth
-            .update_subject(
-                SettingsSubject::Field {
-                    field: "privacy".to_owned(),
-                },
-                Some(json!({
-                    "productAnalytics": true,
-                    "crashReports": true,
-                    "nativeCrashDumps": false,
-                    "consentDecided": true,
-                })),
-                None,
-                false,
-            )
-            .expect_err("must forbid privacy write");
-        assert!(matches!(err, SettingsAuthorityError::Forbidden { .. }));
-        assert_eq!(err.http_status(), 403);
-
-        // 2. Untrusted caller cannot mutate `privacy` via update_full.
-        let mut full = auth.read_full().expect("read").settings;
-        full.insert(
-            "privacy".to_owned(),
-            json!({
-                "productAnalytics": true,
-                "crashReports": false,
-                "nativeCrashDumps": false,
-                "consentDecided": true,
-            }),
-        );
-        let err_full = auth
-            .update_full(full, None, false)
-            .expect_err("must forbid privacy in update_full");
-        assert!(matches!(err_full, SettingsAuthorityError::Forbidden { .. }));
-
-        // 3. Untrusted caller cannot mutate `privacy` via patch or replace_raw.
-        let mut patch_map = Map::new();
-        patch_map.insert("privacy".to_owned(), json!({"productAnalytics": true}));
-        let err_patch = auth
-            .patch(patch_map, None, SettingsWriteOptions::untrusted_agent())
-            .expect_err("must forbid privacy in patch");
-        assert!(matches!(
-            err_patch,
-            SettingsAuthorityError::Forbidden { .. }
-        ));
-
-        let err_raw = auth
-            .replace_raw(
-                r#"{"privacy":{"productAnalytics":true,"crashReports":false,"nativeCrashDumps":false,"consentDecided":true}}"#,
-                None,
-                false,
-            )
-            .expect_err("must forbid privacy in replace_raw");
-        assert!(matches!(err_raw, SettingsAuthorityError::Forbidden { .. }));
-
-        // 4. Trusted UI caller (`allow_privacy_write = true`) succeeds and persists.
-        let committed = auth
-            .update_subject(
-                SettingsSubject::Field {
-                    field: "privacy".to_owned(),
-                },
-                Some(json!({
-                    "productAnalytics": true,
-                    "crashReports": true,
-                    "nativeCrashDumps": true,
-                    "consentDecided": true,
-                })),
-                None,
-                true,
-            )
-            .expect("trusted privacy write");
-        assert_eq!(committed.sequence, 1);
-        let read_back = auth
-            .read_subject(&SettingsSubject::Field {
-                field: "privacy".to_owned(),
-            })
-            .expect("read privacy");
-        assert_eq!(
-            read_back.value,
-            Some(json!({
-                "productAnalytics": true,
-                "crashReports": true,
-                "nativeCrashDumps": true,
-                "consentDecided": true,
-            }))
-        );
-    }
-
-    #[test]
-    fn transaction_notifies_commit_listeners_only_after_success() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = Arc::new(SettingsAuthority::open(dir.path()).expect("open"));
-        let notifications = Arc::new(Mutex::new(Vec::new()));
-        let observed = Arc::clone(&notifications);
-        let authority = Arc::downgrade(&auth);
-        auth.add_commit_listener(Arc::new(move |commit| {
-            let authority = authority.upgrade().expect("authority");
-            assert_eq!(authority.sequence(), commit.sequence);
-            observed
-                .lock()
-                .expect("notifications")
-                .push(commit.sequence);
-        }));
-        let subject = SettingsSubject::Field {
-            field: "disabledBuiltInMcpServers".to_owned(),
-        };
-        let initial = auth.read_subject(&subject).expect("subject");
-        let mutation = json!({
-            "version": 1,
-            "authorityId": auth.authority_id(),
-            "edits": [{
-                "subject": subject,
-                "expectedRevision": initial.revision,
-                "operation": "set",
-                "value": {"browser": true}
-            }]
-        });
-        let result = auth
-            .mutate_transaction(&mutation, SettingsWriteOptions::user_ui(), None)
-            .expect("commit");
-        assert_eq!(result["status"], "committed");
-        assert_eq!(*notifications.lock().expect("notifications"), vec![1]);
-
-        let conflict = auth
-            .mutate_transaction(&mutation, SettingsWriteOptions::user_ui(), None)
-            .expect("conflict");
-        assert_eq!(conflict["status"], "conflict");
-        assert_eq!(*notifications.lock().expect("notifications"), vec![1]);
-        assert!(
-            auth.mutate_transaction(&json!({}), SettingsWriteOptions::user_ui(), None)
-                .is_err()
-        );
-        assert_eq!(*notifications.lock().expect("notifications"), vec![1]);
-
-        let current = auth.read_subject(&subject).expect("current subject");
-        let unchanged = json!({
-            "version": 1,
-            "authorityId": auth.authority_id(),
-            "edits": [{
-                "subject": subject,
-                "expectedRevision": current.revision,
-                "operation": "set",
-                "value": {"browser": true}
-            }]
-        });
-        let result = auth
-            .mutate_transaction(&unchanged, SettingsWriteOptions::user_ui(), None)
-            .expect("unchanged commit");
-        assert_eq!(result["status"], "committed");
-        assert_eq!(*notifications.lock().expect("notifications"), vec![1, 2]);
-    }
-
-    #[test]
-    fn subject_optimistic_concurrency_monotonic_counters_and_events() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = Arc::new(SettingsAuthority::open(dir.path()).expect("open"));
-        let bus = EventBus::new();
-
-        let subject = SettingsSubject::AgentSetting {
-            agent_kind: "claude".to_owned(),
-            key: "model".to_owned(),
-        };
-        let initial = auth.read_subject(&subject).expect("read");
-        assert_eq!(initial.revision, SETTINGS_MISSING_REVISION);
-        assert_eq!(initial.counter, 0);
-
-        let c1 = auth
-            .update_subject(
-                subject.clone(),
-                Some(json!("claude-opus-4-6")),
-                Some(&initial.revision),
-                false,
-            )
-            .expect("first write");
-        assert_eq!(c1.sequence, 1);
-        assert_eq!(auth.subject_counter(&subject), 1);
-        assert_eq!(c1.events.len(), 2);
-        assert_eq!(c1.events[0]["type"], json!("settings-changed"));
-        assert_eq!(c1.events[1]["type"], json!("settings-subject-changed"));
-        assert_eq!(c1.events[1]["counter"], json!(1));
-        c1.publish_to(&bus);
-        assert_eq!(bus.current_seq(), 2);
-
-        // Stale expectedRevision conflicts with current state.
-        let conflict = auth
-            .update_subject(
-                subject.clone(),
-                Some(json!("claude-sonnet-4-6")),
-                Some(&initial.revision),
-                false,
-            )
-            .expect_err("stale revision must conflict");
-        assert!(matches!(
-            conflict,
-            SettingsAuthorityError::Conflict {
-                reason: "revision-changed",
-                ..
-            }
-        ));
-        assert_eq!(conflict.http_status(), 409);
-
-        // Fresh expectedRevision succeeds and increments monotonic counter.
-        let current = auth.read_subject(&subject).expect("read current");
-        let c2 = auth
-            .update_subject(
-                subject.clone(),
-                Some(json!("claude-sonnet-4-6")),
-                Some(&current.revision),
-                false,
-            )
-            .expect("second write");
-        assert_eq!(c2.sequence, 2);
-        assert_eq!(auth.subject_counter(&subject), 2);
-
-        // replace_raw CAS check rejects stale expectedContents and accepts exact baseline.
-        let raw_conflict = auth
-            .replace_raw("{}", Some(Some("{}")), true)
-            .expect_err("stale raw contents must conflict");
-        assert!(matches!(
-            raw_conflict,
-            SettingsAuthorityError::Conflict {
-                reason: "baseline_mismatch",
-                ..
-            }
-        ));
-        let exact = auth.persisted_contents();
-        let raw_ok = auth
-            .replace_raw("{\"themeMode\":\"light\"}\n", Some(exact.as_deref()), true)
-            .expect("exact raw baseline succeeds");
-        assert_eq!(raw_ok.sequence, 3);
-    }
-
-    #[test]
-    fn canonical_json_and_subject_revisions_are_deterministic() {
-        let mut a = Map::new();
-        a.insert("b".to_owned(), json!(2));
-        a.insert("a".to_owned(), json!({"y": 1, "x": 2}));
-        let mut b = Map::new();
-        b.insert("a".to_owned(), json!({"x": 2, "y": 1}));
-        b.insert("b".to_owned(), json!(2));
-        assert_eq!(
-            canonical_settings_json(&Value::Object(a.clone())),
-            canonical_settings_json(&Value::Object(b.clone()))
-        );
-        let subj = SettingsSubject::Field {
-            field: "a".to_owned(),
-        };
-        assert_eq!(
-            settings_subject_revision(&a, &subj),
-            settings_subject_revision(&b, &subj)
-        );
-    }
-
-    #[test]
-    fn compat_settings_storage_failure_keeps_version_and_sends_no_event() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = SettingsAuthority::open(dir.path()).expect("open");
-        let events = crate::events::EventBus::new();
-        let (_, rx) = events.subscribe();
-        std::fs::create_dir(dir.path().join("settings.json")).expect("block file");
-        let result = write_compat_settings_patch(
-            Some(&auth),
-            None,
-            &events,
-            &json!({ "themeMode": "dark" }),
-            Some(0),
-            true,
-            true,
-        );
-        assert!(
-            matches!(
-                result,
-                Err(CompatSettingsWriteError::Failure {
-                    status: 500,
-                    code: "settings_io_error",
-                    ..
-                })
-            ),
-            "{result:?}"
-        );
-        assert_eq!(auth.sequence(), 0);
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[test]
-    fn legacy_settings_reject_corrupt_rows_and_exclude_unrelated_app_state() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
-        db.execute_op("set_state", &json!({"key": "other-state", "value": "true"}))
-            .expect("seed");
-        let auth = SettingsAuthority::open_with_legacy_db(dir.path(), Some(&db)).expect("open");
-        assert!(
-            !auth
-                .read_full()
-                .expect("read")
-                .settings
-                .contains_key("other-state")
-        );
-        for value in ["{", "[]", "null"] {
-            db.execute_op(
-                "set_state",
-                &json!({"key": crate::db::SETTINGS_KEY, "value": value}),
-            )
-            .expect("seed");
-            assert!(matches!(
-                SettingsAuthority::open_with_legacy_db(dir.path(), Some(&db)),
-                Err(SettingsAuthorityError::Corrupt { .. })
-            ));
-        }
-        db.execute_op(
-            "set_state",
-            &json!({"key": crate::db::SETTINGS_KEY, "value": json!({(SETTINGS_DOCUMENT_VERSION_KEY): 999}).to_string()}),
-        ).expect("seed unsupported version");
-        assert!(matches!(
-            SettingsAuthority::open_with_legacy_db(dir.path(), Some(&db)),
-            Err(SettingsAuthorityError::UnsupportedVersion { .. })
-        ));
-        assert!(!dir.path().join("settings.json").exists());
-    }
-
-    #[test]
-    fn compat_settings_reject_redacted_credentials_without_persisting() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let auth = SettingsAuthority::open(dir.path()).expect("open");
-        let events = crate::events::EventBus::new();
-        let stored = json!({
-            "mcpServers": [{
-                "id": "server", "name": "server",
-                "transport": {
-                    "type": "http", "url": "https://example.com/mcp?token=secret",
-                    "headers": { "Authorization": "Bearer secret" }
-                }
-            }],
-            "agentInstances": {
-                "work": {
-                    "id": "work", "driver": "claude",
-                    "environment": { "TOKEN": { "value": "secret", "sensitive": true } }
-                }
-            }
-        });
-        write_compat_settings_patch(Some(&auth), None, &events, &stored, None, true, false)
-            .expect("trusted seed");
-        let redacted = crate::app_controls::redact_shared_settings(&stored);
-        for field in ["mcpServers", "agentInstances"] {
-            let patch = json!({ (field): redacted[field].clone() });
-            assert!(matches!(
-                write_compat_settings_patch(Some(&auth), None, &events, &patch, None, true, true),
-                Err(CompatSettingsWriteError::Invalid(_))
-            ));
-        }
-        let snapshot = auth.read_full().expect("read");
-        assert_eq!(snapshot.settings["mcpServers"], stored["mcpServers"]);
-        assert_eq!(
-            snapshot.settings["agentInstances"],
-            stored["agentInstances"]
-        );
-        write_compat_settings_patch(
-            Some(&auth),
-            None,
-            &events,
-            &json!({ "themeMode": "dark" }),
-            None,
-            true,
-            true,
-        )
-        .expect("non-secret patch");
-    }
-
-    #[test]
-    fn compat_settings_unifies_settings_json_reads_writes_and_cas() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = crate::db::EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
-        let events = crate::events::EventBus::new();
-        let (_, rx) = events.subscribe();
-
-        // Seed legacy SQLite value before any settings.json exists.
-        db.execute_op(
-            "set_state",
-            &json!({ "key": crate::db::SETTINGS_KEY, "value": "{\"locale\":\"fr\"}" }),
-        )
-        .expect("seed db");
-
-        let auth = SettingsAuthority::open_with_legacy_db(dir.path(), Some(&db)).expect("open");
-        let initial_doc = read_compat_settings_doc(Some(&auth), Some(&db)).expect("read fallback");
-        assert_eq!(
-            initial_doc["settings"]["shared-settings"]["locale"],
-            json!("fr")
-        );
-
-        // Write via compat patch persists to settings.json, preserves legacy key,
-        // broadcasts settings-updated, and exposes new version via GET.
-        let (merged, ver) = write_compat_settings_patch(
-            Some(&auth),
-            Some(&db),
-            &events,
-            &json!({ "themeMode": "dark" }),
-            Some(0),
-            true,
-            true,
-        )
-        .expect("write patch");
-        assert_eq!(ver, 1);
-        assert_eq!(merged["locale"], json!("fr"));
-        assert_eq!(merged["themeMode"], json!("dark"));
-        assert!(dir.path().join("settings.json").is_file());
-
-        let after_doc = read_compat_settings_doc(Some(&auth), Some(&db)).expect("read unified");
-        assert_eq!(after_doc["version"], json!(1));
-        assert_eq!(
-            after_doc["settings"]["shared-settings"]["themeMode"],
-            json!("dark")
-        );
-        assert_eq!(after_doc["settings"]["themeMode"], json!("dark"));
-        assert_eq!(after_doc["settings"]["locale"], json!("fr"));
-        assert_eq!(
-            after_doc["appState"]["shared-settings"]["themeMode"],
-            json!("dark")
-        );
-
-        let mut saw_event = false;
-        while let Ok((_, raw)) = rx.try_recv() {
-            if raw.contains("\"settings-updated\"") && raw.contains("\"themeMode\":\"dark\"") {
-                saw_event = true;
-            }
-        }
-        assert!(saw_event);
-
-        // Stale CAS conflicts with 409 semantics.
-        let conflict = write_compat_settings_patch(
-            Some(&auth),
-            Some(&db),
-            &events,
-            &json!({ "themeMode": "light" }),
-            Some(0),
-            true,
-            true,
-        )
-        .expect_err("stale cas must conflict");
-        assert!(matches!(
-            conflict,
-            CompatSettingsWriteError::Conflict { current_version: 1 }
-        ));
-    }
-}
+mod tests;

@@ -29,7 +29,12 @@ import { readBoundedRuntimeFileSync } from "../src/shared/readBoundedRuntimeFile
 import { isWindowsGuiExecutable } from "../src/shared/windowsGuiExecutable.ts";
 import { hasExecdFileCustody, readExecdArtifact } from "../src/shared/execdArtifact.ts";
 import { execdResource, runtimeDirectoryFiles } from "../src/shared/runtimeResourceInventory.ts";
-import { withTemporaryCargoTarget } from "./lib/native-helper-prepare.mjs";
+import {
+  launcherBuilds,
+  nativeCargoEnv,
+  withNativeBuildGateSync,
+  withTemporaryCargoTarget,
+} from "./lib/native-helper-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const targets = [
@@ -158,6 +163,8 @@ function hello(run, executable, arch, platform = "win32") {
             "execution-readoption-v1",
             "stream-writeback-v1",
             "pipe-custody-v1",
+            "pipe-stderr-merge-v1",
+            "pipe-stderr-tail-v1",
           ]
         : [
             "posix-pty-v1",
@@ -170,6 +177,8 @@ function hello(run, executable, arch, platform = "win32") {
             "lease-renewal-v1",
             "execution-readoption-v1",
             "stream-writeback-v1",
+            "pipe-stderr-merge-v1",
+            "pipe-stderr-tail-v1",
           ],
   };
   let recovery;
@@ -306,118 +315,138 @@ export function prepareExecd({
       throw new Error("Execd inputs changed during preparation; rerun.");
     return previous;
   }
-  return withTemporaryCargoTarget(sourceRoot, "execd-build-", (temporaryDirectory) => {
-    // Resolve Windows short names before comparing compiler output custody.
-    const buildDirectory = realpathSync.native(temporaryDirectory);
-    const built = {};
-    for (const { target, triple } of rebuild) {
-      try {
-        const compiled = join(
-          buildDirectory,
-          triple,
-          "launcher",
-          target.startsWith("win32-") ? "poracode-execd.exe" : "poracode-execd",
-        );
-        run(
-          "cargo",
-          [
-            "rustc",
-            "--manifest-path",
-            join(workspace, "Cargo.toml"),
-            "--locked",
-            "--package",
-            "poracode-execd",
-            "--bin",
-            "poracode-execd",
-            "--target",
-            triple,
-            "--target-dir",
-            buildDirectory,
-            "--profile",
-            "launcher",
-            "--",
-            // Keep the Linux ELF executable inside the artifact budget without
-            // changing the profile shared by other launchers.
-            ...(target.startsWith("linux-") ? ["-C", "strip=symbols"] : []),
-            "-D",
-            "warnings",
-          ],
-          {
-            cwd: workspace,
-            windowsHide: true,
-            stdio: "pipe",
-            // Cargo gives encoded flags precedence over inherited RUSTFLAGS and
-            // target config, including for dependencies. The workspace cwd does
-            // not discover the crate-local .cargo/config.toml.
-            env: target.startsWith("win32-")
-              ? { ...process.env, CARGO_ENCODED_RUSTFLAGS: "-C\x1ftarget-feature=+crt-static" }
-              : process.env,
-          },
-        );
-        if (!hasExecdFileCustody(compiled)) throw new Error("Invalid compiler output custody.");
-        const bytes = readBoundedRuntimeFileSync(compiled, EXECD_MAX_BYTES);
-        if (target.startsWith("win32-") && !isWindowsGuiExecutable(bytes, target, EXECD_MAX_BYTES))
-          throw new Error("Compiler output is not the selected native GUI executable.");
-        // A cross target can only be checked structurally here; its declared
-        // versions are not evidence of a native handshake on that target.
-        if (target === hostTarget) hello(run, compiled, hostArch, target.split("-")[0]);
-        built[target] = bytes;
-      } catch (error) {
-        // A prior target may never be silently orphaned by a new generation.
-        if (target === hostTarget || (previous?.targets[target] && !sameSource)) throw error;
-        process.stderr.write(`[prepare-execd] Skipping optional ${target}: ${error.message}.\n`);
-      }
-    }
-    if (nativeLauncherSourceFingerprint(sourceRoot, "execd") !== sourceSha256)
-      throw new Error("Execd inputs changed during the build; rerun preparation.");
-    const manifest = execdManifestSchema.parse({
-      formatVersion: EXECD_MANIFEST_VERSION,
-      protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
-      helperVersion: EXECD_SERVICE_HELPER_VERSION,
-      sourceSha256,
-      targets: {
-        ...preserved,
-        ...Object.fromEntries(
-          Object.entries(built).map(([target, bytes]) => [
-            target,
-            {
-              relativePath: `${target}/${targetFilename(target)}`,
-              bytes: bytes.length,
-              sha256: hash(bytes),
-            },
-          ]),
-        ),
-      },
-    });
-    assertOutputCustody(root);
-    mkdirSync(root, { recursive: true });
-    assertOutputCustody(root);
-    writeFileSync(pendingManifest, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
-    try {
-      if (snapshot(root, true) !== before)
-        throw new Error("Execd staging changed during the build; rerun preparation.");
-      if (nativeLauncherSourceFingerprint(sourceRoot, "execd") !== sourceSha256)
-        throw new Error("Execd inputs changed during publication; rerun preparation.");
-      for (const target of Object.keys(built)) assertOutputCustody(join(root, target));
-    } catch (error) {
-      // We exclusively created this marker and have not written any artifact.
-      // Other preparers never remove a marker they did not create.
-      unlinkSync(pendingManifest);
-      throw error;
-    }
-    for (const [target, bytes] of Object.entries(built)) {
-      const directory = join(root, target);
-      assertOutputCustody(directory);
-      mkdirSync(directory, { recursive: true });
-      assertOutputCustody(directory);
-      writeFileSync(pendingArtifact(root, target), bytes, { flag: "wx" });
-      if (!target.startsWith("win32-")) chmodSync(pendingArtifact(root, target), 0o755);
-    }
-    for (const target of Object.keys(built))
-      rename(pendingArtifact(root, target), join(root, target, targetFilename(target)));
-    rename(pendingManifest, manifestPath);
-    return manifest;
+  const builds = launcherBuilds({
+    repoRoot: sourceRoot,
+    name: "prepare-execd",
+    sourceSha256,
+    enabled: hostOnly && run === execFileSync,
   });
+  const compiledName = (target) =>
+    target.startsWith("win32-") ? "poracode-execd.exe" : "poracode-execd";
+  const runBuild = (gateEnv = {}) =>
+    withTemporaryCargoTarget(sourceRoot, "execd-build-", (temporaryDirectory) => {
+      // Resolve Windows short names before comparing compiler output custody.
+      const buildDirectory = realpathSync.native(temporaryDirectory);
+      const cargoEnvBase = {
+        ...nativeCargoEnv({ ...process.env, ...gateEnv }),
+        CARGO_BUILD_BUILD_DIR: buildDirectory,
+      };
+      const built = {};
+      for (const { target, triple } of rebuild) {
+        try {
+          const compiled = join(buildDirectory, triple, "launcher", compiledName(target));
+          if (!builds.restore(target, compiled)) {
+            run(
+              "cargo",
+              [
+                "rustc",
+                "--manifest-path",
+                join(workspace, "Cargo.toml"),
+                "--locked",
+                "--package",
+                "poracode-execd",
+                "--bin",
+                "poracode-execd",
+                "--target",
+                triple,
+                "--target-dir",
+                buildDirectory,
+                "--profile",
+                "launcher",
+                "--",
+                // Keep the Linux ELF executable inside the artifact budget without
+                // changing the profile shared by other launchers.
+                ...(target.startsWith("linux-") ? ["-C", "strip=symbols"] : []),
+                "-D",
+                "warnings",
+              ],
+              {
+                cwd: workspace,
+                windowsHide: true,
+                stdio: "pipe",
+                // Cargo gives encoded flags precedence over inherited RUSTFLAGS and
+                // target config, including for dependencies. The workspace cwd does
+                // not discover the crate-local .cargo/config.toml.
+                env: target.startsWith("win32-")
+                  ? { ...cargoEnvBase, CARGO_ENCODED_RUSTFLAGS: "-C\x1ftarget-feature=+crt-static" }
+                  : cargoEnvBase,
+              },
+            );
+            builds.compiled(target, compiled);
+          }
+          if (!hasExecdFileCustody(compiled)) throw new Error("Invalid compiler output custody.");
+          const bytes = readBoundedRuntimeFileSync(compiled, EXECD_MAX_BYTES);
+          if (
+            target.startsWith("win32-") &&
+            !isWindowsGuiExecutable(bytes, target, EXECD_MAX_BYTES)
+          )
+            throw new Error("Compiler output is not the selected native GUI executable.");
+          // A cross target can only be checked structurally here; its declared
+          // versions are not evidence of a native handshake on that target.
+          if (target === hostTarget) hello(run, compiled, hostArch, target.split("-")[0]);
+          built[target] = bytes;
+        } catch (error) {
+          // A prior target may never be silently orphaned by a new generation.
+          if (target === hostTarget || (previous?.targets[target] && !sameSource)) throw error;
+          process.stderr.write(`[prepare-execd] Skipping optional ${target}: ${error.message}.\n`);
+        }
+      }
+      if (nativeLauncherSourceFingerprint(sourceRoot, "execd") !== sourceSha256)
+        throw new Error("Execd inputs changed during the build; rerun preparation.");
+      builds.share(Object.keys(built));
+      const manifest = execdManifestSchema.parse({
+        formatVersion: EXECD_MANIFEST_VERSION,
+        protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+        helperVersion: EXECD_SERVICE_HELPER_VERSION,
+        sourceSha256,
+        targets: {
+          ...preserved,
+          ...Object.fromEntries(
+            Object.entries(built).map(([target, bytes]) => [
+              target,
+              {
+                relativePath: `${target}/${targetFilename(target)}`,
+                bytes: bytes.length,
+                sha256: hash(bytes),
+              },
+            ]),
+          ),
+        },
+      });
+      assertOutputCustody(root);
+      mkdirSync(root, { recursive: true });
+      assertOutputCustody(root);
+      writeFileSync(pendingManifest, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
+      try {
+        if (snapshot(root, true) !== before)
+          throw new Error("Execd staging changed during the build; rerun preparation.");
+        if (nativeLauncherSourceFingerprint(sourceRoot, "execd") !== sourceSha256)
+          throw new Error("Execd inputs changed during publication; rerun preparation.");
+        for (const target of Object.keys(built)) assertOutputCustody(join(root, target));
+      } catch (error) {
+        // We exclusively created this marker and have not written any artifact.
+        // Other preparers never remove a marker they did not create.
+        unlinkSync(pendingManifest);
+        throw error;
+      }
+      for (const [target, bytes] of Object.entries(built)) {
+        const directory = join(root, target);
+        assertOutputCustody(directory);
+        mkdirSync(directory, { recursive: true });
+        assertOutputCustody(directory);
+        writeFileSync(pendingArtifact(root, target), bytes, { flag: "wx" });
+        if (!target.startsWith("win32-")) chmodSync(pendingArtifact(root, target), 0o755);
+      }
+      for (const target of Object.keys(built))
+        rename(pendingArtifact(root, target), join(root, target, targetFilename(target)));
+      rename(pendingManifest, manifestPath);
+      return manifest;
+    });
+  // Restoring a shared build needs no compiler, so it takes no build slot.
+  const restorable = rebuild.every(({ target }) => builds.has(target, compiledName(target)));
+  return run === execFileSync && !restorable
+    ? withNativeBuildGateSync(runBuild, { command: "prepare-execd", cwd: sourceRoot })
+    : runBuild();
 }
 
 if (

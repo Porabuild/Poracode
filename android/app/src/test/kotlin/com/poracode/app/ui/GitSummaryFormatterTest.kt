@@ -60,6 +60,74 @@ class GitSummaryFormatterTest {
         assertEquals("main", GitSummaryFormatter.compact(summary, templates))
     }
 
+    @Test
+    fun queuedPrUsesQueuedTemplateWhenProvided() {
+        val queuedTemplates = templates.copy(pullRequestQueued = "PR #%1\$d · Queued")
+        val summary = repo(
+            branch = "feat/q",
+            pr = RemoteGitPrSummary(
+                number = 77,
+                state = "open",
+                title = "Queued",
+                url = "https://example.test/pr/77",
+                isDraft = false,
+                checksStatus = "PENDING",
+                isInMergeQueue = true,
+                mergeQueuePosition = 2,
+            ),
+        )
+        assertTrue(GitSummaryFormatter.compact(summary, queuedTemplates).contains("PR #77 · Queued"))
+        assertEquals("PR #77 · Queued", GitSummaryFormatter.pullRequestLabel(summary, queuedTemplates))
+        assertTrue(GitSummaryFormatter.stateDescription(summary, queuedTemplates).contains("PR #77 · Queued"))
+    }
+
+    @Test
+    fun gitStateAdapterDecodesNestedMergeQueuePositionAndPullRequests() {
+        val raw = kotlinx.serialization.json.Json.parseToJsonElement(
+            """
+            {
+              "isRepo": true,
+              "branch": "feat/stack",
+              "totalInsertions": 0,
+              "totalDeletions": 0,
+              "ahead": 0,
+              "behind": 0,
+              "pr": {
+                "number": 42,
+                "state": "open",
+                "title": "Stack top",
+                "url": "https://example.test/pr/42",
+                "isDraft": false,
+                "isInMergeQueue": true,
+                "mergeQueue": { "state": "queued", "position": 4, "estimatedTimeToMerge": 90 }
+              },
+              "pullRequests": [
+                {
+                  "projectId": "proj-1",
+                  "repository": "team/repo",
+                  "number": 41,
+                  "url": "https://example.test/pr/41",
+                  "source": "created",
+                  "state": "open",
+                  "isInMergeQueue": true,
+                  "mergeQueue": { "state": "queued", "position": 1, "estimatedTimeToMerge": 60 },
+                  "stack": { "kind": "native", "number": 3, "position": 1, "size": 2, "base": "main" },
+                  "linkedAt": "2026-10-01T10:00:00Z",
+                  "updatedAt": "2026-10-01T10:05:00Z"
+                }
+              ]
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val decoded = checkNotNull(com.poracode.app.model.GitStateJsonAdapter.decodeSummary(raw))
+        assertEquals(true, decoded.pr?.isInMergeQueue)
+        assertEquals(4, decoded.pr?.mergeQueuePosition)
+        assertEquals(1, decoded.pullRequests?.size)
+        assertEquals(60, decoded.pullRequests?.single()?.mergeQueue?.estimatedTimeToMerge)
+        assertEquals("main", decoded.pullRequests?.single()?.stack?.base)
+        assertTrue(decoded.hasSignal)
+    }
+
     private fun repo(
         isRepo: Boolean = true,
         branch: String = "main",

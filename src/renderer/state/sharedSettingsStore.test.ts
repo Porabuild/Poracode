@@ -394,6 +394,7 @@ describe("sharedSettingsStore", () => {
   it("reorders thread docks and keeps every supported dock", () => {
     useSharedSettings.getState().setThreadDocksOrder(["backgroundTasks", "plan"]);
 
+    expect(useSharedSettings.getState().threadDocksOrderCustomized).toBe(true);
     expect(useSharedSettings.getState().threadDocksOrder).toEqual([
       "backgroundTasks",
       "plan",
@@ -402,12 +403,13 @@ describe("sharedSettingsStore", () => {
       "agents",
       "crossagents",
       "workflows",
-      "images",
-      "files",
-      "artifacts",
+      "changes",
       "info",
       "context",
       "usage",
+      "images",
+      "files",
+      "artifacts",
     ]);
   });
 
@@ -900,6 +902,185 @@ describe("sharedSettingsStore", () => {
       expect(setSharedSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ newsLineEnabled: false, newsLineActivity: false }),
       );
+    });
+  });
+
+  describe("hiddenModels batching and external sync stability", () => {
+    it("batches multiple hiddenModels keys into one persist write and skips unchanged updates", async () => {
+      const setSharedSettings = vi.fn<(settings: SharedSettings) => Promise<void>>(() =>
+        Promise.resolve(),
+      );
+      window.poracode = { setSharedSettings } as unknown as typeof window.poracode;
+      const writes = vi.spyOn(Storage.prototype, "setItem");
+
+      try {
+        useSharedSettings.getState().setHiddenModelsBatch(
+          new Map([
+            ["orbit", ["m1"]],
+            ["orbit-acp", ["m1", "m2"]],
+          ]),
+        );
+        await waitForPendingSharedSettings();
+
+        expect(useSharedSettings.getState().hiddenModels).toEqual({
+          orbit: ["m1"],
+          "orbit-acp": ["m1", "m2"],
+        });
+        expect(writes).toHaveBeenCalledOnce();
+        expect(setSharedSettings).toHaveBeenCalledOnce();
+
+        writes.mockClear();
+        setSharedSettings.mockClear();
+        useSharedSettings.getState().setHiddenModelsBatch(
+          new Map([
+            ["orbit", ["m1"]],
+            ["orbit-acp", ["m1", "m2"]],
+          ]),
+        );
+        await waitForPendingSharedSettings();
+
+        expect(writes).not.toHaveBeenCalled();
+        expect(setSharedSettings).not.toHaveBeenCalled();
+      } finally {
+        writes.mockRestore();
+      }
+    });
+
+    it("preserves references and skips unrelated subscribers on equal external snapshots", () => {
+      const hidden = { orbit: ["m1"] };
+      const configs = { orbit: { model: "m1" } };
+      useSharedSettings.setState({
+        themeMode: "dark",
+        hiddenModels: hidden,
+        providerConfigs: configs,
+        sharedSettingsHydrated: true,
+      });
+
+      const beforeState = useSharedSettings.getState();
+      const subscriber = vi.fn<() => void>();
+      const unsubscribe = useSharedSettings.subscribe(subscriber);
+      try {
+        applyExternalSharedSettings({
+          themeMode: "dark",
+          hiddenModels: { orbit: ["m1"] },
+          providerConfigs: { orbit: { model: "m1" } },
+        });
+        expect(useSharedSettings.getState()).toBe(beforeState);
+        expect(useSharedSettings.getState().hiddenModels).toBe(hidden);
+        expect(useSharedSettings.getState().providerConfigs).toBe(configs);
+        expect(subscriber).not.toHaveBeenCalled();
+
+        applyExternalSharedSettings({
+          themeMode: "dark",
+          hiddenModels: { orbit: ["m1", "m2"] },
+          providerConfigs: { orbit: { model: "m1" } },
+        });
+        expect(useSharedSettings.getState().hiddenModels).toEqual({ orbit: ["m1", "m2"] });
+        expect(useSharedSettings.getState().providerConfigs).toBe(configs);
+        expect(subscriber).toHaveBeenCalledOnce();
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("ignores stale external echoes while a whole-document write is in flight or queued", async () => {
+      let releaseFirst!: () => void;
+      let releaseSecond!: () => void;
+      let markSecondStarted!: () => void;
+      const secondStarted = new Promise<void>((resolve) => {
+        markSecondStarted = resolve;
+      });
+      let callCount = 0;
+      const setSharedSettings = vi.fn<(settings: SharedSettings) => Promise<void>>(() => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        markSecondStarted();
+        return new Promise<void>((resolve) => {
+          releaseSecond = resolve;
+        });
+      });
+      window.poracode = { setSharedSettings } as unknown as typeof window.poracode;
+
+      // Kick off first write (hiding m1) and second queued write (hiding m1 + m2).
+      useSharedSettings.getState().setHiddenModels("orbit", ["m1"]);
+      useSharedSettings.getState().setHiddenModels("orbit", ["m1", "m2"]);
+      await Promise.resolve();
+
+      // Stale echo from before the local edits must not roll the store back.
+      applyExternalSharedSettings({ hiddenModels: { orbit: [] } });
+      expect(useSharedSettings.getState().hiddenModels).toEqual({ orbit: ["m1", "m2"] });
+
+      releaseFirst();
+      await secondStarted;
+
+      // While the queued write is still in flight, an echo of the first write is still ignored.
+      applyExternalSharedSettings({ hiddenModels: { orbit: ["m1"] } });
+      expect(useSharedSettings.getState().hiddenModels).toEqual({ orbit: ["m1", "m2"] });
+
+      releaseSecond();
+      await waitForPendingSharedSettings();
+
+      // Once writes have drained, external snapshots apply normally again.
+      applyExternalSharedSettings({ hiddenModels: { orbit: ["m3"] } });
+      expect(useSharedSettings.getState().hiddenModels).toEqual({ orbit: ["m3"] });
+    });
+
+    it("reconciles external edits arriving mid-write and skips re-read for matching echoes", async () => {
+      let releaseWrite!: () => void;
+      const setSharedSettings = vi.fn<(settings: SharedSettings) => Promise<void>>(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseWrite = resolve;
+          }),
+      );
+      let serverSettings: Partial<SharedSettings> = {
+        themeMode: "light",
+        hiddenModels: { orbit: ["m1"] },
+      };
+      const getSharedSettings = vi.fn<() => Promise<SharedSettings>>(() =>
+        Promise.resolve(serverSettings as SharedSettings),
+      );
+      window.poracode = {
+        setSharedSettings,
+        getSharedSettings,
+      } as unknown as typeof window.poracode;
+
+      useSharedSettings.setState({
+        themeMode: "dark",
+        hiddenModels: { orbit: [] },
+        sharedSettingsHydrated: true,
+      });
+
+      // External edit arrives while local write W1 is in flight.
+      useSharedSettings.getState().setHiddenModels("orbit", ["m1"]);
+      await Promise.resolve();
+      applyExternalSharedSettings({ themeMode: "light", hiddenModels: { orbit: ["m1"] } });
+      expect(useSharedSettings.getState().themeMode).toBe("dark");
+
+      releaseWrite();
+      await waitForPendingSharedSettings();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(getSharedSettings).toHaveBeenCalledOnce();
+      expect(useSharedSettings.getState().themeMode).toBe("light");
+      expect(useSharedSettings.getState().hiddenModels).toEqual({ orbit: ["m1"] });
+
+      // Matching echo of the final write triggers zero extra getSharedSettings calls.
+      getSharedSettings.mockClear();
+      useSharedSettings.getState().setHiddenModels("orbit", ["m1", "m2"]);
+      await Promise.resolve();
+      applyExternalSharedSettings({ themeMode: "light", hiddenModels: { orbit: ["m1", "m2"] } });
+      releaseWrite();
+      await waitForPendingSharedSettings();
+      await Promise.resolve();
+
+      expect(getSharedSettings).not.toHaveBeenCalled();
+      expect(useSharedSettings.getState().hiddenModels).toEqual({ orbit: ["m1", "m2"] });
     });
   });
 });

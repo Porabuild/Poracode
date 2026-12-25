@@ -22,6 +22,7 @@ import {
   sidebarGroupHeaderRowClass,
 } from "@/renderer/components/layout/sidebarChrome";
 import { useBrowserReviewOnline } from "@/renderer/browser/offlineReviewCache";
+import { resolvePrStacks, isolatePrStack } from "@/shared/prStacks";
 import { PrListRow } from "./PrListRow";
 import { PrCompactListBar } from "./PrCompactListBar";
 import { PrFilterMenu } from "./PrListMenus";
@@ -104,6 +105,56 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
   });
   const groups = groupEntries(visible);
   const repositories = new Set(data.entries.map((entry) => entry.summary.repository));
+  const stackPositions = new Map<string, { position: number; size: number }>();
+  const entriesByRepo = new Map<string, PullRequestEntry[]>();
+  for (const entry of data.entries) {
+    if (entry.summary.pr.stack && entry.summary.pr.stack.size > 1) {
+      stackPositions.set(pullRequestEntryKey(entry), {
+        position: entry.summary.pr.stack.position,
+        size: entry.summary.pr.stack.size,
+      });
+    }
+    const repoKey = `${entry.project.id}\0${entry.summary.repository}`;
+    const list = entriesByRepo.get(repoKey);
+    if (list) list.push(entry);
+    else entriesByRepo.set(repoKey, [entry]);
+  }
+  for (const repoEntries of entriesByRepo.values()) {
+    const stacks = resolvePrStacks(
+      repoEntries.map((entry) => ({
+        repository: entry.summary.repository,
+        number: entry.summary.pr.number,
+        title: entry.summary.pr.title,
+        url: entry.summary.pr.url,
+        state: entry.summary.pr.state,
+        isDraft: entry.summary.pr.isDraft,
+        headBranch: entry.summary.headBranch,
+        baseBranch: entry.summary.pr.baseBranch,
+        ...(entry.summary.pr.headSha ? { headSha: entry.summary.pr.headSha } : {}),
+        ...(entry.summary.pr.isInMergeQueue !== undefined
+          ? { isInMergeQueue: entry.summary.pr.isInMergeQueue }
+          : {}),
+        ...(entry.summary.pr.stack ? { stack: entry.summary.pr.stack } : {}),
+      })),
+    );
+    for (const chain of stacks) {
+      for (const layer of chain.layers) {
+        const stack = isolatePrStack(chain, layer.number);
+        if (!stack) continue;
+        const entry = repoEntries.find((item) => item.summary.pr.number === layer.number);
+        if (entry) {
+          const entryKey = pullRequestEntryKey(entry);
+          const existing = stackPositions.get(entryKey);
+          if (!existing || stack.layers.length > existing.size) {
+            stackPositions.set(entryKey, {
+              position: stack.layers.indexOf(layer) + 1,
+              size: stack.layers.length,
+            });
+          }
+        }
+      }
+    }
+  }
 
   function submitSearch() {
     const referenced = findReferencedEntry(query, data.entries);
@@ -307,6 +358,7 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
                           entry={entry}
                           selected={props.selectedKey === key}
                           showRepository={repositories.size > 1}
+                          stackPosition={stackPositions.get(key)}
                           onOpen={() => props.onOpen(entry)}
                         />
                       );
@@ -316,7 +368,7 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
               </section>
             ),
           )
-        ) : data.loading ? (
+        ) : data.loadingRows ? (
           <div
             role="status"
             aria-label={t`Loading pull requests`}
@@ -329,7 +381,13 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
             <GitPullRequest className="mx-auto mb-2 size-6" aria-hidden />
             <p className="text-xs font-medium text-foreground">
               {data.projects.length === 0 ? (
-                <Trans>Add a project to see pull requests.</Trans>
+                data.hasProjects ? (
+                  <Trans>No reachable projects in this workspace.</Trans>
+                ) : (
+                  <Trans>Add a project to see pull requests.</Trans>
+                )
+              ) : data.entries.length === 0 && data.failures.length > 0 ? (
+                <Trans>Could not load pull requests.</Trans>
               ) : data.entries.length === 0 && data.failures.length === 0 ? (
                 <Trans>No pull requests found.</Trans>
               ) : (
@@ -338,7 +396,7 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
             </p>
           </div>
         )}
-        {data.loading && visible.length > 0 ? (
+        {data.loadingRows && visible.length > 0 ? (
           <div
             role="status"
             aria-label={t`Loading pull requests`}

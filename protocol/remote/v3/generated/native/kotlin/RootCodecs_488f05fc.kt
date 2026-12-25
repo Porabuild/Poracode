@@ -116,14 +116,20 @@ val RemoteRootCodecs.procedureU2EForgeConvertPrToDraftU2ERequest: RemoteRootCode
 val RemoteRootCodecs.procedureU2EForgeCreatePrU2ERequest: RemoteRootCodec<ProcedureforgeCreatePrRequest_0b938cf4ea>
     get() = RemoteRootCodec("procedure.forgeCreatePr.request", serializer<ProcedureforgeCreatePrRequest_0b938cf4ea>(), schema_0b938cf4ea78a934)
 
-val RemoteRootCodecs.procedureU2EForgeCreatePrU2EResult: RemoteRootCodec<ProcedureforgeCreatePrResult_ea7fc856bb>
-    get() = RemoteRootCodec("procedure.forgeCreatePr.result", serializer<ProcedureforgeCreatePrResult_ea7fc856bb>(), schema_ea7fc856bb9aa12e)
+val RemoteRootCodecs.procedureU2EForgeCreatePrU2EResult: RemoteRootCodec<ProcedureforgeCreatePrResult_8e1699cff1>
+    get() = RemoteRootCodec("procedure.forgeCreatePr.result", serializer<ProcedureforgeCreatePrResult_8e1699cff1>(), schema_8e1699cff1bf076a)
+
+val RemoteRootCodecs.procedureU2EForgeDequeuePrU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2>
+    get() = RemoteRootCodec("procedure.forgeDequeuePr.request", serializer<ProcedureforgeClosePrRequest_c5c17f76a2>(), schema_c5c17f76a21e5ff1)
 
 val RemoteRootCodecs.procedureU2EForgeEditPrU2ERequest: RemoteRootCodec<ProcedureforgeEditPrRequest_3ee9ee08aa>
     get() = RemoteRootCodec("procedure.forgeEditPr.request", serializer<ProcedureforgeEditPrRequest_3ee9ee08aa>(), schema_3ee9ee08aa6a662d)
 
 val RemoteRootCodecs.procedureU2EForgeEditPrCommentU2ERequest: RemoteRootCodec<ProcedureforgeEditPrCommentRequest_cc9733aab3>
     get() = RemoteRootCodec("procedure.forgeEditPrComment.request", serializer<ProcedureforgeEditPrCommentRequest_cc9733aab3>(), schema_cc9733aab3f25827)
+
+val RemoteRootCodecs.procedureU2EForgeEnqueuePrU2ERequest: RemoteRootCodec<ProcedureforgeEnqueuePrRequest_dda6295f9b>
+    get() = RemoteRootCodec("procedure.forgeEnqueuePr.request", serializer<ProcedureforgeEnqueuePrRequest_dda6295f9b>(), schema_dda6295f9bca3c1e)
 
 val RemoteRootCodecs.procedureU2EForgeGetPrChecksU2ERequest: RemoteRootCodec<ProcedureforgeGetPrChecksRequest_1f21330aa4>
     get() = RemoteRootCodec("procedure.forgeGetPrChecks.request", serializer<ProcedureforgeGetPrChecksRequest_1f21330aa4>(), schema_1f21330aa47e4036)
@@ -140,8 +146,8 @@ val RemoteRootCodecs.procedureU2EForgeGetPrCommitDiffU2EResult: RemoteRootCodec<
 val RemoteRootCodecs.procedureU2EForgeGetPrDetailsU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2>
     get() = RemoteRootCodec("procedure.forgeGetPrDetails.request", serializer<ProcedureforgeClosePrRequest_c5c17f76a2>(), schema_c5c17f76a21e5ff1)
 
-val RemoteRootCodecs.procedureU2EForgeGetPrDetailsU2EResult: RemoteRootCodec<ProcedureforgeGetPrDetailsResult_ba4eb6ba2e>
-    get() = RemoteRootCodec("procedure.forgeGetPrDetails.result", serializer<ProcedureforgeGetPrDetailsResult_ba4eb6ba2e>(), schema_ba4eb6ba2e59e340)
+val RemoteRootCodecs.procedureU2EForgeGetPrDetailsU2EResult: RemoteRootCodec<ProcedureforgeGetPrDetailsResult_397e3630f8>
+    get() = RemoteRootCodec("procedure.forgeGetPrDetails.result", serializer<ProcedureforgeGetPrDetailsResult_397e3630f8>(), schema_397e3630f8aec776)
 
 val RemoteRootCodecs.procedureU2EForgeGetPrDiffU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2>
     get() = RemoteRootCodec("procedure.forgeGetPrDiff.request", serializer<ProcedureforgeClosePrRequest_c5c17f76a2>(), schema_c5c17f76a21e5ff1)
@@ -158,8 +164,8 @@ val RemoteRootCodecs.procedureU2EForgeGetPrFilesU2EResult: RemoteRootCodec<Proce
 val RemoteRootCodecs.procedureU2EForgeGetPrForBranchU2ERequest: RemoteRootCodec<ProcedureforgeGetPrChecksRequest_1f21330aa4>
     get() = RemoteRootCodec("procedure.forgeGetPrForBranch.request", serializer<ProcedureforgeGetPrChecksRequest_1f21330aa4>(), schema_1f21330aa47e4036)
 
-val RemoteRootCodecs.procedureU2EForgeGetPrForBranchU2EResult: RemoteRootCodec<ProcedureforgeGetPrForBranchResult_3958c7beb6>
-    get() = RemoteRootCodec("procedure.forgeGetPrForBranch.result", serializer<ProcedureforgeGetPrForBranchResult_3958c7beb6>(), schema_3958c7beb695f0ca)
+val RemoteRootCodecs.procedureU2EForgeGetPrForBranchU2EResult: RemoteRootCodec<ProcedureforgeGetPrForBranchResult_ae91be402c>
+    get() = RemoteRootCodec("procedure.forgeGetPrForBranch.result", serializer<ProcedureforgeGetPrForBranchResult_ae91be402c>(), schema_ae91be402cbf5376)
 
 val RemoteRootCodecs.procedureU2EForgeGetPrReviewCommentsU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2>
     get() = RemoteRootCodec("procedure.forgeGetPrReviewComments.request", serializer<ProcedureforgeClosePrRequest_c5c17f76a2>(), schema_c5c17f76a21e5ff1)
@@ -173,6 +179,12 @@ val RemoteRootCodecs.procedureU2EForgeGetPrReviewGuideU2ERequest: RemoteRootCode
 val RemoteRootCodecs.procedureU2EForgeGetPrReviewGuideU2EResult: RemoteRootCodec<ProcedureforgeGetPrReviewGuideResult_5915279035>
     get() = RemoteRootCodec("procedure.forgeGetPrReviewGuide.result", serializer<ProcedureforgeGetPrReviewGuideResult_5915279035>(), schema_59152790354c604a)
 
+val RemoteRootCodecs.procedureU2EForgeGetPrStackU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2>
+    get() = RemoteRootCodec("procedure.forgeGetPrStack.request", serializer<ProcedureforgeClosePrRequest_c5c17f76a2>(), schema_c5c17f76a21e5ff1)
+
+val RemoteRootCodecs.procedureU2EForgeGetPrStackU2EResult: RemoteRootCodec<ProcedureforgeGetPrStackResult_3dcd593c26>
+    get() = RemoteRootCodec("procedure.forgeGetPrStack.result", serializer<ProcedureforgeGetPrStackResult_3dcd593c26>(), schema_3dcd593c26ab75f2)
+
 val RemoteRootCodecs.procedureU2EForgeGetPrViewedFilesU2ERequest: RemoteRootCodec<ProcedureforgeConvertPrToDraftRequest_1c60a16c12>
     get() = RemoteRootCodec("procedure.forgeGetPrViewedFiles.request", serializer<ProcedureforgeConvertPrToDraftRequest_1c60a16c12>(), schema_1c60a16c12c10c8f)
 
@@ -182,8 +194,14 @@ val RemoteRootCodecs.procedureU2EForgeGetPrViewedFilesU2EResult: RemoteRootCodec
 val RemoteRootCodecs.procedureU2EForgeGetRepositoryU2ERequest: RemoteRootCodec<ProcedureforgeGetRepositoryRequest_09c88cb14a>
     get() = RemoteRootCodec("procedure.forgeGetRepository.request", serializer<ProcedureforgeGetRepositoryRequest_09c88cb14a>(), schema_09c88cb14a2765e9)
 
-val RemoteRootCodecs.procedureU2EForgeGetRepositoryU2EResult: RemoteRootCodec<ProcedureforgeGetRepositoryResult_c7d6a55953>
-    get() = RemoteRootCodec("procedure.forgeGetRepository.result", serializer<ProcedureforgeGetRepositoryResult_c7d6a55953>(), schema_c7d6a559534154dd)
+val RemoteRootCodecs.procedureU2EForgeGetRepositoryU2EResult: RemoteRootCodec<ProcedureforgeGetRepositoryResult_18fc954a57>
+    get() = RemoteRootCodec("procedure.forgeGetRepository.result", serializer<ProcedureforgeGetRepositoryResult_18fc954a57>(), schema_18fc954a57755e6b)
+
+val RemoteRootCodecs.procedureU2EForgeLinkPrStackU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2>
+    get() = RemoteRootCodec("procedure.forgeLinkPrStack.request", serializer<ProcedureforgeClosePrRequest_c5c17f76a2>(), schema_c5c17f76a21e5ff1)
+
+val RemoteRootCodecs.procedureU2EForgeLinkPrStackU2EResult: RemoteRootCodec<ProcedureforgeGetPrStackResult_3dcd593c26>
+    get() = RemoteRootCodec("procedure.forgeLinkPrStack.result", serializer<ProcedureforgeGetPrStackResult_3dcd593c26>(), schema_3dcd593c26ab75f2)
 
 val RemoteRootCodecs.procedureU2EForgeListPrLabelCandidatesU2ERequest: RemoteRootCodec<ProcedureforgeConvertPrToDraftRequest_1c60a16c12>
     get() = RemoteRootCodec("procedure.forgeListPrLabelCandidates.request", serializer<ProcedureforgeConvertPrToDraftRequest_1c60a16c12>(), schema_1c60a16c12c10c8f)
@@ -200,20 +218,20 @@ val RemoteRootCodecs.procedureU2EForgeListPrReviewerCandidatesU2EResult: RemoteR
 val RemoteRootCodecs.procedureU2EForgeListPrsU2ERequest: RemoteRootCodec<ProcedureforgeGetRepositoryRequest_09c88cb14a>
     get() = RemoteRootCodec("procedure.forgeListPrs.request", serializer<ProcedureforgeGetRepositoryRequest_09c88cb14a>(), schema_09c88cb14a2765e9)
 
-val RemoteRootCodecs.procedureU2EForgeListPrsU2EResult: RemoteRootCodec<ProcedureforgeListPrsResult_3e5dc6593b>
-    get() = RemoteRootCodec("procedure.forgeListPrs.result", serializer<ProcedureforgeListPrsResult_3e5dc6593b>(), schema_3e5dc6593b33f225)
+val RemoteRootCodecs.procedureU2EForgeListPrsU2EResult: RemoteRootCodec<ProcedureforgeListPrsResult_031c664202>
+    get() = RemoteRootCodec("procedure.forgeListPrs.result", serializer<ProcedureforgeListPrsResult_031c664202>(), schema_031c66420206d0f9)
 
 val RemoteRootCodecs.procedureU2EForgeListPullRequestsU2ERequest: RemoteRootCodec<ProcedureforgeGetRepositoryRequest_09c88cb14a>
     get() = RemoteRootCodec("procedure.forgeListPullRequests.request", serializer<ProcedureforgeGetRepositoryRequest_09c88cb14a>(), schema_09c88cb14a2765e9)
 
-val RemoteRootCodecs.procedureU2EForgeListPullRequestsU2EResult: RemoteRootCodec<ProcedureforgeListPullRequestsInStateResult_c7918abeb4>
-    get() = RemoteRootCodec("procedure.forgeListPullRequests.result", serializer<ProcedureforgeListPullRequestsInStateResult_c7918abeb4>(), schema_c7918abeb45791aa)
+val RemoteRootCodecs.procedureU2EForgeListPullRequestsU2EResult: RemoteRootCodec<ProcedureforgeListPullRequestsInStateResult_b1a04c5a18>
+    get() = RemoteRootCodec("procedure.forgeListPullRequests.result", serializer<ProcedureforgeListPullRequestsInStateResult_b1a04c5a18>(), schema_b1a04c5a18a8cedf)
 
 val RemoteRootCodecs.procedureU2EForgeListPullRequestsInStateU2ERequest: RemoteRootCodec<ProcedureforgeListPullRequestsInStateRequest_2197834f1e>
     get() = RemoteRootCodec("procedure.forgeListPullRequestsInState.request", serializer<ProcedureforgeListPullRequestsInStateRequest_2197834f1e>(), schema_2197834f1e6c8426)
 
-val RemoteRootCodecs.procedureU2EForgeListPullRequestsInStateU2EResult: RemoteRootCodec<ProcedureforgeListPullRequestsInStateResult_c7918abeb4>
-    get() = RemoteRootCodec("procedure.forgeListPullRequestsInState.result", serializer<ProcedureforgeListPullRequestsInStateResult_c7918abeb4>(), schema_c7918abeb45791aa)
+val RemoteRootCodecs.procedureU2EForgeListPullRequestsInStateU2EResult: RemoteRootCodec<ProcedureforgeListPullRequestsInStateResult_b1a04c5a18>
+    get() = RemoteRootCodec("procedure.forgeListPullRequestsInState.result", serializer<ProcedureforgeListPullRequestsInStateResult_b1a04c5a18>(), schema_b1a04c5a18a8cedf)
 
 val RemoteRootCodecs.procedureU2EForgeMarkPrReadyU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2>
     get() = RemoteRootCodec("procedure.forgeMarkPrReady.request", serializer<ProcedureforgeClosePrRequest_c5c17f76a2>(), schema_c5c17f76a21e5ff1)
@@ -223,6 +241,12 @@ val RemoteRootCodecs.procedureU2EForgeMergePrU2ERequest: RemoteRootCodec<Procedu
 
 val RemoteRootCodecs.procedureU2EForgeMergePrAtHeadU2ERequest: RemoteRootCodec<ProcedureforgeMergePrAtHeadRequest_9b963a4b70>
     get() = RemoteRootCodec("procedure.forgeMergePrAtHead.request", serializer<ProcedureforgeMergePrAtHeadRequest_9b963a4b70>(), schema_9b963a4b704c492d)
+
+val RemoteRootCodecs.procedureU2EForgeMergePrStackU2ERequest: RemoteRootCodec<ProcedureforgeMergePrStackRequest_283414aa79>
+    get() = RemoteRootCodec("procedure.forgeMergePrStack.request", serializer<ProcedureforgeMergePrStackRequest_283414aa79>(), schema_283414aa79e8d1c5)
+
+val RemoteRootCodecs.procedureU2EForgeMergePrStackU2EResult: RemoteRootCodec<ProcedureforgeMergePrStackResult_89e50e0048>
+    get() = RemoteRootCodec("procedure.forgeMergePrStack.result", serializer<ProcedureforgeMergePrStackResult_89e50e0048>(), schema_89e50e0048ad6b7b)
 
 val RemoteRootCodecs.procedureU2EForgePostPrCommentU2ERequest: RemoteRootCodec<ProcedureforgePostPrCommentRequest_348882537c>
     get() = RemoteRootCodec("procedure.forgePostPrComment.request", serializer<ProcedureforgePostPrCommentRequest_348882537c>(), schema_348882537c48186f)
@@ -235,6 +259,12 @@ val RemoteRootCodecs.procedureU2EForgeReopenPrU2ERequest: RemoteRootCodec<Proced
 
 val RemoteRootCodecs.procedureU2EForgeRequestPrReviewersU2ERequest: RemoteRootCodec<ProcedureforgeRequestPrReviewersRequest_0d1cde2ef9>
     get() = RemoteRootCodec("procedure.forgeRequestPrReviewers.request", serializer<ProcedureforgeRequestPrReviewersRequest_0d1cde2ef9>(), schema_0d1cde2ef9942a8d)
+
+val RemoteRootCodecs.procedureU2EForgeRestackPrU2ERequest: RemoteRootCodec<ProcedureforgeRestackPrRequest_a69c620fd3>
+    get() = RemoteRootCodec("procedure.forgeRestackPr.request", serializer<ProcedureforgeRestackPrRequest_a69c620fd3>(), schema_a69c620fd36a4938)
+
+val RemoteRootCodecs.procedureU2EForgeRestackPrU2EResult: RemoteRootCodec<ProcedureforgeRestackPrResult_1f6eb87f22>
+    get() = RemoteRootCodec("procedure.forgeRestackPr.result", serializer<ProcedureforgeRestackPrResult_1f6eb87f22>(), schema_1f6eb87f22ef2e06)
 
 val RemoteRootCodecs.procedureU2EForgeSetPrFileViewedU2ERequest: RemoteRootCodec<ProcedureforgeSetPrFileViewedRequest_1631cf63b0>
     get() = RemoteRootCodec("procedure.forgeSetPrFileViewed.request", serializer<ProcedureforgeSetPrFileViewedRequest_1631cf63b0>(), schema_1631cf63b0b9b49c)
@@ -344,8 +374,8 @@ val RemoteRootCodecs.procedureU2EGetNativeMcpSetupU2EResult: RemoteRootCodec<Pro
 val RemoteRootCodecs.procedureU2EGetProviderUsageU2ERequest: RemoteRootCodec<ProceduregetProviderUsageRequest_f2b9759b60>
     get() = RemoteRootCodec("procedure.getProviderUsage.request", serializer<ProceduregetProviderUsageRequest_f2b9759b60>(), schema_f2b9759b60404656)
 
-val RemoteRootCodecs.procedureU2EGetProviderUsageU2EResult: RemoteRootCodec<ProceduregetProviderUsageResult_bf64eabed7>
-    get() = RemoteRootCodec("procedure.getProviderUsage.result", serializer<ProceduregetProviderUsageResult_bf64eabed7>(), schema_bf64eabed7a187d3)
+val RemoteRootCodecs.procedureU2EGetProviderUsageU2EResult: RemoteRootCodec<ProceduregetProviderUsageResult_0ea85470ec>
+    get() = RemoteRootCodec("procedure.getProviderUsage.result", serializer<ProceduregetProviderUsageResult_0ea85470ec>(), schema_0ea85470ecde7418)
 
 val RemoteRootCodecs.procedureU2EGetThreadFollowUpQueueU2ERequest: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d>
     get() = RemoteRootCodec("procedure.getThreadFollowUpQueue.request", serializer<ProcedurecancelExtractContextRequest_09b78d9c1d>(), schema_09b78d9c1d4c3a6b)
@@ -368,8 +398,8 @@ val RemoteRootCodecs.procedureU2EGhClosePrU2ERequest: RemoteRootCodec<Procedureg
 val RemoteRootCodecs.procedureU2EGhCreatePrU2ERequest: RemoteRootCodec<ProcedureghCreatePrRequest_39c209cff9>
     get() = RemoteRootCodec("procedure.ghCreatePr.request", serializer<ProcedureghCreatePrRequest_39c209cff9>(), schema_39c209cff99afe61)
 
-val RemoteRootCodecs.procedureU2EGhCreatePrU2EResult: RemoteRootCodec<ProcedureforgeCreatePrResult_ea7fc856bb>
-    get() = RemoteRootCodec("procedure.ghCreatePr.result", serializer<ProcedureforgeCreatePrResult_ea7fc856bb>(), schema_ea7fc856bb9aa12e)
+val RemoteRootCodecs.procedureU2EGhCreatePrU2EResult: RemoteRootCodec<ProcedureforgeCreatePrResult_8e1699cff1>
+    get() = RemoteRootCodec("procedure.ghCreatePr.result", serializer<ProcedureforgeCreatePrResult_8e1699cff1>(), schema_8e1699cff1bf076a)
 
 val RemoteRootCodecs.procedureU2EGhDeleteWorkflowRunU2ERequest: RemoteRootCodec<ProcedureghCancelWorkflowRunRequest_eb12aad287>
     get() = RemoteRootCodec("procedure.ghDeleteWorkflowRun.request", serializer<ProcedureghCancelWorkflowRunRequest_eb12aad287>(), schema_eb12aad2875e1908)
@@ -386,8 +416,8 @@ val RemoteRootCodecs.procedureU2EGhGetPrChecksU2EResult: RemoteRootCodec<Procedu
 val RemoteRootCodecs.procedureU2EGhGetPrDetailsU2ERequest: RemoteRootCodec<ProcedureghClosePrRequest_868bf1042a>
     get() = RemoteRootCodec("procedure.ghGetPrDetails.request", serializer<ProcedureghClosePrRequest_868bf1042a>(), schema_868bf1042a1bbba1)
 
-val RemoteRootCodecs.procedureU2EGhGetPrDetailsU2EResult: RemoteRootCodec<ProcedureforgeGetPrDetailsResult_ba4eb6ba2e>
-    get() = RemoteRootCodec("procedure.ghGetPrDetails.result", serializer<ProcedureforgeGetPrDetailsResult_ba4eb6ba2e>(), schema_ba4eb6ba2e59e340)
+val RemoteRootCodecs.procedureU2EGhGetPrDetailsU2EResult: RemoteRootCodec<ProcedureforgeGetPrDetailsResult_397e3630f8>
+    get() = RemoteRootCodec("procedure.ghGetPrDetails.result", serializer<ProcedureforgeGetPrDetailsResult_397e3630f8>(), schema_397e3630f8aec776)
 
 val RemoteRootCodecs.procedureU2EGhGetPrDiffU2ERequest: RemoteRootCodec<ProcedureghClosePrRequest_868bf1042a>
     get() = RemoteRootCodec("procedure.ghGetPrDiff.request", serializer<ProcedureghClosePrRequest_868bf1042a>(), schema_868bf1042a1bbba1)
@@ -404,8 +434,8 @@ val RemoteRootCodecs.procedureU2EGhGetPrFilesU2EResult: RemoteRootCodec<Procedur
 val RemoteRootCodecs.procedureU2EGhGetPrForBranchU2ERequest: RemoteRootCodec<ProcedureghGetPrChecksRequest_50e8e4265c>
     get() = RemoteRootCodec("procedure.ghGetPrForBranch.request", serializer<ProcedureghGetPrChecksRequest_50e8e4265c>(), schema_50e8e4265cb34b55)
 
-val RemoteRootCodecs.procedureU2EGhGetPrForBranchU2EResult: RemoteRootCodec<ProcedureforgeGetPrForBranchResult_3958c7beb6>
-    get() = RemoteRootCodec("procedure.ghGetPrForBranch.result", serializer<ProcedureforgeGetPrForBranchResult_3958c7beb6>(), schema_3958c7beb695f0ca)
+val RemoteRootCodecs.procedureU2EGhGetPrForBranchU2EResult: RemoteRootCodec<ProcedureforgeGetPrForBranchResult_ae91be402c>
+    get() = RemoteRootCodec("procedure.ghGetPrForBranch.result", serializer<ProcedureforgeGetPrForBranchResult_ae91be402c>(), schema_ae91be402cbf5376)
 
 val RemoteRootCodecs.procedureU2EGhGetPrReviewCommentsU2ERequest: RemoteRootCodec<ProcedureghClosePrRequest_868bf1042a>
     get() = RemoteRootCodec("procedure.ghGetPrReviewComments.request", serializer<ProcedureghClosePrRequest_868bf1042a>(), schema_868bf1042a1bbba1)
@@ -418,33 +448,3 @@ val RemoteRootCodecs.procedureU2EGhGetWorkflowDefinitionU2ERequest: RemoteRootCo
 
 val RemoteRootCodecs.procedureU2EGhGetWorkflowDefinitionU2EResult: RemoteRootCodec<ProcedureghGetWorkflowDefinitionResult_8a0ca790b0>
     get() = RemoteRootCodec("procedure.ghGetWorkflowDefinition.result", serializer<ProcedureghGetWorkflowDefinitionResult_8a0ca790b0>(), schema_8a0ca790b0047a5e)
-
-val RemoteRootCodecs.procedureU2EGhGetWorkflowRunU2ERequest: RemoteRootCodec<ProcedureghCancelWorkflowRunRequest_eb12aad287>
-    get() = RemoteRootCodec("procedure.ghGetWorkflowRun.request", serializer<ProcedureghCancelWorkflowRunRequest_eb12aad287>(), schema_eb12aad2875e1908)
-
-val RemoteRootCodecs.procedureU2EGhGetWorkflowRunU2EResult: RemoteRootCodec<ProcedureghGetWorkflowRunResult_5d9c5341a0>
-    get() = RemoteRootCodec("procedure.ghGetWorkflowRun.result", serializer<ProcedureghGetWorkflowRunResult_5d9c5341a0>(), schema_5d9c5341a06760dc)
-
-val RemoteRootCodecs.procedureU2EGhListAccountsU2ERequest: RemoteRootCodec<ProcedureghListAccountsRequest_6d5eecaece>
-    get() = RemoteRootCodec("procedure.ghListAccounts.request", serializer<ProcedureghListAccountsRequest_6d5eecaece>(), schema_6d5eecaeceee62b9)
-
-val RemoteRootCodecs.procedureU2EGhListAccountsU2EResult: RemoteRootCodec<ProcedureghListAccountsResult_05feb7407c>
-    get() = RemoteRootCodec("procedure.ghListAccounts.result", serializer<ProcedureghListAccountsResult_05feb7407c>(), schema_05feb7407cd8c42f)
-
-val RemoteRootCodecs.procedureU2EGhListPrsU2ERequest: RemoteRootCodec<ProceduredetectSetupScriptRequest_5e3a19fb85>
-    get() = RemoteRootCodec("procedure.ghListPrs.request", serializer<ProceduredetectSetupScriptRequest_5e3a19fb85>(), schema_5e3a19fb856f8915)
-
-val RemoteRootCodecs.procedureU2EGhListPrsU2EResult: RemoteRootCodec<ProcedureforgeListPrsResult_3e5dc6593b>
-    get() = RemoteRootCodec("procedure.ghListPrs.result", serializer<ProcedureforgeListPrsResult_3e5dc6593b>(), schema_3e5dc6593b33f225)
-
-val RemoteRootCodecs.procedureU2EGhListPullRequestsU2ERequest: RemoteRootCodec<ProceduredetectSetupScriptRequest_5e3a19fb85>
-    get() = RemoteRootCodec("procedure.ghListPullRequests.request", serializer<ProceduredetectSetupScriptRequest_5e3a19fb85>(), schema_5e3a19fb856f8915)
-
-val RemoteRootCodecs.procedureU2EGhListPullRequestsU2EResult: RemoteRootCodec<ProcedureforgeListPullRequestsInStateResult_c7918abeb4>
-    get() = RemoteRootCodec("procedure.ghListPullRequests.result", serializer<ProcedureforgeListPullRequestsInStateResult_c7918abeb4>(), schema_c7918abeb45791aa)
-
-val RemoteRootCodecs.procedureU2EGhListReposU2ERequest: RemoteRootCodec<ProcedureghListReposRequest_ea3d1d70c1>
-    get() = RemoteRootCodec("procedure.ghListRepos.request", serializer<ProcedureghListReposRequest_ea3d1d70c1>(), schema_ea3d1d70c1876de4)
-
-val RemoteRootCodecs.procedureU2EGhListReposU2EResult: RemoteRootCodec<ProcedureghListReposResult_275476f9b6>
-    get() = RemoteRootCodec("procedure.ghListRepos.result", serializer<ProcedureghListReposResult_275476f9b6>(), schema_275476f9b6055811)

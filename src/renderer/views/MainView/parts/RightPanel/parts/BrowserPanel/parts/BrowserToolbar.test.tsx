@@ -89,4 +89,42 @@ describe("BrowserToolbar", () => {
       "min-w-full",
     );
   });
+
+  it.each([false, true])(
+    "turns off what would change the page while drawing (compact: %s)",
+    (compact) => {
+      layout.compact = compact;
+      const onToggleCanvas = vi.fn<() => void>();
+      const toolbar = (drawing: boolean) => (
+        <BrowserToolbar
+          onPick={() => {}}
+          onToggleCanvas={onToggleCanvas}
+          drawing={drawing}
+          pickerActive={false}
+          pickerTargets={[]}
+          hasPendingPick={false}
+          pendingPickAnchor={null}
+          onChoosePickTarget={() => {}}
+          onCancelPendingPick={() => {}}
+          onMenuPreviewChange={() => {}}
+        />
+      );
+      const { rerender } = render(toolbar(false));
+      const draw = screen.getByRole("button", { name: "Draw on page" });
+      expect(draw).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getByTitle("Reload")).toBeEnabled();
+      rerender(toolbar(true));
+      expect(draw).toHaveAttribute("aria-pressed", "true");
+      expect(draw).toBeEnabled();
+      for (const control of [
+        screen.getByTitle("Reload"),
+        screen.getByPlaceholderText("Search or enter address"),
+        screen.getByRole("button", { name: "Bookmark this page" }),
+        screen.getByRole("button", { name: "Browser menu" }),
+      ])
+        expect(control).toBeDisabled();
+      draw.click();
+      expect(onToggleCanvas).toHaveBeenCalledOnce();
+    },
+  );
 });

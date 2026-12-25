@@ -22,6 +22,7 @@ import {
   useGitStore,
 } from "@/renderer/state/gitStore";
 import { buildBranchPrKey, resolvePrKey } from "@/renderer/state/gitSelectors";
+import { autoLinkBranchPullRequest } from "@/renderer/actions/threadPrActions";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { isTabBottomDocked } from "@/renderer/state/panelDockSelectors";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
@@ -48,6 +49,8 @@ export interface GitRefreshOptions {
   isActive?: () => boolean;
   /** If true, runs `git fetch origin` before the snapshot refresh. */
   fetchRemote?: boolean;
+  /** A successful background fetch on a locally watched checkout. */
+  statusWatched?: boolean;
   /**
    * Watcher scope override when only specific worktrees changed (skipping
    * main-checkout status and untouched sibling worktrees). `includeMainStatus`
@@ -600,6 +603,19 @@ export async function refreshSinglePr(params: {
     useGitStore.getState().setPrData(params.prKey, pr);
     expectedPr = useGitStore.getState().prData[params.prKey];
     if (!pr) return null;
+    if (params.projectId) {
+      for (const thread of useAppStore.getState().threads) {
+        if (
+          thread.archived ||
+          thread.projectId !== params.projectId ||
+          !thread.worktreePath ||
+          thread.worktreePath !== params.prKey
+        ) {
+          continue;
+        }
+        autoLinkBranchPullRequest(thread, pr, params.branch);
+      }
+    }
     const detailsKey =
       params.detailsCacheKey && pr.number === params.prNumber
         ? params.detailsCacheKey
@@ -969,12 +985,23 @@ export async function refreshGitProject(
         // stay lightweight outside the visible review root.
         const cachedGhAvailable = useGitStore.getState().ghAvailable[project.id] === true;
         const mainDetail = reason === "watcher" ? getWatcherStatusDetail(project.id) : "full";
+        // Fetch still updates remote metadata and PRs. The watch reports ref
+        // changes, including those arriving while this request is in flight.
+        // Never write the cached status back over a concurrent manual edit.
+        const cachedStatus = useGitStore.getState().statuses[project.id];
+        const metadataOnly =
+          reason === "fetch" &&
+          options.statusWatched &&
+          cachedStatus?.isRepo &&
+          !cachedStatus.remoteFetchProblem;
         const snapshotPromise = (
-          reason === "watcher"
+          reason === "watcher" || metadataOnly
             ? Promise.all([
-                readBridge()
-                  .getGitStatus({ projectLocation: project.location, detail: mainDetail })
-                  .catch(() => null),
+                metadataOnly
+                  ? null
+                  : readBridge()
+                      .getGitStatus({ projectLocation: project.location, detail: mainDetail })
+                      .catch(() => null),
                 readBridge()
                   .gitListBranches({ projectLocation: project.location, includeRemote: true })
                   .catch(() => null),
@@ -1015,7 +1042,9 @@ export async function refreshGitProject(
             return null;
           });
 
-        const statusPromise = snapshotPromise.then((snap) => snap?.status ?? undefined);
+        const statusPromise = snapshotPromise.then((snap) =>
+          metadataOnly ? useGitStore.getState().statuses[project.id] : (snap?.status ?? undefined),
+        );
         const worktreesPromise = snapshotPromise.then((snap) => snap?.worktrees ?? undefined);
 
         // Once the snapshot has set gh availability + remote platform, bulk-prefetch
@@ -1048,7 +1077,7 @@ export async function refreshGitProject(
           );
 
           const statusesPromise =
-            (reason === "fetch" && project.location.kind !== "wsl") ||
+            (reason === "fetch" && (project.location.kind !== "wsl" || metadataOnly)) ||
             watchWorktreePaths.length === 0
               ? Promise.resolve()
               : refreshWorktreeStatuses(project, reason, watchWorktreePaths, () =>
@@ -1224,8 +1253,10 @@ export async function refreshGitProject(
         const prNumberUpdates = new Map<string, number | undefined>();
         for (const thread of wtThreads) {
           if (!thread.worktreePath || !Object.hasOwn(prUpdates, thread.worktreePath)) continue;
-          const prNumber = prUpdates[thread.worktreePath]?.number;
+          const matchedPr = prUpdates[thread.worktreePath];
+          const prNumber = matchedPr?.number;
           if (prNumber !== thread.prNumber) prNumberUpdates.set(thread.id, prNumber);
+          if (matchedPr) autoLinkBranchPullRequest(thread, matchedPr, thread.worktreeBranch);
         }
         if (prNumberUpdates.size > 0) {
           useAppStore.setState((state) => {

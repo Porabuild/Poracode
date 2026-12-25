@@ -8,7 +8,7 @@
 //! - `judgeExperimentSnapshot`, `cancelJudgeExperiment`
 //!
 //! Delegates provider-agnostic one-shot execution to
-//! [`super::providers::ProviderExecutor::run_one_shot`] with bounded
+//! `ProviderExecutor::run_one_shot` with bounded
 //! concurrency, progressive prompt fallback, and per-operation cancellation
 //! flags.
 
@@ -26,8 +26,15 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::forges::ReviewGuideWriter;
+use super::git_workspace::GitWorkspaceService;
+use super::providers::one_shot::{
+    OneShotLane, OneShotProfiles, OneShotRequest, OneShotSelection, ProviderProfile,
+};
 use crate::db::EmbeddedDb;
 use crate::scrollback::TerminalScrollbackPersistence;
+
+mod judge_workspace;
 
 /// All supervisor IPC procedure names handled by [`GenerationService`].
 pub const GENERATION_METHODS: [&str; 10] = [
@@ -42,6 +49,22 @@ pub const GENERATION_METHODS: [&str; 10] = [
     "judgeExperimentSnapshot",
     "cancelJudgeExperiment",
 ];
+
+/// How long one model run behind `method` may take, or `None` for a method
+/// that runs no model.
+pub(crate) fn model_run_timeout(method: &str) -> Option<Duration> {
+    Some(match method {
+        "generateTitle" => TITLE_GEN_TIMEOUT,
+        "evaluateScheduleCompletion" => SCHEDULE_EVAL_TIMEOUT,
+        // The saved session, then three cuts of the scrollback.
+        "extractContext" => EXTRACTION_TIMEOUT * 4,
+        "generateCommitMessage" => COMMIT_MESSAGE_TIMEOUT,
+        "generateMemoryText" => MEMORY_GEN_TIMEOUT,
+        "generatePrSummary" => PR_SUMMARY_TIMEOUT,
+        "judgeExperimentSnapshot" => JUDGE_TIMEOUT,
+        _ => return None,
+    })
+}
 
 pub(super) fn admission_limit(document: &Value, key: &str) -> Result<u64, String> {
     let Some(policy) = document.get("hostResourceAdmission") else {
@@ -73,6 +96,7 @@ const COMMIT_MESSAGE_TIMEOUT: Duration = Duration::from_secs(120);
 const MEMORY_GEN_TIMEOUT: Duration = Duration::from_secs(120);
 const PR_SUMMARY_TIMEOUT: Duration = Duration::from_secs(120);
 const JUDGE_TIMEOUT: Duration = Duration::from_secs(300);
+const REVIEW_GUIDE_TIMEOUT: Duration = Duration::from_secs(600);
 
 const MAX_TITLE_PROMPT_CHARS: usize = 2_000;
 const MAX_TITLE_OUTPUT_CHARS: usize = 50;
@@ -160,10 +184,7 @@ Ground every assessment in concrete details from its response, and keep it provi
 trait OneShotRunner: Send + Sync {
     fn run_one_shot(
         &self,
-        provider_id: &str,
-        cwd: &str,
-        selection: (Option<&str>, Option<&str>),
-        prompt: &str,
+        request: &OneShotRequest,
         cancel_flag: Arc<AtomicBool>,
         timeout: Duration,
     ) -> Result<String, String>;
@@ -172,22 +193,11 @@ trait OneShotRunner: Send + Sync {
 impl OneShotRunner for super::providers::ProviderExecutor {
     fn run_one_shot(
         &self,
-        provider_id: &str,
-        cwd: &str,
-        selection: (Option<&str>, Option<&str>),
-        prompt: &str,
+        request: &OneShotRequest,
         cancel_flag: Arc<AtomicBool>,
         timeout: Duration,
     ) -> Result<String, String> {
-        super::providers::ProviderExecutor::run_one_shot(
-            self,
-            provider_id,
-            cwd,
-            selection,
-            prompt,
-            cancel_flag,
-            timeout,
-        )
+        super::providers::ProviderExecutor::run_one_shot(self, request, cancel_flag, timeout)
     }
 }
 
@@ -298,10 +308,12 @@ enum ProjectLocation {
 }
 
 impl ProjectLocation {
+    /// The directory a one-shot runs in. A WSL project keeps its UNC form,
+    /// which carries the distribution the agent has to run in.
     fn execution_cwd(&self) -> &str {
         match self {
             Self::Posix { path } | Self::Windows { path } => path,
-            Self::Wsl { linux_path, .. } => linux_path,
+            Self::Wsl { unc_path, .. } => unc_path,
         }
     }
 
@@ -312,48 +324,11 @@ impl ProjectLocation {
                 linux_path,
                 unc_path,
                 ..
-            } => wsl_drvf_to_windows_path(linux_path).unwrap_or_else(|| unc_path.clone()),
-        }
-    }
-
-    fn with_worktree_path(&self, worktree_path: &str) -> Self {
-        match self {
-            Self::Posix { .. } => Self::Posix {
-                path: worktree_path.to_owned(),
-            },
-            Self::Windows { .. } => Self::Windows {
-                path: worktree_path.to_owned(),
-            },
-            Self::Wsl { distro, .. } => {
-                let trimmed = worktree_path.trim_start_matches('/').replace('/', "\\");
-                Self::Wsl {
-                    distro: distro.clone(),
-                    linux_path: worktree_path.to_owned(),
-                    unc_path: format!("\\\\wsl.localhost\\{distro}\\{trimmed}"),
-                }
+            } => {
+                super::wsl::wsl_drvf_to_windows_path(linux_path).unwrap_or_else(|| unc_path.clone())
             }
         }
     }
-}
-
-fn wsl_drvf_to_windows_path(linux_path: &str) -> Option<String> {
-    let rest = linux_path.strip_prefix("/mnt/")?;
-    let mut chars = rest.chars();
-    let drive = chars.next()?;
-    if !drive.is_ascii_lowercase() {
-        return None;
-    }
-    let tail = match chars.next() {
-        None => "",
-        Some('/') => &rest[2..],
-        Some(_) => return None,
-    };
-    let joined = tail
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("\\");
-    Some(format!("{}:\\{joined}", drive.to_ascii_uppercase()))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -363,19 +338,31 @@ struct ModelSelection {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    fast: Option<bool>,
+    #[serde(default)]
+    thinking: Option<bool>,
+    #[serde(default)]
+    context_size: Option<String>,
 }
 
-fn resolve_model(selection: Option<&ModelSelection>) -> Option<&str> {
-    selection
-        .and_then(|s| s.model.as_deref())
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
+fn one_shot_selection(selection: Option<&ModelSelection>) -> OneShotSelection {
+    selection.map_or_else(OneShotSelection::default, |selection| OneShotSelection {
+        model: selection.model.clone(),
+        effort: selection.effort.clone(),
+        fast: selection.fast,
+        thinking: selection.thinking,
+        context_size: selection.context_size.clone(),
+    })
 }
 
-fn resolve_effort(selection: Option<&ModelSelection>) -> Option<&str> {
-    selection
-        .and_then(|s| s.effort.as_deref())
-        .filter(|effort| !effort.is_empty())
+/// Which agent answers, from where, and with which access.
+struct OneShotTarget<'a> {
+    /// `kind` or `kind:profile`.
+    agent_kind: &'a str,
+    cwd: &'a str,
+    selection: Option<&'a ModelSelection>,
+    lane: OneShotLane,
 }
 
 #[derive(Debug, Deserialize)]
@@ -461,11 +448,6 @@ struct GeneratePrSummaryPayload {
 #[serde(rename_all = "camelCase")]
 struct ExperimentSnapshotCandidateInput {
     thread_id: String,
-    branch: String,
-    #[allow(dead_code)]
-    owner_token: String,
-    #[serde(default)]
-    worktree_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -479,7 +461,8 @@ struct ExperimentResponseCandidateInput {
 #[serde(rename_all = "camelCase")]
 struct JudgeExperimentSnapshotPayload {
     experiment_id: String,
-    project_location: ProjectLocation,
+    #[serde(default)]
+    project_location: Value,
     base_commit: String,
     candidates: Vec<ExperimentSnapshotCandidateInput>,
     agent_kind: String,
@@ -558,12 +541,17 @@ pub struct GenerationService {
     scrollback: Arc<TerminalScrollbackPersistence<EmbeddedDb>>,
     db: Option<Arc<EmbeddedDb>>,
     settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
+    profiles: Option<Arc<dyn OneShotProfiles>>,
+    experiments: Option<Arc<GitWorkspaceService>>,
+    events: Option<Arc<crate::events::EventBus>>,
     _settings_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     limiter: Arc<ConcurrencyLimiter>,
     extraction_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     schedule_eval_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     judge_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     in_flight_cancels: Mutex<HashMap<u64, Arc<AtomicBool>>>,
+    /// Shared by the memory runs in progress; replaced once it is raised.
+    memory_cancel: Mutex<Arc<AtomicBool>>,
     next_flight_id: AtomicU64,
     shutdown_flag: AtomicBool,
 }
@@ -587,6 +575,12 @@ impl GenerationService {
     ) -> Self {
         let runner: Arc<dyn OneShotRunner> = executor;
         Self::from_runner(runner, scrollback, None, max_concurrent)
+    }
+
+    #[must_use]
+    pub(crate) fn with_profiles(mut self, profiles: Arc<dyn OneShotProfiles>) -> Self {
+        self.profiles = Some(profiles);
+        self
     }
 
     /// Attach an [`EmbeddedDb`] reference for persisted terminal baseline
@@ -614,7 +608,25 @@ impl GenerationService {
         });
         events.watch_settings(&wake);
         self._settings_wake = Some(wake);
+        self.events = Some(events);
         self
+    }
+
+    /// Where experiment candidates are read from.
+    #[must_use]
+    pub(crate) fn with_experiments(mut self, git: Arc<GitWorkspaceService>) -> Self {
+        self.experiments = Some(git);
+        self
+    }
+
+    fn publish_judge_progress(&self, experiment_id: &str, progress: Value) {
+        if let Some(events) = &self.events {
+            events.publish(json!({
+                "type": "experiment-judge-progress",
+                "experimentId": experiment_id,
+                "progress": progress,
+            }));
+        }
     }
 
     fn from_runner(
@@ -628,12 +640,16 @@ impl GenerationService {
             scrollback,
             db,
             settings: None,
+            profiles: None,
+            experiments: None,
+            events: None,
             _settings_wake: None,
             limiter: Arc::new(ConcurrencyLimiter::new(max_concurrent)),
             extraction_cancels: Mutex::new(HashMap::new()),
             schedule_eval_cancels: Mutex::new(HashMap::new()),
             judge_cancels: Mutex::new(HashMap::new()),
             in_flight_cancels: Mutex::new(HashMap::new()),
+            memory_cancel: Mutex::default(),
             next_flight_id: AtomicU64::new(1),
             shutdown_flag: AtomicBool::new(false),
         }
@@ -730,6 +746,12 @@ impl GenerationService {
         }
     }
 
+    /// Stop the memory runs in progress; later ones run normally.
+    pub(crate) fn cancel_memory_text(&self) {
+        std::mem::take(&mut *lock_unpoisoned(&self.memory_cancel)).store(true, Ordering::SeqCst);
+        self.limiter.notify_all();
+    }
+
     fn configured_generation_max(&self) -> Result<Option<usize>, String> {
         let Some(db) = &self.db else {
             return Ok(None);
@@ -753,9 +775,7 @@ impl GenerationService {
 
     fn run_with_fallback(
         &self,
-        provider_id: &str,
-        cwd: &str,
-        selection: Option<&ModelSelection>,
+        target: &OneShotTarget<'_>,
         attempts: Vec<PromptAttempt>,
         cancel_flag: &Arc<AtomicBool>,
         timeout: Duration,
@@ -764,15 +784,40 @@ impl GenerationService {
         let _permit = self.limiter.acquire(cancel_flag, &self.shutdown_flag, || {
             self.configured_generation_max()
         })?;
+        let request = self.one_shot_request(target)?;
         run_one_shot_with_fallback(
             self.executor.as_ref(),
-            provider_id,
-            cwd,
-            selection,
+            request,
             &attempts,
             cancel_flag,
             timeout,
         )
+    }
+
+    /// Everything but the prompt. A profile that cannot be resolved fails the
+    /// run: the default account is never a substitute.
+    fn one_shot_request(&self, target: &OneShotTarget<'_>) -> Result<OneShotRequest, String> {
+        let (kind, instance) = match target.agent_kind.split_once(':') {
+            Some((kind, instance)) => (kind, Some(instance)),
+            None => (target.agent_kind, None),
+        };
+        let profile = match instance {
+            None => ProviderProfile::default(),
+            Some(instance) => self
+                .profiles
+                .as_ref()
+                .ok_or_else(|| "The selected provider profile is unavailable.".to_owned())?
+                .one_shot_profile(kind, instance, target.cwd)?,
+        };
+        Ok(OneShotRequest {
+            kind: kind.to_owned(),
+            cwd: target.cwd.to_owned(),
+            selection: one_shot_selection(target.selection),
+            resume: None,
+            prompt: String::new(),
+            lane: target.lane,
+            profile,
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -789,9 +834,12 @@ impl GenerationService {
         let prompt = format!("{instruction}{}", truncate_title_prompt(&parsed.prompt));
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            parsed.selection.as_ref(),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: parsed.project_location.execution_cwd(),
+                selection: parsed.selection.as_ref(),
+                lane: OneShotLane::Project,
+            },
             vec![PromptAttempt::new("title", prompt)],
             &cancel_flag,
             TITLE_GEN_TIMEOUT,
@@ -837,12 +885,15 @@ impl GenerationService {
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            parsed.selection.as_ref(),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: parsed.project_location.execution_cwd(),
+                selection: parsed.selection.as_ref(),
+                lane: OneShotLane::Project,
+            },
             vec![
                 PromptAttempt::new("full", full_prompt),
-                PromptAttempt::new("files-only", files_only_prompt),
+                PromptAttempt::smaller("files-only", files_only_prompt),
             ],
             &cancel_flag,
             COMMIT_MESSAGE_TIMEOUT,
@@ -872,11 +923,14 @@ impl GenerationService {
             ));
         }
 
-        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_flag = Arc::clone(&lock_unpoisoned(&self.memory_cancel));
         let text = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            parsed.selection.as_ref(),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: parsed.project_location.execution_cwd(),
+                selection: parsed.selection.as_ref(),
+                lane: OneShotLane::Detached,
+            },
             attempts,
             &cancel_flag,
             MEMORY_GEN_TIMEOUT,
@@ -944,12 +998,15 @@ impl GenerationService {
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            parsed.selection.as_ref(),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: parsed.project_location.execution_cwd(),
+                selection: parsed.selection.as_ref(),
+                lane: OneShotLane::Project,
+            },
             vec![
                 PromptAttempt::new("full", full_prompt),
-                PromptAttempt::new("files-only", files_only_prompt),
+                PromptAttempt::smaller("files-only", files_only_prompt),
             ],
             &cancel_flag,
             PR_SUMMARY_TIMEOUT,
@@ -1000,6 +1057,9 @@ impl GenerationService {
                 .get("effort")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            fast: parsed.config.get("fast").and_then(Value::as_bool),
+            thinking: None,
+            context_size: None,
         };
         let prompt = build_schedule_evaluation_prompt(
             condition,
@@ -1008,9 +1068,12 @@ impl GenerationService {
         );
 
         let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            Some(&selection),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: parsed.project_location.execution_cwd(),
+                selection: Some(&selection),
+                lane: OneShotLane::TextOnly,
+            },
             vec![PromptAttempt::new("evaluation", prompt)],
             &cancel_flag,
             SCHEDULE_EVAL_TIMEOUT,
@@ -1043,40 +1106,58 @@ impl GenerationService {
             flag: Arc::clone(&cancel_flag),
         };
 
-        let scrollback_text = self.read_scrollback_for_extraction(&parsed.thread_id);
-        if scrollback_text.trim().is_empty() {
-            return Err(format!(
+        let unavailable = || {
+            format!(
                 "Cannot extract context from {}: no session resume or scrollback available",
                 parsed.agent_kind
-            ));
+            )
+        };
+        let mut attempts = Vec::new();
+        // The saved session holds more than the terminal shows, so it is asked
+        // first; an agent that cannot reopen one fails over to the scrollback.
+        let session = &parsed.session_ref.provider_session_id;
+        if !session.is_empty() && !session.starts_with('-') {
+            attempts.push(PromptAttempt {
+                resume: Some(session.clone()),
+                ..PromptAttempt::new("session", EXTRACTION_PROMPT.to_owned())
+            });
         }
-
-        let attempts = [100_000usize, 30_000, 10_000]
-            .into_iter()
-            .map(|cap| {
-                let level = match cap {
-                    100_000 => "100k",
-                    30_000 => "30k",
-                    _ => "10k",
-                };
-                PromptAttempt::new(
+        let scrollback_text = self.read_scrollback_for_extraction(&parsed.thread_id);
+        let has_scrollback = !scrollback_text.trim().is_empty();
+        if has_scrollback {
+            for (level, cap) in [("100k", 100_000), ("30k", 30_000), ("10k", 10_000)] {
+                attempts.push(PromptAttempt::new(
                     level,
                     build_scrollback_extraction_prompt(&scrollback_text, cap),
-                )
-            })
-            .collect::<Vec<_>>();
+                ));
+            }
+        }
+        if attempts.is_empty() {
+            return Err(unavailable());
+        }
 
-        let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            parsed.project_location.execution_cwd(),
-            parsed.selection.as_ref(),
-            attempts,
-            &cancel_flag,
-            EXTRACTION_TIMEOUT,
-        )?;
+        let raw = self
+            .run_with_fallback(
+                &OneShotTarget {
+                    agent_kind: &parsed.agent_kind,
+                    cwd: parsed.project_location.execution_cwd(),
+                    selection: parsed.selection.as_ref(),
+                    lane: OneShotLane::Project,
+                },
+                attempts,
+                &cancel_flag,
+                EXTRACTION_TIMEOUT,
+            )
+            .map_err(|error| {
+                if has_scrollback || cancel_flag.load(Ordering::Acquire) {
+                    error
+                } else {
+                    unavailable()
+                }
+            })?;
         let summary = clean_extraction(&raw);
         if summary.is_empty() {
-            return Err("Context extraction from scrollback returned empty result".to_owned());
+            return Err("Context extraction returned an empty result".to_owned());
         }
 
         let mut out = json!({
@@ -1093,6 +1174,84 @@ impl GenerationService {
             map.insert("worktreePath".to_owned(), Value::String(wt));
         }
         Ok(out)
+    }
+
+    /// Each candidate's answer in candidate order; a terminal thread has no
+    /// transcript to send, so its scrollback stands in.
+    fn collect_responses<'a>(
+        &self,
+        parsed: &'a JudgeExperimentSnapshotPayload,
+    ) -> Result<Vec<(&'a str, String)>, String> {
+        const MISMATCH: &str = "Chat response candidates must match experiment candidates";
+        let responses = parsed.responses.as_deref().ok_or(MISMATCH)?;
+        let by_thread: HashMap<&str, &str> = responses
+            .iter()
+            .map(|entry| (entry.thread_id.as_str(), entry.response.as_str()))
+            .collect();
+        if responses.len() != parsed.candidates.len() || by_thread.len() != responses.len() {
+            return Err(MISMATCH.to_owned());
+        }
+        parsed
+            .candidates
+            .iter()
+            .map(|candidate| {
+                let thread_id = candidate.thread_id.as_str();
+                let mut text = by_thread.get(thread_id).ok_or(MISMATCH)?.trim().to_owned();
+                if text.is_empty() {
+                    text = self
+                        .read_scrollback_for_extraction(thread_id)
+                        .trim()
+                        .to_owned();
+                }
+                if text.is_empty() {
+                    return Err(format!(
+                        "No chat response is available for experiment candidate {thread_id}."
+                    ));
+                }
+                self.publish_judge_progress(
+                    &parsed.experiment_id,
+                    json!({
+                        "kind": "captured-response",
+                        "threadId": thread_id,
+                        "characters": text.encode_utf16().count(),
+                    }),
+                );
+                Ok((thread_id, text))
+            })
+            .collect()
+    }
+
+    fn build_change_snapshot(
+        &self,
+        experiment_id: &str,
+        payload: &Value,
+    ) -> Result<(Vec<String>, Vec<DiffStats>, String), String> {
+        let git = self
+            .experiments
+            .as_deref()
+            .ok_or("Experiment worktrees are unavailable.")?;
+        let (hash, candidates) = git.capture_experiment_candidates(payload, |candidate| {
+            let mut progress = json!({
+                "kind": "captured",
+                "threadId": candidate.thread_id,
+                "files": candidate.files,
+                "insertions": candidate.insertions,
+                "deletions": candidate.deletions,
+            });
+            if let Some(omitted) = candidate.omitted_files {
+                progress["omittedFiles"] = json!(omitted);
+            }
+            self.publish_judge_progress(experiment_id, progress);
+        })?;
+        if candidates.iter().all(|c| c.diff.trim().is_empty()) {
+            return Err("The candidates have not made any changes yet.".to_owned());
+        }
+        let stats = candidates
+            .iter()
+            .map(|c| count_unified_diff_stats(&c.diff))
+            .collect();
+        let diffs = candidates.into_iter().map(|c| c.diff).collect();
+        Ok((diffs, stats, hash))
     }
 
     fn read_scrollback_for_extraction(&self, thread_id: &str) -> String {
@@ -1120,15 +1279,15 @@ impl GenerationService {
         let parsed: JudgeExperimentSnapshotPayload =
             serde_json::from_value(payload.clone()).map_err(|e| format!("Invalid payload: {e}"))?;
         if parsed.prompt.trim().is_empty() {
-            return Err("Experiment judge prompt must not be empty.".to_owned());
+            return Err("Experiment prompt must not be blank".to_owned());
         }
         if parsed.candidates.len() < 2 {
-            return Err("At least two candidates are required for experiment judging.".to_owned());
+            return Err("Experiment judge requires at least two candidates".to_owned());
         }
         let mut seen_threads = HashSet::with_capacity(parsed.candidates.len());
         for cand in &parsed.candidates {
             if !seen_threads.insert(cand.thread_id.as_str()) {
-                return Err("Experiment candidate threadIds must be unique.".to_owned());
+                return Err("Experiment candidate thread ids must be unique".to_owned());
             }
         }
 
@@ -1158,17 +1317,17 @@ impl GenerationService {
         };
 
         let (candidate_payloads, candidate_stats, snapshot_hash) = if judge_mode == "responses" {
-            build_response_snapshot(&parsed.candidates, parsed.responses.as_deref())?
+            let responses = self.collect_responses(&parsed)?;
+            build_response_snapshot(&responses)
         } else {
-            build_change_snapshot(
-                &parsed.project_location,
-                &parsed.base_commit,
-                &parsed.candidates,
-            )?
+            self.build_change_snapshot(&parsed.experiment_id, payload)?
         };
+        self.publish_judge_progress(&parsed.experiment_id, json!({ "kind": "judging" }));
 
-        let workspace_dir =
-            tempfile::tempdir().map_err(|e| format!("Failed to create judge workspace: {e}"))?;
+        let workspace_dir = judge_workspace::JudgeWorkspace::create(
+            &parsed.project_location,
+            &judge_workspace::make_in_distro,
+        )?;
         write_judge_workspace(
             workspace_dir.path(),
             &parsed.prompt,
@@ -1208,9 +1367,12 @@ impl GenerationService {
 
         let workspace_cwd = workspace_dir.path().to_string_lossy().into_owned();
         let raw = self.run_with_fallback(
-            &parsed.agent_kind,
-            &workspace_cwd,
-            parsed.selection.as_ref(),
+            &OneShotTarget {
+                agent_kind: &parsed.agent_kind,
+                cwd: &workspace_cwd,
+                selection: parsed.selection.as_ref(),
+                lane: OneShotLane::ReadOnlyWorkspace,
+            },
             attempts,
             &cancel_flag,
             JUDGE_TIMEOUT,
@@ -1244,6 +1406,39 @@ impl GenerationService {
     }
 }
 
+impl ReviewGuideWriter for GenerationService {
+    fn check(&self, agent_kind: &str) -> Result<(), String> {
+        if super::providers::one_shot::reads_workspace_only(agent_kind) {
+            Ok(())
+        } else {
+            Err("Select a guide writer that supports an enforced read-only workspace.".to_owned())
+        }
+    }
+
+    fn write(
+        &self,
+        agent_kind: &str,
+        cwd: &str,
+        selection: &Value,
+        prompt: String,
+    ) -> Result<String, String> {
+        self.check(agent_kind)?;
+        let selection: Option<ModelSelection> = serde::Deserialize::deserialize(selection)
+            .map_err(|e| format!("Invalid model selection: {e}"))?;
+        self.run_with_fallback(
+            &OneShotTarget {
+                agent_kind,
+                cwd,
+                selection: selection.as_ref(),
+                lane: OneShotLane::ReadOnlyWorkspace,
+            },
+            vec![PromptAttempt::new("checkout", prompt)],
+            &Arc::new(AtomicBool::new(false)),
+            REVIEW_GUIDE_TIMEOUT,
+        )
+    }
+}
+
 fn cancel_all_in_map(map: &Mutex<HashMap<String, Arc<AtomicBool>>>) {
     let guard = lock_unpoisoned(map);
     for flag in guard.values() {
@@ -1267,19 +1462,48 @@ fn req_non_empty_str<'a>(payload: &'a Value, key: &str) -> Result<&'a str, Strin
 struct PromptAttempt {
     level: &'static str,
     prompt: String,
+    /// The saved session to ask, instead of a fresh run.
+    resume: Option<String>,
+    /// This prompt leaves material out, so it only stands in for one that was
+    /// too big to send. Another failure has to reach the user: an answer
+    /// written without the diff would look like any other.
+    only_if_oversized: bool,
 }
 
 impl PromptAttempt {
     fn new(level: &'static str, prompt: String) -> Self {
-        Self { level, prompt }
+        Self {
+            level,
+            prompt,
+            resume: None,
+            only_if_oversized: false,
+        }
     }
+
+    fn smaller(level: &'static str, prompt: String) -> Self {
+        Self {
+            only_if_oversized: true,
+            ..Self::new(level, prompt)
+        }
+    }
+}
+
+/// Whether a run failed because the command line could not carry the prompt:
+/// the launch's own budget, or the system refusing to start the process
+/// (`E2BIG` on Unix, `ERROR_FILENAME_EXCED_RANGE` on Windows).
+fn is_prompt_too_long(error: &str) -> bool {
+    let os_error = if cfg!(windows) {
+        "(os error 206)"
+    } else {
+        "(os error 7)"
+    };
+    error == super::providers::one_shot::PROMPT_TOO_LONG
+        || (error.starts_with("Failed to spawn process:") && error.ends_with(os_error))
 }
 
 fn run_one_shot_with_fallback(
     runner: &dyn OneShotRunner,
-    provider_id: &str,
-    cwd: &str,
-    selection: Option<&ModelSelection>,
+    mut request: OneShotRequest,
     attempts: &[PromptAttempt],
     cancel_flag: &Arc<AtomicBool>,
     timeout: Duration,
@@ -1292,15 +1516,10 @@ fn run_one_shot_with_fallback(
         if cancel_flag.load(Ordering::Acquire) {
             return Err("Generation request was cancelled.".to_owned());
         }
-        let has_next = idx + 1 < attempts.len();
-        match runner.run_one_shot(
-            provider_id,
-            cwd,
-            (resolve_model(selection), resolve_effort(selection)),
-            &attempt.prompt,
-            Arc::clone(cancel_flag),
-            timeout,
-        ) {
+        let next = attempts.get(idx + 1);
+        request.prompt.clone_from(&attempt.prompt);
+        request.resume.clone_from(&attempt.resume);
+        match runner.run_one_shot(&request, Arc::clone(cancel_flag), timeout) {
             Ok(output) => return Ok(output),
             Err(err) => {
                 if cancel_flag.load(Ordering::Acquire) || is_abort_message(&err) {
@@ -1311,7 +1530,12 @@ fn run_one_shot_with_fallback(
                 } else {
                     err
                 };
-                if !has_next {
+                let may_retry = next.is_some_and(|next| {
+                    !next.only_if_oversized
+                        || is_prompt_too_long(&last_error)
+                        || super::providers::one_shot::retries_any_failure(&request.kind)
+                });
+                if !may_retry {
                     return Err(last_error);
                 }
             }
@@ -1749,82 +1973,76 @@ struct ParsedJudgement {
 
 fn parse_judge_response(raw: &str, candidate_count: usize) -> Result<ParsedJudgement, String> {
     if candidate_count < 2 {
-        return Err("At least two candidates are required for experiment judging.".to_owned());
+        return Err("Experiment judge requires at least two candidates".to_owned());
     }
     let cleaned = unwrap_fenced_block(&strip_thinking_blocks(raw));
     let value: Value = serde_json::from_str(&cleaned)
-        .map_err(|e| format!("Experiment judge returned invalid JSON: {e}"))?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| "Experiment judge response must be a JSON object".to_owned())?;
+        .map_err(|_| "Experiment judge returned invalid JSON".to_owned())?;
+    let invalid_shape = || "Experiment judge returned an invalid response shape".to_owned();
+    let empty_rationale = || "Experiment judge returned an empty rationale".to_owned();
+    let obj = value.as_object().ok_or_else(invalid_shape)?;
 
     for key in obj.keys() {
         if !matches!(key.as_str(), "winner" | "winnerRationale" | "assessments") {
-            return Err(format!("Experiment judge returned unexpected field: {key}"));
+            return Err(invalid_shape());
         }
     }
 
     let winner_num = obj
         .get("winner")
         .and_then(Value::as_i64)
-        .ok_or_else(|| "Experiment judge winner must be an integer".to_owned())?;
+        .ok_or_else(invalid_shape)?;
     if winner_num < 1 || winner_num > candidate_count as i64 {
         return Err(format!(
-            "Experiment judge winner {winner_num} out of range 1..={candidate_count}"
+            "Experiment judge winner must be between 1 and {candidate_count}"
         ));
     }
 
     let raw_rationale = obj
         .get("winnerRationale")
         .and_then(Value::as_str)
-        .ok_or_else(|| "Experiment judge winnerRationale must be a string".to_owned())?;
+        .ok_or_else(invalid_shape)?;
     let rationale = normalize_whitespace(raw_rationale);
     if rationale.is_empty() {
-        return Err("Experiment judge winnerRationale must not be empty".to_owned());
+        return Err(empty_rationale());
     }
 
     let raw_assessments = obj
         .get("assessments")
         .and_then(Value::as_array)
-        .ok_or_else(|| "Experiment judge assessments must be an array".to_owned())?;
+        .ok_or_else(invalid_shape)?;
     if raw_assessments.len() != candidate_count {
-        return Err("Experiment judge assessments count does not match candidates".to_owned());
+        return Err(invalid_shape());
     }
 
     let mut parsed_assessments = Vec::with_capacity(candidate_count);
     for item in raw_assessments {
-        let item_obj = item
-            .as_object()
-            .ok_or_else(|| "Experiment judge assessment must be an object".to_owned())?;
+        let item_obj = item.as_object().ok_or_else(invalid_shape)?;
         for key in item_obj.keys() {
             if !matches!(key.as_str(), "solution" | "rationale") {
-                return Err(format!(
-                    "Experiment judge assessment returned unexpected field: {key}"
-                ));
+                return Err(invalid_shape());
             }
         }
         let solution_num = item_obj
             .get("solution")
             .and_then(Value::as_i64)
-            .ok_or_else(|| "Experiment judge assessment solution must be an integer".to_owned())?;
+            .ok_or_else(invalid_shape)?;
         if solution_num < 1 || solution_num > candidate_count as i64 {
-            return Err("Experiment judge assessment solution out of range".to_owned());
+            return Err(invalid_shape());
         }
         let text = item_obj
             .get("rationale")
             .and_then(Value::as_str)
             .map(normalize_whitespace)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Experiment judge assessment rationale must not be empty".to_owned())?;
+            .ok_or_else(empty_rationale)?;
         parsed_assessments.push(((solution_num - 1) as usize, text));
     }
 
     parsed_assessments.sort_by_key(|(idx, _)| *idx);
     for (expected, (actual, _)) in parsed_assessments.iter().enumerate() {
         if *actual != expected {
-            return Err(
-                "Experiment judge assessments must cover every solution 1..=N once".to_owned(),
-            );
+            return Err(invalid_shape());
         }
     }
 
@@ -2032,12 +2250,7 @@ fn run_git_raw(location: &ProjectLocation, args: &[&str]) -> Result<std::process
         ProjectLocation::Wsl {
             distro, linux_path, ..
         } if cfg!(windows) => super::binary_exec::hidden_command("wsl.exe")
-            .arg("-d")
-            .arg(distro)
-            .arg("--cd")
-            .arg(linux_path)
-            .arg("--exec")
-            .arg("git")
+            .args(super::wsl::exec_args(distro, Some(linux_path), ["git"]))
             .args(args)
             .output()
             .map_err(|e| format!("Failed to invoke git in WSL: {e}")),
@@ -2196,81 +2409,17 @@ fn count_unified_diff_stats(diff: &str) -> DiffStats {
     stats
 }
 
-fn build_response_snapshot(
-    candidates: &[ExperimentSnapshotCandidateInput],
-    responses: Option<&[ExperimentResponseCandidateInput]>,
-) -> Result<(Vec<String>, Vec<DiffStats>, String), String> {
-    let responses = responses
-        .ok_or_else(|| "Chat response candidates must match experiment candidates".to_owned())?;
-    if responses.len() != candidates.len() {
-        return Err("Chat response candidates must match experiment candidates".to_owned());
-    }
-    let mut by_thread: HashMap<&str, &str> = HashMap::with_capacity(responses.len());
-    for entry in responses {
-        if by_thread
-            .insert(entry.thread_id.as_str(), entry.response.as_str())
-            .is_some()
-        {
-            return Err("Chat response candidates must match experiment candidates".to_owned());
-        }
-    }
-
-    let mut payloads = Vec::with_capacity(candidates.len());
-    let mut stats = Vec::with_capacity(candidates.len());
+fn build_response_snapshot(responses: &[(&str, String)]) -> (Vec<String>, Vec<DiffStats>, String) {
     let mut hasher = Sha256::new();
-    for cand in candidates {
-        let text = by_thread
-            .get(cand.thread_id.as_str())
-            .copied()
-            .ok_or_else(|| {
-                "Chat response candidates must match experiment candidates".to_owned()
-            })?;
-        hasher.update(cand.thread_id.as_bytes());
+    for (thread_id, text) in responses {
+        hasher.update(thread_id.as_bytes());
         hasher.update(b"\0");
         hasher.update(text.as_bytes());
         hasher.update(b"\0");
-        payloads.push(text.to_owned());
-        stats.push(DiffStats::default());
     }
-    let digest = hex_digest(hasher.finalize());
-    Ok((payloads, stats, digest))
-}
-
-fn build_change_snapshot(
-    project_location: &ProjectLocation,
-    base_commit: &str,
-    candidates: &[ExperimentSnapshotCandidateInput],
-) -> Result<(Vec<String>, Vec<DiffStats>, String), String> {
-    let mut diffs = Vec::with_capacity(candidates.len());
-    let mut stats = Vec::with_capacity(candidates.len());
-    let mut hasher = Sha256::new();
-    let mut any_non_empty = false;
-
-    for cand in candidates {
-        let diff = if let Some(wt_path) = cand.worktree_path.as_deref() {
-            let wt_loc = project_location.with_worktree_path(wt_path);
-            run_git_command(&wt_loc, &["diff", base_commit])?
-        } else {
-            let range = format!("{base_commit}..{}", cand.branch);
-            run_git_command(project_location, &["diff", &range])?
-        };
-        if !diff.trim().is_empty() {
-            any_non_empty = true;
-        }
-        let diff_stats = count_unified_diff_stats(&diff);
-        hasher.update(cand.thread_id.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(diff.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(b"0\0");
-        diffs.push(diff);
-        stats.push(diff_stats);
-    }
-
-    if !any_non_empty {
-        return Err("No changes found across experiment candidates.".to_owned());
-    }
-    Ok((diffs, stats, hex_digest(hasher.finalize())))
+    let payloads: Vec<String> = responses.iter().map(|(_, text)| text.clone()).collect();
+    let stats = vec![DiffStats::default(); payloads.len()];
+    (payloads, stats, hex_digest(hasher.finalize()))
 }
 
 fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
@@ -2498,7 +2647,7 @@ fn decode_utf16le_base64(b64: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-fn now_iso_utc() -> String {
+pub(super) fn now_iso_utc() -> String {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -2543,6 +2692,8 @@ mod tests {
     struct ScriptedRunner {
         calls: Mutex<Vec<String>>,
         efforts: Mutex<Vec<Option<String>>>,
+        resumes: Mutex<Vec<Option<String>>>,
+        lanes: Mutex<Vec<OneShotLane>>,
         handler: ScriptedHandler,
     }
 
@@ -2564,6 +2715,8 @@ mod tests {
             Arc::new(Self {
                 calls: Mutex::new(Vec::new()),
                 efforts: Mutex::new(Vec::new()),
+                resumes: Mutex::new(Vec::new()),
+                lanes: Mutex::new(Vec::new()),
                 handler: Box::new(f),
             })
         }
@@ -2576,16 +2729,22 @@ mod tests {
     impl OneShotRunner for ScriptedRunner {
         fn run_one_shot(
             &self,
-            provider_id: &str,
-            cwd: &str,
-            selection: (Option<&str>, Option<&str>),
-            prompt: &str,
+            request: &OneShotRequest,
             cancel_flag: Arc<AtomicBool>,
             timeout: Duration,
         ) -> Result<String, String> {
-            lock_unpoisoned(&self.calls).push(prompt.to_owned());
-            lock_unpoisoned(&self.efforts).push(selection.1.map(str::to_owned));
-            (self.handler)(provider_id, cwd, selection.0, prompt, cancel_flag, timeout)
+            lock_unpoisoned(&self.calls).push(request.prompt.clone());
+            lock_unpoisoned(&self.efforts).push(request.selection.effort.clone());
+            lock_unpoisoned(&self.resumes).push(request.resume.clone());
+            lock_unpoisoned(&self.lanes).push(request.lane);
+            (self.handler)(
+                &request.kind,
+                &request.cwd,
+                request.selection.model.as_deref(),
+                &request.prompt,
+                cancel_flag,
+                timeout,
+            )
         }
     }
 
@@ -2608,6 +2767,83 @@ mod tests {
             max_concurrent,
         );
         (service, scrollback)
+    }
+
+    #[test]
+    fn a_saved_session_is_summarized_before_its_scrollback() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let answers = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::clone(&answers);
+        let runner = ScriptedRunner::new(move |_, _, _, _, _, _| {
+            // The second and third extractions find their session gone.
+            if matches!(asked.fetch_add(1, Ordering::SeqCst), 1 | 2) {
+                Err("No conversation found".to_owned())
+            } else {
+                Ok("the summary".to_owned())
+            }
+        });
+        let (service, scrollback) = make_test_service(Arc::clone(&runner), temp.path(), 1);
+        let payload = json!({
+            "threadId": "t", "agentKind": "claude",
+            "sessionRef": {"providerSessionId": "s-1"},
+            "projectLocation": {"kind": "posix", "path": "/p"},
+        });
+
+        let resumed = service.handle_extract_context(&payload).expect("resumed");
+        assert_eq!(resumed["summary"], "the summary");
+        assert_eq!(resumed["sourceSessionId"], "s-1");
+        assert_eq!(runner.recorded_prompts(), [EXTRACTION_PROMPT]);
+
+        let lost = service
+            .handle_extract_context(&payload)
+            .expect_err("nothing left");
+        assert!(lost.contains("no session resume or scrollback"), "{lost}");
+        scrollback.append_output("t", "$ cargo test".to_owned(), 12, "i", None, None);
+        let read = service
+            .handle_extract_context(&payload)
+            .expect("scrollback");
+        assert_eq!(read["summary"], "the summary");
+        let resumes = lock_unpoisoned(&runner.resumes).clone();
+        assert_eq!(resumes[0].as_deref(), Some("s-1"));
+        assert_eq!(resumes[2].as_deref(), Some("s-1"));
+        assert_eq!(resumes[3..], [None]);
+    }
+
+    #[test]
+    fn a_review_guide_is_written_only_by_an_agent_held_to_reading() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let runner = ScriptedRunner::new(|kind, cwd, model, prompt, _, timeout| {
+            assert_eq!(
+                (kind, cwd, model, prompt),
+                ("claude", "/checkout", Some("m"), "write")
+            );
+            assert_eq!(timeout, Duration::from_secs(600));
+            Ok("the guide".to_owned())
+        });
+        let (service, _) = make_test_service(Arc::clone(&runner), temp.path(), 1);
+        let write = |agent_kind: &str, selection: Value| {
+            ReviewGuideWriter::write(
+                &service,
+                agent_kind,
+                "/checkout",
+                &selection,
+                "write".to_owned(),
+            )
+        };
+
+        assert_eq!(
+            write("claude", json!({ "model": "m" })).as_deref(),
+            Ok("the guide")
+        );
+        assert_eq!(
+            *lock_unpoisoned(&runner.lanes),
+            [OneShotLane::ReadOnlyWorkspace]
+        );
+        // A command that cannot be held to reading is never started.
+        assert!(write("codex", Value::Null).is_err());
+        assert_eq!(runner.recorded_prompts().len(), 1);
+        service.clean_shutdown();
+        assert!(write("claude", Value::Null).is_err());
     }
 
     #[test]
@@ -2698,6 +2934,24 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_verdict_is_reported_with_a_catalog_message() {
+        let reason = |raw: &str| parse_judge_response(raw, 2).err().unwrap_or_default();
+        assert_eq!(reason("nope"), "Experiment judge returned invalid JSON");
+        assert_eq!(
+            reason(r#"{"winner":1}"#),
+            "Experiment judge returned an invalid response shape"
+        );
+        assert_eq!(
+            reason(r#"{"winner":3,"winnerRationale":"x","assessments":[]}"#),
+            "Experiment judge winner must be between 1 and 2"
+        );
+        assert_eq!(
+            reason(r#"{"winner":1,"winnerRationale":" ","assessments":[]}"#),
+            "Experiment judge returned an empty rationale"
+        );
+    }
+
+    #[test]
     fn utility_effort_is_preserved_across_fallback_attempts() {
         let runner = ScriptedRunner::new(|_, _, model, prompt, _, _| {
             assert_eq!(model, Some("gpt-test"));
@@ -2725,14 +2979,62 @@ mod tests {
             *lock_unpoisoned(&runner.efforts),
             vec![Some("high".to_owned()); 2]
         );
-        assert_eq!(resolve_effort(None), None);
-        assert_eq!(
-            resolve_effort(Some(&ModelSelection {
-                model: None,
-                effort: Some(String::new())
-            })),
-            None
-        );
+    }
+
+    #[test]
+    fn a_commit_message_drops_the_diff_only_when_the_prompt_cannot_be_sent() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).expect("repo dir");
+        let location = ProjectLocation::Posix {
+            path: repo.to_string_lossy().into_owned(),
+        };
+        run_git_command(&location, &["init", "-q"]).expect("git init");
+        std::fs::write(repo.join("new.txt"), "secret sauce\n").expect("file");
+
+        let generate = |kind: &str, failure: &str| {
+            let failure = failure.to_owned();
+            let runner = ScriptedRunner::new(move |_, _, _, prompt, _, _| {
+                if prompt.contains("secret sauce") {
+                    Err(failure.clone())
+                } else {
+                    Ok("chore: add a file".to_owned())
+                }
+            });
+            let data = tempfile::tempdir().expect("data");
+            let (service, _) = make_test_service(Arc::clone(&runner), data.path(), 4);
+            let result = service.dispatch(
+                "generateCommitMessage",
+                &json!({
+                    "projectLocation": { "kind": "posix", "path": repo.to_string_lossy() },
+                    "agentKind": kind,
+                }),
+            );
+            (result, runner.recorded_prompts().len())
+        };
+
+        for failure in ["Agent timed out", "You are not signed in."] {
+            let (result, runs) = generate("codex", failure);
+            assert_eq!(result.expect_err("the failure reaches the user"), failure);
+            assert_eq!(runs, 1);
+        }
+        let refused = if cfg!(windows) {
+            "Failed to spawn process: The filename or extension is too long. (os error 206)"
+        } else {
+            "Failed to spawn process: Argument list too long (os error 7)"
+        };
+        for failure in [super::super::providers::one_shot::PROMPT_TOO_LONG, refused] {
+            let (result, runs) = generate("codex", failure);
+            assert_eq!(
+                result.expect("files-only run")["message"],
+                "chore: add a file"
+            );
+            assert_eq!(runs, 2);
+        }
+        // An agent with no command line to overflow tries smaller after anything.
+        let (result, runs) = generate("opencode", "Agent timed out");
+        result.expect("files-only run");
+        assert_eq!(runs, 2);
     }
 
     #[test]
@@ -2846,6 +3148,99 @@ mod tests {
             }),
         );
         assert!(post_shutdown.is_err());
+    }
+
+    #[test]
+    fn judging_compares_the_same_snapshot_that_merging_checks() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        let location = ProjectLocation::Posix {
+            path: repo.to_string_lossy().into_owned(),
+        };
+        let git = |args: &[&str]| run_git_command(&location, args).expect("git");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Test User"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join("app.txt"), "base\n").expect("file");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]).trim().to_owned();
+
+        let events = Arc::new(crate::events::EventBus::new());
+        let workspace = Arc::new(GitWorkspaceService::new(
+            temp.path().join("data"),
+            Arc::clone(&events),
+            |_| Ok(()),
+        ));
+        let project = json!({ "kind": "posix", "path": repo.to_string_lossy() });
+        let created = workspace
+            .dispatch(
+                "createExperimentWorktrees",
+                &json!({
+                    "projectLocation": project,
+                    "sourceBranch": "main",
+                    "baseCommit": base,
+                    "candidates": [
+                        { "threadId": "t-1", "branch": "exp/one", "ownerToken": "tok-1" },
+                        { "threadId": "t-2", "branch": "exp/two", "ownerToken": "tok-2" },
+                    ],
+                }),
+            )
+            .expect("worktrees");
+        let tree = |index: usize| {
+            created["candidates"][index]["path"]
+                .as_str()
+                .expect("path")
+                .to_owned()
+        };
+        std::fs::write(Path::new(&tree(0)).join("app.txt"), "changed\n").expect("edit");
+        // The second candidate only adds a file it never staged.
+        std::fs::write(Path::new(&tree(1)).join("added.txt"), "brand new\n").expect("add");
+
+        let runner = ScriptedRunner::new(|_, cwd, _, _, _, _| {
+            let added = std::fs::read_to_string(Path::new(cwd).join("solution-2.patch"))
+                .expect("second patch");
+            assert!(added.contains("+brand new"), "{added}");
+            Ok(r#"{"winner":2,"winnerRationale":"Adds it.","assessments":[{"solution":1,"rationale":"Edits."},{"solution":2,"rationale":"Adds."}]}"#.to_owned())
+        });
+        let (service, _) = make_test_service(runner, temp.path(), 4);
+        let service = service
+            .with_settings_events(Arc::clone(&events))
+            .with_experiments(Arc::clone(&workspace));
+        let payload = json!({
+            "experimentId": "exp-1",
+            "projectLocation": project,
+            "baseCommit": base,
+            "agentKind": "provider-a",
+            "prompt": "Do the thing",
+            "candidates": [
+                { "threadId": "t-1", "branch": "exp/one", "ownerToken": "tok-1", "worktreePath": tree(0) },
+                { "threadId": "t-2", "branch": "exp/two", "ownerToken": "tok-2", "worktreePath": tree(1) },
+            ],
+        });
+        let (_, frames) = events.subscribe_v3(true);
+        let judged = service
+            .dispatch("judgeExperimentSnapshot", &payload)
+            .expect("judge");
+        let checked = workspace
+            .dispatch("captureExperimentSnapshot", &payload)
+            .expect("capture");
+        assert_eq!(judged["hash"], checked["hash"]);
+        assert_eq!(judged["winnerThreadId"], "t-2");
+
+        let progress: Vec<Value> = std::iter::from_fn(|| frames.try_recv().ok())
+            .filter_map(|message| match message {
+                crate::events::BusMessage::Desktop(_, event) => Some((*event).clone()),
+                _ => None,
+            })
+            .filter(|event| event["type"] == "experiment-judge-progress")
+            .collect();
+        let text = json!(progress).to_string();
+        assert_eq!(progress.len(), 3, "{text}");
+        assert!(text.contains(r#""kind":"captured""#), "{text}");
+        assert!(text.contains(r#""kind":"judging""#), "{text}");
     }
 
     #[test]

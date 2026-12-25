@@ -16,6 +16,8 @@ final class AppSession {
 
     // MARK: - Observable surface (screens)
 
+    var scheduleRevision: UInt64 = 0
+
     var phase: SessionPhase {
         get { state.phase }
         set { state.phase = newValue }

@@ -1,10 +1,10 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
-import { useState, type ReactNode } from "react";
-import { Disclosure, Skeleton, Tooltip } from "@heroui/react";
-import { Info } from "lucide-react";
+import { useState } from "react";
+import { Disclosure, Skeleton } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ProfileCostStats, ProfileCostTotals } from "@/shared/contracts/costHistory";
-import { Button, LightballTabs, Select, type LightballTab } from "@/renderer/components/common";
+import { LightballTabs, Select, type LightballTab } from "@/renderer/components/common";
+import { InfoTooltip } from "@/renderer/components/common/InfoTooltip";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { formatCompact, formatCost } from "../format";
 import {
@@ -18,28 +18,6 @@ import {
 import { CostModelDialog } from "./CostModelDialog";
 import { CostTypeShareSection } from "./CostShareBar";
 import { CostTrend, type CostTrendPoint, type CostTrendSeries } from "./CostTrend";
-
-function CostInfoTooltip({ label, children }: { label: string; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <Tooltip delay={250} isOpen={open} onOpenChange={setOpen} shouldCloseOnPress={false}>
-      <Button
-        isIconOnly
-        size="sm"
-        variant="ghost"
-        aria-label={label}
-        aria-expanded={open}
-        className="size-6 min-h-6 min-w-6 text-muted"
-        onPress={() => setOpen((prev) => !prev)}
-      >
-        <Info className="size-3.5" aria-hidden />
-      </Button>
-      <Tooltip.Content placement="top" className="max-w-72 space-y-1.5 text-xs leading-relaxed">
-        {children}
-      </Tooltip.Content>
-    </Tooltip>
-  );
-}
 
 function CostHistorySkeleton() {
   return (
@@ -513,7 +491,7 @@ export function CostHistory({
           <h2 className="text-sm font-semibold">
             <Trans>Recorded token categories</Trans>
           </h2>
-          <CostInfoTooltip label={t`About recorded token categories`}>
+          <InfoTooltip label={t`About recorded token categories`}>
             <p>
               <Trans>
                 Categories cover {totals.categorizedTokens.toLocaleString(locale)} of{" "}
@@ -526,7 +504,7 @@ export function CostHistory({
                 Input, output and cache categories do not overlap. Reasoning is included in output.
               </Trans>
             </p>
-          </CostInfoTooltip>
+          </InfoTooltip>
         </div>
         <dl className="grid grid-cols-2 gap-3 @min-[480px]:grid-cols-3 @min-[880px]:grid-cols-6">
           {categoryTiles.map(({ label, value, title }) => (
@@ -626,13 +604,13 @@ export function CostHistory({
             <h2 className="text-sm font-semibold">
               <Trans>Cost breakdown</Trans>
             </h2>
-            <CostInfoTooltip label={t`About cost breakdown`}>
+            <InfoTooltip label={t`About cost breakdown`}>
               <p>
                 <Trans>
                   Unpriced tokens have neither a provider-reported cost nor an API estimate.
                 </Trans>
               </p>
-            </CostInfoTooltip>
+            </InfoTooltip>
           </div>
           <Select
             options={[
@@ -826,14 +804,14 @@ export function CostHistory({
           </dt>
           <dd>{unknown}</dd>
         </dl>
-        <CostInfoTooltip label={t`About subscription bill`}>
+        <InfoTooltip label={t`About subscription bill`}>
           <p>
             <Trans>
               Estimates and provider-reported costs are separate views of usage; do not add them
               together. Subscription invoices are not collected.
             </Trans>
           </p>
-        </CostInfoTooltip>
+        </InfoTooltip>
       </div>
 
       <Disclosure className="border-t border-[var(--hairline-soft)] pt-4">

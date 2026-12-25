@@ -33,6 +33,6 @@ describe("full inventory support ledger", () => {
     expect(snapshot.missing.httpRouteIds).toEqual([]);
     expect(snapshot.missing.procedureNames).toEqual([]);
     expect(snapshot.counts.route.positive).toBe(136);
-    expect(snapshot.counts.procedure.positive).toBe(195);
+    expect(snapshot.counts.procedure.positive).toBe(201);
   });
 });

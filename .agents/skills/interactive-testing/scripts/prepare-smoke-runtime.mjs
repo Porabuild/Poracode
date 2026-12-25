@@ -1,4 +1,3 @@
-import { withHeavyGate } from "../../../../scripts/heavy-run-gate.mjs";
 import { prepareSmokeRuntime } from "./poracode-smoke-runtime.mjs";
 import { SMOKE_RENDERER_MODES } from "./smoke-runner-cli.mjs";
 
@@ -18,29 +17,12 @@ if (rendererMode !== undefined && !(rendererMode in RENDERER_MODES_BY_ARG)) {
   throw new Error(`Unknown renderer mode: ${rendererMode}`);
 }
 
-await withHeavyGate(
-  async (gateEnv) => {
-    const previous = {};
-    for (const [key, value] of Object.entries(gateEnv)) {
-      previous[key] = process.env[key];
-      process.env[key] = value;
-    }
-    try {
-      await prepareSmokeRuntime({
-        repoRoot,
-        root,
-        ownerToken,
-        rendererViteHMR: rendererMode === "hmr",
-        ...(rendererMode === undefined
-          ? {}
-          : { rendererMode: RENDERER_MODES_BY_ARG[rendererMode] }),
-      });
-    } finally {
-      for (const [key, value] of Object.entries(previous)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    }
-  },
-  { command: "prepare-smoke-runtime.mjs", cwd: repoRoot },
-);
+// Each step takes its own turn: helper scripts queue only when they must compile,
+// and bundling shares the quick-check lane. Copying waits for nobody.
+await prepareSmokeRuntime({
+  repoRoot,
+  root,
+  ownerToken,
+  rendererViteHMR: rendererMode === "hmr",
+  ...(rendererMode === undefined ? {} : { rendererMode: RENDERER_MODES_BY_ARG[rendererMode] }),
+});

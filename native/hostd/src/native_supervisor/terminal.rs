@@ -12,7 +12,7 @@
 //!   `terminal-osc`, `terminal-exited`, plus `thread-output` / `thread-exited`
 //!   / `thread-reset`).
 //! - Host utility procedures (`getResourceAdmissionStatus`, `listWslDistros`,
-//!   `getAvailableWindowsShells`, `resolveLinkMetadata`).
+//!   `getAvailableWindowsShells`).
 //! - Workflow transcript and agent chat readers (`workflowGetRun`,
 //!   `workflowAgentChat`).
 //! - Cross-agent coordination (`getCrossagentRouting`,
@@ -20,7 +20,7 @@
 //!   `cancelCrossagentRun`) backed by [`SubagentRegistry`] and
 //!   [`HookCoordinator`].
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +47,11 @@ use crate::scrollback::{
     TerminalColumnChange, TerminalScrollbackPersistence, utf16_len,
 };
 
+mod script;
+mod workflow_chat;
+mod workflow_transcripts;
+pub(crate) use script::{ProjectScript, ShellExit, script_lines};
+
 /// Maximum in-memory live scrollback retained per terminal (UTF-16 code units).
 pub const MAX_TERMINAL_SCROLLBACK_CHARS: usize = MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS;
 /// Maximum UTF-16 code units returned by `controlWorkspaceTerminal` `"read"`.
@@ -56,11 +61,12 @@ pub const DEFAULT_TERMINAL_COLS: u16 = 120;
 /// Default PTY height when the client has not measured yet.
 pub const DEFAULT_TERMINAL_ROWS: u16 = 30;
 const MAX_RETAINED_SHELL_SNAPSHOTS: usize = 64;
-const RETAINED_SHELL_TTL: Duration = Duration::from_secs(5 * 60);
+const RETAINED_SHELL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
 const OVERLOAD_RETRY_AFTER_MS: u64 = 1_000;
 
 /// All supervisor IPC procedure names handled by [`TerminalAndCoreService`].
-pub const TERMINAL_AND_CORE_METHODS: [&str; 19] = [
+pub const TERMINAL_AND_CORE_METHODS: [&str; 18] = [
     "startShell",
     "writeTerminal",
     "resizeTerminal",
@@ -74,7 +80,6 @@ pub const TERMINAL_AND_CORE_METHODS: [&str; 19] = [
     "getResourceAdmissionStatus",
     "listWslDistros",
     "getAvailableWindowsShells",
-    "resolveLinkMetadata",
     "workflowGetRun",
     "workflowAgentChat",
     "getCrossagentRouting",
@@ -138,10 +143,38 @@ struct LiveTerminalSession {
     latest_title: Option<String>,
     latest_cwd: Option<String>,
     report_workspace_close: bool,
+    /// Where a saved script's exit status goes.
+    exit_slot: Option<ShellExit>,
     handle: Option<Arc<ExecdExecutionHandle>>,
     last_acked_gen_id: Option<String>,
     last_acked_byte: u64,
     latest_unacked_commit: Option<(String, u64)>,
+}
+
+impl LiveTerminalSession {
+    fn pending_output_ack(&mut self, generation: &str, high_water: u64) -> Option<(String, u64)> {
+        self.latest_unacked_commit = Some((generation.to_owned(), high_water));
+        if self.last_acked_gen_id.as_deref() != Some(generation)
+            || high_water.saturating_sub(self.last_acked_byte) >= TERMINAL_ACK_BATCH_BYTES
+        {
+            Some((generation.to_owned(), high_water))
+        } else {
+            None
+        }
+    }
+
+    fn output_ack_sent(&mut self, generation: &str, high_water: u64) {
+        if self
+            .latest_unacked_commit
+            .as_ref()
+            .is_some_and(|(current, byte)| current == generation && *byte >= high_water)
+            && (self.last_acked_gen_id.as_deref() != Some(generation)
+                || high_water > self.last_acked_byte)
+        {
+            self.last_acked_gen_id = Some(generation.to_owned());
+            self.last_acked_byte = high_water;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -172,7 +205,7 @@ struct ServiceState {
     routing_confirmations: HashMap<String, ConfirmationRecord>,
     settings_confirmations: HashMap<String, ConfirmationRecord>,
     admission_refusals: u64,
-    pending_shells: std::collections::HashSet<String>,
+    pending_shells: HashMap<String, String>,
 }
 
 impl ServiceState {
@@ -219,6 +252,15 @@ impl ServiceState {
         self.retained_order
             .retain(|key| self.retained.contains_key(key));
     }
+}
+
+/// What a terminal session belongs to.
+struct SessionOrigin {
+    is_shell: bool,
+    project_location: Option<ProjectLocation>,
+    worktree_path: Option<String>,
+    start_in_home: bool,
+    exit_slot: Option<ShellExit>,
 }
 
 struct ShellStartGuard<'a>(&'a Mutex<ServiceState>, String, &'a Condvar);
@@ -355,10 +397,13 @@ impl TerminalAndCoreService {
     ) -> Result<Arc<ExecdExecutionHandle>, String> {
         self.spawn_terminal_session(
             thread_id,
-            false,
-            project_location,
-            worktree_path,
-            false,
+            SessionOrigin {
+                is_shell: false,
+                project_location,
+                worktree_path,
+                start_in_home: false,
+                exit_slot: None,
+            },
             params,
         )
     }
@@ -372,7 +417,7 @@ impl TerminalAndCoreService {
     pub fn dispatch(&self, method: &str, payload: &Value) -> Result<Value, String> {
         match method {
             "startShell" => {
-                self.start_shell(payload)?;
+                self.start_shell(payload, None)?;
                 Ok(Value::Null)
             }
             "writeTerminal" => {
@@ -404,8 +449,9 @@ impl TerminalAndCoreService {
             }
             "getResourceAdmissionStatus" => Ok(self.get_resource_admission_status((0, 0), (0, 0))),
             "listWslDistros" => Ok(crate::managed_supervisor::wsl::list_distros()),
-            "getAvailableWindowsShells" => Ok(crate::managed_supervisor::shells::list_available()),
-            "resolveLinkMetadata" => self.resolve_link_metadata(payload),
+            "getAvailableWindowsShells" => {
+                Ok(crate::managed_supervisor::shells::list_with_versions())
+            }
             "workflowGetRun" => self.workflow_get_run(payload),
             "workflowAgentChat" => self.workflow_agent_chat(payload),
             "getCrossagentRouting" => Ok(self.get_crossagent_routing()),
@@ -451,16 +497,63 @@ impl TerminalAndCoreService {
     // Terminal / shell lifecycle
     // -----------------------------------------------------------------------
 
+    pub(super) fn close_worktree_terminals(&self, path: &str) -> Result<(), String> {
+        let terminals: Vec<_> = {
+            let (state, wait) = self
+                .shell_started
+                .wait_timeout_while(lock_unpoisoned(&self.state), Duration::from_secs(10), |s| {
+                    s.pending_shells
+                        .values()
+                        .any(|cwd| super::git_workspace::worktree_contains(path, cwd))
+                })
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if wait.timed_out() {
+                return Err(format!("Terminal still starting in {path}."));
+            }
+            state
+                .sessions
+                .iter()
+                .chain(&state.retiring_shells)
+                .filter_map(|(id, session)| {
+                    let shell = lock_unpoisoned(session);
+                    let recorded = shell.worktree_path.as_deref();
+                    let workspace = match &shell.project_location {
+                        Some(
+                            ProjectLocation::Windows { path, .. }
+                            | ProjectLocation::Posix { path, .. },
+                        ) => recorded.unwrap_or(path).to_owned(),
+                        Some(ProjectLocation::Wsl {
+                            distro, linux_path, ..
+                        }) => super::wsl::location_unc_path(distro, recorded.unwrap_or(linux_path)),
+                        None => return None,
+                    };
+                    (!shell.start_in_home
+                        && super::git_workspace::worktree_contains(path, &workspace))
+                    .then(|| (id.clone(), Arc::clone(session)))
+                })
+                .collect()
+        };
+        let mut result = Ok(());
+        for (id, session) in terminals {
+            if !matches!(self.retire_shell(&id, &session, true), Ok(true)) {
+                result = Err(format!(
+                    "Could not confirm terminal {id} stopped in {path}."
+                ));
+            }
+        }
+        result
+    }
+
     pub(super) fn close_shell(&self, id: &str) -> Result<Option<bool>, String> {
         let session = {
             let state = lock_unpoisoned(&self.state);
             let (state, _) = self
                 .shell_started
                 .wait_timeout_while(state, Duration::from_secs(10), |s| {
-                    s.pending_shells.contains(id)
+                    s.pending_shells.contains_key(id)
                 })
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.pending_shells.contains(id) {
+            if state.pending_shells.contains_key(id) {
                 None
             } else {
                 let Some(session) = state
@@ -492,6 +585,8 @@ impl TerminalAndCoreService {
         session: &Arc<Mutex<LiveTerminalSession>>,
         workspace: bool,
     ) -> Result<bool, String> {
+        // Lets a shell whose executor was lost be confirmed and replaced.
+        let reconnected = self.execd.recover_lost_connection();
         let handle = {
             let mut state = lock_unpoisoned(&self.state);
             let mut shell = lock_unpoisoned(session);
@@ -515,6 +610,7 @@ impl TerminalAndCoreService {
             let Some(handle) = shell.handle.clone() else {
                 // Transport loss during startup can report exit before a handle
                 // is available. Only a retirement event releases this entry.
+                reconnected?;
                 return Ok(false);
             };
             handle
@@ -522,6 +618,9 @@ impl TerminalAndCoreService {
         // Exit callbacks also take the state lock. Keep the handle available
         // for retries until the process has confirmed retirement.
         let confirmed = handle.close()?;
+        if !confirmed {
+            reconnected?;
+        }
         if confirmed {
             let mut state = lock_unpoisoned(&self.state);
             if state
@@ -535,7 +634,44 @@ impl TerminalAndCoreService {
         Ok(confirmed)
     }
 
-    fn start_shell(&self, payload: &Value) -> Result<(), String> {
+    /// Whether the service still tracks the shell, running or being closed.
+    /// A shell's exit status is written before it stops being tracked.
+    pub(crate) fn tracks_shell(&self, id: &str) -> bool {
+        let state = lock_unpoisoned(&self.state);
+        state.sessions.contains_key(id) || state.retiring_shells.contains_key(id)
+    }
+
+    /// Runs a saved project script in its own shell and waits until it ends.
+    pub(crate) fn run_script(&self, location: &Value, script: &str) -> Result<(), String> {
+        let shell_id = format!("shell:host-worktree-{}", uuid::Uuid::new_v4());
+        let request = json!({
+            "shellId": shell_id,
+            "projectLocation": location,
+            "windowsShellRuntime": "powershell",
+        });
+        self.start_shell(&request, Some(ProjectScript::Cleanup(script)))?;
+        let deadline = Instant::now() + SCRIPT_TIMEOUT;
+        while lock_unpoisoned(&self.state)
+            .sessions
+            .contains_key(&shell_id)
+        {
+            if Instant::now() >= deadline {
+                self.close_shell(&shell_id)?;
+                return Err(format!(
+                    "the script did not finish within {} seconds",
+                    SCRIPT_TIMEOUT.as_secs()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start_shell(
+        &self,
+        payload: &Value,
+        script: Option<ProjectScript<'_>>,
+    ) -> Result<(), String> {
         if self.shutdown.load(Ordering::Acquire) {
             return Err("Terminal service is shutting down.".to_owned());
         }
@@ -564,7 +700,15 @@ impl TerminalAndCoreService {
         let (cols, rows) = parse_initial_size(payload.get("initialSize"))?;
 
         // Check admission policy before touching an existing shell.
-        let _admission = self.check_shell_admission(&shell_id)?;
+        let workspace = match &location {
+            ProjectLocation::Windows { path, .. } | ProjectLocation::Posix { path, .. }
+                if !start_in_home =>
+            {
+                worktree_path.as_deref().unwrap_or(path)
+            }
+            _ => "",
+        };
+        let _admission = self.check_shell_admission(&shell_id, workspace)?;
 
         // Retire any pre-existing shell with the same id before replacing it.
         let existing = {
@@ -588,17 +732,24 @@ impl TerminalAndCoreService {
             self.db.as_deref(),
         )
         .ok();
-        let (command, args, cwd) = build_shell_command(
+        let (command, mut args, cwd) = build_shell_command(
             &location,
             start_in_home,
             windows_runtime,
             settings_doc.as_ref().and_then(|(v, _)| v.as_object()),
         );
-        let mut env = collect_sanitized_env();
-        env.entry("TERM".to_owned())
-            .or_insert_with(|| "xterm-256color".to_owned());
-        env.entry("COLORTERM".to_owned())
-            .or_insert_with(|| "truecolor".to_owned());
+        if let Some(script) = script
+            && !script::add_script_args(script, &location, &command, &mut args)?
+        {
+            return Ok(());
+        }
+        // A native shell sees what was installed since the host started.
+        let mut env = if matches!(location, ProjectLocation::Wsl { .. }) {
+            collect_sanitized_env()
+        } else {
+            super::binary_exec::collect_sanitized_env_with_merged_path()
+        };
+        super::binary_exec::set_terminal_type(&mut env);
         if let ProjectLocation::Wsl { .. } = &location {
             let existing = env.get("WSLENV").cloned().unwrap_or_default();
             let mut parts: Vec<String> = if existing.is_empty() {
@@ -636,10 +787,13 @@ impl TerminalAndCoreService {
 
         self.spawn_terminal_session(
             &shell_id,
-            true,
-            Some(location),
-            worktree_path,
-            start_in_home,
+            SessionOrigin {
+                is_shell: true,
+                project_location: Some(location),
+                worktree_path,
+                start_in_home,
+                exit_slot: script.and_then(ProjectScript::exit_slot),
+            },
             params,
         )?;
         Ok(())
@@ -648,12 +802,16 @@ impl TerminalAndCoreService {
     fn spawn_terminal_session(
         &self,
         id: &str,
-        is_shell: bool,
-        project_location: Option<ProjectLocation>,
-        worktree_path: Option<String>,
-        start_in_home: bool,
+        origin: SessionOrigin,
         params: ExecdStartParams,
     ) -> Result<Arc<ExecdExecutionHandle>, String> {
+        let SessionOrigin {
+            is_shell,
+            project_location,
+            worktree_path,
+            start_in_home,
+            exit_slot,
+        } = origin;
         let instance_id = Uuid::new_v4().to_string();
         let cols = params.cols.clamp(1, 32_767);
         let rows = params.rows.clamp(1, 32_767);
@@ -673,6 +831,7 @@ impl TerminalAndCoreService {
             latest_title: None,
             latest_cwd: None,
             report_workspace_close: false,
+            exit_slot,
             handle: None,
             last_acked_gen_id: None,
             last_acked_byte: 0,
@@ -747,20 +906,7 @@ impl TerminalAndCoreService {
                     .then_some(cols_val);
                 let (from, to) = s.scrollback.append(&text, col_opt);
                 let ack = if ack_immediately && let Some(c) = chunk.stream_commit {
-                    s.latest_unacked_commit =
-                        Some((c.execution_generation_id.to_owned(), c.high_water_byte));
-                    let gen_changed =
-                        s.last_acked_gen_id.as_deref() != Some(c.execution_generation_id);
-                    if gen_changed
-                        || c.high_water_byte.saturating_sub(s.last_acked_byte)
-                            >= TERMINAL_ACK_BATCH_BYTES
-                    {
-                        s.last_acked_gen_id = Some(c.execution_generation_id.to_owned());
-                        s.last_acked_byte = c.high_water_byte;
-                        Some((c.execution_generation_id.to_owned(), c.high_water_byte))
-                    } else {
-                        None
-                    }
+                    s.pending_output_ack(c.execution_generation_id, c.high_water_byte)
                 } else {
                     None
                 };
@@ -780,8 +926,12 @@ impl TerminalAndCoreService {
                     stream_commit: chunk.stream_commit,
                 },
             );
-            if let Some((exec_gen_id, high_water_byte)) = ack_target {
-                let _ = execd_out.send_output_ack(&exec_gen_id, high_water_byte);
+            if let Some((exec_gen_id, high_water_byte)) = ack_target
+                && execd_out
+                    .send_output_ack(&exec_gen_id, high_water_byte)
+                    .is_ok()
+            {
+                lock_unpoisoned(&session_out).output_ack_sent(&exec_gen_id, high_water_byte);
             }
         });
 
@@ -842,7 +992,7 @@ impl TerminalAndCoreService {
         let sb_exit = self.scrollback_persistence.clone();
         let execd_exit = Arc::clone(&self.execd);
         // A fast process can exit before open_execution returns its handle.
-        let managed = self.execd.is_execd_connected();
+        let managed = self.execd.uses_executor();
         let uncertain_state = Arc::clone(&self.state);
         let uncertain_id = thread_id.clone();
         let uncertain_session = Arc::clone(&session);
@@ -866,6 +1016,9 @@ impl TerminalAndCoreService {
                 };
                 s.exited = true;
                 s.exit_code = exit_code;
+                if let Some(slot) = &s.exit_slot {
+                    let _ = slot.set(exit_code);
+                }
                 if !managed {
                     s.handle = None;
                 }
@@ -874,11 +1027,6 @@ impl TerminalAndCoreService {
                     s.last_acked_gen_id.as_deref() != Some(gen_id.as_str())
                         || *byte > s.last_acked_byte
                 });
-                if let Some((ref gen_id, byte)) = final_ack {
-                    s.last_acked_gen_id = Some(gen_id.clone());
-                    s.last_acked_byte = byte;
-                }
-
                 let (r_from, r_to, r_data, r_changes) =
                     s.scrollback.read_tail(MAX_TERMINAL_SCROLLBACK_CHARS);
                 let workspace_close = if s.report_workspace_close {
@@ -1023,12 +1171,13 @@ impl TerminalAndCoreService {
             return Err("data must not be empty".to_owned());
         }
         let session = {
-            let guard = lock_unpoisoned(&self.state);
-            guard
-                .sessions
-                .get(thread_id)
-                .cloned()
-                .ok_or_else(|| format!("Unknown thread session: {thread_id}"))?
+            let mut guard = lock_unpoisoned(&self.state);
+            match guard.sessions.get(thread_id).cloned() {
+                Some(session) => session,
+                // Typed as the process exited.
+                None if guard.get_retained(thread_id).is_some() => return Ok(()),
+                None => return Err(format!("Unknown thread session: {thread_id}")),
+            }
         };
         let handle = {
             let s = lock_unpoisoned(&session);
@@ -1195,7 +1344,7 @@ impl TerminalAndCoreService {
                 .get("toCursor")
                 .and_then(Value::as_u64)
                 .unwrap_or(utf16_len(&data) as u64);
-            return json!({
+            let mut snapshot = json!({
                 "generation": Value::Null,
                 "fromCursor": from_cursor,
                 "toCursor": to_cursor,
@@ -1203,6 +1352,12 @@ impl TerminalAndCoreService {
                 "processState": "exited",
                 "terminalSize": Value::Null,
             });
+            for key in ["columnChanges", "generationBoundaries"] {
+                if let Some(value) = baseline.get(key) {
+                    snapshot[key] = value.clone();
+                }
+            }
+            return snapshot;
         }
         Value::Null
     }
@@ -1513,7 +1668,11 @@ impl TerminalAndCoreService {
         )
     }
 
-    fn check_shell_admission(&self, shell_id: &str) -> Result<ShellStartGuard<'_>, String> {
+    fn check_shell_admission(
+        &self,
+        shell_id: &str,
+        workspace: &str,
+    ) -> Result<ShellStartGuard<'_>, String> {
         let (_, policy, shell_cap) = self.read_admission_policy();
         let mut guard = lock_unpoisoned(&self.state);
         if let Some(refuse) = policy.get("refuseNewStarts").and_then(Value::as_str) {
@@ -1522,12 +1681,12 @@ impl TerminalAndCoreService {
                 "{refuse}: Host resource admission policy is unavailable."
             ));
         }
-        if guard.pending_shells.contains(shell_id) {
+        if guard.pending_shells.contains_key(shell_id) {
             return Err("Terminal shell is already starting.".to_owned());
         }
         let pending = guard
             .pending_shells
-            .iter()
+            .keys()
             .filter(|id| !guard.sessions.contains_key(*id))
             .count();
         let active_shells = guard
@@ -1545,7 +1704,9 @@ impl TerminalAndCoreService {
                 "host_resource_busy: Active terminal shell limit ({limit}) reached."
             ));
         }
-        guard.pending_shells.insert(shell_id.to_owned());
+        guard
+            .pending_shells
+            .insert(shell_id.to_owned(), workspace.to_owned());
         Ok(ShellStartGuard(
             &self.state,
             shell_id.to_owned(),
@@ -1568,7 +1729,7 @@ impl TerminalAndCoreService {
         let retiring_shells = guard.retiring_shells.len();
         let pending_shells = guard
             .pending_shells
-            .iter()
+            .keys()
             .filter(|id| !guard.sessions.contains_key(*id))
             .count();
         let refusals = guard.admission_refusals;
@@ -1593,20 +1754,6 @@ impl TerminalAndCoreService {
             },
             "gitProcesses": super::git_admission::global_git_admission().usage_json(),
         })
-    }
-
-    fn resolve_link_metadata(&self, payload: &Value) -> Result<Value, String> {
-        let url = req_str(payload, "url")?;
-        if !url.starts_with("https://") && !url.starts_with("http://") {
-            return Ok(json!({ "title": Value::Null, "description": Value::Null }));
-        }
-        let html_result = fetch_link_preview_html(url);
-        let Ok(fetched) = html_result else {
-            return Ok(json!({ "title": Value::Null, "description": Value::Null }));
-        };
-        let html = fetched.get("html").and_then(Value::as_str).unwrap_or("");
-        let (title, description) = parse_link_metadata(html);
-        Ok(json!({ "title": title, "description": description }))
     }
 
     // -----------------------------------------------------------------------
@@ -1638,8 +1785,8 @@ impl TerminalAndCoreService {
                 let mut run = parse_workflow_manifest(&parsed, manifest_path)?;
                 if include_chats && let Some(dir) = transcript_dir {
                     let resolved_dir = resolve_location_path(&location, dir)?;
-                    let transcript_agents = read_transcript_agents(&resolved_dir);
-                    merge_transcript_agents(&mut run, &transcript_agents);
+                    let transcripts = workflow_transcripts::transcript_agents(&resolved_dir);
+                    workflow_transcripts::merge_into_run(&mut run, &transcripts);
                 }
                 let mtime_ms = fs::metadata(&resolved_manifest)
                     .and_then(|m| m.modified())
@@ -1659,42 +1806,19 @@ impl TerminalAndCoreService {
                     return Ok(json!({ "run": Value::Null }));
                 };
                 let resolved_dir = resolve_location_path(&location, dir)?;
-                let journal_agents = read_journal_agents(&resolved_dir);
-                if include_chats {
-                    let transcript_agents = read_transcript_agents(&resolved_dir);
-                    if !journal_agents.is_empty() || !transcript_agents.is_empty() {
-                        let merged =
-                            merge_journal_and_transcript(&journal_agents, &transcript_agents);
-                        let run = synthesize_inflight_run(manifest_path, merged);
-                        return Ok(json!({ "run": run }));
-                    }
+                let journal = workflow_transcripts::journal_agents(&resolved_dir);
+                let transcripts = if include_chats {
+                    workflow_transcripts::transcript_agents(&resolved_dir)
+                } else {
+                    Vec::new()
+                };
+                let mut agents = workflow_transcripts::merge_journal(journal, transcripts);
+                if agents.is_empty() {
+                    agents = workflow_transcripts::started_agents(&resolved_dir);
                 }
-                if !journal_agents.is_empty() {
-                    let agents: Vec<Value> = journal_agents
-                        .into_values()
-                        .map(|j| {
-                            let mut a = json!({
-                                "agentId": j.agent_id,
-                                "label": j.agent_id,
-                                "state": j.state,
-                            });
-                            if let Some(prev) = j.result_preview
-                                && let Some(m) = a.as_object_mut()
-                            {
-                                m.insert("resultPreview".to_owned(), json!(prev));
-                            }
-                            a
-                        })
-                        .collect();
-                    return Ok(json!({ "run": synthesize_inflight_run(manifest_path, agents) }));
-                }
-                let meta_ids = list_started_agent_ids(&resolved_dir);
-                if !meta_ids.is_empty() {
-                    let agents: Vec<Value> = meta_ids
-                        .into_iter()
-                        .map(|id| json!({ "agentId": id, "label": id, "state": "running" }))
-                        .collect();
-                    return Ok(json!({ "run": synthesize_inflight_run(manifest_path, agents) }));
+                if !agents.is_empty() {
+                    let run = workflow_transcripts::inflight_run(manifest_path, agents);
+                    return Ok(json!({ "run": run }));
                 }
                 Ok(json!({ "run": Value::Null }))
             }
@@ -1727,7 +1851,7 @@ impl TerminalAndCoreService {
             Err(err) => return Err(format!("Failed to read agent transcript: {err}")),
         };
 
-        let events = parse_agent_chat_events(thread_id, agent_id, &raw, agent_finished);
+        let events = workflow_chat::agent_chat_events(thread_id, agent_id, &raw, agent_finished);
         Ok(json!({ "events": events }))
     }
 
@@ -1736,6 +1860,17 @@ impl TerminalAndCoreService {
     // -----------------------------------------------------------------------
 
     pub(super) fn get_crossagent_routing(&self) -> Value {
+        self.with_routing_inputs(crossagent_routing_snapshot)
+    }
+
+    /// What delegation offers a task with these tags.
+    pub(super) fn crossagent_catalog(&self, tags: &[String]) -> Value {
+        self.with_routing_inputs(|statuses, settings| {
+            super::crossagent_ranking::snapshot(statuses, settings, tags)
+        })
+    }
+
+    fn with_routing_inputs(&self, rank: impl FnOnce(&[Value], &Value) -> Value) -> Value {
         let settings = crate::settings_authority::read_compat_shared_object(
             self.settings.as_deref(),
             self.db.as_deref(),
@@ -1747,7 +1882,7 @@ impl TerminalAndCoreService {
             .routing_statuses
             .as_ref()
             .map(|statuses| lock_unpoisoned(statuses));
-        crossagent_routing_snapshot(statuses.as_ref().map_or(&[], |s| s.0.as_slice()), &settings)
+        rank(statuses.as_ref().map_or(&[], |s| s.0.as_slice()), &settings)
     }
 
     fn confirm_crossagent_routing_override(&self, payload: &Value) -> Result<(), String> {
@@ -2105,7 +2240,16 @@ fn build_shell_command(
             let shell = std::env::var("SHELL")
                 .ok()
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "/bin/sh".to_owned());
+                .unwrap_or_else(|| {
+                    // Services often run without SHELL.
+                    let bash = "/bin/bash";
+                    let shell = if Path::new(bash).exists() {
+                        bash
+                    } else {
+                        "/bin/sh"
+                    };
+                    shell.to_owned()
+                });
             let args = if shell.ends_with("/sh") {
                 Vec::new()
             } else {
@@ -2128,196 +2272,6 @@ fn decode_utf16le_base64(b64: &str) -> Option<String> {
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     Some(String::from_utf16_lossy(&units))
-}
-
-fn fetch_link_preview_html(url: &str) -> Result<Value, String> {
-    let (_tx, rx) = tokio::sync::watch::channel(());
-    if tokio::runtime::Handle::try_current().is_ok() {
-        let url_owned = url.to_owned();
-        let join = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| format!("Failed to build link preview runtime: {e}"))?;
-            let _guard = rt.enter();
-            crate::managed_supervisor::link_preview::fetch(&url_owned, rx)
-        });
-        join.join()
-            .map_err(|_| "Link preview worker thread failed".to_owned())?
-    } else {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("Failed to build link preview runtime: {e}"))?;
-        let _guard = rt.enter();
-        crate::managed_supervisor::link_preview::fetch(url, rx)
-    }
-}
-
-/// Extract `og:title` / `<title>` and `og:description` / `description` from HTML.
-pub fn parse_link_metadata(html: &str) -> (Option<String>, Option<String>) {
-    let meta = read_meta_tags(html);
-    let raw_title = meta
-        .get("og:title")
-        .map(String::as_str)
-        .or_else(|| extract_title_tag(html));
-    let raw_desc = meta
-        .get("og:description")
-        .or_else(|| meta.get("description"))
-        .map(String::as_str);
-    (
-        raw_title.and_then(|s| clean_metadata_text(s, 240)),
-        raw_desc.and_then(|s| clean_metadata_text(s, 600)),
-    )
-}
-
-fn extract_title_tag(html: &str) -> Option<&str> {
-    let lower = html.to_ascii_lowercase();
-    let start = lower.find("<title")?;
-    let after_open = html[start..].find('>')? + start + 1;
-    let close_rel = lower[after_open..].find("</title>")?;
-    Some(&html[after_open..after_open + close_rel])
-}
-
-fn read_meta_tags(html: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    let lower = html.to_ascii_lowercase();
-    let mut cursor = 0usize;
-    while let Some(rel) = lower[cursor..].find("<meta") {
-        let start = cursor + rel;
-        let Some(end_rel) = html[start..].find('>') else {
-            break;
-        };
-        let tag = &html[start..=start + end_rel];
-        cursor = start + end_rel + 1;
-        let attrs = parse_html_attributes(tag);
-        let key = attrs
-            .get("property")
-            .or_else(|| attrs.get("name"))
-            .map(|k| k.to_ascii_lowercase());
-        if let (Some(k), Some(content)) = (key, attrs.get("content"))
-            && !k.is_empty()
-            && !content.is_empty()
-        {
-            out.entry(k).or_insert_with(|| content.clone());
-        }
-    }
-    out
-}
-
-fn parse_html_attributes(tag: &str) -> HashMap<String, String> {
-    let mut attrs = HashMap::new();
-    let bytes = tag.as_bytes();
-    let mut i = 5usize.min(bytes.len()); // skip "<meta"
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        let name_start = i;
-        while i < bytes.len()
-            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':')
-        {
-            i += 1;
-        }
-        if i == name_start {
-            i += 1;
-            continue;
-        }
-        let name = tag[name_start..i].to_ascii_lowercase();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let val = if bytes[i] == b'"' || bytes[i] == b'\'' {
-            let quote = bytes[i];
-            i += 1;
-            let start = i;
-            while i < bytes.len() && bytes[i] != quote {
-                i += 1;
-            }
-            let s = &tag[start..i];
-            if i < bytes.len() {
-                i += 1;
-            }
-            s
-        } else {
-            let start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                i += 1;
-            }
-            &tag[start..i]
-        };
-        attrs.insert(name, val.to_owned());
-    }
-    attrs
-}
-
-fn clean_metadata_text(raw: &str, max_len: usize) -> Option<String> {
-    let decoded = decode_html_entities(raw);
-    let collapsed: String = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = collapsed.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.chars().count() <= max_len {
-        return Some(trimmed.to_owned());
-    }
-    let truncated: String = trimmed.chars().take(max_len.saturating_sub(1)).collect();
-    Some(format!("{}…", truncated.trim_end()))
-}
-
-fn decode_html_entities(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after = &rest[amp + 1..];
-        if let Some(semi) = after.find(';')
-            && semi > 0
-            && semi <= 12
-        {
-            let entity = &after[..semi];
-            let replacement = match entity.to_ascii_lowercase().as_str() {
-                "amp" => Some("&".to_owned()),
-                "apos" | "#39" => Some("'".to_owned()),
-                "gt" => Some(">".to_owned()),
-                "lt" => Some("<".to_owned()),
-                "quot" => Some("\"".to_owned()),
-                "nbsp" => Some(" ".to_owned()),
-                "hellip" => Some("…".to_owned()),
-                "mdash" => Some("—".to_owned()),
-                "ndash" => Some("–".to_owned()),
-                code if code.starts_with("#x") => u32::from_str_radix(&code[2..], 16)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .map(|c| c.to_string()),
-                code if code.starts_with('#') => code[1..]
-                    .parse::<u32>()
-                    .ok()
-                    .and_then(char::from_u32)
-                    .map(|c| c.to_string()),
-                _ => None,
-            };
-            if let Some(rep) = replacement {
-                out.push_str(&rep);
-                rest = &after[semi + 1..];
-                continue;
-            }
-        }
-        out.push('&');
-        rest = after;
-    }
-    out.push_str(rest);
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -2598,879 +2552,13 @@ fn mark_non_terminal_cancelled(agent: &mut Value) {
     }
 }
 
-struct JournalAgent {
-    agent_id: String,
-    state: &'static str,
-    result_preview: Option<String>,
-}
-
-fn read_journal_agents(dir: &Path) -> HashMap<String, JournalAgent> {
-    let mut by_id = HashMap::new();
-    let Ok(raw) = fs::read_to_string(dir.join("journal.jsonl")) else {
-        return by_id;
-    };
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        let Some(agent_id) = record.get("agentId").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(kind) = record.get("type").and_then(Value::as_str) else {
-            continue;
-        };
-        match kind {
-            "started" => {
-                by_id.entry(agent_id.to_owned()).or_insert(JournalAgent {
-                    agent_id: agent_id.to_owned(),
-                    state: "running",
-                    result_preview: None,
-                });
-            }
-            "result" => {
-                let preview = record.get("result").and_then(|v| {
-                    if v.is_null() {
-                        None
-                    } else if let Some(s) = v.as_str() {
-                        Some(s.to_owned())
-                    } else {
-                        serde_json::to_string(v).ok()
-                    }
-                });
-                by_id.insert(
-                    agent_id.to_owned(),
-                    JournalAgent {
-                        agent_id: agent_id.to_owned(),
-                        state: "done",
-                        result_preview: preview,
-                    },
-                );
-            }
-            "error" | "failed" => {
-                by_id.insert(
-                    agent_id.to_owned(),
-                    JournalAgent {
-                        agent_id: agent_id.to_owned(),
-                        state: "failed",
-                        result_preview: None,
-                    },
-                );
-            }
-            _ => {}
-        }
-    }
-    by_id
-}
-
-fn read_transcript_agents(dir: &Path) -> HashMap<String, Value> {
-    let mut agents = HashMap::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return agents;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if let Some(agent_id) = name
-            .strip_prefix("agent-")
-            .and_then(|rest| rest.strip_suffix(".jsonl"))
-            && !agent_id.is_empty()
-            && !agent_id.contains('.')
-            && let Ok(raw) = fs::read_to_string(entry.path())
-        {
-            agents.insert(
-                agent_id.to_owned(),
-                parse_agent_jsonl_summary(agent_id, &raw),
-            );
-        }
-    }
-    agents
-}
-
-fn list_started_agent_ids(dir: &Path) -> Vec<String> {
-    let mut ids = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return ids;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if let Some(id) = name
-            .strip_prefix("agent-")
-            .and_then(|rest| rest.strip_suffix(".meta.json"))
-            && !id.is_empty()
-            && !id.contains('.')
-        {
-            ids.push(id.to_owned());
-        }
-    }
-    ids.sort();
-    ids
-}
-
-fn parse_agent_jsonl_summary(agent_id: &str, raw: &str) -> Value {
-    let mut chat = Vec::<Value>::new();
-    let mut model: Option<String> = None;
-    let mut prompt_text: Option<String> = None;
-    let mut result_text: Option<String> = None;
-    let mut last_tool_name: Option<String> = None;
-    let mut tokens: u64 = 0;
-    let mut tool_calls: u64 = 0;
-
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        let kind = record.get("type").and_then(Value::as_str);
-        if !matches!(kind, Some("user" | "assistant")) {
-            continue;
-        }
-        let Some(message) = record.get("message").and_then(Value::as_object) else {
-            continue;
-        };
-        let ts = record.get("timestamp").and_then(Value::as_str);
-        if kind == Some("assistant") {
-            if let Some(m) = message.get("model").and_then(Value::as_str) {
-                model = Some(m.to_owned());
-            }
-            if let Some(usage) = message.get("usage").and_then(Value::as_object) {
-                for key in [
-                    "input_tokens",
-                    "output_tokens",
-                    "cache_creation_input_tokens",
-                    "cache_read_input_tokens",
-                ] {
-                    tokens += usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-                }
-            }
-        }
-        if let Some(content) = message.get("content") {
-            if let Some(text) = content.as_str() {
-                if kind == Some("user") && prompt_text.is_none() {
-                    prompt_text = Some(text.to_owned());
-                } else if kind == Some("assistant") {
-                    result_text = Some(text.to_owned());
-                }
-                let mut entry = json!({ "role": kind.unwrap_or("assistant"), "text": text });
-                if let Some(t) = ts
-                    && let Some(m) = entry.as_object_mut()
-                {
-                    m.insert("timestamp".to_owned(), json!(t));
-                }
-                chat.push(entry);
-            } else if let Some(parts) = content.as_array() {
-                for part in parts {
-                    let Some(pobj) = part.as_object() else {
-                        continue;
-                    };
-                    match pobj.get("type").and_then(Value::as_str) {
-                        Some("text") => {
-                            if let Some(text) = pobj.get("text").and_then(Value::as_str) {
-                                if kind == Some("user") && prompt_text.is_none() {
-                                    prompt_text = Some(text.to_owned());
-                                } else if kind == Some("assistant") {
-                                    result_text = Some(text.to_owned());
-                                }
-                                let mut entry = json!({
-                                    "role": kind.unwrap_or("assistant"),
-                                    "text": text,
-                                });
-                                if let Some(t) = ts
-                                    && let Some(m) = entry.as_object_mut()
-                                {
-                                    m.insert("timestamp".to_owned(), json!(t));
-                                }
-                                chat.push(entry);
-                            }
-                        }
-                        Some("tool_use") => {
-                            tool_calls += 1;
-                            let name = pobj.get("name").and_then(Value::as_str);
-                            if let Some(n) = name {
-                                last_tool_name = Some(n.to_owned());
-                            }
-                            let mut entry = json!({ "role": "tool" });
-                            if let Some(m) = entry.as_object_mut() {
-                                if let Some(n) = name {
-                                    m.insert("title".to_owned(), json!(n));
-                                }
-                                if let Some(input) = pobj.get("input")
-                                    && let Ok(s) = serde_json::to_string(input)
-                                {
-                                    m.insert("text".to_owned(), json!(s));
-                                }
-                                if let Some(t) = ts {
-                                    m.insert("timestamp".to_owned(), json!(t));
-                                }
-                            }
-                            chat.push(entry);
-                        }
-                        Some("tool_result") => {
-                            let mut entry = json!({ "role": "tool", "title": "Tool result" });
-                            if let Some(m) = entry.as_object_mut() {
-                                if let Some(c) = pobj.get("content") {
-                                    let text = c
-                                        .as_str()
-                                        .map(str::to_owned)
-                                        .or_else(|| serde_json::to_string(c).ok());
-                                    if let Some(txt) = text {
-                                        m.insert("text".to_owned(), json!(txt));
-                                    }
-                                }
-                                if let Some(t) = ts {
-                                    m.insert("timestamp".to_owned(), json!(t));
-                                }
-                            }
-                            chat.push(entry);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
-
-    let mut agent = json!({
-        "agentId": agent_id,
-        "label": agent_id,
-        "state": "running",
-    });
-    if let Some(map) = agent.as_object_mut() {
-        if let Some(m) = model {
-            map.insert("model".to_owned(), json!(m));
-        }
-        if tokens > 0 {
-            map.insert("tokens".to_owned(), json!(tokens));
-        }
-        if tool_calls > 0 {
-            map.insert("toolCalls".to_owned(), json!(tool_calls));
-        }
-        if let Some(tool) = last_tool_name {
-            map.insert("lastToolName".to_owned(), json!(tool));
-        }
-        if let Some(p) = prompt_text {
-            map.insert("promptPreview".to_owned(), json!(preview_text(&p)));
-        }
-        if let Some(r) = result_text {
-            map.insert("resultPreview".to_owned(), json!(preview_text(&r)));
-        }
-        if !chat.is_empty() {
-            map.insert("chat".to_owned(), Value::Array(chat));
-        }
-    }
-    agent
-}
-
-fn preview_text(text: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.chars().count() <= 1000 {
-        trimmed.to_owned()
-    } else {
-        let prefix: String = trimmed.chars().take(1000).collect();
-        format!("{prefix}...")
-    }
-}
-
-fn merge_transcript_agents(run: &mut Value, transcript_agents: &HashMap<String, Value>) {
-    if transcript_agents.is_empty() {
-        return;
-    }
-    if let Some(phases) = run.get_mut("phases").and_then(Value::as_array_mut) {
-        for phase in phases {
-            if let Some(agents) = phase.get_mut("agents").and_then(Value::as_array_mut) {
-                for agent in agents {
-                    merge_single_agent(agent, transcript_agents);
-                }
-            }
-        }
-    }
-    if let Some(unphased) = run.get_mut("unphasedAgents").and_then(Value::as_array_mut) {
-        for agent in unphased {
-            merge_single_agent(agent, transcript_agents);
-        }
-    }
-}
-
-fn merge_single_agent(agent: &mut Value, transcript_agents: &HashMap<String, Value>) {
-    let Some(id) = agent
-        .get("agentId")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
-        return;
-    };
-    let Some(fallback) = transcript_agents.get(&id).and_then(Value::as_object) else {
-        return;
-    };
-    if let Some(map) = agent.as_object_mut() {
-        for (k, v) in fallback {
-            if k == "chat" || !map.contains_key(k) {
-                map.insert(k.clone(), v.clone());
-            }
-        }
-    }
-}
-
-fn merge_journal_and_transcript(
-    journal: &HashMap<String, JournalAgent>,
-    transcript: &HashMap<String, Value>,
-) -> Vec<Value> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for (id, j) in journal {
-        seen.insert(id.clone());
-        let mut base = json!({
-            "agentId": j.agent_id,
-            "label": j.agent_id,
-            "state": j.state,
-        });
-        if let Some(prev) = &j.result_preview
-            && let Some(m) = base.as_object_mut()
-        {
-            m.insert("resultPreview".to_owned(), json!(prev));
-        }
-        merge_single_agent(&mut base, transcript);
-        out.push(base);
-    }
-    for (id, t) in transcript {
-        if !seen.contains(id) {
-            out.push(t.clone());
-        }
-    }
-    out
-}
-
-fn synthesize_inflight_run(manifest_path: &str, records: Vec<Value>) -> Value {
-    let run_id = Path::new(manifest_path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_owned();
-    let agent_count = records.len();
-    json!({
-        "runId": run_id,
-        "status": "running",
-        "agentCount": agent_count,
-        "phases": [],
-        "unphasedAgents": records,
-    })
-}
-
-fn parse_agent_chat_events(
-    thread_id: &str,
-    agent_id: &str,
-    raw: &str,
-    agent_finished: bool,
-) -> Vec<Value> {
-    let mut events = Vec::new();
-    let mut seq: usize = 0;
-    let mut next_id = || -> String {
-        seq += 1;
-        format!("wfa-{agent_id}-{seq}")
-    };
-    let mut open_tool_ids: Vec<String> = Vec::new();
-
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        let kind = record.get("type").and_then(Value::as_str);
-        let Some(message) = record.get("message").and_then(Value::as_object) else {
-            continue;
-        };
-        match kind {
-            Some("user") => {
-                if let Some(text) = extract_plain_user_text(message) {
-                    let item_id = next_id();
-                    events.push(json!({
-                        "type": "item.started",
-                        "threadId": thread_id,
-                        "itemId": item_id,
-                        "itemType": "user_message",
-                        "payload": { "content": [{ "kind": "text", "text": text }] },
-                    }));
-                    events.push(json!({
-                        "type": "item.completed",
-                        "threadId": thread_id,
-                        "itemId": item_id,
-                    }));
-                }
-                if let Some(parts) = message.get("content").and_then(Value::as_array) {
-                    for part in parts {
-                        if part.get("type").and_then(Value::as_str) == Some("tool_result")
-                            && let Some(open_id) = open_tool_ids.pop()
-                        {
-                            events.push(json!({
-                                "type": "item.completed",
-                                "threadId": thread_id,
-                                "itemId": open_id,
-                            }));
-                        }
-                    }
-                }
-            }
-            Some("assistant") => {
-                if let Some(text) = message.get("content").and_then(Value::as_str) {
-                    if !text.is_empty() {
-                        let item_id = next_id();
-                        events.push(json!({
-                            "type": "item.started",
-                            "threadId": thread_id,
-                            "itemId": item_id,
-                            "itemType": "assistant_message",
-                            "payload": { "text": text },
-                        }));
-                        events.push(json!({
-                            "type": "item.completed",
-                            "threadId": thread_id,
-                            "itemId": item_id,
-                        }));
-                    }
-                } else if let Some(parts) = message.get("content").and_then(Value::as_array) {
-                    for part in parts {
-                        let Some(pobj) = part.as_object() else {
-                            continue;
-                        };
-                        match pobj.get("type").and_then(Value::as_str) {
-                            Some("text") => {
-                                if let Some(text) = pobj.get("text").and_then(Value::as_str)
-                                    && !text.is_empty()
-                                {
-                                    let item_id = next_id();
-                                    events.push(json!({
-                                        "type": "item.started",
-                                        "threadId": thread_id,
-                                        "itemId": item_id,
-                                        "itemType": "assistant_message",
-                                        "payload": { "text": text },
-                                    }));
-                                    events.push(json!({
-                                        "type": "item.completed",
-                                        "threadId": thread_id,
-                                        "itemId": item_id,
-                                    }));
-                                }
-                            }
-                            Some("thinking") => {
-                                if let Some(text) = pobj.get("thinking").and_then(Value::as_str)
-                                    && !text.is_empty()
-                                {
-                                    let item_id = next_id();
-                                    events.push(json!({
-                                        "type": "item.started",
-                                        "threadId": thread_id,
-                                        "itemId": item_id,
-                                        "itemType": "reasoning",
-                                        "payload": { "text": text },
-                                    }));
-                                    events.push(json!({
-                                        "type": "item.completed",
-                                        "threadId": thread_id,
-                                        "itemId": item_id,
-                                    }));
-                                }
-                            }
-                            Some("tool_use") => {
-                                let item_id = next_id();
-                                let name =
-                                    pobj.get("name").and_then(Value::as_str).unwrap_or("tool");
-                                let input = pobj.get("input").cloned().unwrap_or(Value::Null);
-                                events.push(json!({
-                                    "type": "item.started",
-                                    "threadId": thread_id,
-                                    "itemId": item_id,
-                                    "itemType": "tool_call",
-                                    "payload": { "name": name, "input": input },
-                                }));
-                                open_tool_ids.push(item_id);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if agent_finished {
-        for item_id in open_tool_ids {
-            events.push(json!({
-                "type": "item.completed",
-                "threadId": thread_id,
-                "itemId": item_id,
-            }));
-        }
-    }
-
-    events
-}
-
-fn extract_plain_user_text(message: &Map<String, Value>) -> Option<String> {
-    let content = message.get("content")?;
-    if let Some(s) = content.as_str() {
-        let trimmed = s.trim();
-        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
-    }
-    let parts = content.as_array()?;
-    let mut texts = Vec::new();
-    for part in parts {
-        if part.get("type").and_then(Value::as_str) == Some("text")
-            && let Some(t) = part.get("text").and_then(Value::as_str)
-            && !t.is_empty()
-        {
-            texts.push(t);
-        }
-    }
-    let joined = texts.join("\n");
-    let trimmed = joined.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
+/// The ranking the settings UI shows: no task, so no tags and no runtimes.
 fn crossagent_routing_snapshot(statuses: &[Value], settings: &Value) -> Value {
-    let list = |key: &str| {
-        settings
-            .get(key)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
-    let disabled = list("disabledAgents");
-    let paused = list("crossagentPausedProviders");
-    let favorites = list("favoriteModels");
-    let agent_usage = list("agentSelectionUsage");
-    let cross_usage = list("crossagentSelectionUsage");
-    let mut providers = Vec::new();
-    let mut scored = Vec::new();
-    let profiles = super::detection::providers::parse_configured_agent_instances(settings);
-    for (provider_index, status) in statuses.iter().enumerate() {
-        let Some(kind) = status["kind"].as_str() else {
-            continue;
-        };
-        let driver = profiles
-            .iter()
-            .find(|instance| instance.kind == kind)
-            .map_or(kind, |instance| instance.driver.as_str());
-        if (super::detection_usage::find_detection_spec(driver).is_none()
-            && !(driver == "acp-generic" && kind != driver))
-            || status["installed"] != true
-            || disabled.iter().any(|v| v.as_str() == Some(kind))
-        {
-            continue;
-        }
-        let label = status["label"].as_str().unwrap_or(kind);
-        let variants = status["runtimeVariants"].as_object();
-        let gui_variant = variants.and_then(|variants| {
-            variants.values().find(|v| {
-                v["presentationMode"] == "gui"
-                    && v["installed"] == true
-                    && v["authState"] == "authenticated"
-            })
-        });
-        let (caps, execution) = if let Some(variant) = gui_variant {
-            (&variant["capabilities"], "structured")
-        } else {
-            if status["authState"] != "authenticated"
-                || (variants.is_some() && driver != "antigravity")
-            {
-                continue;
-            }
-            if variants.is_some() {
-                (&status["capabilities"], "one-shot")
-            } else {
-                (
-                    status["capabilities"]
-                        .get("presentationCapabilities")
-                        .and_then(|v| v.get("gui"))
-                        .unwrap_or(&status["capabilities"]),
-                    "structured",
-                )
-            }
-        };
-        providers.push(json!({"kind":kind,"label":label,"execution":execution}));
-        if paused.iter().any(|v| v.as_str() == Some(kind)) {
-            continue;
-        }
-        let hidden = |key: &str, model: &str| {
-            settings
-                .get(key)
-                .and_then(|v| v.get(kind))
-                .and_then(Value::as_array)
-                .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(model)))
-        };
-        let models: Vec<&Value> = caps["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| {
-                m["id"].as_str().is_some_and(|id| {
-                    !hidden("hiddenModels", id) && !hidden("crossagentHiddenModels", id)
-                })
-            })
-            .collect();
-        if models.is_empty() {
-            continue;
-        }
-        let model_for = |id: &str| {
-            models
-                .iter()
-                .copied()
-                .find(|m| m["id"].as_str() == Some(id))
-        };
-        let valid_usage = |entry: &&Value| {
-            let Some(id) = entry["modelId"].as_str() else {
-                return false;
-            };
-            let Some(_) = model_for(id) else { return false };
-            let efforts = caps["modelEfforts"]
-                .get(id)
-                .and_then(Value::as_array)
-                .or_else(|| caps["efforts"].as_array());
-            let effort_ok = entry["effort"].as_str().is_none_or(|effort| {
-                efforts.is_some_and(|values| values.iter().any(|v| v.as_str() == Some(effort)))
-            });
-            let fast_ok = entry["fast"] != true
-                || caps["fastModels"]
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id)));
-            effort_ok && fast_ok
-        };
-        let explicit = |entry: &Value, field: &str| {
-            entry["explicitFields"]
-                .get(field)
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-        };
-        let mut agent: Vec<&Value> = agent_usage
-            .iter()
-            .filter(|v| v["agentKind"] == kind)
-            .filter(valid_usage)
-            .collect();
-        let mut cross: Vec<&Value> = cross_usage
-            .iter()
-            .filter(|v| v["agentKind"] == kind)
-            .collect();
-        let usage_order = |a: &&Value, b: &&Value| {
-            (
-                b["count"].as_u64().unwrap_or(0),
-                b["lastUsedAt"].as_u64().unwrap_or(0),
-            )
-                .cmp(&(
-                    a["count"].as_u64().unwrap_or(0),
-                    a["lastUsedAt"].as_u64().unwrap_or(0),
-                ))
-        };
-        agent.sort_by(usage_order);
-        cross.sort_by(usage_order);
-        let favorite = |id: &str| {
-            favorites
-                .iter()
-                .any(|v| v["agentKind"] == kind && v["modelId"] == id)
-        };
-        let favorite_ids: Vec<&str> = favorites
-            .iter()
-            .filter(|v| v["agentKind"] == kind)
-            .filter_map(|v| v["modelId"].as_str())
-            .filter(|id| model_for(id).is_some())
-            .collect();
-        let favorite_usage: Vec<&Value> = agent
-            .iter()
-            .copied()
-            .filter(|v| v["modelId"].as_str().is_some_and(favorite))
-            .collect();
-        let fallback = if !favorite_ids.is_empty() {
-            favorite_usage
-                .first()
-                .and_then(|v| v["modelId"].as_str())
-                .unwrap_or(favorite_ids[0])
-        } else {
-            agent
-                .first()
-                .and_then(|v| v["modelId"].as_str())
-                .unwrap_or_else(|| models[0]["id"].as_str().unwrap_or(""))
-        };
-        let preferred = cross
-            .iter()
-            .find(|v| {
-                explicit(v, "model")
-                    && v["modelId"]
-                        .as_str()
-                        .is_some_and(|id| model_for(id).is_some())
-            })
-            .and_then(|v| v["modelId"].as_str())
-            .unwrap_or(fallback);
-        let provider_votes: Vec<&Value> = cross
-            .iter()
-            .copied()
-            .filter(|v| explicit(v, "provider"))
-            .collect();
-        let score = |votes: Vec<&Value>, source: &'static str| {
-            let count = votes
-                .iter()
-                .map(|v| v["count"].as_u64().unwrap_or(0))
-                .sum::<u64>();
-            let recent = votes
-                .iter()
-                .map(|v| v["lastUsedAt"].as_u64().unwrap_or(0))
-                .max()
-                .unwrap_or(0);
-            (source, count, recent)
-        };
-        let primary_score = if !provider_votes.is_empty() {
-            score(provider_votes, "crossagent-usage")
-        } else if !favorite_ids.is_empty() {
-            score(favorite_usage, "favorite")
-        } else if !agent.is_empty() {
-            score(agent.clone(), "agent-usage")
-        } else {
-            ("built-in", 0, 0)
-        };
-        let mut position = 0usize;
-        for model in models
-            .iter()
-            .copied()
-            .filter(|m| m["id"] != preferred)
-            .chain(std::iter::once(model_for(preferred).unwrap_or(models[0])))
-        {
-            let id = model["id"].as_str().unwrap_or("");
-            let primary = id == preferred;
-            let (source, count, recent) = if primary {
-                primary_score
-            } else {
-                let votes: Vec<&Value> = cross
-                    .iter()
-                    .copied()
-                    .filter(|v| v["modelId"] == id && explicit(v, "model"))
-                    .collect();
-                let usage: Vec<&Value> = agent
-                    .iter()
-                    .copied()
-                    .filter(|v| v["modelId"] == id)
-                    .collect();
-                if !votes.is_empty() {
-                    score(votes, "crossagent-usage")
-                } else if favorite(id) {
-                    score(usage, "favorite")
-                } else if !usage.is_empty() {
-                    score(usage, "agent-usage")
-                } else {
-                    ("built-in", 0, 0)
-                }
-            };
-            let bucket = match source {
-                "crossagent-usage" => 0,
-                "favorite" | "agent-usage" => 2,
-                _ => 3,
-            };
-            let learned = cross
-                .iter()
-                .filter(|v| v["modelId"] == id)
-                .flat_map(|v| {
-                    v["tags"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(move |tag| (tag, v["count"].as_u64().unwrap_or(0)))
-                })
-                .fold(BTreeMap::<&str, u64>::new(), |mut tags, (tag, count)| {
-                    *tags.entry(tag).or_default() += count;
-                    tags
-                });
-            let mut tags: Vec<_> = learned.into_iter().collect();
-            tags.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-            let efforts = caps["modelEfforts"]
-                .get(id)
-                .and_then(Value::as_array)
-                .or_else(|| caps["efforts"].as_array());
-            let supports_effort = |effort: &str| {
-                efforts.is_some_and(|values| values.iter().any(|v| v.as_str() == Some(effort)))
-            };
-            let default_effort = caps["modelDefaultEfforts"]
-                .get(id)
-                .and_then(Value::as_str)
-                .or_else(|| caps["defaultEffort"].as_str())
-                .filter(|e| supports_effort(e));
-            let model_votes: Vec<&Value> = cross
-                .iter()
-                .copied()
-                .filter(|v| v["modelId"] == id)
-                .collect();
-            let agent_vote = agent.iter().copied().find(|v| v["modelId"] == id);
-            let effort = model_votes
-                .iter()
-                .find_map(|v| {
-                    (explicit(v, "effort"))
-                        .then(|| v["effort"].as_str())
-                        .flatten()
-                        .filter(|e| supports_effort(e))
-                })
-                .or_else(|| agent_vote.and_then(|v| v["effort"].as_str()))
-                .or(default_effort);
-            let fast_available = caps["fastModels"]
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id)));
-            let fast = model_votes
-                .iter()
-                .find_map(|v| {
-                    (explicit(v, "fast"))
-                        .then(|| v["fast"].as_bool())
-                        .flatten()
-                        .filter(|fast| !*fast || fast_available)
-                })
-                .or_else(|| agent_vote.and_then(|v| v["fast"].as_bool()))
-                .unwrap_or(false);
-            let mut entry = json!({"provider":kind,"label":label,"execution":execution,
-                "source":source,"usageCount":count,"model":{"id":id,"label":model["label"].as_str().unwrap_or(id)},
-                "fast":fast,"learnedTags":tags.into_iter().take(8).map(|(tag,count)| json!({"tag":tag,"count":count})).collect::<Vec<_>>()});
-            if let Some(effort) = effort {
-                entry["reasoning"] = json!(effort);
-            }
-            scored.push((
-                bucket,
-                std::cmp::Reverse(count),
-                std::cmp::Reverse(recent),
-                if primary { 0 } else { position + 1 },
-                provider_index,
-                primary,
-                kind.to_owned(),
-                entry,
-            ));
-            if !primary {
-                position += 1;
-            }
-        }
+    let mut snapshot = super::crossagent_ranking::snapshot(statuses, settings, &[]);
+    if let Some(snapshot) = snapshot.as_object_mut() {
+        snapshot.remove("catalog");
     }
-    scored.sort_by_key(|s| (s.0, s.1, s.2, s.3, s.4));
-    let mut emitted = HashSet::new();
-    let mut deferred: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut ranked = Vec::new();
-    for (_, _, _, _, _, primary, kind, entry) in scored {
-        if primary {
-            emitted.insert(kind.clone());
-            ranked.push(entry);
-            if let Some(waiting) = deferred.remove(&kind) {
-                ranked.extend(waiting);
-            }
-        } else if emitted.contains(&kind) {
-            ranked.push(entry);
-        } else {
-            deferred.entry(kind).or_default().push(entry);
-        }
-    }
-    for (index, entry) in ranked.iter_mut().enumerate() {
-        entry["rank"] = json!(index + 1);
-    }
-    json!({"ranked":ranked,"providers":providers})
+    snapshot
 }
 
 // ---------------------------------------------------------------------------
@@ -3479,565 +2567,4 @@ fn crossagent_routing_snapshot(statuses: &[Value], settings: &Value) -> Value {
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
-mod tests {
-    use super::super::execd_client::ExecdClientConfig;
-    use super::*;
-
-    #[test]
-    fn retained_reads_share_scrollback_until_expiry() {
-        let mut state = ServiceState::new();
-        state.put_retained(
-            "shell".into(),
-            RetainedTerminalSnapshot {
-                generation: "generation".into(),
-                from_cursor: 0,
-                to_cursor: 100_000,
-                data: "x".repeat(100_000),
-                cols: 80,
-                rows: 24,
-                column_changes: Vec::new(),
-                retained_at: Instant::now(),
-                workspace_close: None,
-            },
-        );
-        let first = state.get_retained("shell").unwrap();
-        let second = state.get_retained("shell").unwrap();
-        assert!(Arc::ptr_eq(&first, &second));
-        state.remove_retained("shell");
-        assert!(state.get_retained("shell").is_none());
-        assert_eq!(first.data.len(), 100_000);
-    }
-
-    #[test]
-    fn crossagent_routing_uses_visible_authenticated_models() {
-        let statuses = vec![
-            json!({"kind":"codex","label":"Codex","installed":true,"authState":"authenticated",
-                "capabilities":{"models":[{"id":"large","label":"Large"},{"id":"small","label":"Small"},{"id":"hidden","label":"Hidden"}]}}),
-            json!({"kind":"claude","label":"Claude","installed":true,"authState":"unknown",
-                "capabilities":{"models":[{"id":"other","label":"Other"}]}}),
-            json!({"kind":"gemini","label":"Gemini","installed":true,"authState":"authenticated",
-                "capabilities":{"models":[{"id":"gemini","label":"Gemini"}]}}),
-        ];
-        let result = crossagent_routing_snapshot(
-            &statuses,
-            &json!({
-                "hiddenModels":{"codex":["hidden"]},
-                "favoriteModels":[{"agentKind":"codex","modelId":"small"}],
-                "crossagentPausedProviders":["gemini"],
-                "crossagentRoutingOverrides":[{"agentKind":"codex","modelId":"hidden","tags":["review"],"updatedAt":1}]
-            }),
-        );
-        assert_eq!(result["providers"].as_array().unwrap().len(), 2);
-        assert_eq!(result["ranked"].as_array().unwrap().len(), 2);
-        assert_eq!(result["ranked"][0]["model"]["id"], "small");
-        assert_eq!(result["ranked"][0]["source"], "favorite");
-        assert_eq!(result["ranked"][1]["model"]["id"], "large");
-    }
-
-    #[test]
-    fn crossagent_routing_only_includes_current_enabled_profiles() {
-        let statuses = [
-            "codex:work",
-            "codex:paused",
-            "codex:deleted",
-            "acp-generic:fixture-x",
-        ]
-        .map(|kind| {
-            json!({
-                "kind":kind,"installed":true,"authState":"authenticated",
-                "capabilities":{"models":[{"id":"small","label":"Small"}]}
-            })
-        });
-        let snapshot = crossagent_routing_snapshot(
-            &statuses,
-            &json!({
-                "agentInstances":{
-                    "work":{"driver":"codex"},
-                    "paused":{"driver":"codex","enabled":false},
-                    "fixture-x":{"driver":"acp-generic","config":{"binary":"fixture"}}
-                }
-            }),
-        );
-        assert_eq!(snapshot["providers"].as_array().unwrap().len(), 2);
-        assert_eq!(snapshot["providers"][0]["kind"], "codex:work");
-        assert_eq!(snapshot["providers"][1]["kind"], "acp-generic:fixture-x");
-        assert_eq!(snapshot["ranked"].as_array().unwrap().len(), 2);
-    }
-
-    fn make_service(dir: &Path) -> (TerminalAndCoreService, Arc<EventBus>) {
-        let execd = Arc::new(
-            ExecdClient::new(ExecdClientConfig::direct_only(dir)).expect("execd direct client"),
-        );
-        let bus = Arc::new(EventBus::new());
-        let service = TerminalAndCoreService::new(execd, Arc::clone(&bus), None, None);
-        (service, bus)
-    }
-
-    #[test]
-    fn concurrent_shell_admission_respects_limit_and_releases() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let db = Arc::new(EmbeddedDb::open(&temp.path().join("state.sqlite")).expect("db"));
-        let bus = Arc::new(EventBus::new());
-        db.update_shared_settings(
-            &json!({"hostResourceAdmission": {"maxActiveTerminalShells": 1}}),
-            None,
-            &bus,
-        )
-        .expect("settings");
-        let execd =
-            Arc::new(ExecdClient::new(ExecdClientConfig::direct_only(temp.path())).expect("execd"));
-        let service = TerminalAndCoreService::new(execd, bus, Some(db), None);
-        let first = service.check_shell_admission("first").expect("first");
-        std::thread::scope(|scope| {
-            let service = &service;
-            scope.spawn(move || {
-                assert!(service.check_shell_admission("second").is_err());
-                assert!(service.check_shell_admission("first").is_err());
-                assert_eq!(service.get_resource_admission_status((0, 0), (0, 0))["usage"]["terminalShells"]["pending"], 1);
-            }).join().expect("join");
-        });
-        drop(first);
-        assert!(service.check_shell_admission("second").is_ok());
-    }
-
-    #[test]
-    fn handles_all_twenty_terminal_and_core_methods() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let (service, _) = make_service(temp.path());
-        for method in TERMINAL_AND_CORE_METHODS {
-            assert!(
-                service.handles_method(method),
-                "missing handler for {method}"
-            );
-        }
-        assert!(!service.handles_method("unknownMethod"));
-    }
-
-    #[test]
-    fn live_scrollback_ring_bounds_at_200k_utf16_without_splitting_surrogates() {
-        let mut ring = LiveScrollbackRing::new(MAX_TERMINAL_SCROLLBACK_CHARS);
-        let emoji_block = "😀".repeat(50_000); // 100,000 UTF-16 units
-        ring.append(&emoji_block, Some(120));
-        ring.append(&emoji_block, Some(120));
-        ring.append("z", Some(120)); // total = 200,001 -> trims 1 leading 2-unit emoji => 199,999
-
-        let text = ring.materialize();
-        assert_eq!(utf16_len(&text), MAX_TERMINAL_SCROLLBACK_CHARS - 1);
-        assert!(text.starts_with('😀'));
-        assert!(text.ends_with('z'));
-        assert_eq!(ring.output_length, 200_001);
-        assert_eq!(ring.from_cursor, 2);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn start_write_resize_snapshot_control_and_close_shell_lifecycle() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let (service, bus) = make_service(temp.path());
-        let (_sub_id, rx) = bus.subscribe();
-        let (_v3_sub_id, v3_rx) = bus.subscribe_v3(true);
-
-        let location = json!({
-            "kind": "posix",
-            "path": temp.path().to_string_lossy(),
-        });
-        let start_res = service
-            .dispatch(
-                "startShell",
-                &json!({
-                    "shellId": "shell:ws-1",
-                    "projectLocation": location,
-                    "initialSize": { "cols": 80, "rows": 24 },
-                }),
-            )
-            .expect("startShell");
-        assert_eq!(start_res, Value::Null);
-
-        let snapshots = service
-            .dispatch("getTerminalShellSnapshots", &json!({}))
-            .expect("getTerminalShellSnapshots");
-        assert_eq!(snapshots.as_array().unwrap().len(), 1);
-        assert_eq!(snapshots[0]["terminalId"], "shell:ws-1");
-
-        let list = service
-            .dispatch("listTerminals", &json!({}))
-            .expect("listTerminals");
-        assert_eq!(list.as_array().unwrap().len(), 1);
-        assert_eq!(list[0]["kind"], "shell");
-
-        service
-            .dispatch(
-                "resizeTerminal",
-                &json!({ "threadId": "shell:ws-1", "cols": 100, "rows": 35 }),
-            )
-            .expect("resizeTerminal");
-        let size = service
-            .dispatch("readTerminalSize", &json!({ "threadId": "shell:ws-1" }))
-            .expect("readTerminalSize");
-        assert_eq!(size, json!({ "cols": 100, "rows": 35 }));
-
-        service
-            .dispatch(
-                "writeTerminal",
-                &json!({ "threadId": "shell:ws-1", "data": "echo TERMINAL_SVC_OK\n" }),
-            )
-            .expect("writeTerminal");
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let sb = service
-                .dispatch(
-                    "readTerminalScrollback",
-                    &json!({ "threadId": "shell:ws-1" }),
-                )
-                .expect("readTerminalScrollback");
-            if sb.as_str().unwrap_or("").contains("TERMINAL_SVC_OK") {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for shell output"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-
-        let snap = service
-            .dispatch("readTerminalSnapshot", &json!({ "threadId": "shell:ws-1" }))
-            .expect("readTerminalSnapshot");
-        assert_eq!(snap["processState"], "running");
-        assert!(snap["data"].as_str().unwrap().contains("TERMINAL_SVC_OK"));
-
-        let ctrl_read = service
-            .dispatch(
-                "controlWorkspaceTerminal",
-                &json!({
-                    "version": 1,
-                    "terminalId": "shell:ws-1",
-                    "projectLocation": location,
-                    "command": { "action": "read" }
-                }),
-            )
-            .expect("controlWorkspaceTerminal read");
-        assert_eq!(ctrl_read["action"], "read");
-        assert!(
-            ctrl_read["data"]
-                .as_str()
-                .unwrap()
-                .contains("TERMINAL_SVC_OK")
-        );
-
-        let ctrl_close = service
-            .dispatch(
-                "controlWorkspaceTerminal",
-                &json!({
-                    "version": 1,
-                    "terminalId": "shell:ws-1",
-                    "projectLocation": location,
-                    "command": { "action": "close" }
-                }),
-            )
-            .expect("controlWorkspaceTerminal close");
-        assert_eq!(ctrl_close, json!({ "action": "close", "confirmed": true }));
-
-        // Verify EventBus published thread-output (with fromCursor) and terminal-exited events.
-        let mut saw_output = false;
-        let mut saw_exited = false;
-        let drain_until = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < drain_until && (!saw_output || !saw_exited) {
-            if let Ok(crate::events::BusMessage::TerminalOutput(ev)) =
-                v3_rx.recv_timeout(Duration::from_millis(25))
-                && ev.get("type").and_then(Value::as_str) == Some("thread-output")
-                && ev.get("fromCursor").and_then(Value::as_u64).is_some()
-            {
-                saw_output = true;
-            }
-            if let Ok((_seq, frame_str)) = rx.recv_timeout(Duration::from_millis(25))
-                && let Ok(frame) = serde_json::from_str::<Value>(&frame_str)
-                && frame["event"]["type"].as_str() == Some("terminal-exited")
-            {
-                saw_exited = true;
-            }
-        }
-        assert!(saw_output, "expected thread-output event on EventBus");
-        assert!(saw_exited, "expected terminal-exited event on EventBus");
-    }
-
-    #[test]
-    fn windows_shell_selection_honors_path_override_and_arguments() {
-        let available = vec![
-            json!({ "path": r"C:\Program Files\PowerShell\7\pwsh.exe", "kind": "pwsh" }),
-            json!({ "path": r"C:\Windows\System32\cmd.exe", "kind": "cmd" }),
-        ];
-        let mut settings = Map::new();
-        settings.insert("windowsShellPath".into(), json!("auto"));
-        settings.insert(
-            "windowsShellArguments".into(),
-            json!("-NoProfile -Command \"Write-Host 'hi'\""),
-        );
-        let (shell, args) =
-            select_windows_shell_from_available(Some(&available), "preferred", Some(&settings));
-        assert_eq!(shell, r"C:\Program Files\PowerShell\7\pwsh.exe");
-        assert_eq!(
-            args,
-            vec!["-NoLogo", "-NoProfile", "-Command", "Write-Host 'hi'"]
-        );
-
-        let (ps_shell, ps_args) =
-            select_windows_shell_from_available(Some(&available), "powershell", Some(&settings));
-        assert_eq!(ps_shell, r"C:\Program Files\PowerShell\7\pwsh.exe");
-        assert_eq!(ps_args, vec!["-NoLogo"]);
-
-        settings.insert(
-            "windowsShellPath".into(),
-            json!(r"c:\windows\system32\cmd.exe"),
-        );
-        let (cmd_shell, cmd_args) =
-            select_windows_shell_from_available(Some(&available), "preferred", Some(&settings));
-        assert_eq!(cmd_shell, r"C:\Windows\System32\cmd.exe");
-        assert_eq!(cmd_args, vec!["-NoProfile", "-Command", "Write-Host 'hi'"]);
-    }
-
-    #[test]
-    fn workflow_get_run_and_agent_chat_parse_manifest_and_jsonl() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let manifest_path = temp.path().join("wf_1.json");
-        let transcript_dir = temp.path().join("transcripts");
-        fs::create_dir_all(&transcript_dir).expect("mkdir");
-
-        fs::write(
-            &manifest_path,
-            json!({
-                "runId": "wf_1",
-                "status": "running",
-                "phases": [{ "title": "Review" }],
-                "workflowProgress": [
-                    { "type": "workflow_agent", "agentId": "a1", "label": "review:1", "phaseTitle": "Review", "state": "progress" }
-                ]
-            })
-            .to_string(),
-        )
-        .expect("write manifest");
-
-        fs::write(
-            transcript_dir.join("agent-a1.jsonl"),
-            [
-                json!({ "type": "user", "message": { "content": "Inspect diff" } }).to_string(),
-                json!({ "type": "assistant", "message": { "model": "claude-sonnet", "content": [{ "type": "text", "text": "Looks good." }] } }).to_string(),
-            ]
-            .join("\n"),
-        )
-        .expect("write jsonl");
-
-        let (service, _) = make_service(temp.path());
-        let location = json!({ "kind": "posix", "path": temp.path().to_string_lossy() });
-
-        let run_res = service
-            .dispatch(
-                "workflowGetRun",
-                &json!({
-                    "manifestPath": manifest_path.to_string_lossy(),
-                    "transcriptDir": transcript_dir.to_string_lossy(),
-                    "includeAgentChats": true,
-                    "location": location,
-                }),
-            )
-            .expect("workflowGetRun");
-        assert_eq!(run_res["run"]["runId"], "wf_1");
-        assert_eq!(run_res["run"]["phases"][0]["agents"][0]["state"], "running");
-        assert_eq!(
-            run_res["run"]["phases"][0]["agents"][0]["model"],
-            "claude-sonnet"
-        );
-
-        let chat_res = service
-            .dispatch(
-                "workflowAgentChat",
-                &json!({
-                    "threadId": "wf-thread-1",
-                    "transcriptDir": transcript_dir.to_string_lossy(),
-                    "agentId": "a1",
-                    "agentFinished": true,
-                    "location": location,
-                }),
-            )
-            .expect("workflowAgentChat");
-        let events = chat_res["events"].as_array().unwrap();
-        assert_eq!(events.len(), 4);
-        assert_eq!(events[0]["itemType"], "user_message");
-        assert_eq!(events[2]["itemType"], "assistant_message");
-    }
-
-    #[test]
-    fn crossagent_routing_confirmations_work() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let (service, _) = make_service(temp.path());
-
-        let routing = service
-            .dispatch("getCrossagentRouting", &json!({}))
-            .expect("getCrossagentRouting");
-        assert!(routing["ranked"].as_array().unwrap().is_empty());
-        assert!(routing["providers"].as_array().unwrap().is_empty());
-
-        let r_id = Uuid::new_v4().to_string();
-        let s_id = Uuid::new_v4().to_string();
-        service
-            .dispatch(
-                "confirmCrossagentRoutingOverride",
-                &json!({ "requestId": r_id, "ok": true }),
-            )
-            .expect("confirmCrossagentRoutingOverride");
-        assert_eq!(service.take_routing_confirmation(&r_id), Some((true, None)));
-        service
-            .dispatch(
-                "confirmSupervisorSettingsEdits",
-                &json!({ "requestId": s_id, "ok": false, "error": "denied" }),
-            )
-            .expect("confirmSupervisorSettingsEdits");
-        assert_eq!(
-            service.take_settings_confirmation(&s_id),
-            Some((false, Some("denied".to_owned())))
-        );
-
-        let admission = service
-            .dispatch("getResourceAdmissionStatus", &json!({}))
-            .expect("getResourceAdmissionStatus");
-        assert_eq!(admission["resolution"]["kind"], "missing");
-        assert_eq!(admission["usage"]["total"], 0);
-    }
-
-    #[test]
-    fn link_metadata_parser_extracts_og_and_title_tags() {
-        let html = r#"<html><head><title>Fallback &amp; Title</title><meta property="og:title" content="OG &mdash; Title"><meta name="description" content="Desc &#39;here&#39;"></head></html>"#;
-        let (title, desc) = parse_link_metadata(html);
-        assert_eq!(title.as_deref(), Some("OG — Title"));
-        assert_eq!(desc.as_deref(), Some("Desc 'here'"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn thread_terminal_scrollback_persists_into_embedded_db_and_reads_baseline() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let db = Arc::new(EmbeddedDb::open(&temp.path().join("state.sqlite")).expect("open db"));
-        let bus = Arc::new(EventBus::new());
-        db.upsert_project(
-            &json!({
-                "id": "p1",
-                "name": "Proj",
-                "location": { "kind": "posix", "path": temp.path().to_string_lossy() },
-                "createdAt": "2026-01-01T00:00:00.000Z"
-            }),
-            0,
-            &bus,
-        )
-        .expect("project");
-        db.upsert_thread(
-            &json!({
-                "id": "t-persist",
-                "projectId": "p1",
-                "name": "Thread",
-                "agentKind": "claude",
-                "presentationMode": "terminal",
-                "createdAt": "2026-01-01T00:00:00.000Z"
-            }),
-            0,
-            &bus,
-        )
-        .expect("thread");
-
-        let sb = Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
-            &db,
-        )));
-        let execd = Arc::new(
-            ExecdClient::new(ExecdClientConfig::direct_only(temp.path())).expect("execd direct"),
-        );
-        let service = TerminalAndCoreService::new(
-            execd,
-            Arc::clone(&bus),
-            Some(Arc::clone(&db)),
-            Some(Arc::clone(&sb)),
-        );
-
-        let mut params =
-            ExecdStartParams::new("t-persist", "/bin/sh", temp.path().to_string_lossy());
-        params.args = vec!["-c".to_owned(), "printf 'PERSIST_OK\\n'".to_owned()];
-        service
-            .start_thread_terminal("t-persist", params, None, None)
-            .expect("start_thread_terminal");
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let live = service
-                .dispatch(
-                    "readTerminalScrollback",
-                    &json!({ "threadId": "t-persist" }),
-                )
-                .expect("readTerminalScrollback");
-            if live.as_str().unwrap_or("").contains("PERSIST_OK") {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for thread output"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        service.clean_shutdown();
-        let baseline = service
-            .dispatch(
-                "readTerminalScrollback",
-                &json!({ "threadId": "t-persist" }),
-            )
-            .expect("baseline read");
-        assert!(baseline.as_str().unwrap_or("").contains("PERSIST_OK"));
-
-        let tasks = service
-            .dispatch(
-                "readThreadBackgroundTasks",
-                &json!({ "threadId": "t-persist" }),
-            )
-            .expect("readThreadBackgroundTasks");
-        assert_eq!(tasks, json!([]));
-        service.set_thread_background_tasks("t-persist", vec![json!({ "taskId": "bg-1" })]);
-        let tasks = service
-            .dispatch(
-                "readThreadBackgroundTasks",
-                &json!({ "threadId": "t-persist" }),
-            )
-            .expect("readThreadBackgroundTasks");
-        assert_eq!(tasks.as_array().unwrap().len(), 1);
-
-        assert!(service.dispatch("listWslDistros", &json!({})).is_ok());
-        assert!(
-            service
-                .dispatch("getAvailableWindowsShells", &json!({}))
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn windows_shell_args_and_configured_paths_are_parsed_cleanly() {
-        assert_eq!(
-            parse_windows_shell_arguments(r#"-NoProfile -File "C:\profile scripts\init.ps1""#),
-            vec!["-NoProfile", "-File", r"C:\profile scripts\init.ps1"]
-        );
-        let available = vec![
-            json!({ "path": r"C:\Program Files\PowerShell\7\pwsh.exe", "kind": "pwsh" }),
-            json!({ "path": r"C:\Windows\System32\cmd.exe", "kind": "cmd" }),
-        ];
-        let settings = json!({
-            "windowsShellPath": r"C:\Program Files\PowerShell\7\pwsh.exe",
-            "windowsInternalShellPath": r"C:\Windows\System32\cmd.exe",
-            "windowsShellArguments": "-NoProfile",
-        });
-        let settings_map = settings.as_object();
-        let (cmd, args) =
-            select_windows_shell_from_available(Some(&available), "preferred", settings_map);
-        assert_eq!(cmd, r"C:\Program Files\PowerShell\7\pwsh.exe");
-        assert_eq!(args, vec!["-NoLogo", "-NoProfile"]);
-
-        let (internal_cmd, internal_args) =
-            select_windows_shell_from_available(Some(&available), "powershell", settings_map);
-        assert_eq!(internal_cmd, r"C:\Windows\System32\cmd.exe");
-        assert!(internal_args.is_empty());
-    }
-}
+mod tests;

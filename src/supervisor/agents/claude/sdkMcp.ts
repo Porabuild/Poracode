@@ -7,7 +7,8 @@ import { buildClaudeMcpServers } from "../userMcp";
 type McpServers = ReturnType<typeof buildClaudeMcpServers>;
 
 const STALE_WAIT_POLL_MS = 250;
-const CONTROL_TIMEOUT_MS = 30_000;
+/** Longer than the 30 s the CLI gives a server to connect, so its own answer arrives first. */
+const CONTROL_TIMEOUT_MS = 60_000;
 
 /**
  * Waits for `promise` to settle, but gives up once `isCurrent` turns false, so

@@ -12,6 +12,10 @@ import {
 const corpus = [
   ["empty", ""],
   ["paragraphs", "One paragraph.\n\nAnother **bold** paragraph with _emphasis_.\n"],
+  ["prose with breaks", "First line  \nSecond line\n\n\nAnother 🌍\n\nLast\n\n"],
+  ["prose to list", "First\n\nSecond\n1. item\n2. next"],
+  ["prose to table", "First\n\nLeft | Right\n--- | ---\nCell | Cell"],
+  ["prose to math", "First\n\nEquation $$x\n\ncontinued$$ end\n\nLast"],
   ["line endings", "# Heading\r\n\r\nFirst\rsecond\r\n\r\n---\rLast"],
   ["setext headings", "Title\n=====\n\nSubheading\n---\n\nEnd\n"],
   ["indentation", "\tcode\n    second\n\nparagraph\n\tcontinuation\n"],
@@ -71,8 +75,8 @@ describe("Streamdown block-only splitter compatibility", () => {
     };
     const appRequire = createRequire(import.meta.url);
     const streamdownRequire = createRequire(realpathSync("node_modules/streamdown/package.json"));
-    expect(streamdownPackage.version).toBe("2.7.1");
-    expect(markedPackage.version).toBe("18.2.0");
+    expect(streamdownPackage.version).toBe("2.8.3");
+    expect(markedPackage.version).toBe("18.4.2");
     expect(realpathSync(appRequire.resolve("streamdown-marked"))).toBe(
       realpathSync(streamdownRequire.resolve("marked")),
     );
@@ -123,6 +127,26 @@ describe("Streamdown block-only splitter compatibility", () => {
     const text = "A[^a]\r\n\r\n[^a]: definition\r";
     expect(splitStreamdownMarkdownBlocks(text)).toEqual(parseMarkdownIntoBlocks(text));
     expect(splitStreamdownMarkdownBlocks(text)).toEqual([text]);
+  });
+
+  it("avoids lexing paragraph-only snapshots while preserving every block boundary", () => {
+    const text = "First line.\nSecond line.\n\n\nNext paragraph.\n\n".repeat(100);
+    const expected = parseMarkdownIntoBlocks(text);
+    const pass = vi.spyOn(Lexer.prototype, "blockTokens");
+    try {
+      expect(splitStreamdownMarkdownBlocks(text)).toEqual(expected);
+      expect(pass).not.toHaveBeenCalled();
+    } finally {
+      pass.mockRestore();
+    }
+  });
+
+  it("keeps every growing blank-line run on the preceding paragraph", () => {
+    const text = "First 🌍\r\nNext\r\n\r\n\r\nAnother\n\n\n\nTail\n\n\n";
+    for (let i = 1; i <= text.length; i++) {
+      const prefix = text.slice(0, i);
+      expect(splitStreamdownMarkdownBlocks(prefix)).toEqual(parseMarkdownIntoBlocks(prefix));
+    }
   });
 
   it("uses the same block pass as Streamdown without draining inline tokens", () => {

@@ -7,6 +7,8 @@ enum PullRequestTimelineKind: String, CaseIterable, Sendable {
   case closed
   case reopened
   case merged
+  case queued
+  case dequeued
   case ready
   case draft
   case labeled
@@ -24,6 +26,8 @@ enum PullRequestTimelineKind: String, CaseIterable, Sendable {
     case .closed: "xmark.circle"
     case .reopened: "arrow.uturn.backward.circle"
     case .merged: "arrow.triangle.merge"
+    case .queued: "clock"
+    case .dequeued: "exclamationmark.triangle"
     case .ready: "checkmark.seal"
     case .draft: "pencil.circle"
     case .labeled, .unlabeled: "tag"

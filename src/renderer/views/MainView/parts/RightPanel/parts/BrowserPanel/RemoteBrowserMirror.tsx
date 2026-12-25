@@ -36,7 +36,12 @@ interface PointerGesture {
   scrolled: boolean;
 }
 
-export function RemoteBrowserMirror(props: { activeTabId: string | null; visible: boolean }) {
+export function RemoteBrowserMirror(props: {
+  activeTabId: string | null;
+  visible: boolean;
+  /** A drawing lies over the page, so Tab must not reach it. */
+  covered?: boolean;
+}) {
   const { t } = useLingui();
   const frame = useBrowserMirrorStore((state) => state.frame);
   const status = useBrowserMirrorStore((state) => state.status);
@@ -208,7 +213,7 @@ export function RemoteBrowserMirror(props: { activeTabId: string | null; visible
     <div
       role="application"
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard focus forwards input to the focused control in the mirrored page
-      tabIndex={0}
+      tabIndex={props.covered ? -1 : 0}
       aria-label={t`Browser`}
       className="absolute inset-0 overflow-hidden outline-none"
       style={{ touchAction: "none" }}

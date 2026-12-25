@@ -1,3 +1,4 @@
+import { evaluateMemoryBudgets, type MemoryBudgetMeasurements } from "./helpers/resourceBudgets.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { arch, cpus, freemem, homedir, loadavg, platform, release, totalmem } from "node:os";
@@ -17,7 +18,7 @@ import { classifyServerFrame, FrameClassAccounting } from "./helpers/frameClassi
 import { summarizeNodePerfDirectory } from "./helpers/nodePerfSummary.ts";
 import { HostLoadSampler } from "./helpers/hostLoadSampler.ts";
 import { ProcessCpuSampler } from "./helpers/processCpuSampler.ts";
-import { ProcessMemorySampler } from "./helpers/processMemorySampler.ts";
+import { ProcessMemorySampler, type ProcessMemorySummary } from "./helpers/processMemorySampler.ts";
 import { buildMetricsArtifact } from "./helpers/profileMetrics.ts";
 import {
   ManagedCdpClient,
@@ -27,7 +28,11 @@ import {
 } from "./helpers/managedAppSession.ts";
 import { createManagedHostHandle } from "./helpers/managedHostHandle.ts";
 import { terminalRenderingVerdict } from "./helpers/terminalRenderingVerdict.ts";
-import { acquireDeviceCredential, allocateLoopbackPort } from "./helpers/profileClientFactory.ts";
+import {
+  acquireDeviceCredential,
+  allocateLoopbackPort,
+  type DeviceCredential,
+} from "./helpers/profileClientFactory.ts";
 import {
   buildPaneSetupScript,
   buildProducerStreams,
@@ -41,7 +46,6 @@ import {
   waitForVisiblePanes,
   type ProducerStartEvidence,
   type QualificationFixture,
-  type QualificationMemoryBudgets,
   type QualificationRetentionScenarios,
 } from "./helpers/qualificationCell.ts";
 import {
@@ -229,60 +233,24 @@ function readRendererHeapBytes(cdp: ManagedCdpClient): Promise<number | null> {
   );
 }
 
-interface MemoryBudgetMeasurements {
-  readonly rendererRssMb: number | null;
-  readonly rendererHeapGrowthMbPerMin: number | null;
-  readonly rendererHeapWindowMs: number | null;
-  readonly nodeHostsRssMb: number | null;
-  /** Aggregate ProcessMemorySampler evidence; it tracks the whole app tree, not roles. */
-  readonly processMemorySampler: {
-    readonly samples: number;
-    readonly peakOwnRssMb: number | null;
-    readonly peakTotalRssMb: number | null;
-  } | null;
-}
-
-interface MemoryBudgetVerdicts {
-  readonly configured: QualificationMemoryBudgets | null;
-  readonly measured: MemoryBudgetMeasurements;
-  readonly maxRendererRssMb: boolean | null;
-  readonly maxRendererHeapGrowthMbPerMin: boolean | null;
-  readonly maxNodeHostsRssMb: boolean | null;
-  readonly unmeasuredBudgets: readonly string[];
-  /** True only when every measured configured budget passes; null when none was measured. */
-  readonly passed: boolean | null;
-}
-
 /**
- * Memory budget inputs. Renderer working set and Node host RSS come from the
- * desktop-main `appMetrics` NDJSON merged by `summarizeNodePerfDirectory`;
- * Windows also measures the Rust backend process tree when the Node roles are absent.
+ * Renderer working set comes from desktop-main app metrics. The process
+ * sampler measures the Rust backend on each supported platform.
  * Renderer heap growth is the first-to-last `performance.memory` sample inside
  * the steady window. Missing measurements stay null and never pass a budget.
  */
 function measureMemoryBudgetInputs(input: {
   readonly nodePerf: ReturnType<typeof summarizeNodePerfDirectory>;
   readonly heapSamples: readonly RendererHeapSample[];
-  readonly sampler: {
-    readonly samples: number;
-    readonly peakOwnRssKb: number | null;
-    readonly peakTotalRssKb: number | null;
-    readonly peakBackendRssKb: number | null;
-  } | null;
+  readonly sampler: ProcessMemorySummary | null;
 }): MemoryBudgetMeasurements {
   const chromium = input.nodePerf.find(
     (role) => role.chromiumProcesses !== undefined,
   )?.chromiumProcesses;
   const renderer = chromium?.Tab ?? chromium?.renderer ?? null;
   const rendererRssMb = renderer ? renderer.workingSetKiBMax / 1024 : null;
-  const nodeHostRoles = input.nodePerf.filter(
-    (role) => role.role === "backend" || role.role === "supervisor",
-  );
-  const nodeHostsRssMb = nodeHostRoles.some((role) => role.rssBytesMax !== null)
-    ? nodeHostRoles.reduce((sum, role) => sum + (role.rssBytesMax ?? 0), 0) / (1024 * 1024)
-    : input.sampler?.peakBackendRssKb != null
-      ? input.sampler.peakBackendRssKb / 1024
-      : null;
+  const nodeHostsRssMb =
+    input.sampler?.peakBackendRssKb != null ? input.sampler.peakBackendRssKb / 1024 : null;
   const heap = input.heapSamples.filter(
     (sample): sample is RendererHeapSample & { usedJSHeapSizeBytes: number } =>
       typeof sample.usedJSHeapSizeBytes === "number",
@@ -307,50 +275,23 @@ function measureMemoryBudgetInputs(input: {
     processMemorySampler: input.sampler
       ? {
           samples: input.sampler.samples,
+          backendSamples: input.sampler.backendSamples,
+          probeFailures: input.sampler.probeFailures,
+          rootReplaced: input.sampler.rootReplaced,
+          settledBackendGrowthMb:
+            input.sampler.settledBackendGrowthKb === null
+              ? null
+              : input.sampler.settledBackendGrowthKb / 1024,
+          peakProviderRssMb:
+            input.sampler.peakProviderRssKb === null
+              ? null
+              : input.sampler.peakProviderRssKb / 1024,
           peakOwnRssMb:
             input.sampler.peakOwnRssKb === null ? null : input.sampler.peakOwnRssKb / 1024,
           peakTotalRssMb:
             input.sampler.peakTotalRssKb === null ? null : input.sampler.peakTotalRssKb / 1024,
         }
       : null,
-  };
-}
-
-function evaluateMemoryBudgets(
-  configured: QualificationMemoryBudgets | undefined,
-  measurements: MemoryBudgetMeasurements,
-): MemoryBudgetVerdicts {
-  const verdict = (budget: number | undefined, measured: number | null): boolean | null =>
-    budget === undefined || measured === null ? null : measured <= budget;
-  const renderer = verdict(configured?.maxRendererRssMb, measurements.rendererRssMb);
-  const heapGrowth = verdict(
-    configured?.maxRendererHeapGrowthMbPerMin,
-    measurements.rendererHeapGrowthMbPerMin,
-  );
-  const nodeHosts = verdict(configured?.maxNodeHostsRssMb, measurements.nodeHostsRssMb);
-  const unmeasuredBudgets = [
-    ...(configured?.maxRendererRssMb !== undefined && renderer === null
-      ? ["maxRendererRssMb"]
-      : []),
-    ...(configured?.maxRendererHeapGrowthMbPerMin !== undefined && heapGrowth === null
-      ? ["maxRendererHeapGrowthMbPerMin"]
-      : []),
-    ...(configured?.maxNodeHostsRssMb !== undefined && nodeHosts === null
-      ? ["maxNodeHostsRssMb"]
-      : []),
-  ];
-  const measuredVerdicts = [renderer, heapGrowth, nodeHosts].filter(
-    (value): value is boolean => value !== null,
-  );
-  return {
-    configured: configured ?? null,
-    measured: measurements,
-    maxRendererRssMb: renderer,
-    maxRendererHeapGrowthMbPerMin: heapGrowth,
-    maxNodeHostsRssMb: nodeHosts,
-    unmeasuredBudgets,
-    passed:
-      measuredVerdicts.length === 0 ? null : measuredVerdicts.every((value) => value === true),
   };
 }
 
@@ -582,6 +523,7 @@ async function runRetentionScenarioDrivers(input: {
 
 let armRecord: ArmRecord | undefined;
 let session: ManagedAppSession | undefined;
+let launchingSessionFile: string | undefined;
 let cdp: ManagedCdpClient | undefined;
 let fixture: QualificationFixture | undefined;
 let hostLoad: HostLoadSampler | undefined;
@@ -611,7 +553,7 @@ let trustedInput: TrustedInputProtocolResult | undefined;
 let fixtureStore: Awaited<ReturnType<typeof waitForFixtureThreadsInStore>> | undefined;
 let preflightObserver: Record<string, unknown> | undefined;
 let managedHandle: Awaited<ReturnType<typeof createManagedHostHandle>> | undefined;
-let accessToken: string | undefined;
+let credential: DeviceCredential;
 let legacyLabel: string | null = null;
 let slowClientEvidence: Record<string, unknown> | undefined;
 let reconnectClientEvidence: Record<string, unknown> | undefined;
@@ -762,13 +704,21 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
     }
 
     mark("launchStart");
+    // The launcher publishes its manifest before building. A setup timeout can
+    // otherwise leave a session running before we receive the ready handle.
+    launchingSessionFile = join(sessionRoot, "session.json");
     session = await launchManagedAppSession({
       armRoot: ARM_ROOT,
       sessionRoot,
       mode: structured ? "real" : "mock",
       env: {
         PORACODE_PERF_OUTPUT_DIR: perfDir,
+        PORACODE_SMOKE_CATALOG_THREADS: String(spec.catalogThreads),
         PORACODE_PERF_INTERVAL_MS: "1000",
+        // A day of one-second app metrics writes ~190 MiB, beyond the default 64 MiB.
+        ...(spec.durationMs >= 86_400_000
+          ? { PORACODE_PERF_MAX_BYTES: String(256 * 1024 * 1024) }
+          : {}),
         PORACODE_REMOTE_ACCESS_PORT: String(remotePort),
         // A PTY producer runs on a headless supervisor PTY with no terminal
         // emulator answering capability queries. The reference machine's login
@@ -985,8 +935,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
     }
     mark("producersStarted");
 
-    const credential = await acquireDeviceCredential(hostHandle, "v2q-profile");
-    accessToken = credential.accessToken;
+    credential = await acquireDeviceCredential(hostHandle, "v2q-profile");
     for (let index = 0; index < spec.clients; index += 1) {
       const label = `v2q-c${String(index + 1).padStart(2, "0")}`;
       const clientAccounting = new FrameClassAccounting();
@@ -1029,7 +978,11 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           ...streams.map((stream) => stream.shellId),
         ];
         for (const terminalId of terminalIds) {
-          await client.watchTerminalReliable(terminalId, `${label}-watch-${terminalId}`);
+          await client.watchTerminalReliable(
+            terminalId,
+            `${label}-watch-${terminalId}`,
+            "cursor-only",
+          );
         }
       }
     }
@@ -1181,17 +1134,18 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
       // Best-effort cleanup; the session stop below owns process teardown.
     }
     try {
-      if (session && ARM_ROOT) {
+      const sessionFile = session?.sessionFile ?? launchingSessionFile;
+      if (sessionFile && ARM_ROOT && (session || existsSync(sessionFile))) {
         mark("stopStart");
-        await stopManagedAppSession({ armRoot: ARM_ROOT, sessionFile: session.sessionFile });
+        await stopManagedAppSession({ armRoot: ARM_ROOT, sessionFile });
         mark("stopped");
-        const finalState = existsSync(session.sessionFile)
-          ? (JSON.parse(readFileSync(session.sessionFile, "utf8")) as { state?: unknown }).state
+        const finalState = existsSync(sessionFile)
+          ? (JSON.parse(readFileSync(sessionFile, "utf8")) as { state?: unknown }).state
           : "missing";
         writeJson(join(evidenceDir, "teardown.json"), {
           stopAcknowledged: true,
           finalSessionState: finalState,
-          sessionManifestSha256: fileHash(session.sessionFile),
+          sessionManifestSha256: fileHash(sessionFile),
         });
         if (finalState !== "stopped") {
           throw new Error(
@@ -1462,7 +1416,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
         // Independent harness watch on the same app-owned shell: this proves
         // whether the host streams terminal frames for the id, independent of
         // the renderer surface's own watch.
-        if (managedHandle && accessToken) {
+        if (managedHandle) {
           const probeAccounting = new FrameClassAccounting();
           terminalProbeAccounting = probeAccounting;
           accounting.set("v2q-termprobe", probeAccounting);
@@ -1472,7 +1426,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           terminalProbeClient = await ProfileClient.create({
             handle: managedHandle,
             label: "v2q-termprobe",
-            accessToken,
+            accessToken: credential.accessToken,
             onMessage: (frame) => {
               const classified = classifyServerFrame(frame.message);
               probeAccounting.record(frame.bytes, classified);
@@ -1486,7 +1440,11 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
               }
             },
           });
-          await terminalProbeClient.watchTerminalReliable(panelShellId, "v2q-termprobe-watch");
+          await terminalProbeClient.watchTerminalReliable(
+            panelShellId,
+            "v2q-termprobe-watch",
+            "cursor-only",
+          );
           clients.push(terminalProbeClient);
         }
         // The typed text assigns the token to a variable and expands it, so the
@@ -1695,8 +1653,18 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
         }
         const client = clients[0];
         if (!client) return;
+        await credential.refreshIfNeeded();
         const started = performance.now();
-        await client.fetchJson("snapshot-refresh", "/api/snapshot?threadLimit=100");
+        const snapshot = await client.fetchJson(
+          "snapshot-refresh",
+          "/api/snapshot?threadLimit=100",
+          {
+            accessToken: credential.accessToken,
+          },
+        );
+        if (snapshot.status !== 200) {
+          throw new Error(`Snapshot refresh failed (HTTP ${String(snapshot.status)}).`);
+        }
         controlLatencies.push(performance.now() - started);
         await client.ping();
         refreshIndex += 1;
@@ -1935,7 +1903,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
       });
       mark("renderedEvidenceCaptured");
 
-      if (reconnectIndex >= 0 && managedHandle && accessToken) {
+      if (reconnectIndex >= 0 && managedHandle) {
         const client = clients[reconnectIndex];
         if (client) {
           const lastSeenSeq = client.metrics.lastEventSeq ?? client.metrics.readySeq ?? 0;
@@ -1963,7 +1931,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
             recovered = await ProfileClient.create({
               handle: managedHandle,
               label: recoveredLabel,
-              accessToken,
+              accessToken: credential.accessToken,
               lastSeenSeq,
               onMessage: (frame) =>
                 recoveredAccounting.record(frame.bytes, classifyServerFrame(frame.message)),
@@ -1971,6 +1939,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
             await recovered.watchTerminalReliable(
               fixture.terminalThreadId,
               `${recoveredLabel}-watch-visible-terminal`,
+              "cursor-only",
             );
           } catch (cause) {
             // A half-recovered socket is live but in no roster; close it so
@@ -2380,6 +2349,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           heapSamples: rendererHeapSamples,
           sampler: memorySummary,
         }),
+        cpu?.summary() ?? null,
       );
       const budgetVerdicts = {
         latencyPopulation: latencyPopulation.population,
@@ -2411,7 +2381,6 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           budgetVerdicts.noRoutineTaskOver50Ms === true &&
           (runtimeBulkEventsObserved === 0 || offscreenBulkZeroForInterestedClients === true) &&
           (spec.memoryBudgets === undefined || memoryBudgetVerdicts.passed === true));
-      expect(budgetGatePassed, `budget verdicts: ${JSON.stringify(budgetVerdicts)}`).toBe(true);
 
       const hostLoadSummary = hostLoad ? await hostLoad.summary() : null;
       const contamination = buildContaminationRecord(hostLoadSummary);
@@ -2465,7 +2434,8 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
                 : "SHELL=/bin/sh (harness-declared login shell for headless PTY producers; avoids interactive prompt-framework terminal queries)"
               : null,
           visibleTerminal: spec.visibleTerminal,
-          catalogThreads: spec.catalogThreads,
+          catalogThreads: fixture?.catalogThreadCount ?? null,
+          requestedCatalogThreads: spec.catalogThreads,
           durationMs: spec.durationMs,
           protocol: spec.protocol,
           trafficDeclaration: structuredWorkloadSpec
@@ -2668,6 +2638,7 @@ describe.skipIf(!cell)(`v2 architecture qualification cell (${cell?.id ?? "none"
           `offscreenBulk=${String(clientAccounting["v2q-c01"]?.offscreenBulkBytes ?? 0)}B -> ${manifestPath}`,
       );
 
+      expect(budgetGatePassed, `budget verdicts: ${JSON.stringify(budgetVerdicts)}`).toBe(true);
       expect(finalProducerCheck.verified).toBe(spec.producers);
       for (const client of [...clients, ...retiredClients]) {
         expect(client.metrics.eventSeqGaps).toBe(0);

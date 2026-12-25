@@ -73,6 +73,17 @@ describe("PR merge status tone", () => {
     );
     expect(describePrStatus("open", "SUCCESS")).toBe("checks-passed");
   });
+
+  it("treats open PRs in the merge queue as queued with a warning tone", () => {
+    expect(describePrStatus("open", "SUCCESS", undefined, true)).toBe("queued");
+    expect(getPrStatusTone("open", "SUCCESS", undefined, true)).toBe("warning");
+    expect(describePrStatus("open", "FAILURE", pendingReview, true)).toBe("queued");
+    expect(getPrStatusTone("open", "FAILURE", pendingReview, true)).toBe("warning");
+    expect(describePrStatus("merged", "SUCCESS", undefined, true)).toBe("merged");
+    expect(getPrStatusTone("merged", "SUCCESS", undefined, true)).toBe("merged");
+    expect(describePrStatus("draft", "SUCCESS", undefined, true)).toBe("draft");
+    expect(describePrStatus("closed", "SUCCESS", undefined, true)).toBe("closed");
+  });
 });
 
 describe("PR checks summary and sorting", () => {
