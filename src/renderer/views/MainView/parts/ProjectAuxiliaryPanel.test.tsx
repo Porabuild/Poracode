@@ -826,7 +826,8 @@ describe("ProjectAuxiliaryPanel", () => {
       expect(usePanelStore.getState()).toMatchObject({
         rightPanelTab: "docks",
         threadDocksPanelOpen: true,
-        threadDocksFocus: "agents",
+        threadDocksFocus: null,
+        threadDocksFocusThreadId: null,
         subAgentPanelContext: null,
         subAgentPanelOpen: false,
       });
