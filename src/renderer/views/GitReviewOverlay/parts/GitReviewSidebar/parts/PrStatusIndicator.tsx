@@ -122,9 +122,7 @@ export function PrStatusIndicator(props: PrStatusIndicatorProps) {
             {statusLabel ?? t`Merge status`}
           </span>
           {queuePosition !== undefined ? (
-            <span className="ml-auto font-mono text-[11px] text-warning tabular-nums">
-              #{queuePosition}
-            </span>
+            <span className="ml-auto text-warning tabular-nums">#{queuePosition}</span>
           ) : null}
         </div>
       </div>

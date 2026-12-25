@@ -126,7 +126,7 @@ export function ThreadPrListSection({
                       )}
                     </span>
                   ) : (
-                    <span className="font-mono text-muted">#{primary.number}</span>
+                    <span className="text-muted">#{primary.number}</span>
                   )}
                 </span>
               )
