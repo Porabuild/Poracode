@@ -153,7 +153,7 @@ extension NativeFamilyJourneyUITests {
       let personal = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ OR identifier BEGINSWITH %@",
         "native-e2e.news.item.insight:", "native-e2e.news.item.usage:")).firstMatch
       XCTAssertFalse(personal.exists)
-      selectNewsControl("Next")
+      advanceNewsItem()
     }
     newsProof("activity-filtered-carousel")
     finishNewsJourney()
@@ -194,6 +194,18 @@ extension NativeFamilyJourneyUITests {
     XCTAssertTrue(action.waitForExistence(timeout: 5)); action.tap()
   }
 
+  /// The menu applies its choice only after it closes. Wait for the replacement,
+  /// or a slow host reads the old item and then steps past the new one unseen.
+  private func advanceNewsItem() {
+    let items = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "native-e2e.news.item."))
+    XCTAssertTrue(items.firstMatch.waitForExistence(timeout: 5))
+    let previous = items.firstMatch.identifier
+    selectNewsControl("Next")
+    let replacement = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier != %@",
+      "native-e2e.news.item.", previous)).firstMatch
+    XCTAssertTrue(replacement.waitForExistence(timeout: 10), "Next must replace \(previous)")
+  }
+
   private func findNewsItem(prefix: String) throws -> XCUIElement {
     var seen: [String] = []
     for _ in 0..<20 {
@@ -202,7 +214,7 @@ extension NativeFamilyJourneyUITests {
       }
       let item = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).firstMatch
       if item.exists { return item }
-      selectNewsControl("Next")
+      advanceNewsItem()
     }
     XCTFail("Requested news item \(prefix) was not in the carousel; saw \(Set(seen).sorted())")
     return app.buttons.matching(identifier: prefix).firstMatch

@@ -88,12 +88,12 @@ extension NativeFamilyJourneyUITests {
     let row = app.buttons["native-e2e.tool-body-row.body:workflow-fixture-launch:0:0"].firstMatch
     revealWorkflowResult(row, in: timeline); row.tap()
     assertCompleteFindingTitle("body:workflow-fixture-launch:0:0", timeline: timeline)
-    assertCompactStatusGeometry()
+    try assertCompactStatusGeometry()
     workflowProof("workflow-results-long-title-parent-accessibility")
     assertCompleteWorkflowFailure("workflow-fixture-rejected", timeline: timeline)
     workflowProof("workflow-results-rejected-parent-accessibility")
     for _ in 0..<8 where !tool.isHittable { timeline.swipeDown() }
-    XCTAssertTrue(tool.isHittable); tool.tap()
+    revealWorkflowResult(tool, in: timeline); tool.tap()
     let open = app.buttons["native-e2e.workflow-open.workflow-fixture-launch"].firstMatch
     revealWorkflowResult(open, in: timeline); open.tap()
     let agent = app.descendants(matching: .any).matching(identifier: "native-e2e.workflow-agent.inspect-1").firstMatch
@@ -115,24 +115,39 @@ extension NativeFamilyJourneyUITests {
   private func revealWorkflowResult(_ element: XCUIElement, in timeline: XCUIElement) {
     for _ in 0..<8 where !element.isHittable { timeline.swipeUp() }
     XCTAssertTrue(element.waitForExistence(timeout: 5))
+    scrollClearOfThreadChrome(element, in: timeline)
     XCTAssertTrue(element.isHittable)
+  }
+
+  /// Lowest header edge plus a margin. The timeline scrolls behind the status and navigation bars.
+  private func visibleTimelineTop(_ timeline: XCUIElement) -> CGFloat {
+    let bars = app.navigationBars.allElementsBoundByIndex.map(\.frame.maxY)
+    let menu = app.buttons["native-e2e.thread.actions"].firstMatch
+    let headerBottom = bars.max() ?? (menu.exists ? menu.frame.maxY : app.frame.minY + 140)
+    return max(timeline.frame.minY, headerBottom) + 20
+  }
+
+  /// XCTest reports a row behind the translucent header as hittable, but its tap
+  /// goes to the system bars and is lost. Drag without a fling until the row is clear.
+  private func scrollClearOfThreadChrome(_ element: XCUIElement, in timeline: XCUIElement) {
+    let visibleTop = visibleTimelineTop(timeline)
+    let status = app.scrollViews["native-e2e.info-controls.compact"].firstMatch
+    let visibleBottom = min(timeline.frame.maxY, status.exists ? status.frame.minY : .greatestFiniteMagnitude) - 44
+    for _ in 0..<8 {
+      let top = element.frame.minY
+      if top >= visibleTop - 24, top < visibleBottom { break }
+      let limit = min(220, timeline.frame.height * 0.28)
+      let start = timeline.coordinate(withNormalizedOffset: .init(dx: 0.07, dy: 0.5))
+      start.press(forDuration: 0.05, thenDragTo: start.withOffset(.init(dx: 0, dy: max(-limit, min(limit, visibleTop - top)))))
+    }
+    XCTAssertGreaterThanOrEqual(element.frame.minY, visibleTop - 24, "The row must not stay behind the thread header")
   }
 
   private func assertCompleteFindingTitle(_ disclosureID: String, timeline: XCUIElement) {
     let title = app.staticTexts["native-e2e.tool-body-title.\(disclosureID)"].firstMatch
     XCTAssertTrue(title.waitForExistence(timeout: 5))
-    let bar = app.navigationBars.firstMatch
-    let menu = app.buttons["native-e2e.thread.actions"].firstMatch
-    let headerBottom = bar.exists ? bar.frame.maxY : (menu.exists ? menu.frame.maxY : app.frame.minY + 140)
-    let visibleTop = max(timeline.frame.minY, headerBottom) + 20
-    for _ in 0..<8 {
-      let top = title.frame.minY
-      if top >= visibleTop - 24, top < timeline.frame.maxY - 44 { break }
-      let distance = visibleTop - top
-      let limit = min(220, timeline.frame.height * 0.28)
-      let start = timeline.coordinate(withNormalizedOffset: .init(dx: 0.07, dy: 0.5))
-      start.press(forDuration: 0.05, thenDragTo: start.withOffset(.init(dx: 0, dy: max(-limit, min(limit, distance)))))
-    }
+    let visibleTop = visibleTimelineTop(timeline)
+    scrollClearOfThreadChrome(title, in: timeline)
     XCTAssertGreaterThanOrEqual(title.frame.minY, visibleTop - 24)
     XCTAssertLessThan(title.frame.minY, timeline.frame.maxY - 44)
     XCTAssertEqual(title.label, "Keep the complete workflow finding title readable when the chat becomes narrow, text grows for accessibility, and the user rotates between portrait and landscape")
