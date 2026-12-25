@@ -26,6 +26,7 @@ import {
 } from "@/renderer/actions/terminalActions";
 import { applyWorkspaceMenuChoice } from "@/renderer/components/workspace/workspaceMenuKeys";
 import { useWorkspaceMenuItems } from "@/renderer/components/workspace/workspaceMenuItems";
+import { useHasSeveralRepositories } from "@/renderer/hooks/useHasSeveralRepositories";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { resolveActionIcon } from "@/renderer/utils/actionIcons";
@@ -79,6 +80,7 @@ export function useProjectMenu(
     });
   }
 
+  const hasRepositories = useHasSeveralRepositories(project.id, undefined);
   const items: ContextMenuEntry[] = [
     {
       id: "project-settings",
@@ -112,12 +114,17 @@ export function useProjectMenu(
                 icon: <Workflow className="size-3.5" />,
                 isDisabled: isUnreachable,
               },
-              {
-                id: "git-sync",
-                label: t`Sync`,
-                icon: <RefreshCw className="size-3.5" />,
-                isDisabled: isUnreachable,
-              },
+              // It would reach only one of several repositories, without a name.
+              ...(hasRepositories
+                ? []
+                : [
+                    {
+                      id: "git-sync",
+                      label: t`Sync`,
+                      icon: <RefreshCw className="size-3.5" />,
+                      isDisabled: isUnreachable,
+                    },
+                  ]),
             ],
           },
           ...(project.scripts?.actions?.length

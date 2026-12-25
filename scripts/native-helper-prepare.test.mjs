@@ -32,12 +32,14 @@ import {
   isCurrent,
   launcherBuilds,
   nativeSourceFingerprint,
+  ownsCargoTarget,
   parseArgs,
   prepareWindowsOrLinux,
   readHello,
   recordFreshness,
   requestedTargets,
   resolveCargoProfile,
+  resolveMacHostArchOnly,
   runNativeHelperPrepare,
   verifyRequested,
 } from "./lib/native-helper-prepare.mjs";
@@ -1065,5 +1067,100 @@ void describe("--hello handshake and manifest verify", () => {
       "release",
     );
     assert.equal(resolveCargoProfile("dev", {}, { hostOnly: true }), "dev");
+  });
+
+  void it("defaults local --host-only macOS builds to host arch while preserving CI, packaging, and universal builds", () => {
+    assert.equal(resolveMacHostArchOnly("mac", {}, { hostOnly: true }), true);
+    assert.equal(resolveMacHostArchOnly("mac", {}, { hostOnly: false }), false);
+    assert.equal(resolveMacHostArchOnly("mac", { CI: "true" }, { hostOnly: true }), false);
+    assert.equal(
+      resolveMacHostArchOnly("mac", { PORACODE_RELEASE_BUILD: "1" }, { hostOnly: true }),
+      false,
+    );
+    assert.equal(
+      resolveMacHostArchOnly("mac", { PORACODE_MAC_HOST_ARCH_ONLY: "0" }, { hostOnly: true }),
+      false,
+    );
+    assert.equal(
+      resolveMacHostArchOnly(
+        "mac",
+        { CI: "true", PORACODE_MAC_HOST_ARCH_ONLY: "1" },
+        { hostOnly: false },
+      ),
+      true,
+    );
+    assert.equal(
+      resolveMacHostArchOnly("linux", { PORACODE_MAC_HOST_ARCH_ONLY: "1" }, { hostOnly: true }),
+      false,
+    );
+    assert.throws(
+      () =>
+        resolveMacHostArchOnly("mac", { PORACODE_MAC_HOST_ARCH_ONLY: "yes" }, { hostOnly: true }),
+      /Unsupported PORACODE_MAC_HOST_ARCH_ONLY/u,
+    );
+  });
+
+  void it(
+    "produces identical helperFingerprint across symlinked and canonical repoRoot paths",
+    { skip: process.platform === "win32" },
+    () => {
+      const base = tempDir();
+      const realRepo = join(base, "real");
+      const linkRepo = join(base, "link");
+      mkdirSync(join(realRepo, "native", "demo", "src"), { recursive: true });
+      mkdirSync(join(realRepo, "scripts", "lib"), { recursive: true });
+      writeFileSync(join(realRepo, "native", "Cargo.toml"), '[workspace]\nmembers = ["demo"]\n');
+      writeFileSync(join(realRepo, "native", "Cargo.lock"), "");
+      writeFileSync(
+        join(realRepo, "native", "demo", "Cargo.toml"),
+        '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n',
+      );
+      writeFileSync(join(realRepo, "native", "demo", "src", "main.rs"), "fn main() {}\n");
+      writeFileSync(join(realRepo, "scripts", "prepare-demo.mjs"), "demo");
+      writeFileSync(join(realRepo, "scripts", "lib", "native-helper-prepare.mjs"), "driver");
+      symlinkSync(realRepo, linkRepo, "dir");
+
+      const workspace = cargoWorkspace(join(realRepo, "native"));
+      const fpReal = helperFingerprint({
+        repoRoot: realRepo,
+        scriptName: "prepare-demo",
+        binaryName: "demo",
+        ...workspace,
+        env: {},
+      });
+      const fpLink = helperFingerprint({
+        repoRoot: linkRepo,
+        scriptName: "prepare-demo",
+        binaryName: "demo",
+        ...workspace,
+        env: {},
+      });
+      assert.equal(fpLink, fpReal);
+      assert.equal(ownsCargoTarget(linkRepo, workspace.targetDirectory), true);
+      assert.equal(ownsCargoTarget(realRepo, join(linkRepo, "native", "target")), true);
+    },
+  );
+
+  void it("prepare:desktop-package-assets never invokes --host-only helpers without PORACODE_RELEASE_BUILD=1", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    const desktopAssets = pkg.scripts["prepare:desktop-package-assets"];
+    assert.equal(typeof desktopAssets, "string");
+    for (const part of desktopAssets.split("&&").map((segment) => segment.trim())) {
+      if (part.includes("PORACODE_RELEASE_BUILD=1")) continue;
+      assert.equal(
+        part.includes("--host-only"),
+        false,
+        `prepare:desktop-package-assets invokes "${part}" with --host-only without PORACODE_RELEASE_BUILD=1`,
+      );
+      const bunScript = /^bun run (prepare:[a-z0-9:-]+)$/u.exec(part)?.[1];
+      if (!bunScript) continue;
+      const expanded = pkg.scripts[bunScript] ?? "";
+      assert.equal(
+        expanded.includes("--host-only") || expanded.includes("bun run prepare:"),
+        false,
+        `prepare:desktop-package-assets invokes "${part}" without PORACODE_RELEASE_BUILD=1`,
+      );
+    }
+    assert.match(desktopAssets, /PORACODE_RELEASE_BUILD=1 bun run prepare:package-assets/u);
   });
 });

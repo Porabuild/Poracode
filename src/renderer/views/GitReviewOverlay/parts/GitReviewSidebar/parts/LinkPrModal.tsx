@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Button, Label, Modal, SearchField } from "@heroui/react";
+import { Label, SearchField } from "@heroui/react";
 import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Project, PullRequestSummary, ThreadPullRequestLink } from "@/shared/contracts";
 import { PixelLoader } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import type { LinkablePullRequests } from "@/renderer/hooks/useLinkablePullRequests";
@@ -151,132 +152,122 @@ export function LinkPrModal({
   }
 
   return (
-    <Modal.Backdrop isOpen={isOpen} onOpenChange={handleOpenChange}>
-      <Modal.Container>
-        <Modal.Dialog className="sm:max-w-md">
-          <Modal.CloseTrigger />
-          <Modal.Header>
-            <Modal.Heading>
-              <Trans>Link pull request</Trans>
-            </Modal.Heading>
-          </Modal.Header>
-          <Modal.Body className="flex flex-col gap-3">
-            {linkable.loading ? (
-              <div
-                role="status"
-                aria-label={t`Loading pull requests`}
-                className="flex justify-center py-4"
-              >
-                <PixelLoader size="sm" />
-              </div>
-            ) : null}
-            {linkable.error ? <p className="text-xs text-danger">{linkable.error}</p> : null}
-            {availablePullRequests.length > 0 && (
-              <SearchField value={query} onChange={setQuery} aria-label={t`Search pull requests`}>
-                <SearchField.Group>
-                  <SearchField.SearchIcon />
-                  <SearchField.Input placeholder={t`Filter by #number, title, or branch`} />
-                  <SearchField.ClearButton />
-                </SearchField.Group>
-              </SearchField>
-            )}
-            {filtered.length > 0 && (
-              <ContentSurface variant="panel" className="overflow-hidden">
-                <div
-                  ref={setScrollContainer}
-                  style={scrollFadeStyle}
-                  className="flex max-h-56 flex-col gap-0.5 overflow-y-auto overflow-x-hidden p-1"
+    <Modal
+      isOpen={isOpen}
+      onOpenChange={handleOpenChange}
+      size="sm"
+      title={<Trans>Link pull request</Trans>}
+      footer={
+        <>
+          <Modal.CancelButton />
+          <Modal.ActionButton
+            isPending={submitting}
+            isDisabled={!manualValue.trim()}
+            onPress={() => void handleManualLink()}
+          >
+            <Trans>Link</Trans>
+          </Modal.ActionButton>
+        </>
+      }
+    >
+      {linkable.loading ? (
+        <div
+          role="status"
+          aria-label={t`Loading pull requests`}
+          className="flex justify-center py-4"
+        >
+          <PixelLoader size="sm" />
+        </div>
+      ) : null}
+      {linkable.error ? <p className="text-xs text-danger">{linkable.error}</p> : null}
+      {availablePullRequests.length > 0 && (
+        <SearchField value={query} onChange={setQuery} aria-label={t`Search pull requests`}>
+          <SearchField.Group>
+            <SearchField.SearchIcon />
+            <SearchField.Input placeholder={t`Filter by #number, title, or branch`} />
+            <SearchField.ClearButton />
+          </SearchField.Group>
+        </SearchField>
+      )}
+      {filtered.length > 0 && (
+        <ContentSurface variant="panel" className="overflow-hidden">
+          <div
+            ref={setScrollContainer}
+            style={scrollFadeStyle}
+            className="flex max-h-56 flex-col gap-0.5 overflow-y-auto overflow-x-hidden p-1"
+          >
+            {filtered.slice(0, 30).map((item) => {
+              const isQueued = Boolean(item.pr.isInMergeQueue && item.pr.state === "open");
+              const queuePos = item.pr.mergeQueue?.position;
+              return (
+                <button
+                  key={`${item.repository}#${item.pr.number}`}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void handleSelect(item)}
+                  className="flex w-full items-start gap-2 rounded-3xl px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[var(--row-hover)] disabled:opacity-50"
                 >
-                  {filtered.slice(0, 30).map((item) => {
-                    const isQueued = Boolean(item.pr.isInMergeQueue && item.pr.state === "open");
-                    const queuePos = item.pr.mergeQueue?.position;
-                    return (
-                      <button
-                        key={`${item.repository}#${item.pr.number}`}
-                        type="button"
-                        disabled={submitting}
-                        onClick={() => void handleSelect(item)}
-                        className="flex w-full items-start gap-2 rounded-3xl px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[var(--row-hover)] disabled:opacity-50"
-                      >
-                        <PrStateIcon
-                          state={item.pr.state}
-                          isDraft={item.pr.isDraft}
-                          isInMergeQueue={isQueued}
-                          size={14}
-                          className="mt-0.5 shrink-0"
-                        />
-                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                              {item.pr.title}
-                            </span>
-                            <span className="shrink-0 tabular-nums text-muted">
-                              #{item.pr.number}
-                            </span>
-                          </span>
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <span className="min-w-0 truncate font-mono text-[10px] text-muted">
-                              {item.headBranch}
-                            </span>
-                            {isQueued ? (
-                              <span className="inline-flex shrink-0 items-center rounded-2xl border border-warning/25 bg-warning/12 px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning tabular-nums">
-                                {queuePos && queuePos > 0 ? (
-                                  <Trans>Queued #{queuePos}</Trans>
-                                ) : (
-                                  <Trans>Queued</Trans>
-                                )}
-                              </span>
-                            ) : null}
-                          </span>
+                  <PrStateIcon
+                    state={item.pr.state}
+                    isDraft={item.pr.isDraft}
+                    isInMergeQueue={isQueued}
+                    size={14}
+                    className="mt-0.5 shrink-0"
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                        {item.pr.title}
+                      </span>
+                      <span className="shrink-0 tabular-nums text-muted">#{item.pr.number}</span>
+                    </span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="min-w-0 truncate font-mono text-[10px] text-muted">
+                        {item.headBranch}
+                      </span>
+                      {isQueued ? (
+                        <span className="inline-flex shrink-0 items-center rounded-2xl border border-warning/25 bg-warning/12 px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning tabular-nums">
+                          {queuePos && queuePos > 0 ? (
+                            <Trans>Queued #{queuePos}</Trans>
+                          ) : (
+                            <Trans>Queued</Trans>
+                          )}
                         </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </ContentSurface>
-            )}
-            {availablePullRequests.length > 0 && filtered.length === 0 && normalizedQuery && (
-              <p className="py-2 text-center text-xs text-muted">
-                <Trans>No matching pull requests.</Trans>
-              </p>
-            )}
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="manual-pr-link" className="text-xs text-muted">
-                <Trans>Or enter a PR number or URL</Trans>
-              </Label>
-              <Input
-                id="manual-pr-link"
-                value={manualValue}
-                onChange={(e) => {
-                  setManualValue(e.target.value);
-                  setError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && manualValue.trim() && !submitting) {
-                    e.preventDefault();
-                    void handleManualLink();
-                  }
-                }}
-                placeholder={t`#123 or https://github.com/owner/repo/pull/123`}
-              />
-            </div>
-            {error && <p className="text-xs text-danger">{error}</p>}
-          </Modal.Body>
-          <Modal.Footer>
-            <Button slot="close" variant="ghost" className="text-muted">
-              <Trans>Cancel</Trans>
-            </Button>
-            <Button
-              variant="tertiary"
-              isPending={submitting}
-              isDisabled={!manualValue.trim()}
-              onPress={() => void handleManualLink()}
-            >
-              <Trans>Link</Trans>
-            </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+                      ) : null}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </ContentSurface>
+      )}
+      {availablePullRequests.length > 0 && filtered.length === 0 && normalizedQuery && (
+        <p className="py-2 text-center text-xs text-muted">
+          <Trans>No matching pull requests.</Trans>
+        </p>
+      )}
+      <div className="flex flex-col gap-1">
+        <Label htmlFor="manual-pr-link" className="text-xs text-muted">
+          <Trans>Or enter a PR number or URL</Trans>
+        </Label>
+        <Input
+          id="manual-pr-link"
+          value={manualValue}
+          onChange={(e) => {
+            setManualValue(e.target.value);
+            setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && manualValue.trim() && !submitting) {
+              e.preventDefault();
+              void handleManualLink();
+            }
+          }}
+          placeholder={t`#123 or https://github.com/owner/repo/pull/123`}
+        />
+      </div>
+      {error && <p className="text-xs text-danger">{error}</p>}
+    </Modal>
   );
 }

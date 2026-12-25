@@ -253,7 +253,7 @@ impl ThreadSessionService {
                 thread_id: child_id,
                 command_override: None,
                 args_override: Vec::new(),
-                collected_env: self.inner.collect_mcp_env(),
+                collected_env: self.inner.collect_host_env(&parent.location),
                 payload_env: BTreeMap::new(),
                 sdk_sign_in,
             },

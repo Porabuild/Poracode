@@ -21,7 +21,10 @@ export function stripBracketParams(modelId: string): string {
   return modelId.replace(/\[[^\]]*\]/g, "");
 }
 
-/** Parse Cursor ACP bracket parameters: "a[b=c,d=e]" → { b: "c", d: "e" }. */
+/**
+ * Parse bracket parameters: "a[b=c,d=e]" -> { b: "c", d: "e" }, and bare
+ * context-window tokens like "glm-5.4[1m]" -> { context: "1m" }.
+ */
 export function parseBracketParams(modelId: string): Record<string, string> {
   const match = /\[([^\]]*)\]/.exec(modelId);
   const raw = match?.[1]?.trim();
@@ -29,9 +32,17 @@ export function parseBracketParams(modelId: string): Record<string, string> {
 
   const params: Record<string, string> = {};
   for (const part of raw.split(",")) {
-    const [rawKey, rawValue] = part.split("=");
-    const key = rawKey?.trim();
-    const value = rawValue?.trim();
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eqIndex = trimmed.indexOf("=");
+    if (eqIndex < 0) {
+      if (/^\d+(?:\.\d+)?[km]$/i.test(trimmed) && !params.context) {
+        params.context = trimmed;
+      }
+      continue;
+    }
+    const key = trimmed.slice(0, eqIndex).trim();
+    const value = trimmed.slice(eqIndex + 1).trim();
     if (key && value) params[key] = value;
   }
   return params;
@@ -94,6 +105,51 @@ export function formatCodexFamilyModelLabel(baseId: string): string | undefined 
   return undefined;
 }
 
+function formatModelWord(segment: string): string {
+  if (/^(gpt|glm|swe|ai|llm|api|xl)$/i.test(segment)) {
+    return segment.toUpperCase();
+  }
+  if (/^o\d/i.test(segment)) return segment.toLowerCase();
+  if (/^deepseek$/i.test(segment)) return "DeepSeek";
+  if (/^codex$/i.test(segment)) return "Codex";
+  return capitalizeSegment(segment);
+}
+
+/** Shared canonical formatting for known cross-provider model families. */
+function formatCanonicalModelFamily(
+  baseId: string,
+  options?: { includeSnapshotDate?: boolean; matchAuto?: boolean },
+): string | undefined {
+  if (baseId === "default" || (options?.matchAuto && /^auto$/i.test(baseId))) return "Auto";
+
+  const composer = /^composer-(\d+(?:\.\d+)?)$/i.exec(baseId);
+  if (composer) return `Composer ${composer[1]}`;
+
+  const codex = formatCodexFamilyModelLabel(baseId);
+  if (codex) return codex;
+
+  const gpt = /^gpt-(\d+)(?:[.-](\d{1,2}))?(?:-([a-z0-9-]+))?$/i.exec(baseId);
+  if (gpt) {
+    const version = gpt[2] ? `${gpt[1]}.${gpt[2]}` : gpt[1]!;
+    const suffix = gpt[3]
+      ? ` ${gpt[3].split("-").filter(Boolean).map(formatModelWord).join(" ")}`
+      : "";
+    return `GPT-${version}${suffix}`;
+  }
+
+  // Accepts an optional 8-digit snapshot date: "claude-sonnet-4-5-20250929".
+  const claude = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:[.-](\d{1,2}))?(?:-(\d{8}))?$/i.exec(
+    baseId,
+  );
+  if (claude) {
+    const version = claude[3] ? `${claude[2]}.${claude[3]}` : claude[2]!;
+    const snapshot = options?.includeSnapshotDate && claude[4] ? ` (${claude[4]})` : "";
+    return `${capitalizeSegment(claude[1]!)} ${version}${snapshot}`;
+  }
+
+  return undefined;
+}
+
 /**
  * Friendly label for a Cursor base model id (brackets already stripped):
  * "default" → "Auto", "composer-2.5" → "Composer 2.5", Codex/GPT/Claude
@@ -101,26 +157,8 @@ export function formatCodexFamilyModelLabel(baseId: string): string | undefined 
  * `fallbackLabel` (when the provider supplied one) or the id itself.
  */
 export function formatCursorBaseModelLabel(baseId: string, fallbackLabel?: string): string {
-  if (baseId === "default") return "Auto";
-  const composer = /^composer-(\d+(?:\.\d+)?)$/i.exec(baseId);
-  if (composer) return `Composer ${composer[1]}`;
-
-  const codex = formatCodexFamilyModelLabel(baseId);
-  if (codex) return codex;
-
-  const gpt = /^gpt-(\d+(?:\.\d+)?)(?:-([a-z]+))?$/i.exec(baseId);
-  if (gpt) {
-    const suffix = gpt[2] ? ` ${capitalizeSegment(gpt[2])}` : "";
-    return `GPT-${gpt[1]}${suffix}`;
-  }
-
-  // Accepts an optional 8-digit snapshot date: "claude-sonnet-4-5-20250929".
-  const claude = /^claude-(opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?:-(\d{8}))?$/i.exec(baseId);
-  if (claude) {
-    const version = claude[3] ? `${claude[2]}.${claude[3]}` : claude[2]!;
-    const snapshot = claude[4] ? ` (${claude[4]})` : "";
-    return `${capitalizeSegment(claude[1]!)} ${version}${snapshot}`;
-  }
+  const canonical = formatCanonicalModelFamily(baseId, { includeSnapshotDate: true });
+  if (canonical) return canonical;
 
   const family = /^(gemini|grok|kimi)-(.+)$/i.exec(baseId);
   const labelSource = family ? baseId : fallbackLabel || baseId;
@@ -129,4 +167,31 @@ export function formatCursorBaseModelLabel(baseId: string, fallbackLabel?: strin
     .filter(Boolean)
     .map((part) => capitalizeSegment(part))
     .join(" ");
+}
+
+/**
+ * Human-readable display label for any provider model id when live provider
+ * capabilities do not supply a label (e.g. historical usage/cost rows).
+ */
+export function formatHumanModelLabel(modelId: string): string {
+  const trimmed = modelId.trim();
+  if (!trimmed) return "";
+
+  const baseWithPath = stripBracketParams(trimmed);
+  const slashIndex = baseWithPath.lastIndexOf("/");
+  const baseId =
+    slashIndex >= 0 && slashIndex < baseWithPath.length - 1
+      ? baseWithPath.slice(slashIndex + 1)
+      : baseWithPath;
+
+  const hints = trimmed.includes("[")
+    ? formatBracketParamHints(trimmed, { includeEffort: false, includeFast: false })
+    : undefined;
+  const appendHints = (label: string) => (hints ? `${label} · ${hints}` : label);
+
+  const canonical = formatCanonicalModelFamily(baseId, { matchAuto: true });
+  if (canonical) return appendHints(canonical);
+
+  const formatted = baseId.split(/[-_]/g).filter(Boolean).map(formatModelWord).join(" ");
+  return appendHints(formatted || trimmed);
 }

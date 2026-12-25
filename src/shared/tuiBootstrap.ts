@@ -16,6 +16,8 @@ export const tuiBootstrapArgsSchema = z
     sessionId: z.string().min(1).optional(),
     prompt: z.string().optional(),
     auto: z.boolean().optional(),
+    // `--repo` values. A TUI without this key refuses the launch.
+    repositories: z.array(z.string().min(1)).min(1).optional(),
   })
   .default({});
 

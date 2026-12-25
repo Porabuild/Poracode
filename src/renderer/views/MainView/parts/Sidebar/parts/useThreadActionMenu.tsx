@@ -29,6 +29,7 @@ import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
 import { useThreadTransferAvailable } from "@/renderer/hooks/useThreadTransferAvailable";
 import { canChangeThreadGroup, dissolveGroupMembership } from "@/shared/threadGroups";
 import { isHomeProject } from "@/shared/homeScope";
+import { useHasSeveralRepositories } from "@/renderer/hooks/useHasSeveralRepositories";
 import { useAppStore } from "@/renderer/state/appStore";
 import { entityHost } from "@/renderer/state/entityHost";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
@@ -37,6 +38,7 @@ import { useWorkspaceMenuItems } from "@/renderer/components/workspace/workspace
 import { useGitStore } from "@/renderer/state/gitStore";
 import type { ContextMenuEntry, ContextMenuItem } from "@/renderer/components/common/ContextMenu";
 import { resolveActionIcon } from "@/renderer/utils/actionIcons";
+import { useRepositorySummary } from "@/renderer/components/repositories/RepositorySummary";
 import { useWorktreeGitItems } from "@/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions";
 import { gitMenuIcons } from "@/renderer/views/MainView/parts/Sidebar/parts/gitMenuIcons";
 import {
@@ -47,7 +49,7 @@ import {
 } from "@/renderer/hooks/uiSelectors";
 import { applyRemoteSetGroupCommand } from "@/renderer/actions/remoteGroupCommandActions";
 import { openGitReview } from "@/renderer/actions/panelActions";
-import { moveThreadToWorktree } from "@/renderer/actions/moveThreadToWorktreeActions";
+import { requestMoveThreadToWorktree } from "@/renderer/actions/moveThreadRepositoriesActions";
 import {
   gitPull,
   gitPush,
@@ -130,11 +132,14 @@ export function useThreadActionMenu(props: {
   const canMoveToWorktree = !thread.worktreePath && !isExperimentCandidate;
   const isCurrentThread = useIsCurrentThread(thread.id);
   const currentThreadCount = useCurrentThreadIdsCount();
-  const hasUncommittedChanges = useGitStore((state) => {
+  const repositoryChanges = useRepositorySummary();
+  const hasRepositories = useHasSeveralRepositories(project.id, undefined);
+  const hasOwnChanges = useGitStore((state) => {
     if (!canMoveToWorktree) return false;
     const status = state.statuses[project.id];
     return !!status && status.staged.length + status.unstaged.length > 0;
   });
+  const hasUncommittedChanges = hasOwnChanges || Boolean(repositoryChanges?.changed.length);
   // The continue-in gate reads the pane's own population — the local installed
   // list, or the host's installed statuses for a mirrored thread (see
   // `useThreadAgentStatuses`). An enabled entry here must always be able to
@@ -252,11 +257,15 @@ export function useThreadActionMenu(props: {
                       label: t`GitHub Actions`,
                       icon: <Workflow className="size-3.5" />,
                     },
-                    {
-                      id: "git-sync",
-                      label: t`Sync`,
-                      icon: <RefreshCw className="size-3.5" />,
-                    },
+                    ...(hasRepositories
+                      ? []
+                      : [
+                          {
+                            id: "git-sync",
+                            label: t`Sync`,
+                            icon: <RefreshCw className="size-3.5" />,
+                          },
+                        ]),
                   ],
                 },
               ]
@@ -429,8 +438,8 @@ export function useThreadActionMenu(props: {
           resolveWorktreeBranch(thread.projectId, thread.worktreePath, thread.worktreeBranch) ??
           thread.worktreePath,
       });
-    if (key === "move-to-worktree-with-changes") void moveThreadToWorktree(thread.id, true);
-    if (key === "move-to-worktree-clean") void moveThreadToWorktree(thread.id, false);
+    if (key === "move-to-worktree-with-changes") void requestMoveThreadToWorktree(thread.id, true);
+    if (key === "move-to-worktree-clean") void requestMoveThreadToWorktree(thread.id, false);
     if (key === "git-review") openGitReview(thread.projectId, thread.worktreePath, thread.id);
     // Non-worktree flat rows offer project-level sync (no path argument).
     if (key === "git-sync") {

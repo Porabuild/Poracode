@@ -164,7 +164,8 @@ struct HomeThreadListView<Footer: View>: View {
         showsRelativeTime: true,
         isOpening: openingThreadID == item.id,
         showsGitBranch: item.thread.worktreePath?.isEmpty == false,
-        hasBackgroundActivity: hasBackgroundActivity(item)
+        hasBackgroundActivity: hasBackgroundActivity(item),
+        connectionID: item.connectionID
       )
       .padding(.horizontal, HomeThreadRowMetrics.horizontalInset)
     }

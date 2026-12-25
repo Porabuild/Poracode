@@ -1,5 +1,6 @@
-import { Button, Modal } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
+import { Button } from "@/renderer/components/common/Button";
+import { Modal } from "@/renderer/components/common/Modal";
 import { SearchMatch } from "@/renderer/commands/SearchMatch";
 import { createSearchQuery } from "@/shared/searchMatching";
 import {
@@ -59,62 +60,55 @@ export function ConversationSearchFocusView(props: {
   });
 
   return (
-    <Modal.Backdrop
+    <Modal
       isOpen
-      onOpenChange={(open) => {
-        if (!open) props.onReturn();
-      }}
+      onClose={props.onReturn}
+      size="lg"
+      dialogProps={{ "data-conversation-search-focus": "true" }}
     >
-      <Modal.Container placement="center" scroll="inside" size="lg">
-        <Modal.Dialog data-conversation-search-focus="true">
-          <Modal.Header>
-            <div className="flex items-center justify-between gap-2">
-              <Modal.Heading>
-                <Trans>Matched message in history</Trans>
-              </Modal.Heading>
-              <Button size="sm" variant="ghost" onPress={props.onReturn} data-return="true">
-                <Trans>Return to conversation</Trans>
-              </Button>
-            </div>
-          </Modal.Header>
-          <Modal.Body>
-            <ul className="flex flex-col gap-1">
-              {rows.map((row) => (
-                <li
-                  key={row.item.id}
-                  ref={row.exact ? revealExactHit : undefined}
-                  data-exact-match={row.exact ? "true" : undefined}
-                  data-row-item-id={row.item.id}
-                  className={`rounded-3xl px-2 py-1.5 text-sm ${
-                    row.exact ? "bg-[var(--row-active)] text-foreground" : "text-muted"
-                  }`}
-                >
-                  {row.exact ? (
-                    <div className="mb-1 text-xs font-semibold text-muted">
-                      <Trans>Exact match</Trans>
-                    </div>
-                  ) : null}
-                  {row.role ? (
-                    <div
-                      className="mb-1 text-xs font-medium text-muted"
-                      data-message-role={row.role}
-                    >
-                      {row.role === "user" ? <Trans>You</Trans> : <Trans>Assistant</Trans>}
-                    </div>
-                  ) : null}
-                  <p className="whitespace-pre-wrap break-words font-sans text-sm">
-                    {row.text ? (
-                      <SearchMatch text={row.text} query={searchQuery} fuzzy={false} />
-                    ) : (
-                      <Trans>Message text unavailable</Trans>
-                    )}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          </Modal.Body>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+      <Modal.Header>
+        <div className="flex items-center justify-between gap-2">
+          <Modal.Heading>
+            <Trans>Matched message in history</Trans>
+          </Modal.Heading>
+          <Button size="sm" variant="ghost" onPress={props.onReturn} data-return="true">
+            <Trans>Return to conversation</Trans>
+          </Button>
+        </div>
+      </Modal.Header>
+      <Modal.Body>
+        <ul className="flex flex-col gap-1">
+          {rows.map((row) => (
+            <li
+              key={row.item.id}
+              ref={row.exact ? revealExactHit : undefined}
+              data-exact-match={row.exact ? "true" : undefined}
+              data-row-item-id={row.item.id}
+              className={`rounded-3xl px-2 py-1.5 text-sm ${
+                row.exact ? "bg-[var(--row-active)] text-foreground" : "text-muted"
+              }`}
+            >
+              {row.exact ? (
+                <div className="mb-1 text-xs font-semibold text-muted">
+                  <Trans>Exact match</Trans>
+                </div>
+              ) : null}
+              {row.role ? (
+                <div className="mb-1 text-xs font-medium text-muted" data-message-role={row.role}>
+                  {row.role === "user" ? <Trans>You</Trans> : <Trans>Assistant</Trans>}
+                </div>
+              ) : null}
+              <p className="whitespace-pre-wrap break-words font-sans text-sm">
+                {row.text ? (
+                  <SearchMatch text={row.text} query={searchQuery} fuzzy={false} />
+                ) : (
+                  <Trans>Message text unavailable</Trans>
+                )}
+              </p>
+            </li>
+          ))}
+        </ul>
+      </Modal.Body>
+    </Modal>
   );
 }

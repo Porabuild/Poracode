@@ -227,7 +227,7 @@ describe("dated historical estimates", () => {
     expect(historicalTokenEstimate("gpt-5.5", tokens, Date.parse("2026-11-20"))).toBeUndefined();
   });
 
-  it("prices GPT-6.2 and Claude Fable 5.2 from launch day, and Gemini 4 Neon from its review day", () => {
+  it("prices GPT-6.2, Claude Fable 5.2, and Gemini 4 Neon from launch day", () => {
     const solTokens = { input: 1_000_000, output: 100_000, cacheRead: 500_000, cacheWrite: 0 };
     const sol = historicalTokenEstimate(
       "gpt-6.2-sol",
@@ -271,16 +271,72 @@ describe("dated historical estimates", () => {
     ).toBeUndefined();
 
     expect(
-      historicalTokenEstimate("gemini-4-neon", solTokens, Date.parse("2026-11-21T00:00:00Z"))
+      historicalTokenEstimate("gemini-4-neon", solTokens, Date.parse("2026-11-18T00:00:00Z"))
         ?.amount,
     ).toBeCloseTo((1_000_000 * 3 + 100_000 * 15 + 500_000 * 0.15) / 1_000_000, 12);
     expect(
-      historicalTokenEstimate("gemini-4-neon", solTokens, Date.parse("2026-11-20T00:00:00Z")),
+      historicalTokenEstimate("gemini-4-neon", solTokens, Date.parse("2026-11-17T23:59:59Z")),
     ).toBeUndefined();
     expect(
-      historicalTokenEstimate("gemini-4-neon-high", solTokens, Date.parse("2026-11-21T00:00:00Z"))
+      historicalTokenEstimate("gemini-4-neon-high", solTokens, Date.parse("2026-11-18T00:00:00Z"))
         ?.pricing.model,
     ).toBe("gemini-4-neon");
+  });
+
+  it("prices December 2026 releases, Gemini 4 Carbon/Argon Dec 1 rate change, and custom gateway/Muse/hyphenated IDs", () => {
+    const dec25 = Date.parse("2026-12-25T12:00:00Z");
+    const claudeTokens = {
+      input: 1_000_000,
+      output: 100_000,
+      cacheRead: 500_000,
+      cacheWrite: 40_000,
+      cacheWrite1h: 10_000,
+    };
+    expect(historicalTokenEstimate("claude-opus-5-6", claudeTokens, dec25)?.amount).toBeCloseTo(
+      (1_000_000 * 4 + 100_000 * 20 + 500_000 * 0.2 + 30_000 * 5 + 10_000 * 8) / 1_000_000,
+      12,
+    );
+    expect(historicalTokenEstimate("claude-sonnet-5-6", claudeTokens, dec25)?.amount).toBeCloseTo(
+      (1_000_000 * 2 + 100_000 * 10 + 500_000 * 0.1 + 30_000 * 2.5 + 10_000 * 4) / 1_000_000,
+      12,
+    );
+    expect(historicalTokenEstimate("gpt-6.3-astra", tokens, dec25)?.amount).toBeCloseTo(
+      (1_000_000 * 8 + 100_000 * 40 + 500_000 * 0.4) / 1_000_000,
+      12,
+    );
+    expect(historicalTokenEstimate("gemini-helium", tokens, dec25)?.amount).toBeCloseTo(
+      (1_000_000 * 1.5 + 100_000 * 7.5 + 500_000 * 0.075) / 1_000_000,
+      12,
+    );
+    // Gemini 4 Carbon doubled on Dec 1 ($2/$10/$0.1 intro -> $4/$20/$0.2 standard).
+    expect(
+      historicalTokenEstimate("gemini-4-carbon", tokens, Date.parse("2026-11-30T23:59:59Z"))
+        ?.amount,
+    ).toBeCloseTo((1_000_000 * 2 + 100_000 * 10 + 500_000 * 0.1) / 1_000_000, 12);
+    expect(
+      historicalTokenEstimate("gemini-4-carbon", tokens, Date.parse("2026-12-01T00:00:00Z"))
+        ?.amount,
+    ).toBeCloseTo((1_000_000 * 4 + 100_000 * 20 + 500_000 * 0.2) / 1_000_000, 12);
+
+    // Custom OpenCode/plan prefixes, Devin hyphenated minor versions, and Muse suffixes.
+    expect(
+      historicalTokenEstimate("google-ai-plan/gemini-4-neon", tokens, dec25)?.pricing.model,
+    ).toBe("gemini-4-neon");
+    expect(historicalTokenEstimate("zai-coding-plan/glm-5.4", tokens, dec25)?.pricing.model).toBe(
+      "glm-5.4",
+    );
+    expect(historicalTokenEstimate("gpt-6-2-astra-medium", tokens, dec25)?.pricing.model).toBe(
+      "gpt-6.2-astra",
+    );
+    expect(
+      historicalTokenEstimate("deepseek-v4-1-flash-1017-high", tokens, dec25)?.pricing.model,
+    ).toBe("deepseek/deepseek-v4.1-flash-1017");
+    expect(historicalTokenEstimate("muse-wonder-full-1.0", tokens, dec25)?.pricing.model).toBe(
+      "meta/muse-wonder",
+    );
+    expect(historicalTokenEstimate("muse-ember-1.0", tokens, dec25)?.pricing.model).toBe(
+      "meta/muse-ember",
+    );
   });
 
   it("prices current multi-provider flagship models including cache writes on Kimi K3 and Qwen 3.8", () => {
@@ -387,7 +443,7 @@ describe("dated historical estimates", () => {
     expect(historicalTokenEstimate("openai/gpt-99-unknown", tokens, nov21)).toBeUndefined();
 
     const haikuShort = historicalTokenEstimate(
-      "claude-haiku-5.5",
+      "claude-haiku-5-5",
       { input: 90_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
       nov21,
     );
@@ -396,11 +452,24 @@ describe("dated historical estimates", () => {
       { input: 100_001, output: 10_000, cacheRead: 0, cacheWrite: 0 },
       nov21,
     );
-    expect(haikuShort?.pricing.id).toBe("openrouter:anthropic/claude-haiku-5.5:2026-11-21");
+    expect(haikuShort?.pricing.id).toBe("claude-haiku-5-5:2026-11-21");
     expect(haikuShort?.amount).toBeCloseTo((90_000 * 0.1 + 10_000 * 0.5) / 1_000_000, 12);
-    expect(haikuLong?.pricing.id).toBe(
-      "openrouter:anthropic/claude-haiku-5.5:2026-11-21:long-context",
-    );
+    expect(haikuLong?.pricing.id).toBe("claude-haiku-5-5:2026-11-21:long-context");
     expect(haikuLong?.amount).toBeCloseTo((100_001 * 0.5 + 10_000 * 2.5) / 1_000_000, 12);
+
+    const seedShort = historicalTokenEstimate(
+      "seed-2.0-lite",
+      { input: 100_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
+      nov21,
+    );
+    const seedLong = historicalTokenEstimate(
+      "seed-2.0-lite",
+      { input: 128_001, output: 10_000, cacheRead: 0, cacheWrite: 0 },
+      nov21,
+    );
+    expect(seedShort?.pricing.id).toBe("openrouter:bytedance-seed/seed-2.0-lite:2026-11-21");
+    expect(seedLong?.pricing.id).toBe(
+      "openrouter:bytedance-seed/seed-2.0-lite:2026-11-21:long-context",
+    );
   });
 });

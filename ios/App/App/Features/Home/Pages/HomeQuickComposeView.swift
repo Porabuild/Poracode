@@ -123,6 +123,8 @@ struct HomeQuickComposeView: View {
         activateMedia()
         synchronizeFileMentions()
       }
+      .task(id: repositoryReadID) { await loadRepositories() }
+      .onChange(of: worktreeMode) { Task { await loadRepositories() } }
       .task(id: settingsRefreshKey) { await reloadComposerSettings() }
       .task(id: newsRefreshKey) {
         if newsPlacement == .composer { await refreshNews() }

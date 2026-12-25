@@ -39,6 +39,7 @@ import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeMetrics
 import com.poracode.app.ui.theme.PoracodeTheme
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun HomeQuickComposeWorktreeSheet(
@@ -172,6 +173,8 @@ internal fun HomeQuickComposeWorktreePicker(
     onSelect: (HomeQuickComposeWorktree) -> Unit,
     onFailure: () -> Unit,
     onCreated: (HomeQuickComposeWorktree) -> Unit,
+    /** False when the project may hold several repositories, which need their own worktrees. */
+    allowsCreation: suspend () -> Boolean = { true },
 ) {
     var creating by remember(project?.id) { mutableStateOf(false) }
     var createOpen by rememberSaveable(project?.id) { mutableStateOf(false) }
@@ -202,23 +205,30 @@ internal fun HomeQuickComposeWorktreePicker(
                 val selectedConnection = connectionId
                 if (selectedProject != null && selectedConnection != null && !creating) {
                     creating = true
-                    createHomeQuickComposeWorktree(
-                        scope = scope,
-                        projectRuntime = projectRuntime,
-                        connectionId = selectedConnection,
-                        project = selectedProject,
-                        branch = branch,
-                        onFailure = {
-                            creating = false
-                            onFailure()
-                        },
-                        onCreated = {
+                    scope.launch {
+                        if (!allowsCreation()) {
                             creating = false
                             createOpen = false
-                            branch = ""
-                            onCreated(it)
-                        },
-                    )
+                            return@launch
+                        }
+                        createHomeQuickComposeWorktree(
+                            scope = scope,
+                            projectRuntime = projectRuntime,
+                            connectionId = selectedConnection,
+                            project = selectedProject,
+                            branch = branch,
+                            onFailure = {
+                                creating = false
+                                onFailure()
+                            },
+                            onCreated = {
+                                creating = false
+                                createOpen = false
+                                branch = ""
+                                onCreated(it)
+                            },
+                        )
+                    }
                 }
             },
         )
@@ -226,7 +236,7 @@ internal fun HomeQuickComposeWorktreePicker(
 }
 
 @Composable
-private fun HomeQuickComposeWorktreeRow(
+internal fun HomeQuickComposeWorktreeRow(
     option: HomeQuickComposeWorktree,
     title: String,
     detail: String?,

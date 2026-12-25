@@ -534,6 +534,88 @@ final class RichChatPresentationTests: XCTestCase {
     XCTAssertTrue(fallbackSummary.isVisible)
   }
 
+  func testRichChatPullRequestAvailableActionsFollowPrStateAndProjectScope() {
+    func link(
+      projectId: String = "p1",
+      state: String? = "open",
+      isDraft: Bool? = false,
+      isInMergeQueue: Bool? = false,
+      mergeStateStatus: String? = nil
+    ) -> RemoteThreadPullRequestLink {
+      RemoteThreadPullRequestLink(
+        projectId: projectId,
+        repository: "owner/repo",
+        number: 1861,
+        url: "https://github.com/owner/repo/pull/1861",
+        source: "branch",
+        title: "PR",
+        state: state,
+        isDraft: isDraft,
+        isInMergeQueue: isInMergeQueue,
+        mergeStateStatus: mergeStateStatus,
+        linkedAt: "2026-10-19T00:00:00Z",
+        updatedAt: "2026-10-19T00:00:00Z"
+      )
+    }
+
+    XCTAssertEqual(
+      RichChatPullRequestAction.availableActions(
+        for: link(state: "draft", isDraft: true),
+        projectID: "p1"
+      ),
+      [.markReady, .close]
+    )
+    XCTAssertEqual(
+      RichChatPullRequestAction.availableActions(
+        for: link(state: "open", isDraft: false, mergeStateStatus: "BEHIND"),
+        projectID: "p1"
+      ),
+      [.updateBranch, .close]
+    )
+    XCTAssertEqual(
+      RichChatPullRequestAction.availableActions(
+        for: link(state: "open", isDraft: false, isInMergeQueue: true, mergeStateStatus: "BEHIND"),
+        projectID: "p1"
+      ),
+      [.close]
+    )
+    XCTAssertEqual(
+      RichChatPullRequestAction.availableActions(
+        for: link(state: "closed"),
+        projectID: "p1"
+      ),
+      [.reopen]
+    )
+    XCTAssertEqual(
+      RichChatPullRequestAction.availableActions(
+        for: link(state: "merged"),
+        projectID: "p1"
+      ),
+      []
+    )
+    XCTAssertEqual(
+      RichChatPullRequestAction.availableActions(
+        for: link(state: "closed", isDraft: true),
+        projectID: "p1"
+      ),
+      [.reopen]
+    )
+    XCTAssertEqual(
+      RichChatPullRequestAction.availableActions(
+        for: link(state: "draft", isDraft: true),
+        projectID: nil
+      ),
+      []
+    )
+    XCTAssertEqual(
+      RichChatPullRequestAction.availableActions(
+        for: link(projectId: "other", state: "draft", isDraft: true),
+        projectID: "p1"
+      ),
+      []
+    )
+  }
+
   func testGoalMetadataAndActionsBelongToTheCurrentProviderEra() throws {
     let goal = RichRuntimeItem(id: "goal", type: RichItemType.goal, state: .completed,
       payload: .object(["objective": .string("Ship"), "status": .string("active"),

@@ -56,6 +56,8 @@ fun ProjectWorkspaceScreen(
     initialGithubSection: ProjectGithubSection = ProjectGithubSection.PullRequests,
     initialPullRequestNumber: Long? = null,
     embeddedInInspector: Boolean = false,
+    /** Worktree of the thread this workspace belongs to, whose repositories the Git section shows. */
+    worktreePath: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val workspace by controller.state.collectAsStateWithLifecycle()
@@ -119,6 +121,8 @@ fun ProjectWorkspaceScreen(
 
     val branchList = remember(gitEntry?.branches) { decodeGitBranchList(gitEntry?.branches) }
     val worktreeList = remember(gitEntry?.worktrees) { decodeGitWorktreeList(gitEntry?.worktrees) }
+    val repositories = rememberProjectRepositoryReview(target, worktreePath)
+    val diff = repositories.diffSource(selectedDiffPath, selectedDiffStaged)
     val file = entry.openFile
     var draft by rememberSaveable(
         target.identity,
@@ -129,22 +133,20 @@ fun ProjectWorkspaceScreen(
     val dirty = isProjectFileDirty(file, draft)
     val diffState by produceState<ProjectGitDiffUiState>(
         initialValue = ProjectGitDiffUiState.Idle,
-        selectedDiffPath,
-        selectedDiffStaged,
+        diff,
         diffRequest,
         lease?.key,
-        target,
         access.canRead,
+        repositories.selectedStatus,
     ) {
-        val path = selectedDiffPath
         val capturedLease = lease
-        if (path == null || capturedLease == null || !access.canRead) {
+        if (diff == null || capturedLease == null || !access.canRead) {
             value = ProjectGitDiffUiState.Idle
         } else {
             value = ProjectGitDiffUiState.Loading
             value = try {
                 ProjectGitDiffUiState.Loaded(
-                    gateway.gitDiff(capturedLease, target, path, selectedDiffStaged).diff,
+                    gateway.gitDiff(capturedLease, diff.target, diff.path, diff.staged).diff,
                 )
             } catch (error: CancellationException) {
                 throw error
@@ -271,7 +273,9 @@ fun ProjectWorkspaceScreen(
             }
             ProjectWorkspaceSection.Git -> {
                 selectedDiffPath = null
+                diffRequest += 1
                 scope.launch { controller.refreshGit(target) }
+                scope.launch { repositories.refresh() }
             }
             ProjectWorkspaceSection.Github -> scope.launch { githubController.refresh(target) }
         }
@@ -334,6 +338,7 @@ fun ProjectWorkspaceScreen(
         onClearDiffSelection = {
             selectedDiffPath = null
             selectedDiffStaged = false
+            repositories.clearChangeSelection()
         },
         onStage = { change -> submitGit(gitStageRequest(target.location, change.path)) },
         onUnstage = { change -> submitGit(gitUnstageRequest(target.location, change.path)) },
@@ -388,11 +393,12 @@ fun ProjectWorkspaceScreen(
         saveFailed = saveFailed,
         searchText = searchText,
         showingSearch = showingSearch,
-        selectedDiffPath = selectedDiffPath,
-        selectedDiffStaged = selectedDiffStaged,
+        selectedDiffPath = if (repositories.isMulti) repositories.selectedDisplayPath else selectedDiffPath,
+        selectedDiffStaged = diff?.staged == true,
         diffState = diffState,
         gitAppliedEpoch = gitAppliedEpoch,
         embeddedInInspector = embeddedInInspector,
+        repositories = repositories,
         callbacks = callbacks,
         modifier = modifier,
     )
@@ -412,8 +418,14 @@ fun ProjectWorkspaceScreen(
             pendingPath = null
         },
     )
+    val pendingGit = gitEntry?.pendingConfirmation
+    val isPlainConfirmation = rememberWorktreeRemovalConfirmation(target, pendingGit, gitController) {
+        gitAppliedEpoch += 1
+        controller.refreshGit(target)
+        gitController.refresh(target)
+    }
     ProjectWorkspaceGitConfirmationOverlay(
-        visible = gitEntry?.pendingConfirmation != null,
+        visible = pendingGit != null && isPlainConfirmation,
         onConfirm = {
             scope.launch {
                 when (val result = gitController.confirm(target)) {
@@ -442,6 +454,7 @@ fun ProjectWorkspaceScreen(
         location = target.location,
         branches = branchList,
         worktrees = worktreeList,
+        offered = !repositories.isMulti,
         enabled = access.canWrite && gitEntry?.activeMutation == null,
         showingBranches = showingBranches,
         showingWorktrees = showingWorktrees,

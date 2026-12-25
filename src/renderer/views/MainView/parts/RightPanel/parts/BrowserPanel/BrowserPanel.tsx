@@ -160,16 +160,16 @@ export function BrowserPanel(props: {
     void startPicker();
   }, [startPicker]);
 
-  useEffect(() => {
-    if (tabs.length > 0) everHadTabsRef.current = true;
-  }, [tabs.length]);
+  const hasAnyTab = tabs.length > 0 || residentTabs.length > 0;
 
   useEffect(() => {
-    if (!visible || !initialized) return;
-    if (tabs.length > 0) return;
-    if (everHadTabsRef.current) return;
-    createTab();
-  }, [createTab, visible, initialized, tabs.length]);
+    if (hasAnyTab) {
+      everHadTabsRef.current = true;
+      return;
+    }
+    if (!visible || props.offscreen || !initialized || everHadTabsRef.current) return;
+    createBrowserTab(DEFAULT_HOME, { ifEmpty: true });
+  }, [hasAnyTab, visible, props.offscreen, initialized]);
 
   const isFullscreenOverlay = browserOverlayOpen && browserOverlayMaximized;
   const hasWindowHeader = isFullscreenOverlay || isWindowSurface;

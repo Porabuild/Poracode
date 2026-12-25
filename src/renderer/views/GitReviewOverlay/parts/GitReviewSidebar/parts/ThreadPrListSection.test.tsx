@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadPullRequestLink } from "@/shared/contracts";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
@@ -112,14 +112,14 @@ describe("ThreadPrListSection", () => {
       clientY: 120,
     });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Add to merge queue" }));
-    expect(onEnqueue).toHaveBeenCalledWith(openLink);
+    await waitFor(() => expect(onEnqueue).toHaveBeenCalledWith(openLink));
 
     fireEvent.contextMenu(screen.getByRole("button", { name: /PR title 11/ }), {
       clientX: 100,
       clientY: 160,
     });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Remove from merge queue" }));
-    expect(onDequeue).toHaveBeenCalledWith(queuedLink);
+    await waitFor(() => expect(onDequeue).toHaveBeenCalledWith(queuedLink));
 
     fireEvent.contextMenu(screen.getByRole("button", { name: /PR title 12/ }), {
       clientX: 100,
@@ -135,7 +135,7 @@ describe("ThreadPrListSection", () => {
       clientY: 120,
     });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Unlink from thread" }));
-    expect(onUnlink).toHaveBeenCalledWith(openLink);
+    await waitFor(() => expect(onUnlink).toHaveBeenCalledWith(openLink));
   });
 
   it("deduplicates collapsed queue label when primary matches activePrNumber and exposes Link PR button", () => {
@@ -159,5 +159,134 @@ describe("ThreadPrListSection", () => {
     expect(screen.queryByText("Queued #1")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Link PR…" }));
     expect(onLinkPr).toHaveBeenCalledTimes(1);
+  });
+
+  it("exposes draft ready, close, convert to draft, update branch, and reopen actions by PR state", async () => {
+    const onMarkReady = vi
+      .fn<(link: ThreadPullRequestLink) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const onConvertToDraft = vi
+      .fn<(link: ThreadPullRequestLink) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const onClose = vi
+      .fn<(link: ThreadPullRequestLink) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const onReopen = vi
+      .fn<(link: ThreadPullRequestLink) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const onUpdateBranch = vi
+      .fn<(link: ThreadPullRequestLink) => Promise<void>>()
+      .mockResolvedValue(undefined);
+
+    const draftLink = makeLink(20, { state: "open", isDraft: true });
+    const behindOpenLink = makeLink(21, { state: "open", mergeStateStatus: "BEHIND" });
+    const closedLink = makeLink(22, { state: "closed" });
+
+    render(
+      <ThreadPrListSection
+        projectId="p1"
+        pullRequests={[draftLink, behindOpenLink, closedLink]}
+        supportsMergeQueue
+        onUnlink={vi.fn<() => Promise<void>>().mockResolvedValue(undefined)}
+        onMarkReady={onMarkReady}
+        onConvertToDraft={onConvertToDraft}
+        onClose={onClose}
+        onReopen={onReopen}
+        onUpdateBranch={onUpdateBranch}
+        onEnqueue={vi.fn<() => Promise<void>>().mockResolvedValue(undefined)}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Pull requests/ }));
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /PR title 20/ }), {
+      clientX: 100,
+      clientY: 120,
+    });
+    expect(screen.queryByRole("menuitem", { name: "Add to merge queue" })).toBeNull();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Ready for review" }));
+    await waitFor(() => expect(onMarkReady).toHaveBeenCalledWith(draftLink));
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /PR title 21/ }), {
+      clientX: 100,
+      clientY: 160,
+    });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update branch" }));
+    await waitFor(() => expect(onUpdateBranch).toHaveBeenCalledWith(behindOpenLink));
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /PR title 21/ }), {
+      clientX: 100,
+      clientY: 160,
+    });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Convert to draft" }));
+    await waitFor(() => expect(onConvertToDraft).toHaveBeenCalledWith(behindOpenLink));
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /PR title 21/ }), {
+      clientX: 100,
+      clientY: 160,
+    });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Close pull request" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledWith(behindOpenLink));
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /PR title 22/ }), {
+      clientX: 100,
+      clientY: 200,
+    });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Reopen pull request" }));
+    await waitFor(() => expect(onReopen).toHaveBeenCalledWith(closedLink));
+  });
+
+  it("handles closed draft PRs, blocks cross-repo PR controls, and opens the menu via Shift+F10", async () => {
+    const onMarkReady = vi
+      .fn<(link: ThreadPullRequestLink) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const onReopen = vi
+      .fn<(link: ThreadPullRequestLink) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const onClose = vi
+      .fn<(link: ThreadPullRequestLink) => Promise<void>>()
+      .mockResolvedValue(undefined);
+
+    const closedDraft = makeLink(30, { state: "closed", isDraft: true });
+    const crossRepo = makeLink(31, {
+      state: "draft",
+      isDraft: true,
+      repository: "other/repo",
+    });
+
+    render(
+      <ThreadPrListSection
+        projectId="p1"
+        currentRepository="owner/repo"
+        pullRequests={[closedDraft, crossRepo]}
+        onUnlink={vi.fn<() => Promise<void>>().mockResolvedValue(undefined)}
+        onMarkReady={onMarkReady}
+        onReopen={onReopen}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Pull requests/ }));
+
+    // Keyboard Shift+F10 opens the context menu on the closed draft row.
+    const closedDraftRow = screen.getByRole("button", { name: /PR title 30/ });
+    fireEvent.keyDown(closedDraftRow, { key: "F10", shiftKey: true });
+    expect(
+      await screen.findByRole("menuitem", { name: "Reopen pull request" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Ready for review" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Close pull request" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Reopen pull request" }));
+    await waitFor(() => expect(onReopen).toHaveBeenCalledWith(closedDraft));
+
+    // Cross-repo PR hides all mutation actions even when projectId matches, and shows its repo slug.
+    expect(screen.getByText("other/repo")).toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /PR title 31/ }), {
+      clientX: 100,
+      clientY: 160,
+    });
+    expect(await screen.findByRole("menuitem", { name: "Open review" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Ready for review" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Close pull request" })).toBeNull();
   });
 });

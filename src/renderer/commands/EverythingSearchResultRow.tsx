@@ -1,5 +1,6 @@
 import { useId, useRef, type ReactNode } from "react";
 import { Button } from "@heroui/react";
+import { IconButton } from "@/renderer/components/common/IconButton";
 import { useLingui } from "@lingui/react/macro";
 import { useDraggable } from "@dnd-kit/react";
 import { GripVertical } from "lucide-react";
@@ -147,18 +148,17 @@ export function EverythingSearchThreadRow(props: {
         </span>
       </Button>
       {!compact ? (
-        <Button
+        <IconButton
           ref={handleRef}
           type="button"
           render={(buttonProps) => <button {...buttonProps} type="button" tabIndex={-1} />}
-          isIconOnly
-          size="sm"
-          variant="ghost"
+          iconSize="md"
+          tone="inherit"
           aria-label={t`Move thread ${props.thread.title}`}
-          className="mr-1.5 flex size-7 shrink-0 cursor-grab items-center justify-center rounded-lg text-muted/60 hover:bg-foreground/5 hover:text-muted active:cursor-grabbing"
+          className="mr-1.5 cursor-grab text-muted/60 hover:text-muted active:cursor-grabbing"
         >
           <GripVertical aria-hidden="true" className="size-3.5" />
-        </Button>
+        </IconButton>
       ) : null}
     </div>
   );

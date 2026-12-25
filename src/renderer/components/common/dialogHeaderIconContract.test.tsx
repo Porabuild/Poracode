@@ -5,7 +5,8 @@ import { AlertDialog, Modal } from "@heroui/react";
 import { render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { renderWithI18n } from "@/renderer/testUtils/i18n";
-import { ConfirmDialog } from "./ConfirmDialog";
+import { AlertModal, ConfirmDialog } from "./ConfirmDialog";
+import { Modal as BaseModal } from "./Modal";
 import {
   auditDialogHeaders,
   headerMarker,
@@ -127,7 +128,7 @@ describe.each(["Modal", "AlertDialog"] as const)("%s direct Icon DOM contract", 
 });
 
 describe("dialog Header producer admission", () => {
-  it("checks every production Header's direct DOM contract", () => {
+  it("routes all production modals and alert dialogs through the shared base components", () => {
     const root = resolve(import.meta.dirname, "../..");
     function sources(directory: string): string[] {
       return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -139,26 +140,42 @@ describe("dialog Header producer admission", () => {
           : [];
       });
     }
-    const sites = [];
-    const issues: string[] = [];
+    // Only the shared base modal/alert primitives plus the two specialized non-dialog
+    // surfaces (BottomSheet and CommandPalette) may import HeroUI Modal/AlertDialog directly.
+    const allowedRawHeroModalFiles = new Set([
+      resolve(root, "components/common/Modal.tsx"),
+      resolve(root, "components/common/ConfirmDialog.tsx"),
+      resolve(root, "components/common/BottomSheet.tsx"),
+      resolve(root, "commands/CommandPalette.tsx"),
+    ]);
+    const rawImporters: string[] = [];
+    const strayHeaderIssues: string[] = [];
+    const strayMarkers: string[] = [];
+    const markerOwners = new Set([
+      resolve(root, "components/common/Modal.tsx"),
+      resolve(root, "components/common/ConfirmDialog.tsx"),
+    ]);
     for (const path of sources(root)) {
       const source = readFileSync(path, "utf8");
+      if (!markerOwners.has(path) && /\bdata-direct-(?:modal|alert)-icon\b/.test(source)) {
+        strayMarkers.push(path);
+      }
       if (!source.includes("@heroui/react")) continue;
-      const audit = auditDialogHeaders(source);
-      sites.push(...audit.sites.map((site) => ({ path, ...site })));
-      issues.push(...audit.issues.map((issue) => `${path}:${issue}`));
+      const importsRawDialog =
+        /import(?!\s+type\b)[^;]*\b(?:Modal|AlertDialog)\b[^;]*from\s+["']@heroui\/react["']/s.test(
+          source,
+        );
+      if (importsRawDialog && !allowedRawHeroModalFiles.has(path)) {
+        rawImporters.push(path);
+      }
+      if (!allowedRawHeroModalFiles.has(path)) {
+        const audit = auditDialogHeaders(source);
+        strayHeaderIssues.push(...audit.issues.map((issue) => `${path}:${issue}`));
+      }
     }
-    expect(issues).toEqual([]);
-    // Include browser editors, model-provider management,
-    // native and HTML inline visuals, marketplace sources, device settings, Hex management,
-    // feedback, plan review, thread moves, the memory catalog and editor, remote MCP OAuth,
-    // the shared Add profile dialog and its nested Add model dialog, the history match dialog,
-    // the crew lead handoff confirm, link-PR modal, and PR stack restack confirm.
-    expect(sites).toHaveLength(55);
-    expect(sites.filter((site) => site.family === "Modal")).toHaveLength(49);
-    expect(sites.filter((site) => site.family === "AlertDialog")).toHaveLength(6);
-    expect(sites.filter((site) => site.marked)).toHaveLength(5);
-    expect(sites.filter((site) => !site.marked)).toHaveLength(50);
+    expect(rawImporters).toEqual([]);
+    expect(strayMarkers).toEqual([]);
+    expect(strayHeaderIssues).toEqual([]);
   });
 
   it.each([
@@ -276,4 +293,45 @@ it("keeps the real ConfirmDialog marker with its Icon across status updates", ()
   expect(placementChildren(header, "AlertDialog", true)).toEqual(
     placementChildren(header, "AlertDialog", false),
   );
+});
+
+it("keeps the base Modal header icon marker in sync with the icon prop", () => {
+  const view = renderWithI18n(
+    <BaseModal isOpen title="Heading" description="Subtitle" icon={<span>★</span>}>
+      <div>Body</div>
+    </BaseModal>,
+  );
+  const header = view.getByRole("dialog").querySelector<HTMLElement>(".modal__header")!;
+  expect(header).toHaveAttribute("data-direct-modal-icon", "");
+  expect(header.querySelector(":scope > .modal__icon")).not.toBeNull();
+  expect(placementChildren(header, "Modal", true)).toEqual(
+    placementChildren(header, "Modal", false),
+  );
+  expect(placementChildren(header, "Modal", true)).toHaveLength(2);
+
+  view.rerender(
+    <BaseModal isOpen title="Heading" description="Subtitle">
+      <div>Body</div>
+    </BaseModal>,
+  );
+  const plainHeader = view.getByRole("dialog").querySelector<HTMLElement>(".modal__header")!;
+  expect(plainHeader).not.toHaveAttribute("data-direct-modal-icon");
+  expect(plainHeader.querySelector(":scope > .modal__icon")).toBeNull();
+  expect(placementChildren(plainHeader, "Modal", true)).toEqual([]);
+});
+
+it("keeps AlertModal.Header icon marker in sync with the status prop", () => {
+  const view = renderWithI18n(
+    <AlertModal isOpen>
+      <AlertModal.Header status="warning" title="Heading" description="Details" />
+      <AlertModal.Body>Body</AlertModal.Body>
+    </AlertModal>,
+  );
+  const header = view.getByRole("alertdialog").querySelector<HTMLElement>(".alert-dialog__header")!;
+  expect(header).toHaveAttribute("data-direct-alert-icon", "");
+  expect(header.querySelector(":scope > .alert-dialog__icon")).not.toBeNull();
+  expect(placementChildren(header, "AlertDialog", true)).toEqual(
+    placementChildren(header, "AlertDialog", false),
+  );
+  expect(placementChildren(header, "AlertDialog", true)).toHaveLength(2);
 });

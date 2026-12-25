@@ -871,6 +871,13 @@ pub(super) fn truncate_in_transaction(
         params![thread_id, thread_id, position],
     )
     .map_err(sql_failed)?;
+    tx.execute(
+        "DELETE FROM checkpoint_repositories \
+         WHERE thread_id = ? AND restore_phase = 'none' AND checkpoint_item_id IN (\
+           SELECT item_id FROM thread_runtime_items WHERE thread_id = ? AND position > ?)",
+        params![thread_id, thread_id, position],
+    )
+    .map_err(sql_failed)?;
     let deleted = tx
         .execute(
             "DELETE FROM thread_runtime_items WHERE thread_id = ? AND position > ?",

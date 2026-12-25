@@ -1,6 +1,7 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { Modal } from "@/renderer/components/common/Modal";
 import { useEffect, useId, useState } from "react";
-import { Button, Modal, NumberField, Slider, Tooltip } from "@heroui/react";
+import { Button, NumberField, Slider, Tooltip } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { BarChart3, Code2, Maximize2, RotateCcw, Shrink, ZoomIn, ZoomOut } from "lucide-react";
 import {
@@ -343,18 +344,20 @@ function NativeVisualSurface({
         </Tooltip>
       </div>
       {body()}
-      <Modal.Backdrop isOpen={expanded} onOpenChange={setExpanded}>
-        <Modal.Container size="full" scroll="inside">
-          <Modal.Dialog aria-label={label}>
-            <Modal.CloseTrigger aria-label={t`Close expanded visual`} />
-            <Modal.Header className="border-b border-border">
-              <Modal.Heading>{label}</Modal.Heading>
-              <div className="min-w-0">{toolbar(true)}</div>
-            </Modal.Header>
-            <Modal.Body className="@container min-w-0 p-0">{body(true)}</Modal.Body>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
+      <Modal
+        isOpen={expanded}
+        onOpenChange={setExpanded}
+        size="full"
+        aria-label={label}
+        closeButtonLabel={t`Close expanded visual`}
+        title={label}
+        headerExtra={<div className="min-w-0">{toolbar(true)}</div>}
+        headerClassName="border-b border-[var(--hairline)] pb-3"
+        bodyFlush
+        bodyClassName="@container mt-0 min-w-0"
+      >
+        {body(true)}
+      </Modal>
     </ContentSurface>
   );
 }

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Tooltip } from "@heroui/react";
 import { ChevronDown, ChevronRight, Link2 } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { ThreadPullRequestLink } from "@/shared/contracts";
+import type { PrMergeMethod, ThreadPullRequestLink } from "@/shared/contracts";
 import { orderThreadPullRequestsForDisplay } from "@/shared/threadPullRequests";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
@@ -15,26 +15,44 @@ import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
 export interface ThreadPrListSectionProps {
   projectId: string;
+  currentRepository?: string | undefined;
   worktreePath?: string | undefined;
   pullRequests: readonly ThreadPullRequestLink[];
   activePrNumber?: number | undefined;
   onLinkPr?: (() => void) | undefined;
   onUnlink: (link: ThreadPullRequestLink) => Promise<void>;
+  onMarkReady?: ((link: ThreadPullRequestLink) => Promise<void>) | undefined;
+  onConvertToDraft?: ((link: ThreadPullRequestLink) => Promise<void>) | undefined;
+  onClose?: ((link: ThreadPullRequestLink) => Promise<void>) | undefined;
+  onReopen?: ((link: ThreadPullRequestLink) => Promise<void>) | undefined;
+  onUpdateBranch?: ((link: ThreadPullRequestLink) => Promise<void>) | undefined;
+  onMerge?: ((link: ThreadPullRequestLink, method: PrMergeMethod) => Promise<void>) | undefined;
   onEnqueue?: ((link: ThreadPullRequestLink) => Promise<void>) | undefined;
   onDequeue?: ((link: ThreadPullRequestLink) => Promise<void>) | undefined;
   supportsMergeQueue?: boolean | undefined;
+  mergeMethods?: readonly PrMergeMethod[] | undefined;
+  preferredMergeMethod?: PrMergeMethod | undefined;
 }
 
 export function ThreadPrListSection({
   projectId,
+  currentRepository,
   worktreePath,
   pullRequests,
   activePrNumber,
   onLinkPr,
   onUnlink,
+  onMarkReady,
+  onConvertToDraft,
+  onClose,
+  onReopen,
+  onUpdateBranch,
+  onMerge,
   onEnqueue,
   onDequeue,
   supportsMergeQueue,
+  mergeMethods,
+  preferredMergeMethod,
 }: ThreadPrListSectionProps) {
   const { t } = useLingui();
   const sectionPadX = useGitReviewSectionPadX();
@@ -43,6 +61,18 @@ export function ThreadPrListSection({
 
   if (pullRequests.length === 0) return null;
   const ordered = orderThreadPullRequestsForDisplay(pullRequests);
+  const normalizedCurrentRepo = currentRepository?.trim().toLowerCase() ?? "";
+  const distinctRepos = new Set(
+    ordered.map(({ effective }) => effective.repository.trim().toLowerCase()).filter(Boolean),
+  );
+  const showRepoOnRows =
+    distinctRepos.size > 1 ||
+    (Boolean(normalizedCurrentRepo) &&
+      ordered.some(
+        ({ effective }) =>
+          effective.repository &&
+          effective.repository.trim().toLowerCase() !== normalizedCurrentRepo,
+      ));
   const primary = ordered[0]?.effective;
   const primaryQueued = Boolean(primary?.isInMergeQueue && primary.state === "open");
   const primaryQueuePos = primary?.mergeQueue?.position;
@@ -158,13 +188,42 @@ export function ThreadPrListSection({
               style={scrollFadeStyle}
               className="flex max-h-52 flex-col gap-0.5 overflow-y-auto overflow-x-hidden p-1"
             >
-              {ordered.map(({ effective: link, stackPosition, stackSize }) => {
+              {ordered.map(({ effective: link, stackPosition, stackSize }, index) => {
                 const resolvedStack =
                   link.stack && link.stack.size > 1
                     ? { position: link.stack.position, size: link.stack.size }
                     : stackPosition && stackSize && stackSize > 1
                       ? { position: stackPosition, size: stackSize }
                       : undefined;
+                const prevRow = index > 0 ? ordered[index - 1] : undefined;
+                const nextRow = index + 1 < ordered.length ? ordered[index + 1] : undefined;
+                const prevStack =
+                  prevRow?.effective.stack && prevRow.effective.stack.size > 1
+                    ? prevRow.effective.stack
+                    : prevRow?.stackPosition && prevRow.stackSize && prevRow.stackSize > 1
+                      ? { position: prevRow.stackPosition, size: prevRow.stackSize }
+                      : undefined;
+                const nextStack =
+                  nextRow?.effective.stack && nextRow.effective.stack.size > 1
+                    ? nextRow.effective.stack
+                    : nextRow?.stackPosition && nextRow.stackSize && nextRow.stackSize > 1
+                      ? { position: nextRow.stackPosition, size: nextRow.stackSize }
+                      : undefined;
+                const repoKey = link.repository.trim().toLowerCase();
+                const stackConnectTop = Boolean(
+                  resolvedStack &&
+                  prevStack &&
+                  resolvedStack.size === prevStack.size &&
+                  resolvedStack.position === prevStack.position + 1 &&
+                  prevRow?.effective.repository.trim().toLowerCase() === repoKey,
+                );
+                const stackConnectBottom = Boolean(
+                  resolvedStack &&
+                  nextStack &&
+                  resolvedStack.size === nextStack.size &&
+                  nextStack.position === resolvedStack.position + 1 &&
+                  nextRow?.effective.repository.trim().toLowerCase() === repoKey,
+                );
                 return (
                   <ThreadPrRow
                     key={`${link.projectId}:${link.repository}#${link.number}`}
@@ -187,8 +246,20 @@ export function ThreadPrListSection({
                       deletions: link.deletions,
                     }}
                     currentProjectId={projectId}
+                    currentRepository={currentRepository}
+                    showRepository={showRepoOnRows}
+                    stackConnectTop={stackConnectTop}
+                    stackConnectBottom={stackConnectBottom}
                     supportsMergeQueue={supportsMergeQueue}
+                    mergeMethods={mergeMethods}
+                    preferredMergeMethod={preferredMergeMethod}
                     onOpen={() => openReview(link)}
+                    onMarkReady={onMarkReady ? () => onMarkReady(link) : undefined}
+                    onConvertToDraft={onConvertToDraft ? () => onConvertToDraft(link) : undefined}
+                    onClose={onClose ? () => onClose(link) : undefined}
+                    onReopen={onReopen ? () => onReopen(link) : undefined}
+                    onUpdateBranch={onUpdateBranch ? () => onUpdateBranch(link) : undefined}
+                    onMerge={onMerge ? (method) => onMerge(link, method) : undefined}
                     onEnqueue={onEnqueue ? () => onEnqueue(link) : undefined}
                     onDequeue={onDequeue ? () => onDequeue(link) : undefined}
                     onUnlink={() => onUnlink(link)}

@@ -13,6 +13,7 @@ enum RichChatCompactControlDestination: Identifiable {
   case followUpQueue
   case git(ProjectLocation)
   case checkpoints(ProjectLocation)
+  case repositories
 
   var id: String {
     switch self {
@@ -28,6 +29,7 @@ enum RichChatCompactControlDestination: Identifiable {
     case .followUpQueue: "follow-up-queue"
     case .git(let location): "git:\(location.displayPath)"
     case .checkpoints(let location): "checkpoints:\(location.displayPath)"
+    case .repositories: "repositories"
     }
   }
 }

@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 
 use super::*;
+use crate::repositories::worktree_set::ConfirmedWork;
 
 const NOW: &str = "2026-01-01T00:00:00.000Z";
 
@@ -143,7 +144,7 @@ impl Host {
 
     fn remove_group(&self, ids: &[&str]) -> Result<(), String> {
         let path = self.path("tree");
-        self.run(|c| c.delete_worktree_group("p", &path, &owned(ids)))
+        self.run(|c| c.delete_worktree_group("p", &path, &owned(ids), &ConfirmedWork::default()))
             .map_err(|error| error.code)
     }
 }
@@ -297,7 +298,7 @@ fn forced_delete(lookup: impl Fn() -> Option<Outcome<Value>>) -> Value {
         _ => None,
     };
     host.run_with(reply, |c| {
-        c.delete_worktree_group("p", &path, &owned(&["a"]))
+        c.delete_worktree_group("p", &path, &owned(&["a"]), &ConfirmedWork::default())
     })
     .unwrap();
     assert!(host.row("a").is_null());
@@ -354,7 +355,7 @@ fn a_thread_that_joins_during_cleanup_stops_the_removal() {
     };
     let error = host
         .run_with(joins, |c| {
-            c.delete_worktree_group("p", &path, &owned(&["a"]))
+            c.delete_worktree_group("p", &path, &owned(&["a"]), &ConfirmedWork::default())
         })
         .unwrap_err();
     assert_eq!(error.code, "worktree_threads_changed");
@@ -368,7 +369,7 @@ fn the_main_checkout_is_never_removed() {
     host.in_tree("a", "root", "main");
     let path = host.path("root");
     let error = host
-        .run(|c| c.delete_worktree_group("p", &path, &owned(&["a"])))
+        .run(|c| c.delete_worktree_group("p", &path, &owned(&["a"]), &ConfirmedWork::default()))
         .unwrap_err();
     assert_eq!(error.message, "Cannot remove the main worktree.");
     assert!(!host.called().contains(&"gitRemoveWorktree".to_owned()));
@@ -384,7 +385,7 @@ fn an_agent_that_does_not_stop_keeps_the_worktree() {
         (method == "closeThreadConfirmed").then(|| Ok(json!({ "confirmed": false })))
     };
     let result = host.run_with(running, |c| {
-        c.delete_worktree_group("p", &path, &owned(&["a"]))
+        c.delete_worktree_group("p", &path, &owned(&["a"]), &ConfirmedWork::default())
     });
     assert_eq!(result.unwrap_err().code, "worktree_remove_failed");
     assert_eq!(host.called(), ["closeThreadConfirmed"]);
@@ -425,7 +426,7 @@ fn a_branch_switched_during_removal_is_read_again() {
         failure("Expected worktree branch 'feature', found 'other'.")
     };
     host.run_with(reply, |c| {
-        c.delete_worktree_group("p", &path, &owned(&["a"]))
+        c.delete_worktree_group("p", &path, &owned(&["a"]), &ConfirmedWork::default())
     })
     .unwrap();
     assert_eq!(host.payload("gitDeleteBranch")["branch"], "other");
@@ -443,6 +444,7 @@ fn bulk_delete_removes_only_worktrees_it_fully_covers() {
         thread_ids: &owned(&["a", "b"]),
         archive: false,
         worktrees: true,
+        confirmed_work: ConfirmedWork::default(),
     };
     host.run(|c| c.remove_threads(&request)).unwrap();
     let removed: Vec<Value> = host
@@ -467,6 +469,7 @@ fn bulk_delete_keeps_the_threads_of_a_worktree_it_could_not_remove() {
         thread_ids: &owned(&["a", "b"]),
         archive: false,
         worktrees: true,
+        confirmed_work: ConfirmedWork::default(),
     };
     let locked = |method: &str, _: &Value| {
         (method == "gitRemoveWorktree").then(|| failure("Permission denied"))?
@@ -489,6 +492,7 @@ fn bulk_archive_stops_every_agent() {
         thread_ids,
         archive: true,
         worktrees: false,
+        confirmed_work: ConfirmedWork::default(),
     };
     host.run(|c| c.remove_threads(&request(&ids))).unwrap();
     assert_eq!(host.row("b")["archived"], true);
@@ -519,6 +523,7 @@ fn experiment_candidates_are_never_touched() {
         thread_ids: &ids,
         archive: false,
         worktrees: true,
+        confirmed_work: ConfirmedWork::default(),
     };
     let done = json!({ "kind": "set-done", "done": true });
     host.run(|c| {
@@ -527,7 +532,7 @@ fn experiment_candidates_are_never_touched() {
             c.edit("a", done),
             c.delete("a"),
             c.remove_threads(&request),
-            c.delete_worktree_group("p", &tree, &ids),
+            c.delete_worktree_group("p", &tree, &ids, &ConfirmedWork::default()),
             c.set_worktree("a", &tree, None).map(|_| ()),
         ] {
             assert_eq!(result.unwrap_err().code, "experiment_owned");
@@ -641,7 +646,7 @@ fn a_thread_cannot_start_while_its_worktree_is_removed() {
         None
     };
     host.run_with(reply, |c| {
-        c.delete_worktree_group("p", &path, &owned(&["a"]))
+        c.delete_worktree_group("p", &path, &owned(&["a"]), &ConfirmedWork::default())
     })
     .unwrap();
     assert!(during.get());
@@ -662,17 +667,18 @@ fn a_thread_being_removed_is_not_deleted_a_second_time() {
                 thread_ids: &ids,
                 archive: false,
                 worktrees: false,
+                confirmed_work: ConfirmedWork::default(),
             };
             seconds.borrow_mut().extend([
                 host.run(|c| c.delete("a")),
-                host.run(|c| c.delete_worktree_group("p", &path, &ids)),
+                host.run(|c| c.delete_worktree_group("p", &path, &ids, &ConfirmedWork::default())),
                 host.run(|c| c.remove_threads(&bulk)),
             ]);
         }
         None
     };
     host.run_with(reply, |c| {
-        c.delete_worktree_group("p", &path, &owned(&["a"]))
+        c.delete_worktree_group("p", &path, &owned(&["a"]), &ConfirmedWork::default())
     })
     .unwrap();
     let codes: Vec<_> = seconds
@@ -749,9 +755,10 @@ fn other_clients_hide_a_thread_before_its_worktree_is_removed() {
                         thread_ids: &ids,
                         archive: false,
                         worktrees: true,
+                        confirmed_work: ConfirmedWork::default(),
                     })
                 } else {
-                    c.delete_worktree_group("p", &path, &ids)
+                    c.delete_worktree_group("p", &path, &ids, &ConfirmedWork::default())
                 }
             });
             assert_eq!(result.is_err(), fails);
@@ -818,6 +825,7 @@ fn a_delete_is_announced_before_the_agent_stops() {
                 thread_ids: &ids,
                 archive: false,
                 worktrees: false,
+                confirmed_work: ConfirmedWork::default(),
             }),
         })
         .unwrap();
@@ -845,6 +853,147 @@ fn a_row_read_during_removal_is_shown_as_archived() {
     assert_eq!(read(), archived);
     drop(hidden);
     assert_eq!(read(), row());
+}
+
+/// Two thread folders with several repositories, `one` and `two`, and a thread
+/// without a worktree.
+fn two_thread_folders() -> Host {
+    let host = Host::new();
+    host.in_tree("a", "one", "fix");
+    host.in_tree("b", "two", "fix");
+    host.thread("c", json!({}));
+    for tree in ["one", "two"] {
+        let row = json!({
+            "worktreePath": host.path(tree), "repositoryId": "api", "projectId": "p",
+            "name": "api", "locationKind": "posix", "sourcePath": host.path("root"),
+            "checkoutPath": host.path(tree), "branch": "fix", "createdByUs": true,
+            "state": "ready",
+        });
+        let row = serde_json::from_value(row).unwrap();
+        host.db.save_worktree_repositories(&[row]).unwrap();
+    }
+    host
+}
+
+fn seen(uncommitted: u64) -> ConfirmedWork {
+    let entry = json!({ "repositoryId": "api", "uncommitted": uncommitted, "unpushed": 0 });
+    ConfirmedWork::read(&json!({ "confirmedRepositoryWork": [entry] })).unwrap()
+}
+
+/// Folders whose name is in `at_risk` hold one uncommitted file.
+fn risky(host: &Host, at_risk: &[&str]) -> impl Fn(&str, &Value) -> Option<Outcome<Value>> + use<> {
+    let at_risk: Vec<String> = at_risk.iter().map(|tree| host.path(tree)).collect();
+    move |method, payload| {
+        let holds_work = at_risk.iter().any(|path| payload["path"] == path.as_str());
+        match method {
+            "checkThreadFolder" => Some(
+                if holds_work && payload["confirmedRepositoryWork"][0]["uncommitted"] != 1 {
+                    Err(CommandError::new(409, "repository_work_at_risk", "api"))
+                } else {
+                    Ok(json!({ "workAtRisk": holds_work }))
+                },
+            ),
+            "removeThreadFolder" => Some(Ok(json!([]))),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn bulk_delete_with_unsaved_work_stops_before_anything_happens() {
+    let ids = owned(&["a", "b", "c"]);
+    for (at_risk, confirmed_work, expected) in [
+        (
+            &["two"][..],
+            ConfirmedWork::default(),
+            "repository_work_at_risk",
+        ),
+        (&["two"], seen(0), "repository_work_at_risk"),
+        (
+            &["one", "two"],
+            ConfirmedWork::default(),
+            "repository_work_at_risk",
+        ),
+        // Nobody can tell which folder the entry is for.
+        (&["one", "two"], seen(1), "invalid_request"),
+        (&["one", "two"], seen(0), "invalid_request"),
+    ] {
+        let host = two_thread_folders();
+        let request = RemoveThreads {
+            thread_ids: &ids,
+            archive: false,
+            worktrees: true,
+            confirmed_work,
+        };
+        let refused = host
+            .run_with(risky(&host, at_risk), |c| c.remove_threads(&request))
+            .unwrap_err();
+        assert_eq!(refused.code, expected);
+        assert_eq!(host.called(), ["checkThreadFolder"; 2]);
+        for id in ["a", "b", "c"] {
+            assert_eq!(host.row(id)["id"], id);
+        }
+    }
+}
+
+#[test]
+fn bulk_delete_takes_a_confirmation_for_the_only_folder_with_work() {
+    let host = two_thread_folders();
+    let request = RemoveThreads {
+        thread_ids: &owned(&["a", "b", "c"]),
+        archive: false,
+        worktrees: true,
+        confirmed_work: seen(1),
+    };
+    host.run_with(risky(&host, &["two"]), |c| c.remove_threads(&request))
+        .unwrap();
+    let list = json!([{ "repositoryId": "api", "uncommitted": 1, "unpushed": 0 }]);
+    let calls = host.calls.borrow();
+    for (_, removal) in calls.iter().filter(|(m, _)| m == "removeThreadFolder") {
+        let expected = if removal["path"] == host.path("two").as_str() {
+            &list
+        } else {
+            &Value::Null
+        };
+        assert_eq!(&removal["confirmedRepositoryWork"], expected);
+    }
+    drop(calls);
+    assert!(host.row("a").is_null() && host.row("b").is_null() && host.row("c").is_null());
+}
+
+#[test]
+fn bulk_delete_does_not_use_a_confirmation_for_a_second_folder() {
+    let host = two_thread_folders();
+    let request = RemoveThreads {
+        thread_ids: &owned(&["a", "b", "c"]),
+        archive: false,
+        worktrees: true,
+        confirmed_work: seen(1),
+    };
+    let one_goes = std::cell::Cell::new(false);
+    let (early, late) = (risky(&host, &["one"]), risky(&host, &["one", "two"]));
+    let refused = host
+        .run_with(
+            |method, payload| {
+                one_goes.set(one_goes.get() || method == "removeThreadFolder");
+                // An agent writes to the second folder while the first one goes.
+                if one_goes.get() {
+                    late(method, payload)
+                } else {
+                    early(method, payload)
+                }
+            },
+            |c| c.remove_threads(&request),
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, "repository_work_at_risk");
+    assert_eq!(
+        host.called()
+            .iter()
+            .filter(|m| *m == "removeThreadFolder")
+            .count(),
+        1
+    );
 }
 
 #[test]

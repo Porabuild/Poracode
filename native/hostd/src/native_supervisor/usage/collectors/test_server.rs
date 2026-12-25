@@ -67,5 +67,6 @@ pub(super) fn context(provider_id: &str, root: &Path) -> CollectorContext {
         isolated_home: false,
         home: Some(root.to_path_buf()),
         wsl: None,
+        renewed_generation: std::sync::Mutex::new(None),
     }
 }

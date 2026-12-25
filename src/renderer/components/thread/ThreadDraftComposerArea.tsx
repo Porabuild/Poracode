@@ -76,6 +76,7 @@ import {
   BranchSelector,
   generateWorktreeBranch,
   type BranchSelection,
+  type BranchSelectorProps,
 } from "@/renderer/components/common/BranchSelector/BranchSelector";
 import { resolveModelLabel } from "@/renderer/components/providers/modelDisplay";
 import { launchExperiment } from "@/renderer/actions/experimentActions";
@@ -138,6 +139,25 @@ import {
 } from "./threadSlashCommands";
 import { useKeybindingStore } from "@/renderer/commands/keybindingStore";
 import { handleComposerControlShortcut } from "./threadComposerShortcuts";
+import {
+  DraftRepositoryControl,
+  WorktreeOnlyLabel,
+} from "@/renderer/components/repositories/DraftRepositoryControl";
+import { RepositoryLaunchFailure } from "@/renderer/components/repositories/RepositoryLaunchFailure";
+import { useDraftRepositories } from "@/renderer/components/repositories/useDraftRepositories";
+import { useWorktreeControl } from "@/renderer/components/repositories/useWorktreeControl";
+import { WorktreeRepositoryControl } from "@/renderer/components/repositories/WorktreeRepositoryControl";
+import {
+  launchesWithoutRepositories,
+  planRepositoryLaunch,
+} from "@/renderer/actions/repositoryWorktreeActions";
+import {
+  dismissRepositoryFailure,
+  repositoryDraft,
+  returnToRepositoryDraft,
+  useRepositorySelectionStore,
+  type RepositoryLaunchAttempt,
+} from "@/renderer/state/projectRepositories/repositorySelectionStore";
 import { WorktreeModeSelect, type WorktreeMode } from "./WorktreeModeSelect";
 import { useDraftLiveVoice } from "./useDraftLiveVoice";
 import {
@@ -199,7 +219,7 @@ export function ThreadDraftComposerArea(props: {
 
   onConfigChange: (patch: Partial<ThreadConfig>) => void;
   onWorktreeModeChange: (worktreeMode: boolean) => void;
-  onSwitchBranch: (branch: string, createNew: boolean) => void;
+  onSwitchBranch: NonNullable<BranchSelectorProps["onSwitchBranch"]>;
   onRememberPresentationMode: () => void;
   onActiveInputChange?: (active: boolean) => void;
   onStart: (input: DraftStartInput) => DraftStartResult | Promise<DraftStartResult>;
@@ -526,6 +546,50 @@ export function ThreadDraftComposerArea(props: {
       ? "new-with-changes"
       : "new";
 
+  // A project with several repositories gets its own control in place of the
+  // branch picker. An existing worktree already has its repositories.
+  const repositories = useDraftRepositories(props.project, {
+    enabled: !isHomeScope && !props.hideWorkspaceControls && !branchSelection?.worktreePath,
+    mode: worktreeSelected ? "worktree" : "branch",
+    bringChanges: branchSelection?.transferUncommitted === true,
+  });
+  const existingWorktree = useWorktreeControl(
+    branchSelection?.worktreePath ? props.project.id : undefined,
+    branchSelection?.worktreePath,
+  );
+  const [repositoryMenuOpen, setRepositoryMenuOpen] = useState(false);
+  const repositoryFailure = useRepositorySelectionStore(
+    (s) => repositoryDraft(s.drafts, props.project.id).failure?.message,
+  );
+  const usesRepositories = repositories.kind !== "none" && !experimentMode;
+  const repositoryMode =
+    repositories.worktreeOnly || (repositories.kind === "choose" && worktreeSelected)
+      ? ("worktree" as const)
+      : ("branch" as const);
+  const repositoriesBlockSend =
+    usesRepositories && repositoryMode === "worktree" && repositories.isBlocked;
+
+  function handleRepositoryModeChange(mode: WorktreeMode) {
+    if (mode === "none") {
+      props.onWorktreeModeChange(false);
+      setBranchSelection(null);
+      return;
+    }
+    props.onWorktreeModeChange(true);
+    const branch = props.gitBranch ?? "";
+    setBranchSelection({
+      branch,
+      isWorktree: true,
+      transferUncommitted: mode === "new-with-changes",
+    });
+  }
+
+  function chooseRepositoryBase(repositoryIds: readonly string[], branch: string) {
+    // Uncommitted changes only fit the branch they were made on.
+    if (branchSelection?.transferUncommitted) handleRepositoryModeChange("new");
+    repositories.actions.onChooseBase(repositoryIds, branch);
+  }
+
   function resolveOriginBase(branchName: string): string {
     return resolveWorktreeOriginRef(branchName, projectBranches, projectStatus?.tracking);
   }
@@ -722,6 +786,7 @@ export function ThreadDraftComposerArea(props: {
     branchSelection?.baseBranch ?? "",
     branchSelection?.isWorktree ? "selection-worktree" : "selection-branch",
     canTransferUncommitted ? "can-transfer" : "no-transfer",
+    usesRepositories ? "repositories" : "one-branch",
     experimentMode ? "experiment" : "thread",
     controlKinds,
   ].join("|");
@@ -865,7 +930,35 @@ export function ThreadDraftComposerArea(props: {
     };
     const clientContextCapture = captureTurnClientContext(captureClientContext);
     setIsSubmitting(true);
-    const useWorktree = branchSelection?.isWorktree ?? props.worktreeMode;
+    let useWorktree = branchSelection?.isWorktree ?? props.worktreeMode;
+    let repositoryLaunch: RepositoryLaunchAttempt | undefined;
+    if (
+      !isHomeScope &&
+      !props.hideWorkspaceControls &&
+      !branchSelection?.worktreePath &&
+      !launchesWithoutRepositories(props.project.id, useWorktree)
+    ) {
+      submissionInFlightRef.current = true;
+      try {
+        const plan = await planRepositoryLaunch(props.project, {
+          useWorktree,
+          withChanges: branchSelection?.transferUncommitted === true,
+        });
+        if (plan.kind === "main-checkout") useWorktree = false;
+        if (plan.kind === "worktree") {
+          useWorktree = true;
+          repositoryLaunch = plan.attempt;
+        }
+        dismissRepositoryFailure(props.project.id);
+      } catch (error) {
+        // Nothing was sent, so the prompt is still in the composer.
+        submissionInFlightRef.current = false;
+        setIsSubmitting(false);
+        toast.danger(friendlyError(error));
+        if (voiceThreadId) throw error;
+        return;
+      }
+    }
     if (props.supportsModePicker) {
       props.onRememberPresentationMode();
     }
@@ -882,14 +975,21 @@ export function ThreadDraftComposerArea(props: {
               existingWorktreePath: branchSelection.worktreePath,
               worktreeBranch: branchSelection.branch,
             }
-          : {
-              worktreeBranch: generateWorktreeBranch(),
-              ...((branchSelection?.baseBranch ?? implicitWorktreeBase)
-                ? { worktreeBaseBranch: branchSelection?.baseBranch ?? implicitWorktreeBase }
-                : {}),
-              worktreeIsNewBranch: true,
-              ...(shouldTransferUncommitted ? { worktreeTransferUncommitted: true } : {}),
-            }
+          : repositoryLaunch
+            ? {
+                worktreeBranch: repositoryLaunch.branch,
+                worktreeIsNewBranch: true,
+                ...(repositoryLaunch.withChanges ? { worktreeTransferUncommitted: true } : {}),
+                repositoryLaunch,
+              }
+            : {
+                worktreeBranch: generateWorktreeBranch(),
+                ...((branchSelection?.baseBranch ?? implicitWorktreeBase)
+                  ? { worktreeBaseBranch: branchSelection?.baseBranch ?? implicitWorktreeBase }
+                  : {}),
+                worktreeIsNewBranch: true,
+                ...(shouldTransferUncommitted ? { worktreeTransferUncommitted: true } : {}),
+              }
         : {}),
     };
     submissionInFlightRef.current = true;
@@ -975,6 +1075,16 @@ export function ThreadDraftComposerArea(props: {
         await retireFailedDraftSubmission(submission.id);
       }
       setIsSubmitting(false);
+      if (repositoryLaunch) {
+        // The composer may be gone by now. The next one starts from the same choice.
+        if (branchSelection?.isWorktree) {
+          useAppStore.getState().setPendingDraftWorktreeSelection(props.project.id, {
+            ...branchSelection,
+            isWorktree: true,
+          });
+        }
+        returnToRepositoryDraft(props.project.id);
+      }
       if (!wasDraftLaunchErrorNotified(error)) {
         toast.danger(friendlyError(error));
       }
@@ -1353,6 +1463,7 @@ export function ThreadDraftComposerArea(props: {
     hostUpdateRestarting ||
     isSubmitting ||
     attachments.isUploading ||
+    repositoriesBlockSend ||
     (!experimentMode && !props.config.model) ||
     (experimentMode && experimentCandidates.length < 2);
 
@@ -1403,6 +1514,22 @@ export function ThreadDraftComposerArea(props: {
                 agentStatus={props.selectedAgent}
                 project={props.project}
                 onUpdatingChange={setAgentUpdating}
+              />
+            ) : null}
+            {usesRepositories && repositoryFailure && !isSubmitting ? (
+              <RepositoryLaunchFailure
+                message={repositoryFailure}
+                canRetry={!sendBlocked && (hasContent || attachments.attachments.length > 0)}
+                onChange={() => {
+                  dismissRepositoryFailure(props.project.id);
+                  setRepositoryMenuOpen(true);
+                }}
+                onRetry={() =>
+                  void submitSegments(
+                    mentionRef.current?.serializeSegments() ?? [],
+                    promptRef.current,
+                  )
+                }
               />
             ) : null}
             {/* Agent updates and hook plugins are installed on this machine. */}
@@ -1751,7 +1878,50 @@ export function ThreadDraftComposerArea(props: {
               };
         })()}
       />
-      {props.hideWorkspaceControls ? null : props.gitBranch ? (
+      {props.hideWorkspaceControls ? null : usesRepositories ? (
+        <div
+          data-draft-worktree-row=""
+          className="mt-1.5 flex min-w-0 items-center gap-1 px-1 *:last:min-w-0"
+        >
+          {repositories.worktreeOnly ? (
+            <WorktreeOnlyLabel />
+          ) : repositories.kind === "choose" ? (
+            <div className="shrink-0">
+              <WorktreeModeSelect
+                mode={
+                  repositoryMode === "branch"
+                    ? "none"
+                    : branchSelection?.transferUncommitted
+                      ? "new-with-changes"
+                      : "new"
+                }
+                canBringChanges={
+                  repositories.canBringChanges || branchSelection?.transferUncommitted === true
+                }
+                onChange={handleRepositoryModeChange}
+                compact
+              />
+            </div>
+          ) : null}
+          <DraftRepositoryControl
+            repositories={{
+              ...repositories,
+              actions: { ...repositories.actions, onChooseBase: chooseRepositoryBase },
+            }}
+            mode={repositoryMode}
+            isOpen={repositoryMenuOpen}
+            onOpenChange={setRepositoryMenuOpen}
+          />
+        </div>
+      ) : branchSelection?.worktreePath && !experimentMode && existingWorktree ? (
+        <div data-draft-worktree-row="" className="mt-1.5 flex min-w-0 items-center gap-1 px-1">
+          <WorktreeRepositoryControl
+            project={props.project}
+            worktreePath={branchSelection.worktreePath}
+            branch={branchSelection.branch}
+          />
+        </div>
+      ) : props.gitBranch ? (
         <div data-draft-worktree-row="" className="mt-1.5 flex flex-wrap items-center gap-1 px-1">
           <WorktreeModeSelect
             mode={experimentMode ? "new" : worktreeMode}
@@ -1768,7 +1938,7 @@ export function ThreadDraftComposerArea(props: {
                 ? (experimentBaseBranch ?? experimentDefaultBase ?? props.gitBranch)
                 : worktreeSelected
                   ? (worktreeBase ?? props.gitBranch)
-                  : (branchSelection?.branch ?? props.gitBranch)
+                  : props.gitBranch
             }
             isWorktree={experimentMode ? true : branchSelection?.isWorktree}
             baseBranch={

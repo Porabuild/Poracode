@@ -157,7 +157,9 @@ fn publish_commands<R: Read, W: Write>(client: &mut PiClient<R, W>, sink: &dyn P
     sink.on_slash_commands(Value::Array(commands));
 }
 
+/// An image too large to send is left out; the message still names its path.
 fn images(
+    prompt: &str,
     segments: Option<&Value>,
     cwd: &str,
     wsl: Option<&super::super::wsl_launch::WslTarget>,
@@ -169,7 +171,7 @@ fn images(
         image: true,
         ..Default::default()
     };
-    acp_content::prompt_blocks("", Some(segments), cwd, wsl, &capabilities)
+    acp_content::prompt_blocks(prompt, Some(segments), cwd, wsl, &capabilities)
         .into_iter()
         .filter_map(|block| {
             if let ContentBlock::Image {
@@ -337,7 +339,7 @@ pub(super) fn open_pi_session(
                             .and_then(|()| {
                                 client.prompt_until(
                                     &prompt,
-                                    images(segments.as_ref(), &worker_cwd, worker_wsl.as_ref()),
+                                    images(&prompt, segments.as_ref(), &worker_cwd, worker_wsl.as_ref()),
                                     &mut on_event,
                                     &mut no_more,
                                 )
@@ -418,7 +420,7 @@ pub(super) fn open_pi_session(
             "type": "steer",
             "message": prompt,
         });
-        let attachments = images(segments, &cwd, wsl.as_ref());
+        let attachments = images(prompt, segments, &cwd, wsl.as_ref());
         if !attachments.is_empty() {
             line["images"] = Value::Array(attachments);
         }
@@ -474,6 +476,19 @@ mod tests {
         assert!(next["fresh"].is_null());
         let mut resumed = usage::Cumulative::new("one", false);
         assert!(spent(&stats, &mut resumed, None).unwrap_or_default()["fresh"].is_null());
+    }
+
+    #[test]
+    fn an_image_that_does_not_fit_beside_the_message_is_left_out() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("shot.png"), vec![0xff; 2_000_000])?;
+        let segments = json!([{"kind":"attachment", "path":"shot.png"}]);
+        let cwd = dir.path().to_string_lossy();
+
+        assert_eq!(images("look", Some(&segments), &cwd, None).len(), 1);
+        let long = "a".repeat(2_000_000);
+        assert!(images(&long, Some(&segments), &cwd, None).is_empty());
+        Ok(())
     }
 
     #[test]

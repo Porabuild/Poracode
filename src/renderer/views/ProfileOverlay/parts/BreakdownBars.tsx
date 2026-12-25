@@ -1,8 +1,9 @@
-import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import type { ReactNode } from "react";
 import { Skeleton } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import type { ProfileBreakdownEntry } from "@/shared/contracts";
+import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 
 function SkeletonRow() {
   return (
@@ -16,7 +17,36 @@ function SkeletonRow() {
   );
 }
 
-/** A titled list of percent-weighted bars (providers, models, ...). */
+/** Shared provider-icon + truncated name (+ optional muted account suffix) row label. */
+export function ProfileEntryLabel({
+  providerKey,
+  fallbackLabel,
+  label,
+  suffix,
+}: {
+  providerKey?: string | undefined;
+  fallbackLabel?: string | undefined;
+  label: string;
+  suffix?: string | undefined;
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      {providerKey ? (
+        <ProviderIcon
+          kind={providerKey}
+          {...(fallbackLabel ? { fallbackLabel } : {})}
+          className="size-3.5 shrink-0"
+        />
+      ) : null}
+      <span className="min-w-0 truncate font-medium text-foreground">{label}</span>
+      {suffix ? (
+        <span className="shrink-0 text-[11px] font-normal text-muted">· {suffix}</span>
+      ) : null}
+    </span>
+  );
+}
+
+/** A titled list of proportional bars (providers, models, skills, MCPs, ...). */
 export function BreakdownBars(props: {
   title: string;
   caption?: string;
@@ -25,7 +55,9 @@ export function BreakdownBars(props: {
   loading?: boolean;
   loadingRows?: number;
   emptyText?: string;
-  footer?: ReactNode;
+  showPercent?: boolean;
+  /** Optional custom label renderer (e.g. provider icon prefix + nice model name). */
+  renderLabel?: (entry: ProfileBreakdownEntry) => ReactNode;
   /** Formats the raw count shown next to the percent (default `toLocaleString`). */
   formatValue?: (count: number) => string;
 }) {
@@ -38,7 +70,8 @@ export function BreakdownBars(props: {
     loading = false,
     loadingRows = 4,
     emptyText,
-    footer,
+    showPercent = true,
+    renderLabel,
     formatValue = (n) => n.toLocaleString(),
   } = props;
   const rows = entries.slice(0, limit);
@@ -60,27 +93,33 @@ export function BreakdownBars(props: {
           <p className="text-xs text-muted">{emptyText ?? t`No data yet.`}</p>
         ) : (
           <div className="flex flex-col gap-3">
-            {rows.map((entry) => (
-              <div key={entry.key} className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-4 text-xs">
-                  <span className="truncate font-medium text-foreground">{entry.label}</span>
-                  <span className="flex shrink-0 items-baseline gap-1.5 tabular-nums">
-                    <span className="text-muted">{formatValue(entry.count)}</span>
-                    <span className="text-muted/60">{entry.percent}%</span>
-                  </span>
+            {rows.map((entry) => {
+              const barWidth = entry.percent > 0 ? Math.min(100, Math.max(2, entry.percent)) : 0;
+              return (
+                <div key={entry.key} className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-4 text-xs">
+                    {renderLabel ? (
+                      <span className="min-w-0 flex-1">{renderLabel(entry)}</span>
+                    ) : (
+                      <span className="truncate font-medium text-foreground">{entry.label}</span>
+                    )}
+                    <span className="flex shrink-0 items-baseline gap-1.5 tabular-nums">
+                      <span className="text-muted">{formatValue(entry.count)}</span>
+                      {showPercent ? <span className="text-muted/60">{entry.percent}%</span> : null}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/10">
+                    <div
+                      className="h-full rounded-full bg-foreground"
+                      style={{ width: `${barWidth}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/10">
-                  <div
-                    className="h-full rounded-full bg-foreground"
-                    style={{ width: `${Math.min(100, Math.max(2, entry.percent))}%` }}
-                  />
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </ContentSurface>
-      {footer}
     </section>
   );
 }

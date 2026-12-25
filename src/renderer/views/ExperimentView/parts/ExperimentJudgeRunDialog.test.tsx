@@ -76,8 +76,9 @@ describe("ExperimentJudgeRunDialog", () => {
       />,
     );
 
+    expect(screen.getByRole("dialog", { name: "We have a winner!" })).toBeInTheDocument();
     const body = screen.getByText("We have a winner!").closest(".modal__body");
-    expect(body).toHaveClass("overflow-y-auto");
+    expect(body).toHaveClass("modal__body--scroll-inside");
     expect(body).not.toHaveClass("overflow-hidden");
     expect(screen.getByText("A".repeat(320))).toBeInTheDocument();
     expect(container.querySelector('[class*="poracode-winner-"]')).toBeNull();

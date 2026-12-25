@@ -55,6 +55,13 @@ msgstr "{0, plural, one {# автоматизація належить до пр
 msgid "{0, plural, one {# candidate} other {# candidates}}"
 msgstr "{0, plural, one {# кандидат} few {# кандидати} many {# кандидатів} other {# кандидата}}"
 
+#. placeholder {0}: changedFileCount(entry.status)
+#. placeholder {0}: props.uncommitted
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "{0, plural, one {# changed file} other {# changed files}}"
+msgstr "{0, plural, one {# змінений файл} few {# змінені файли} many {# змінених файлів} other {# зміненого файлу}}"
+
 #. placeholder {0}: entry.characters
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 msgid "{0, plural, one {# character} other {# characters}}"
@@ -69,6 +76,11 @@ msgstr "{0, plural, one {# перевірка} few {# перевірки} many {
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "{0, plural, one {# comment} other {# comments}}"
 msgstr "{0, plural, one {# коментар} few {# коментарі} many {# коментарів} other {# коментаря}}"
+
+#. placeholder {0}: props.unpushed
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "{0, plural, one {# commit} other {# commits}}"
+msgstr "{0, plural, one {# коміт} few {# коміти} many {# комітів} other {# коміту}}"
 
 #. placeholder {0}: drafts.length
 #: src/renderer/views/PullRequestsOverlay/changes/ReviewDraftSummary.tsx
@@ -88,6 +100,7 @@ msgstr "{0, plural, one {# файл зазначено без вмісту} few 
 #. placeholder {0}: changed.length
 #. placeholder {0}: details.changedFiles
 #. placeholder {0}: entry.files
+#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ChatPullRequestCard.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
@@ -377,12 +390,12 @@ msgstr "{0} у черзі на оновлення до v{1}"
 msgid "{0} reasoning"
 msgstr "Міркування: {0}"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
 msgid "{0} run"
 msgstr "{0} запуск"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #. placeholder {0}: runs.length
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
@@ -410,7 +423,6 @@ msgstr "{0} пропущено"
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 msgid "{0} tokens"
 msgstr "{0} токенів"
 
@@ -498,6 +510,12 @@ msgstr "{0}, Виконується"
 #: src/renderer/components/skills/SkillImportModal.tsx
 msgid "{0}: {stateLabel}"
 msgstr "{0}: {stateLabel}"
+
+#. One or more repository names, for example: web-app: couldn't read changes
+#. placeholder {0}: unreadable.map((entry) => entry.repository.name).join(", ")
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "{0}: couldn't read changes"
+msgstr "{0}: не вдалося прочитати зміни"
 
 #. placeholder {0}: currentPeriod.activeDays
 #. placeholder {1}: currentPeriod.days
@@ -596,6 +614,17 @@ msgstr "{ahead} попереду"
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 msgid "{behind} behind"
 msgstr "{behind} позаду"
+
+#. One or more repository names, for example: web-app needs a branch
+#. One or more repository names, for example: web-app needs a branch
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "{blockedNames} needs a branch"
+msgstr "{blockedNames}: потрібна гілка"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "{branchName} not found"
+msgstr "Гілку {branchName} не знайдено"
 
 #: src/renderer/views/PullRequestsOverlay/summary/RailChanges.tsx
 msgid "{commentCount, plural, one {# comment} other {# comments}}"
@@ -783,6 +812,35 @@ msgstr "{movedCount, plural, one {# проєкт переміщено до {targ
 msgid "{name}: {0}"
 msgstr "{name}: {0}"
 
+#: src/renderer/actions/repositoryWorktreeActions.ts
+msgid "{name}: {branch} not found"
+msgstr "{name}: гілку {branch} не знайдено"
+
+#: src/renderer/actions/repositoryWorktreeActions.ts
+msgid "{name}: choose a branch"
+msgstr "{name}: виберіть гілку"
+
+#: src/renderer/actions/repositoryWorktreeActions.ts
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "{name}: couldn't read the branches"
+msgstr "{name}: не вдалося прочитати гілки"
+
+#. Repository names and the branch their worktrees start from
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{names} from {branch}"
+msgstr "{names} від {branch}"
+
+#. Repository names; count is always 2 or more
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{names} from {count} branches"
+msgstr "{names}, гілок: {count}"
+
+#. Repository names and the branch the thread works on
+#: src/renderer/components/repositories/WorktreeRepositoryControl.tsx
+msgid "{names} on {branch}"
+msgstr "{names} на {branch}"
+
 #: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 msgid "{openCount, plural, one {# open} other {# open}}"
 msgstr "{openCount, plural, one {відкрито: #} few {відкрито: #} many {відкрито: #} other {відкрито: #}}"
@@ -871,6 +929,15 @@ msgstr "{prs} PR"
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoList.tsx
 msgid "{remaining, plural, one {# open} other {# open}}"
 msgstr "{remaining, plural, one {# відкрито} few {# відкрито} many {# відкрито} other {# відкрито}}"
+
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{repositoryCount, plural, one {# repo on {branch}} other {# repos on {branch}}}"
+msgstr "{repositoryCount, plural, one {# репозиторій на {branch}} few {# репозиторії на {branch}} many {# репозиторіїв на {branch}} other {# репозиторію на {branch}}}"
+
+#. Both counts are always 2 or more
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{repositoryCount} repos on {branchCount} branches"
+msgstr "Репозиторіїв: {repositoryCount}, гілок: {branchCount}"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WebSearchItem.tsx
@@ -1278,10 +1345,6 @@ msgstr "Перервати злиття"
 msgid "About"
 msgstr "Про програму"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "About account billing cycles"
-msgstr "Про розрахункові цикли акаунтів"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "About context length"
 msgstr "Про довжину контексту"
@@ -1309,10 +1372,6 @@ msgstr "Про віддалені проєкти"
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "About SSH connections"
 msgstr "Про підключення через SSH"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "About subscription bill"
-msgstr "Про рахунок за підписку"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About the served model ID"
@@ -1358,10 +1417,6 @@ msgstr "Інспектор доступності"
 msgid "Account"
 msgstr "Обліковий запис"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account billing cycles"
-msgstr "Розрахункові цикли акаунтів"
-
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Account changes apply to new threads."
 msgstr "Зміни облікових записів застосовуються до нових тредів."
@@ -1382,10 +1437,6 @@ msgstr "Параметри облікового запису"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Account sharing and launch defaults."
 msgstr "Спільний доступ до облікового запису й типові параметри запуску."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account-wide · current cycle"
-msgstr "Весь акаунт · поточний цикл"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -1519,6 +1570,18 @@ msgstr "Додати"
 msgid "Add {0}"
 msgstr "Додати {0}"
 
+#: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/AddRepositoryRequest.tsx
+msgid "Add {name}"
+msgstr "Додати {name}"
+
+#: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/AddRepositoryRequest.tsx
+msgid "Add {name} to this thread?"
+msgstr "Додати {name} до цього треду?"
+
+#: src/renderer/components/repositories/WorktreeRepositoryControl.tsx
+msgid "Add {names}"
+msgstr "Додати {names}"
+
 #: src/renderer/commands/registry.ts
 msgid "Add a local project"
 msgstr "Додати локальний проєкт"
@@ -1644,6 +1707,7 @@ msgid "Add files, drop here, or paste an image"
 msgstr "Додайте файли, перетягніть сюди або вставте зображення"
 
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
+#: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add folder"
 msgstr "Додати теку"
@@ -1712,6 +1776,12 @@ msgstr "Додати віддалений репозиторій"
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
 msgid "Add remote connection"
 msgstr "Додати віддалене підключення"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/useAddRepository.tsx
+msgid "Add repository"
+msgstr "Додати репозиторій"
 
 #: src/renderer/components/crew/AddCrewRoleMenu.tsx
 msgid "Add role"
@@ -1795,6 +1865,10 @@ msgstr "Додати робочу область"
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
 msgid "Added"
 msgstr "Додано"
+
+#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
+msgid "Added later and left as they are: {names}"
+msgstr "Додано пізніше, залишаться як є: {names}"
 
 #. placeholder {0}: prData.number
 #: src/renderer/hooks/usePrWriteActions.ts
@@ -2087,7 +2161,7 @@ msgstr "Усі пристрої"
 msgid "All efforts"
 msgstr "Усі рівні зусиль"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "All files"
 msgstr "Усі файли"
 
@@ -2118,6 +2192,10 @@ msgstr "Усі pull request"
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 msgid "All release notes"
 msgstr "Усі примітки до випусків"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryFilter.tsx
+msgid "All repos"
+msgstr "Усі репозиторії"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
@@ -2396,7 +2474,7 @@ msgstr "схвалено"
 msgid "Approved"
 msgstr "Схвалено"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Archive"
@@ -2460,8 +2538,11 @@ msgstr "Ви впевнені, що хочете відкотити <0>{0}</0>? 
 msgid "Are you sure you want to revert <0>{path}</0>? This cannot be undone."
 msgstr "Ви впевнені, що хочете відкотити <0>{path}</0>? Це неможливо скасувати."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/RevertAllBody.tsx
+msgid "Are you sure you want to revert all unstaged changes in <0>{repositoryName}</0>? This cannot be undone."
+msgstr "Ви впевнені, що хочете відкотити всі непроіндексовані зміни в <0>{repositoryName}</0>? Це неможливо скасувати."
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/RevertAllBody.tsx
 msgid "Are you sure you want to revert all unstaged changes? This cannot be undone."
 msgstr "Ви впевнені, що хочете відкотити всі непроіндексовані зміни? Це неможливо скасувати."
 
@@ -2837,6 +2918,10 @@ msgstr "Очікування перевірки"
 msgid "Back"
 msgstr "Назад"
 
+#: src/renderer/components/repositories/PickerBackButton.tsx
+msgid "Back from {title}"
+msgstr "Назад із {title}"
+
 #: src/renderer/components/thread/ChatPane/parts/items/WindowedPlainText.tsx
 msgid "Back to latest"
 msgstr "Повернутися до найновішого тексту"
@@ -2897,6 +2982,10 @@ msgstr "Backspace"
 msgid "Base"
 msgstr "База"
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Base branch"
+msgstr "Базова гілка"
+
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Base branch is ahead — branch must be updated first."
 msgstr "Базова гілка випереджає — спершу потрібно оновити гілку."
@@ -2944,10 +3033,6 @@ msgstr "Краще (Whisper base)"
 #: src/renderer/components/thread/DraftHookInstallProposal.tsx
 msgid "Better status updates while agents run."
 msgstr "Кращі оновлення статусу під час роботи агентів."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Billed spend"
-msgstr "Виставлені витрати"
 
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
@@ -3055,6 +3140,10 @@ msgstr "Гілка, від якої створюються нові worktree. Ї
 #: src/renderer/views/MainView/parts/Sidebar/parts/ForceDeleteBranchDialog.tsx
 msgid "Branch not fully merged"
 msgstr "Гілку не повністю змерджено"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Branch of {name}: {branch}"
+msgstr "Гілка {name}: {branch}"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 msgid "Branch or tag"
@@ -3288,7 +3377,6 @@ msgstr "кеш"
 msgid "Cache hit"
 msgstr "Попадання в кеш"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache read"
@@ -3298,7 +3386,6 @@ msgstr "Читання кешу"
 msgid "Cache savings"
 msgstr "Економія на кеші"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache write"
@@ -3339,64 +3426,32 @@ msgid "Can't use this model selection on that surface"
 msgstr "Цей вибір моделі не можна використовувати в цьому інтерфейсі"
 
 #: src/renderer/components/common/ConfirmationPopover.tsx
-#: src/renderer/components/common/ConfirmDialog.tsx
-#: src/renderer/components/common/FeedbackDialog.tsx
-#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+#: src/renderer/components/common/dialogPrimitives.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
-#: src/renderer/components/mcp/McpServerEditor.tsx
-#: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
-#: src/renderer/components/skills/SkillViewModal.tsx
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/components/thread/ChatPane/ConversationSearchJump.tsx
-#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
-#: src/renderer/components/thread/ThreadForkDialog.tsx
-#: src/renderer/components/thread/ThreadGoalControls.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanCommentCard.tsx
-#: src/renderer/components/workspace/WorkspaceNameDialog.tsx
-#: src/renderer/pwa/push/WebPushPermissionPrompt.tsx
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
-#: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
-#: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/GitReviewOverlay/parts/DiffAnnotationView.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
-#: src/renderer/views/MainView/parts/AppOverlays.tsx
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
-#: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
-#: src/renderer/views/MainView/parts/PullFromSourceDialog.tsx
-#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
-#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
-#: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
-#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrEditSheet.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.tsx
-#: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -3518,6 +3573,10 @@ msgstr "карусель"
 msgid "Categories cover {0} of {1} retained tokens. Missing categories, prices and older history remain unknown."
 msgstr "Категорії охоплюють {0} із {1} збережених токенів. Відсутні категорії, ціни та давніша історія залишаються невідомими."
 
+#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+msgid "categorized"
+msgstr "розбито за категоріями"
+
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisualChart.tsx
@@ -3553,6 +3612,10 @@ msgstr "Змінити папку проєкту"
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "Change project icon"
 msgstr "Змінити іконку проєкту"
+
+#: src/renderer/components/repositories/RepositoryLaunchFailure.tsx
+msgid "Change repos"
+msgstr "Змінити репозиторії"
 
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/components/thread/DraftHookInstallProposal.tsx
@@ -3595,8 +3658,11 @@ msgstr "Список змін"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/usePrDetailTabs.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailChanges.tsx
@@ -3604,13 +3670,17 @@ msgid "Changes"
 msgstr "Зміни"
 
 #. placeholder {0}: gitStatus.unstaged.length
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "Changes ({0})"
 msgstr "Зміни ({0})"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 msgid "Changes affect the selected emulator. App permissions depend on its Android version and the permissions requested by the app."
 msgstr "Зміни впливають на вибраний емулятор. Дозволи залежать від версії Android і дозволів, запитаних застосунком."
+
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
+msgid "Changes also remain in the original folder of {names}."
+msgstr "Зміни також залишилися в початковій папці: {names}."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Changes apply globally to this environment."
@@ -3846,6 +3916,14 @@ msgstr "Перевірки: {0} пропущено"
 msgid "Checks: none reported"
 msgstr "Перевірки: не знайдено"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Choose a branch"
+msgstr "Виберіть гілку"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Choose a branch of {name}"
+msgstr "Виберіть гілку {name}"
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Choose a completed turn to fork from."
 msgstr "Виберіть завершений хід для відгалуження."
@@ -3890,6 +3968,14 @@ msgstr "Виберіть проєкт для сесій, папка яких б�
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "Choose a project icon image"
 msgstr "Оберіть зображення іконки проєкту"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "Choose a repository to commit"
+msgstr "Виберіть репозиторій для коміту"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "Choose a repository to push"
+msgstr "Виберіть репозиторій для надсилання"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Choose a saved credential to sign out."
@@ -3955,6 +4041,11 @@ msgstr "Виберіть або введіть ідентифікатор мод
 #: src/renderer/components/mcp/McpProjectSettingsPicker.tsx
 msgid "Choose project"
 msgstr "Вибрати проєкт"
+
+#: src/renderer/actions/repositoryWorktreeActions.ts
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "Choose repositories"
+msgstr "Вибрати репозиторії"
 
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Choose shells for the Terminal panel and Poracode's internal commands."
@@ -4240,7 +4331,6 @@ msgstr "Клонування…"
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalLayout.tsx
-#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
@@ -4723,6 +4813,7 @@ msgstr "Коментарі до рядків, які не показано в ц
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "Коміт"
 
@@ -5346,6 +5437,7 @@ msgstr "Копіювати діагностику"
 msgid "Copy failed"
 msgstr "Не вдалося скопіювати"
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Copy ignored files"
 msgstr "Копіювати ігноровані файли"
@@ -5447,10 +5539,6 @@ msgstr "Витрати за типом"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cost history is unavailable from this host."
 msgstr "Історія витрат недоступна на цьому хості."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Cost source"
-msgstr "Джерело витрат"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cost trend"
@@ -5583,6 +5671,14 @@ msgstr "Не вдалося створити посібник. Спробуйт�
 msgid "Couldn't access the GitHub account \"{login}\". Run \"gh auth login\" and try again."
 msgstr "Не вдалося отримати доступ до облікового запису GitHub \"{login}\". Виконайте \"gh auth login\" і повторіть спробу."
 
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "Couldn't check {name} for work that has not been pushed."
+msgstr "Не вдалося перевірити, чи є в {name} ненадіслана робота."
+
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "Couldn't check for work that has not been pushed."
+msgstr "Не вдалося перевірити, чи є ненадіслана робота."
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Couldn't clone the repository."
 msgstr "Не вдалося клонувати репозиторій."
@@ -5659,9 +5755,31 @@ msgstr "Не вдалося завантажити налаштування се
 msgid "Couldn't load your profile stats."
 msgstr "Не вдалося завантажити статистику профілю."
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
+#: src/renderer/actions/repositoryWorktreeActions.ts
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+msgid "Couldn't look for repositories in this folder."
+msgstr "Не вдалося виконати пошук репозиторіїв у цій папці."
+
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Couldn't manage plugins. Check the package name, OpenCode version, and network connection, then retry."
 msgstr "Не вдалося керувати плагінами. Перевірте назву пакета, версію OpenCode і підключення до мережі, потім повторіть спробу."
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Couldn't read branches"
+msgstr "Не вдалося прочитати гілки"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "Couldn't read changes in {name}."
+msgstr "Не вдалося прочитати зміни в {name}."
+
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
+msgid "Couldn't read the branches."
+msgstr "Не вдалося прочитати гілки."
 
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Couldn't save memory."
@@ -5710,14 +5828,6 @@ msgstr "Не вдалося змінити режим пам’яті для ц�
 #: src/renderer/components/skills/SkillViewModal.tsx
 msgid "Couldn't update the skill."
 msgstr "Не вдалося оновити навичку."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage"
-msgstr "Охоплення"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage across reported currencies"
-msgstr "Охоплення всіх зазначених валют"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -5834,6 +5944,7 @@ msgstr "Створити завдання"
 msgid "Create with Agent"
 msgstr "Створити з агентом"
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
 #: src/renderer/actions/moveThreadToWorktreeActions.ts
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 msgid "Created a worktree on \"{newBranch}\", but the changes conflicted and remain in a git stash — resolve them in the worktree."
@@ -6323,12 +6434,13 @@ msgstr "Делегуйте роботу іншим ШІ-агентам."
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/repositories/RemoveThreadsDialog.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 #: src/renderer/views/AutomationsView/AutomationsView.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
@@ -6446,6 +6558,10 @@ msgstr "Видалити бічний чат"
 msgid "Delete skill"
 msgstr "Видалити навичку"
 
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
+msgid "Delete the {branch} worktree?"
+msgstr "Видалити worktree {branch}?"
+
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 msgid "Delete theme"
 msgstr "Видалити тему"
@@ -6471,6 +6587,14 @@ msgstr "Видалити групу потоків?"
 msgid "Delete thread?"
 msgstr "Видалити тред?"
 
+#: src/renderer/components/repositories/RemoveThreadsDialog.tsx
+msgid "Delete threads and their worktrees?"
+msgstr "Видалити треди та їхні worktree?"
+
+#: src/renderer/components/repositories/RemoveThreadsDialog.tsx
+msgid "Delete threads?"
+msgstr "Видалити треди?"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 msgid "Delete to-do"
 msgstr "Видалити завдання"
@@ -6491,6 +6615,10 @@ msgstr "Видалити робочу область"
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Delete workspace?"
 msgstr "Видалити робочу область?"
+
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
+msgid "Delete worktree"
+msgstr "Видалити worktree"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Delete Worktree"
@@ -6539,6 +6667,7 @@ msgstr "Опишіть, що тут зробити"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.tsx
 msgid "Description"
 msgstr "Опис"
@@ -6593,6 +6722,7 @@ msgstr "Відкріпити бічний чат"
 msgid "Detached commit"
 msgstr "Від’єднаний коміт"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/i18n/sharedMessages.ts
 msgid "detached HEAD"
 msgstr "відокремлений HEAD"
@@ -7080,6 +7210,7 @@ msgstr "готово"
 #: src/renderer/components/composer/ImageCanvasAreas.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
+#: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
 #: src/renderer/notifications.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
@@ -7816,12 +7947,8 @@ msgid "Estimated at list prices. Some usage has no known price."
 msgstr "Оцінка за прейскурантними цінами. Для частини використання ціна невідома."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates and provider-reported costs are separate views of usage; do not add them together. Subscription invoices are not collected."
-msgstr "Оцінки та витрати за даними провайдера — окремі подання використання; не додавайте їх. Рахунки за підписку не збираються."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
-msgstr "Оцінки використовують збережені датовані прейскурантні ціни в USD для точних ідентифікаторів моделей за стандартної швидкості API. Підписки, узгоджені знижки, доплати за швидкість, інструменти та податки не враховуються. Ціни ніколи не застосовуються до дат перед першим перевіреним знімком цін."
+msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
+msgstr "Оцінки використовують збережені датовані тарифи API у USD за мільйон токенів і не включають підписки, знижки, інструменти та податки."
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -8420,6 +8547,10 @@ msgstr "Файли для {0}"
 msgid "Files for {projectName}"
 msgstr "Файли для {projectName}"
 
+#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
+msgid "Files go back in these repositories. Commits stay."
+msgstr "Файли повернуться в цих репозиторіях. Коміти залишаться."
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Files matching these globs are hidden from the @file mention search."
@@ -8702,10 +8833,19 @@ msgstr "Ім'я папки"
 msgid "Folder no longer exists — imports into the project chosen above."
 msgstr "Папка більше не існує — імпорт у проєкт, вибраний вище."
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Folder not found"
+msgstr "Папку не знайдено"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
 msgstr "Шлях до папки на сервері"
+
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "Folder stays"
+msgstr "Папка залишиться"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
@@ -8715,6 +8855,10 @@ msgstr "Папка, у якій зберігаються всі worktree. Пор
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeLocation.tsx
 msgid "Folder that holds this project's worktrees. Reset to use the global setting."
 msgstr "Папка, у якій зберігаються worktree цього проєкту. Скиньте, щоб використовувати глобальне налаштування."
+
+#: src/renderer/views/MainView/parts/CreateProject/ProjectFolderList.tsx
+msgid "Folders"
+msgstr "Папки"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Folding is unavailable on this host."
@@ -9028,7 +9172,7 @@ msgid "Git {command} failed: {detail}"
 msgstr "Збій Git {command}: {detail}"
 
 #: src/renderer/views/GitReviewOverlay/CompactGitReviewOverlay.tsx
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "Git Review"
 msgstr "Перевірка Git"
 
@@ -9439,13 +9583,18 @@ msgstr "Час очікування Hex минув. Спробуйте ще ра
 msgid "Hex voice model"
 msgstr "Модель розпізнавання мовлення Hex"
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Hidden"
+msgstr "Приховано"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Hidden resumable threads are swept every 5 minutes and unloaded after this idle age."
 msgstr "Приховані відновлювані треди перевіряються кожні 5 хвилин і вивантажуються після цього часу простою."
 
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/WhatsNewButton.tsx
 msgid "Hide"
 msgstr "Сховати"
@@ -9453,6 +9602,10 @@ msgstr "Сховати"
 #: src/renderer/components/thread/ThreadDockUI.tsx
 msgid "Hide {label}"
 msgstr "Сховати {label}"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Hide {name}"
+msgstr "Приховати {name}"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
@@ -9477,6 +9630,10 @@ msgstr "Сховати чернетки"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 msgid "Hide file tree"
 msgstr "Сховати дерево файлів"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Hide from Git"
+msgstr "Приховати в Git"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.tsx
 msgid "Hide keyboard"
@@ -9512,7 +9669,7 @@ msgstr "Приховати бічний чат"
 
 #: src/renderer/views/AutomationsView/AutomationsSidebar.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
@@ -9913,10 +10070,6 @@ msgstr "Імпортовано паролів: {0}. Імпортовано фа�
 msgid "Imported session"
 msgstr "Імпортована сесія"
 
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Imported sessions contribute only recorded usage. Deleted threads keep their ledger history. Account dashboard snapshots and external log estimates are not added, preventing overlapping totals across hosts or accounts."
-msgstr "Імпортовані сеанси враховують лише записане використання. Видалені треди зберігають історію використання. Знімки панелей облікових записів та оцінки із зовнішніх журналів не додаються, щоб уникнути перекриття підсумків між хостами або обліковими записами."
-
 #: src/renderer/components/changelog/ChangelogView.tsx
 msgid "Improved"
 msgstr "Покращено"
@@ -9924,6 +10077,10 @@ msgstr "Покращено"
 #: src/renderer/components/newsLine/useNewsLineItems.tsx
 msgid "Improved in {version}"
 msgstr "Покращено у {version}"
+
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "in {count} of {total, plural, one {# repo} other {# repos}}"
+msgstr "у {count} з {total, plural, one {# репозиторію} few {# репозиторіїв} many {# репозиторіїв} other {# репозиторію}}"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "In progress"
@@ -9933,6 +10090,10 @@ msgstr "Виконується"
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 msgid "In Safari, tap Share, then Add to Home Screen."
 msgstr "У Safari натисніть «Поділитися», потім «Додати на головний екран»."
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "In use"
+msgstr "Використовується"
 
 #: src/renderer/components/common/QrScanner.tsx
 msgid "In-app camera scanning only works over HTTPS or on localhost. Scan the desktop code with your phone's camera app instead, or paste the pairing link."
@@ -10040,7 +10201,6 @@ msgstr "Ініціалізувати репозиторій"
 msgid "Inner display"
 msgstr "Внутрішній екран"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Input"
@@ -10904,10 +11064,6 @@ msgstr "Перегляд наживо недоступний. Спробуйте
 msgid "Live updates are paused for {droppedRuntimeThreadCount, plural, one {# thread} other {# threads}} because this window exceeds the {MANAGED_ITEM_INTERESTS_MAX}-thread live streaming limit. Close or reopen a thread to resume the paused ones."
 msgstr "Живі оновлення призупинено для {droppedRuntimeThreadCount, plural, one {# треда} few {# тредів} many {# тредів} other {# треда}}, тому що це вікно перевищує ліміт у {MANAGED_ITEM_INTERESTS_MAX} тредів живої трансляції. Закрийте або відкрийте тред заново, щоб відновити призупинені."
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Live usage reported by connected provider accounts for their active billing cycle. Includes activity outside Poracode and is kept separate from ledger totals above."
-msgstr "Поточне використання, про яке повідомляють підключені акаунти провайдерів за активний розрахунковий цикл. Включає активність поза Poracode та відображається окремо від підсумків журналу вище."
-
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "Live voice"
 msgstr "Голосовий чат"
@@ -11098,11 +11254,14 @@ msgstr "Завантаження:"
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/useHistoryItemDetails.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrReadOnlyNotice.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
@@ -12164,8 +12323,8 @@ msgstr "Додаткові дії для кандидата {0} ({label})"
 msgid "More approval options"
 msgstr "Більше параметрів схвалення"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "More branch options"
 msgstr "Більше параметрів гілки"
 
@@ -12176,6 +12335,10 @@ msgstr "Більше параметрів коміту"
 #: src/renderer/views/AutomationsView/list/CreateMenu.tsx
 msgid "More creation options"
 msgstr "Інші способи створення"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+msgid "More options"
+msgstr "Інші параметри"
 
 #: src/renderer/views/PullRequestsOverlay/summary/ReviewerPicker.tsx
 msgid "More people match. Refine your search."
@@ -12304,10 +12467,18 @@ msgstr "Перемістити панель"
 msgid "Move panel"
 msgstr "Перемістити панель"
 
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "Move thread"
+msgstr "Перемістити тред"
+
 #. placeholder {0}: props.thread.title
 #: src/renderer/commands/EverythingSearchResultRow.tsx
 msgid "Move thread {0}"
 msgstr "Перемістити тред {0}"
+
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "Move to a worktree?"
+msgstr "Перемістити у worktree?"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx
@@ -12355,6 +12526,7 @@ msgstr "Тред і ваші зміни переміщено в новий workt
 msgid "Moved the thread and your changes to a new worktree on \"{newBranch}\". \"{currentBranch}\" is now clean."
 msgstr "Тред і ваші зміни переміщено в новий worktree на \"{newBranch}\". \"{currentBranch}\" тепер чистий."
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
 #: src/renderer/actions/moveThreadToWorktreeActions.ts
 msgid "Moved the thread to a new worktree on \"{branch}\"."
 msgstr "Тред переміщено в новий worktree на \"{branch}\"."
@@ -12835,6 +13007,7 @@ msgid "No bookmarks yet — add the current page with the star."
 msgstr "Закладок ще немає — додайте поточну сторінку зірочкою."
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
 msgid "No branches found"
 msgstr "Гілки не знайдено"
 
@@ -12850,6 +13023,10 @@ msgstr "Камеру не знайдено"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesTab.tsx
 msgid "No changes"
 msgstr "Немає змін"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "No changes in any repository"
+msgstr "Немає змін у жодному репозиторії"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitDiffContent/GitDiffContent.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitDiffContent/parts/SingleFileDiff.tsx
@@ -13243,9 +13420,19 @@ msgstr "Віддалені середовища ще не підключено."
 msgid "No repositories"
 msgstr "Без репозиторіїв"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+msgid "No repositories found"
+msgstr "Репозиторії не знайдено"
+
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No repositories found."
 msgstr "Репозиторії не знайдено."
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "No repositories to show"
+msgstr "Немає репозиторіїв для показу"
 
 #: src/renderer/commands/EverythingSearchResults.tsx
 #: src/renderer/components/find/FindBar.tsx
@@ -13381,7 +13568,8 @@ msgid "No workflow runs found."
 msgstr "Запуски робочих процесів не знайдено."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "No wrap"
 msgstr "Без перенесення"
 
@@ -13417,6 +13605,14 @@ msgstr "Не репозиторій Git"
 msgid "Not detected on this machine yet."
 msgstr "На цьому комп’ютері ще не виявлено."
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Not downloaded"
+msgstr "Не завантажено"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Not downloaded. Run git submodule update in the project folder."
+msgstr "Не завантажено. Виконайте git submodule update в папці проєкту."
+
 #: src/renderer/views/SettingsOverlay/parts/nativeAgentRuntimes.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentSection.tsx
 msgid "not installed"
@@ -13437,6 +13633,10 @@ msgstr "Не встановлено"
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 msgid "Not loaded"
 msgstr "Не завантажено"
+
+#: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/AddRepositoryRequest.tsx
+msgid "Not now"
+msgstr "Не зараз"
 
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Not reported by service"
@@ -13668,6 +13868,14 @@ msgstr "У день"
 msgid "On {0}"
 msgstr "{0}"
 
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
+msgid "On {currentBranch} instead of {branch}."
+msgstr "На {currentBranch} замість {branch}."
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
+msgid "On a detached HEAD instead of {branch}."
+msgstr "На відокремленому HEAD замість {branch}."
+
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "On the hour"
 msgstr "На початку години"
@@ -13813,7 +14021,8 @@ msgstr "Відкрити все в групі"
 msgid "Open app"
 msgstr "Відкрити застосунок"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Open as page"
 msgstr "Відкрити як сторінку"
 
@@ -13912,6 +14121,7 @@ msgstr "Відкрити папку"
 msgid "Open for this thread"
 msgstr "Відкрито для цього треду"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorModal.tsx
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorToolbar.tsx
 msgid "Open fullscreen"
 msgstr "Відкрити на весь екран"
@@ -14326,7 +14536,6 @@ msgstr "Зовнішній екран"
 msgid "Outlook"
 msgstr "Outlook"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Output"
@@ -14516,8 +14725,17 @@ msgid "Part of this conversation's history was lost on the server and could not 
 msgstr "Частину історії цієї розмови втрачено на сервері, і її не вдалося показати. Щонайменше {refusedEvents} подій / {refusedBytes} байтів зачеплено."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Partial"
 msgstr "Частково"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — covers part of recorded usage"
+msgstr "Частково — охоплює частину зафіксованого використання"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — includes unpriced tokens"
+msgstr "Частково — містить токени без ціни"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
@@ -15751,6 +15969,7 @@ msgstr "Отримання…"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push"
 msgstr "Push"
@@ -16152,13 +16371,15 @@ msgstr "Посилання на версію"
 #: src/renderer/components/providers/settings/UsageProviderRow.tsx
 #: src/renderer/components/providers/UsageProviderCardView.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/parts/PortsPanelHeaderActions.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/parts/UsagePanelHeaderActions.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListHeaderControls.tsx
@@ -16348,12 +16569,12 @@ msgstr "Віддалену сесію відкликано."
 msgid "Remote URL"
 msgstr "URL віддаленого репозиторію"
 
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/composer/mentionInputHelpers.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -16379,6 +16600,14 @@ msgstr "Видалити {0}"
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove {label} from panel"
 msgstr "Видалити {label} з панелі"
+
+#: src/renderer/views/MainView/parts/CreateProject/ProjectFolderList.tsx
+msgid "Remove {name}"
+msgstr "Прибрати {name}"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Remove {name}?"
+msgstr "Прибрати {name}?"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
@@ -16467,6 +16696,10 @@ msgstr "Видалити з черги злиття"
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "Видалити з панелі"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Remove from project"
+msgstr "Прибрати з проєкту"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
@@ -16566,8 +16799,7 @@ msgstr "Видалити цей маршрут моделей? Збережен�
 msgid "Remove this plugin and its service accounts from Poracode?"
 msgstr "Видалити цей плагін і його облікові записи сервісів із Poracode?"
 
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
 msgid "Remove worktree?"
 msgstr "Видалити worktree?"
 
@@ -16757,6 +16989,19 @@ msgstr "Повідомте про помилку або запропонуйте
 msgid "Report an Issue"
 msgstr "Повідомити про проблему"
 
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+#: src/renderer/components/repositories/WorktreeRepositoryControl.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/MobileProjectSettingsIndex.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
+#: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+msgid "Repositories"
+msgstr "Репозиторії"
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Repositories (optional)"
 msgstr "Репозиторії (необов'язково)"
@@ -16767,12 +17012,14 @@ msgstr "репозиторій"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryFilter.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Repository"
 msgstr "Репозиторій"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeBaseBranch.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 msgid "Repository default branch"
 msgstr "Гілка репозиторію за замовчуванням"
 
@@ -16895,10 +17142,6 @@ msgstr "Скинути масштаб"
 msgid "resets in {countdown}"
 msgstr "скидання через {countdown}"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Resets in {resetLabel}"
-msgstr "Скидання через {resetLabel}"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserHost.tsx
 msgid "Resize browser drawer"
 msgstr "Змінити розмір панелі браузера"
@@ -17020,6 +17263,10 @@ msgstr "Відновити"
 msgid "Restore a copy"
 msgstr "Відновити копію"
 
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
+msgid "Restore branch"
+msgstr "Відновити гілку"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 msgid "Restore browser"
 msgstr "Відновити браузер"
@@ -17097,6 +17344,7 @@ msgstr "Лише використання, збережене на цьому х
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
@@ -17112,10 +17360,13 @@ msgstr "Лише використання, збережене на цьому х
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useSourceBranchData.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
 #: src/renderer/views/MainView/parts/MobileUtilityPage.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/RemoteBrowserMirror.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
 #: src/renderer/views/PullRequestsOverlay/chat/PrAskChatPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/guide/PrReviewGuideTab.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrLoadError.tsx
@@ -17196,7 +17447,7 @@ msgstr "Повторити з правами адміністратора"
 #: src/renderer/views/FileEditorOverlay/FileEditorOverlay.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
@@ -17234,12 +17485,12 @@ msgstr "Показати пароль"
 msgid "Revert"
 msgstr "Відкотити"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Revert all"
 msgstr "Відкотити все"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Revert all changes"
 msgstr "Відкотити всі зміни"
@@ -18000,6 +18251,10 @@ msgstr "SDK не встановлено"
 msgid "Search"
 msgstr "Пошук"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Search {count} repos"
+msgstr "Пошук у репозиторіях ({count})"
+
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Search agents"
 msgstr "Пошук агентів"
@@ -18011,6 +18266,11 @@ msgstr "Пошук агентів..."
 #: src/renderer/views/AutomationsView/AutomationsView.tsx
 msgid "Search automations"
 msgstr "Пошук автоматизацій"
+
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "Search branches"
+msgstr "Пошук гілок"
 
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 msgid "Search branches..."
@@ -18119,6 +18379,10 @@ msgstr "Пошук pull request"
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Search recent chats"
 msgstr "Пошук нещодавніх чатів"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Search repos"
+msgstr "Пошук репозиторіїв"
 
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Search repositories"
@@ -18244,10 +18508,6 @@ msgstr "Вибрати {0} з {1}"
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Select {serverName} from {providerLabel}"
 msgstr "Вибрати {serverName} з {providerLabel}"
-
-#: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-msgid "Select a device to view these details."
-msgstr "Виберіть пристрій, щоб переглянути ці відомості."
 
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorModal.tsx
 msgid "Select a file from the tree"
@@ -18601,6 +18861,7 @@ msgstr "налаштування"
 msgid "Setup required"
 msgstr "Потрібне налаштування"
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Setup script"
 msgstr "Скрипт налаштування"
@@ -18883,7 +19144,7 @@ msgstr "Показати панель налагодження середови�
 
 #: src/renderer/views/AutomationsView/AutomationsSidebar.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
@@ -19433,7 +19694,7 @@ msgstr "Витрати"
 msgid "Split Terminal"
 msgstr "Розділити термінал"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Split view"
@@ -19528,7 +19789,7 @@ msgstr "Стек pull request"
 msgid "Stage"
 msgstr "Індексувати"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Stage all"
 msgstr "Індексувати все"
@@ -19537,13 +19798,15 @@ msgstr "Індексувати все"
 msgid "staged"
 msgstr "проіндексовано"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
 msgid "Staged"
 msgstr "Підготовлено"
 
 #. placeholder {0}: gitStatus.staged.length
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "Staged ({0})"
 msgstr "Підготовлено ({0})"
 
@@ -19936,10 +20199,6 @@ msgstr "Надіслати форму Git"
 msgid "Submit review"
 msgstr "Надіслати рецензію"
 
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Subscription bill"
-msgstr "Рахунок за підписку"
-
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "Succeeded"
@@ -20040,8 +20299,8 @@ msgstr "Перемкнути агента"
 msgid "Switch agent…"
 msgstr "Перемкнути агента…"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Switch branch"
 msgstr "Перемкнути гілку"
 
@@ -20128,6 +20387,7 @@ msgstr "Перемикання запускає новий тред із тіє�
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
@@ -20716,6 +20976,14 @@ msgstr "Стан експерименту завеликий для безпеч
 msgid "The file path is outside the project."
 msgstr "Шлях до файлу перебуває поза проєктом."
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "The folder stays on disk."
+msgstr "Папка залишиться на диску."
+
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
+msgid "The folders and branches stay."
+msgstr "Папки та гілки залишаться."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The fork's saved conversation is unavailable."
 msgstr "Збережена розмова відгалуження недоступна."
@@ -21245,6 +21513,10 @@ msgstr "користувача Windows"
 msgid "the winner"
 msgstr "переможця"
 
+#: src/renderer/actions/switchBranch.ts
+msgid "The worktree \"{name}\" was using {branch}, so it was detached and kept its files."
+msgstr "Worktree «{name}» використовував {branch}: його від’єднано від гілки, файли збережено."
+
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Theme"
@@ -21257,6 +21529,10 @@ msgstr "Тема и размер шрифта чата"
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 msgid "Theme name"
 msgstr "Назва теми"
+
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "These changes move with the thread."
+msgstr "Ці зміни перемістяться разом із тредом."
 
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "These choices apply to Chat. In CLI mode, configure the workspace from the terminal."
@@ -21325,6 +21601,11 @@ msgstr "Відповідь цього кандидата завелика для
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "Цю дію не можна скасувати."
+
+#. placeholder {0}: props.threadCount
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
+msgid "This closes {0, plural, one {# linked thread} other {# linked threads}}. The folders and branches stay."
+msgstr "Це закриє {0, plural, one {# пов'язаний тред} few {# пов'язані треди} many {# пов'язаних тредів} other {# пов'язаного треда}}. Папки та гілки залишаться."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This code expires in {countdown}"
@@ -21418,6 +21699,10 @@ msgstr "Цю папку вже зареєстровано як проєкт."
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 msgid "This folder is empty."
 msgstr "Ця папка порожня."
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+msgid "This folder is too large to search completely. Add missing repositories yourself."
+msgstr "Ця папка завелика для повного пошуку. Додайте відсутні репозиторії вручну."
 
 #: src/renderer/views/PullRequestsOverlay/guide/PrReviewGuideTab.tsx
 msgid "This guide is out of date. Rewrite it to see excerpts for the current change."
@@ -21794,6 +22079,10 @@ msgstr "Потік буде остаточно видалено, а робоче
 msgid "This will permanently delete the thread."
 msgstr "Потік буде остаточно видалено."
 
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "This work has not been pushed."
+msgstr "Цю роботу не надіслано."
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "This workflow cannot be started manually."
@@ -21900,6 +22189,10 @@ msgstr "Панель завдань треда"
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Threads"
 msgstr "Треди"
+
+#: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
+msgid "Threads can work in every folder you add."
+msgstr "Треди можуть працювати в кожній доданій папці."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/i18n/sharedMessages.ts
@@ -22067,11 +22360,6 @@ msgstr "Токени"
 msgid "Tokens by type"
 msgstr "Токени за типом"
 
-#. placeholder {0}: tokens!.providers.map((p) => p.label).join(", ")
-#: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
-msgid "Tokens from {0}"
-msgstr "Токени з {0}"
-
 #: src/renderer/components/crew/CrewMemberRow.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "Вказівка не редагувати файли. Не примусово."
@@ -22116,12 +22404,10 @@ msgstr "Разом"
 msgid "Total installs"
 msgstr "Усього встановлень"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total prompts"
 msgstr "Усього запитів"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total threads"
 msgstr "Усього гілок"
@@ -22201,6 +22487,10 @@ msgstr "Повна довіра"
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Try a crew"
 msgstr "Спробувати команду"
+
+#: src/renderer/components/repositories/RepositoryLaunchFailure.tsx
+msgid "Try again"
+msgstr "Спробувати знову"
 
 #: src/renderer/commands/EverythingSearchResults.tsx
 msgid "Try different keywords or choose a category."
@@ -22728,7 +23018,7 @@ msgstr "Розгрупувати"
 msgid "Ungroup All"
 msgstr "Розгрупувати все"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Unified view"
@@ -22852,7 +23142,7 @@ msgstr "Незбережені зміни"
 msgid "Unstage"
 msgstr "Прибрати з індексу"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Unstage all"
 msgstr "Прибрати все з індексу"
@@ -23068,6 +23358,7 @@ msgid "Updated"
 msgstr "Оновлено"
 
 #. placeholder {0}: formatUpdatedAgo(lastUpdated, nowTick, t)
+#. placeholder {0}: formatUpdatedAgo(snapshot.fetchedAt, nowTick, t)
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
 msgid "Updated {0}"
 msgstr "Оновлено {0}"
@@ -23213,10 +23504,6 @@ msgstr "Використання невідоме"
 msgid "Usage: /goal edit <objective>"
 msgstr "Використання: /goal edit <objective>"
 
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "USD per million tokens"
-msgstr "USD за мільйон токенів"
-
 #. placeholder {0}: branch.name
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 msgid "Use {0} as default worktree base"
@@ -23349,6 +23636,11 @@ msgstr "Використовувати пам'ять"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Use model"
 msgstr "Використати модель"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "Use one branch"
+msgstr "Одна гілка для всіх"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
@@ -23668,6 +23960,7 @@ msgstr "Зачекайте, доки агент завершить, перш н�
 msgid "Wait for the source conversation to finish before forking."
 msgstr "Перш ніж створювати відгалуження, дочекайтеся завершення початкової розмови."
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
 #: src/renderer/actions/moveThreadToWorktreeActions.ts
 msgid "Wait for the thread to finish starting before moving it to a worktree."
 msgstr "Дочекайтеся завершення запуску треда, перш ніж переміщувати його в worktree."
@@ -24099,6 +24392,7 @@ msgstr "Подання робочої області"
 msgid "Workspaces"
 msgstr "Робочі області"
 
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
 #: src/renderer/components/thread/WorktreeModeSelect.tsx
@@ -24173,7 +24467,8 @@ msgid "Worktrees"
 msgstr "Worktrees"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Wrap lines"

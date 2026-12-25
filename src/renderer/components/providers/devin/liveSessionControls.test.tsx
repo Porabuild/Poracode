@@ -70,6 +70,7 @@ vi.mock("@heroui/react", async (importOriginal) => {
       Header: (props: { children?: ReactNode }) => <>{props.children}</>,
       Heading: (props: { children?: ReactNode }) => <h2>{props.children}</h2>,
       Body: (props: { children?: ReactNode }) => <>{props.children}</>,
+      Footer: (props: { children?: ReactNode }) => <>{props.children}</>,
     }),
     toast: toastMock,
   };

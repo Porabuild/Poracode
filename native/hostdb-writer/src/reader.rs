@@ -1046,8 +1046,8 @@ fn default_schedule_automation() -> Value {
 
 const SCHEDULE_SELECT: &str = "SELECT id, name, prompt, agent_kind, config, recurrence, \
      automation, iteration_count, enabled, project_id, next_run_at, last_run_at, \
-     last_completed_at, last_status, last_result, last_error, created_at, updated_at \
-     FROM scheduled_tasks";
+     last_completed_at, last_status, last_result, last_error, created_at, updated_at, \
+     repositories FROM scheduled_tasks";
 
 struct ScheduleRow {
     id: String,
@@ -1068,6 +1068,7 @@ struct ScheduleRow {
     last_error: Option<String>,
     created_at: String,
     updated_at: String,
+    repositories: Option<String>,
 }
 
 fn read_schedule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRow> {
@@ -1090,6 +1091,7 @@ fn read_schedule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRow> {
         last_error: row.get(15)?,
         created_at: row.get(16)?,
         updated_at: row.get(17)?,
+        repositories: row.get(18)?,
     })
 }
 
@@ -1126,6 +1128,9 @@ fn schedule_value(row: ScheduleRow) -> OpResult<Value> {
     schedule.insert("lastError".into(), text_or_null(row.last_error));
     schedule.insert("createdAt".into(), Value::String(row.created_at));
     schedule.insert("updatedAt".into(), Value::String(row.updated_at));
+    if let Some(chosen) = parse_json_column(row.repositories, "scheduled_tasks.repositories")? {
+        schedule.insert("repositories".into(), chosen);
+    }
     Ok(Value::Object(schedule))
 }
 

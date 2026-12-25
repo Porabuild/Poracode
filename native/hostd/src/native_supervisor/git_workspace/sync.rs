@@ -162,6 +162,8 @@ impl GitWorkspaceService {
             .unwrap_or(false);
         if create_new {
             exec_git(&location, &["switch", "-c", branch])?;
+        } else if payload["detachOtherWorktree"] == true {
+            self.take_branch_from_worktree(&location, branch)?;
         } else {
             exec_git(&location, &["switch", branch])?;
         }
@@ -181,6 +183,42 @@ impl GitWorkspaceService {
             "ahead": parsed.ahead,
             "behind": parsed.behind,
         }))
+    }
+
+    /// Git allows a branch in one checkout at a time, so the linked worktree that
+    /// holds it is detached at the same commit. Its files do not change, and it
+    /// gets the branch back when this checkout cannot switch.
+    fn take_branch_from_worktree(
+        &self,
+        location: &ProjectLocation,
+        branch: &str,
+    ) -> Result<(), String> {
+        let holder = self
+            .list_worktrees_internal(location)?
+            .into_iter()
+            .find(|worktree| worktree.branch == branch && !worktree.is_main);
+        let Some(holder) = holder else {
+            return exec_git(location, &["switch", branch]).map(drop);
+        };
+        if location
+            .host_path(&holder.path)
+            .try_exists()
+            .is_ok_and(|exists| !exists)
+        {
+            // Only its registration is left, and that is all this removes.
+            exec_git(location, &["worktree", "remove", &holder.path])?;
+            return exec_git(location, &["switch", branch]).map(drop);
+        }
+        let holder = location.with_worktree_path(&holder.path);
+        exec_git(&holder, &["switch", "--detach"])?;
+        exec_git(location, &["switch", branch])
+            .map(drop)
+            .map_err(|error| match exec_git(&holder, &["switch", branch]) {
+                Ok(_) => error,
+                Err(restore) => {
+                    format!("{error}\nThe other worktree stays detached: {restore}")
+                }
+            })
     }
 
     pub(super) fn pull_internal(

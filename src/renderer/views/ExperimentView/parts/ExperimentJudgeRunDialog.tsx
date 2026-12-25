@@ -1,10 +1,9 @@
 import type { ReactNode } from "react";
-import { Modal } from "@heroui/react";
 import { Plural, Trans } from "@lingui/react/macro";
 import { Check, Crown } from "lucide-react";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { ExperimentJudgeMode } from "@/shared/contracts";
-import { Button } from "@/renderer/components/common/Button";
+import { Modal } from "@/renderer/components/common/Modal";
 import { useShimmer } from "@/renderer/thinkingAnimator";
 
 /**
@@ -185,78 +184,68 @@ export function ExperimentJudgeRunDialog(props: {
   const running = run.stage === "running";
 
   return (
-    <Modal.Backdrop
+    <Modal
       isOpen
       isDismissable={!running}
       isKeyboardDismissDisabled={running}
+      showCloseButton={!running}
       // While the judge is working the modal is intentionally sticky: dismiss
       // requests (backdrop/Escape) are ignored so an accidental click cannot
       // abort a long-running comparison — only the explicit Cancel button can.
       onOpenChange={(open) => {
         if (!open && !running) props.onClose();
       }}
+      size="md"
+      dialogClassName="overflow-hidden"
     >
-      <Modal.Container size="sm">
-        <Modal.Dialog className="overflow-hidden sm:max-w-[600px]">
-          {running ? (
-            <>
-              <Modal.Header data-direct-modal-icon="">
-                <Modal.Icon className="bg-default text-foreground">
-                  <Crown className="size-5" />
-                </Modal.Icon>
-                <Modal.Heading>
-                  <Trans>AI judge</Trans>
-                </Modal.Heading>
-              </Modal.Header>
-              <Modal.Body className="flex flex-col gap-2">
-                {run.transcript.map((entry, index) => (
-                  <TranscriptLine
-                    key={entry.id}
-                    entry={entry}
-                    isCurrent={index === run.transcript.length - 1}
-                  />
-                ))}
-              </Modal.Body>
-              <Modal.Footer>
-                <Button variant="ghost" className="text-muted" onPress={props.onCancel}>
-                  <Trans>Cancel</Trans>
-                </Button>
-              </Modal.Footer>
-            </>
-          ) : (
-            <>
-              <Modal.Body className="flex flex-col items-center gap-4 overflow-y-auto pt-6">
-                <div className="flex h-28 w-full items-center justify-center">
-                  <Crown className="size-12 text-warning" strokeWidth={1.75} />
-                </div>
-                <div className="flex flex-col items-center gap-1 text-center">
-                  <span className="text-xl font-semibold text-foreground">
-                    <Trans>We have a winner!</Trans>
-                  </span>
-                  <span className="text-sm font-medium text-foreground">
-                    {run.winner.label}
-                    {run.winner.details ? (
-                      <span className="text-muted"> · {run.winner.details}</span>
-                    ) : null}
-                    <span className="text-muted"> ({run.winner.solutionLabel})</span>
-                  </span>
-                </div>
-                {run.winner.rationale ? (
-                  <WinnerRationale
-                    rationale={run.winner.rationale}
-                    assessments={run.winner.assessments}
-                  />
+      {running ? (
+        <>
+          <Modal.Header icon={<Crown className="size-5" />} title={<Trans>AI judge</Trans>} />
+          <Modal.Body className="flex flex-col gap-2">
+            {run.transcript.map((entry, index) => (
+              <TranscriptLine
+                key={entry.id}
+                entry={entry}
+                isCurrent={index === run.transcript.length - 1}
+              />
+            ))}
+          </Modal.Body>
+          <Modal.Footer>
+            <Modal.CancelButton onPress={props.onCancel} />
+          </Modal.Footer>
+        </>
+      ) : (
+        <>
+          <Modal.Body className="flex flex-col items-center gap-4 pt-6">
+            <div className="flex h-28 w-full items-center justify-center">
+              <Crown className="size-12 text-warning" strokeWidth={1.75} />
+            </div>
+            <div className="flex flex-col items-center gap-1 text-center">
+              <Modal.Heading className="text-xl font-semibold text-foreground">
+                <Trans>We have a winner!</Trans>
+              </Modal.Heading>
+              <span className="text-sm font-medium text-foreground">
+                {run.winner.label}
+                {run.winner.details ? (
+                  <span className="text-muted"> · {run.winner.details}</span>
                 ) : null}
-              </Modal.Body>
-              <Modal.Footer className="justify-center">
-                <Button variant="tertiary" onPress={props.onClose}>
-                  <Trans>Close</Trans>
-                </Button>
-              </Modal.Footer>
-            </>
-          )}
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+                <span className="text-muted"> ({run.winner.solutionLabel})</span>
+              </span>
+            </div>
+            {run.winner.rationale ? (
+              <WinnerRationale
+                rationale={run.winner.rationale}
+                assessments={run.winner.assessments}
+              />
+            ) : null}
+          </Modal.Body>
+          <Modal.Footer className="justify-center">
+            <Modal.ActionButton onPress={props.onClose}>
+              <Trans>Close</Trans>
+            </Modal.ActionButton>
+          </Modal.Footer>
+        </>
+      )}
+    </Modal>
   );
 }

@@ -1,12 +1,13 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { useEffect, useState } from "react";
-import { Button, Checkbox, Modal, toast } from "@heroui/react";
+import { Checkbox, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Cookie, KeyRound, ShieldAlert } from "lucide-react";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { readBridge } from "@/renderer/bridge";
 import { Select, ToggleSwitch } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { useBrowserImportStore } from "@/renderer/state/browserImportStore";
 import type { BrowserImportSourceInfo } from "@/shared/ipc";
 
@@ -106,134 +107,115 @@ function OpenBrowserImportModal() {
   }
 
   return (
-    <Modal.Backdrop
+    <Modal
       isOpen
-      variant="opaque"
-      className="z-[1100] bg-black/60"
-      onOpenChange={(nextOpen) => !nextOpen && !importing && setOpen(false)}
+      onClose={() => setOpen(false)}
+      isDismissLocked={importing}
+      size="sm"
+      title={<Trans>Import from your browser</Trans>}
+      description={<Trans>Choose data to bring over to the built-in browser.</Trans>}
+      footer={
+        <>
+          <Modal.CancelButton isDisabled={importing} />
+          <Modal.ActionButton
+            isPending={importing}
+            isDisabled={loading || !canImport}
+            onPress={() => void importData()}
+          >
+            <Trans>Import</Trans>
+          </Modal.ActionButton>
+        </>
+      }
     >
-      <Modal.Container placement="center" size="sm">
-        <Modal.Dialog className="sm:max-w-[480px]">
-          <Modal.CloseTrigger isDisabled={importing} />
-          <Modal.Header>
-            <Modal.Heading>
-              <Trans>Import from your browser</Trans>
-            </Modal.Heading>
-            <p className="mt-0.5 text-xs text-muted">
-              <Trans>Choose data to bring over to the built-in browser.</Trans>
-            </p>
-          </Modal.Header>
-          <Modal.Body className="gap-3 p-4">
-            <p className="text-xs text-muted">
-              <Trans>
-                Close the source browser before importing. On macOS, allow access to its Safe
-                Storage key when Keychain asks.
-              </Trans>
-            </p>
-            {loading ? (
-              <div className="flex min-h-32 items-center justify-center gap-2 text-sm text-muted">
-                <PixelLoader size="sm" aria-hidden />
-                <Trans>Looking for browser profiles…</Trans>
-              </div>
-            ) : sources.length === 0 ? (
-              <ContentSurface className="p-4 text-sm text-muted">
-                <Trans>No supported browser profiles were found on this device.</Trans>
-              </ContentSurface>
-            ) : (
-              <>
-                <Select
-                  aria-label={t`Import source`}
-                  label={t`From`}
-                  options={sourceOptions}
-                  value={sourceId}
-                  onChange={selectSource}
-                />
+      <p className="text-xs text-muted">
+        <Trans>
+          Close the source browser before importing. On macOS, allow access to its Safe Storage key
+          when Keychain asks.
+        </Trans>
+      </p>
+      {loading ? (
+        <div className="flex min-h-32 items-center justify-center gap-2 text-sm text-muted">
+          <PixelLoader size="sm" aria-hidden />
+          <Trans>Looking for browser profiles…</Trans>
+        </div>
+      ) : sources.length === 0 ? (
+        <ContentSurface className="p-4 text-sm text-muted">
+          <Trans>No supported browser profiles were found on this device.</Trans>
+        </ContentSurface>
+      ) : (
+        <>
+          <Select
+            aria-label={t`Import source`}
+            label={t`From`}
+            options={sourceOptions}
+            value={sourceId}
+            onChange={selectSource}
+          />
 
-                <ContentSurface className="overflow-hidden">
-                  <div className="flex items-center gap-3 px-3 py-2.5">
-                    <KeyRound className="size-4 shrink-0 text-muted" />
-                    <span className="flex-1 text-sm font-medium">
-                      <Trans>Passwords</Trans>
-                    </span>
-                    <ToggleSwitch
-                      aria-label={t`Import passwords`}
-                      isSelected={passwords}
-                      isDisabled={!selectedSource?.supportsPasswords}
-                      onChange={setPasswords}
-                    />
-                  </div>
-                  <div className="flex items-center gap-3 border-t border-border px-3 py-2.5">
-                    <Cookie className="size-4 shrink-0 text-muted" />
-                    <span className="flex-1 text-sm font-medium">
-                      <Trans>Cookies</Trans>
-                    </span>
-                    <ToggleSwitch
-                      aria-label={t`Import cookies`}
-                      isSelected={cookies}
-                      isDisabled={!selectedSource?.supportsCookies}
-                      onChange={setCookies}
-                    />
-                  </div>
-                </ContentSurface>
+          <ContentSurface className="overflow-hidden">
+            <div className="flex items-center gap-3 px-3 py-2.5">
+              <KeyRound className="size-4 shrink-0 text-muted" />
+              <span className="flex-1 text-sm font-medium">
+                <Trans>Passwords</Trans>
+              </span>
+              <ToggleSwitch
+                aria-label={t`Import passwords`}
+                isSelected={passwords}
+                isDisabled={!selectedSource?.supportsPasswords}
+                onChange={setPasswords}
+              />
+            </div>
+            <div className="flex items-center gap-3 border-t border-border px-3 py-2.5">
+              <Cookie className="size-4 shrink-0 text-muted" />
+              <span className="flex-1 text-sm font-medium">
+                <Trans>Cookies</Trans>
+              </span>
+              <ToggleSwitch
+                aria-label={t`Import cookies`}
+                isSelected={cookies}
+                isDisabled={!selectedSource?.supportsCookies}
+                onChange={setCookies}
+              />
+            </div>
+          </ContentSurface>
 
-                {needsProtectedDataAcknowledgement ? (
-                  <InlineAlert
-                    tone="warning"
-                    icon={<ShieldAlert className="size-4 text-warning" />}
-                    title={
-                      <span className="font-semibold text-foreground">
-                        <Trans>Protected browser data</Trans>
-                      </span>
-                    }
-                    action={
-                      <Checkbox
-                        variant="secondary"
-                        isSelected={acknowledgeProtectedData}
-                        onChange={setAcknowledgeProtectedData}
-                      >
-                        <Checkbox.Content>
-                          <Checkbox.Control>
-                            <Checkbox.Indicator />
-                          </Checkbox.Control>
-                          <span className="text-xs">
-                            <Trans>I understand that protected browser data may be skipped.</Trans>
-                          </span>
-                        </Checkbox.Content>
-                      </Checkbox>
-                    }
-                  >
-                    <p className="mt-1 leading-relaxed text-muted">
-                      <Trans>
-                        Some Chromium browsers protect cookies and passwords with App-Bound
-                        Encryption. Poracode does not bypass that protection. Data the operating
-                        system does not make available will be skipped.
-                      </Trans>
-                    </p>
-                  </InlineAlert>
-                ) : null}
-              </>
-            )}
-          </Modal.Body>
-          <Modal.Footer>
-            <Button
-              variant="ghost"
-              className="text-muted"
-              isDisabled={importing}
-              onPress={() => setOpen(false)}
+          {needsProtectedDataAcknowledgement ? (
+            <InlineAlert
+              tone="warning"
+              icon={<ShieldAlert className="size-4 text-warning" />}
+              title={
+                <span className="font-semibold text-foreground">
+                  <Trans>Protected browser data</Trans>
+                </span>
+              }
+              action={
+                <Checkbox
+                  variant="secondary"
+                  isSelected={acknowledgeProtectedData}
+                  onChange={setAcknowledgeProtectedData}
+                >
+                  <Checkbox.Content>
+                    <Checkbox.Control>
+                      <Checkbox.Indicator />
+                    </Checkbox.Control>
+                    <span className="text-xs">
+                      <Trans>I understand that protected browser data may be skipped.</Trans>
+                    </span>
+                  </Checkbox.Content>
+                </Checkbox>
+              }
             >
-              <Trans>Cancel</Trans>
-            </Button>
-            <Button
-              variant="tertiary"
-              isPending={importing}
-              isDisabled={loading || !canImport}
-              onPress={() => void importData()}
-            >
-              <Trans>Import</Trans>
-            </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+              <p className="mt-1 leading-relaxed text-muted">
+                <Trans>
+                  Some Chromium browsers protect cookies and passwords with App-Bound Encryption.
+                  Poracode does not bypass that protection. Data the operating system does not make
+                  available will be skipped.
+                </Trans>
+              </p>
+            </InlineAlert>
+          ) : null}
+        </>
+      )}
+    </Modal>
   );
 }

@@ -13,6 +13,7 @@ import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
 import type { SidebarRow } from "./sidebarProjectRows";
 import { SidebarThreadGroup } from "./SidebarThreadGroup";
 import { SidebarWorktreeGroup } from "./SidebarWorktreeGroup";
+import { RepositorySummaryProvider } from "@/renderer/components/repositories/RepositorySummary";
 import { SortableThreadItem } from "./SortableThreadItem/SortableThreadItem";
 
 export function SeeMoreThreadsButton(props: { onPress: () => void }) {
@@ -153,21 +154,27 @@ export function SidebarThreadRow(props: {
 
   if (row.kind === "thread") {
     const item = (
-      <SortableThreadItem
-        thread={row.thread}
-        threadIndex={row.threadIndex}
-        project={project}
-        showWorktreeBadge={row.showWorktreeBadge}
-        {...(row.showWorktreeFilesButton !== undefined
-          ? { showWorktreeFilesButton: row.showWorktreeFilesButton }
-          : {})}
-        editingThreadId={editingThreadId}
-        setEditingThreadId={setEditingThreadId}
-        group={row.group}
-        gapBefore={gapBefore}
-        {...(row.sortDisabled !== undefined ? { sortDisabled: row.sortDisabled } : {})}
-        {...(projectTag !== undefined ? { projectTag } : {})}
-      />
+      <RepositorySummaryProvider
+        projectId={project.id}
+        worktreePath={row.thread.worktreePath}
+        version={row.thread.status}
+      >
+        <SortableThreadItem
+          thread={row.thread}
+          threadIndex={row.threadIndex}
+          project={project}
+          showWorktreeBadge={row.showWorktreeBadge}
+          {...(row.showWorktreeFilesButton !== undefined
+            ? { showWorktreeFilesButton: row.showWorktreeFilesButton }
+            : {})}
+          editingThreadId={editingThreadId}
+          setEditingThreadId={setEditingThreadId}
+          group={row.group}
+          gapBefore={gapBefore}
+          {...(row.sortDisabled !== undefined ? { sortDisabled: row.sortDisabled } : {})}
+          {...(projectTag !== undefined ? { projectTag } : {})}
+        />
+      </RepositorySummaryProvider>
     );
     // Group children hang off the same dashed rail as the chat tool-call group
     // (shared recipe). `ml-3.5` drops the rail down the centerline of the group
@@ -191,15 +198,21 @@ export function SidebarThreadRow(props: {
       className={`w-full pb-0.5 ${row.kind === "section-label" ? "pt-1" : gapBefore ? "pt-4" : ""}`}
     >
       {row.kind === "worktree-group" ? (
-        <SidebarWorktreeGroup
-          group={row.group}
-          entryIndex={row.entryIndex}
-          project={project}
-          sortableGroup={row.sortableGroup}
-          sortDisabled={row.sortDisabled}
-          liveBackgroundThreadIds={row.liveBackgroundThreadIds}
-          {...(projectTag !== undefined ? { projectTag } : {})}
-        />
+        <RepositorySummaryProvider
+          projectId={project.id}
+          worktreePath={row.group.worktreePath}
+          version={row.group.threads.map((thread) => thread.status).join()}
+        >
+          <SidebarWorktreeGroup
+            group={row.group}
+            entryIndex={row.entryIndex}
+            project={project}
+            sortableGroup={row.sortableGroup}
+            sortDisabled={row.sortDisabled}
+            liveBackgroundThreadIds={row.liveBackgroundThreadIds}
+            {...(projectTag !== undefined ? { projectTag } : {})}
+          />
+        </RepositorySummaryProvider>
       ) : row.kind === "thread-group" ? (
         <SidebarThreadGroup
           entry={row.entry}

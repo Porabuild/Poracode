@@ -635,8 +635,18 @@ fn project_token_stats(rollup: &Tokens, params: &Value) -> OpResult<Value> {
                 (best_day, best)
             }
         });
-    let providers_json = token_ranks(&providers, lifetime, "provider");
-    let accounts_json = token_ranks(&accounts, lifetime, "account");
+    let cost_map_estimated_usd = |map: &IndexMap<String, Value>, key: &str| {
+        let totals = map.get(key)?;
+        (totals["estimatedSamples"].as_i64().unwrap_or(0) > 0)
+            .then(|| totals["estimatedUsd"].as_f64())
+            .flatten()
+    };
+    let providers_json = token_ranks(&providers, lifetime, "provider", |key| {
+        cost_map_estimated_usd(&costs.providers, key)
+    });
+    let accounts_json = token_ranks(&accounts, lifetime, "account", |key| {
+        cost_map_estimated_usd(&costs.accounts, key)
+    });
     let models_json = token_model_ranks(&models, lifetime);
     let mut unavailable: Vec<_> = rollup
         .activity
@@ -672,6 +682,7 @@ struct TokenPeriod {
     observed: IndexMap<String, f64>,
     categories: [i64; 4],
     providers: IndexMap<String, i64>,
+    provider_estimated_usd: IndexMap<String, f64>,
     models: IndexMap<String, i64>,
 }
 impl TokenPeriod {
@@ -690,7 +701,12 @@ impl TokenPeriod {
         if value > 0 {
             self.tokens += value;
             if let Some(provider) = provider {
-                *self.providers.entry(base_agent_kind(provider)).or_default() += value;
+                let base = base_agent_kind(provider);
+                *self.providers.entry(base.clone()).or_default() += value;
+                if cost["estimatedSamples"].as_i64().unwrap_or(0) > 0 {
+                    *self.provider_estimated_usd.entry(base).or_default() +=
+                        cost["estimatedUsd"].as_f64().unwrap_or(0.0);
+                }
             }
             if !model.is_empty() {
                 *self.models.entry(model.to_string()).or_default() += value;
@@ -717,16 +733,37 @@ impl TokenPeriod {
         json!({"tokens":self.tokens,"estimatedUsd":self.estimated,
             "observed":observed.into_iter().map(|(currency,amount)|json!({"currency":currency,"amount":amount})).collect::<Vec<_>>(),
             "inputTokens":self.categories[0],"outputTokens":self.categories[1],"cacheReadTokens":self.categories[2],"cacheWriteTokens":self.categories[3],
-            "providers":token_ranks(&self.providers,self.tokens,"provider"),"models":token_model_ranks(&self.models,self.tokens)})
+            "providers":token_ranks(&self.providers,self.tokens,"provider",|key|self.provider_estimated_usd.get(key).copied()),"models":token_model_ranks(&self.models,self.tokens)})
     }
 }
 
-fn token_ranks(counts: &IndexMap<String, i64>, total: i64, kind: &str) -> Vec<Value> {
+fn token_ranks(
+    counts: &IndexMap<String, i64>,
+    total: i64,
+    kind: &str,
+    estimated_usd: impl Fn(&str) -> Option<f64>,
+) -> Vec<Value> {
     let mut rows: Vec<_> = counts.iter().collect();
     rows.sort_by(|a, b| b.1.cmp(a.1));
-    rows.into_iter().map(|(key,count)| { let (display,name)=if kind=="provider" {(base_agent_kind(key),provider_label(&base_agent_kind(key)))} else {(key.clone(),account_label(key))};
-        json!({"provider":display,"label":name,"tokens":count,"percent":if total>0 {round1(*count as f64/total as f64*100.0)} else {0.0}})
-    }).collect()
+    rows.into_iter()
+        .map(|(key, count)| {
+            let (display, name) = if kind == "provider" {
+                (base_agent_kind(key), provider_label(&base_agent_kind(key)))
+            } else {
+                (key.clone(), account_label(key))
+            };
+            let mut row = json!({
+                "provider": display,
+                "label": name,
+                "tokens": count,
+                "percent": if total > 0 { round1(*count as f64 / total as f64 * 100.0) } else { 0.0 }
+            });
+            if let Some(usd) = estimated_usd(&display) {
+                row["estimatedCostUsd"] = Value::from(usd);
+            }
+            row
+        })
+        .collect()
 }
 fn token_model_ranks(counts: &IndexMap<String, i64>, total: i64) -> Vec<Value> {
     let mut rows: Vec<_> = counts.iter().collect();
@@ -1210,6 +1247,39 @@ fn recent_token_periods_match_snapshot_and_preserve_costs() -> Result<(), String
         snapshot["recentSamples"][1],
         json!({"ts":2,"dayIndex":0,"provider":null,"tokenModelKey":"","costModelKey":"","value":3})
     );
+    Ok(())
+}
+
+#[test]
+fn token_ranks_include_estimated_cost_usd_for_providers_accounts_and_recent_periods()
+-> Result<(), String> {
+    let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    conn.execute_batch(
+        r#"CREATE TABLE usage_events(id INTEGER PRIMARY KEY, ts INTEGER, kind TEXT, provider TEXT, model TEXT, value INTEGER, cost_details TEXT);
+        INSERT INTO usage_events VALUES
+        (1, 1798200000000, 'tokens_v2', 'claude:work', 'claude-opus-5-6', 1600000,
+         '{"version":1,"model":"claude-opus-5-6","tokens":{"input":1000000,"output":100000,"cacheRead":500000,"cacheWrite":0}}');"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let today = super::local_day_index(1_798_200_000_000, 0);
+    let params = json!({"todayIndex": today, "offset": 0, "nowMs": 1_798_200_000_000_i64});
+    let mut live = Rollups::default();
+    let stats = live
+        .read(&conn, "read_profile_token_stats", &params)
+        .map_err(|e| e.message)?;
+    let expected = (1_000_000.0 * 4.0 + 100_000.0 * 20.0 + 500_000.0 * 0.2) / 1_000_000.0;
+    let prov_usd = stats["providers"][0]["estimatedCostUsd"]
+        .as_f64()
+        .ok_or("missing provider estimatedCostUsd")?;
+    let acct_usd = stats["accounts"][0]["estimatedCostUsd"]
+        .as_f64()
+        .ok_or("missing account estimatedCostUsd")?;
+    let recent_usd = stats["recent"]["today"]["providers"][0]["estimatedCostUsd"]
+        .as_f64()
+        .ok_or("missing recent provider estimatedCostUsd")?;
+    assert!((prov_usd - expected).abs() < 1e-9);
+    assert!((acct_usd - expected).abs() < 1e-9);
+    assert!((recent_usd - expected).abs() < 1e-9);
     Ok(())
 }
 

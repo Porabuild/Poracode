@@ -7,6 +7,7 @@ import com.poracode.app.model.ProjectWorkspaceTarget
 import com.poracode.app.model.RemoteClientException
 import com.poracode.app.model.RemoteJson
 import com.poracode.app.protocol.git.GitProcedure
+import com.poracode.app.session.repositories.isRepositoryCode
 import com.poracode.app.transport.ProjectWorkspaceRemoteGateway
 import com.poracode.app.transport.ProjectWorkspaceRemoteGatewayProvider
 import com.poracode.app.transport.GitRequestValidationException
@@ -155,13 +156,15 @@ class GeneratedGitOperationsGateway(
 private class AmbiguousGitMutationException(cause: Throwable) : Exception(cause)
 
 private fun RemoteClientException.isAmbiguousMutationFailure(): Boolean =
-    RemoteMutationClassification.isAmbiguousOutcome(status, code)
+    // The host answers these itself, so nothing about them is uncertain.
+    !isRepositoryCode(code) && RemoteMutationClassification.isAmbiguousOutcome(status, code)
 
 private fun RemoteClientException.asGitFailure(mayHaveCommitted: Boolean) = ProjectGatewayException(
     statusCode = status,
-    code = code.takeIf(SAFE_GIT_ERROR_CODES::contains) ?: "remote_error",
+    code = code.takeIf { it in SAFE_GIT_ERROR_CODES || isRepositoryCode(it) } ?: "remote_error",
     requestMayHaveCommitted = mayHaveCommitted,
     cause = this,
+    hostMessage = message?.takeIf { isRepositoryCode(code) && it.isNotBlank() },
 )
 
 private val SAFE_GIT_ERROR_CODES = setOf(

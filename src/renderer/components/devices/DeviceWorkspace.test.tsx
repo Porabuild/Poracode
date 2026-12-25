@@ -479,7 +479,8 @@ describe("device workspace UI", () => {
     );
     expect(screen.queryByLabelText("Device orientation")).toBeNull();
     expect(screen.getByTestId("device-workspace").contains(screen.getByRole("dialog"))).toBe(false);
-    expect(screen.getByRole("dialog").parentElement).toHaveClass("max-sm:p-0");
+    // Direct child of .modal__container so mobileModals.css expands it to the compact viewport.
+    expect(screen.getByRole("dialog").parentElement).toHaveClass("modal__container");
     fireEvent.click(screen.getByRole("button", { name: "Close device settings" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await headerAction("Power off device");

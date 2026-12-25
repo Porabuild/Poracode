@@ -1,13 +1,19 @@
 package com.poracode.app.ui.home
 
 import com.poracode.app.model.HOME_PROJECT_ID
+import com.poracode.app.model.ProjectIdentity
 import com.poracode.app.model.ProjectWorkspaceTarget
 import com.poracode.app.model.RemoteProject
 import com.poracode.app.model.RemoteThread
+import com.poracode.app.model.repositories.ProjectRepositories
+import com.poracode.app.model.repositories.RepositoryControlKind
+import com.poracode.app.model.repositories.RepositorySelectionRules
 import com.poracode.app.model.threads.ThreadCommandId
 import com.poracode.app.model.threads.ThreadLifecycleCommand
 import com.poracode.app.session.projects.GitExecutionResult
 import com.poracode.app.session.projects.ProjectSessionRuntime
+import com.poracode.app.session.repositories.RepositoryLaunchRoute
+import com.poracode.app.session.repositories.RepositoryMove
 import com.poracode.app.session.richchat.RichChatOperationResult
 import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.session.threads.ThreadOperationResult
@@ -81,4 +87,46 @@ internal suspend fun moveHomeThreadToWorktree(
         onOpenThread(thread.id)
     }
     return true
+}
+
+/** A move the user still has to confirm, because the project has several repositories. */
+internal data class PendingRepositoryMove(
+    val threadId: String,
+    val list: ProjectRepositories,
+    val move: RepositoryMove,
+)
+
+/**
+ * Null when the thread moves with its one repository. Throws when that is not known: a
+ * failed search must not leave the other repositories behind.
+ */
+internal suspend fun repositoryMove(
+    threadId: String,
+    identity: ProjectIdentity,
+    projectBase: String?,
+    bringChanges: Boolean,
+    threadRuntime: ThreadSessionRuntime,
+    projectRuntime: ProjectSessionRuntime,
+): PendingRepositoryMove? {
+    val store = projectRuntime.repositories
+    if (store.list(identity.projectId) == null) store.loadProject(identity.projectId)
+    RepositoryLaunchRoute.requireOneRepository(store.entry(identity.projectId))
+    val list = store.list(identity.projectId) ?: return null
+    if (RepositorySelectionRules.controlKind(list) == RepositoryControlKind.None) return null
+    return PendingRepositoryMove(
+        threadId,
+        list,
+        RepositoryMove(
+            withChanges = bringChanges,
+            store = store,
+            connectionId = identity.connectionId,
+            review = projectRuntime.repositoryReview(identity),
+            projectBase = projectBase,
+            setup = { projectId, worktreePath ->
+                threadRuntime.controller.execute(
+                    ThreadLifecycleCommand.PrepareWorktree(threadId, projectId, worktreePath),
+                ) is ThreadOperationResult.Success
+            },
+        ),
+    )
 }

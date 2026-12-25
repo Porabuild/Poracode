@@ -20,6 +20,8 @@ import {
 import { logAdapterDebug } from "./diagnostics";
 import { readGitRoots, resolveLaunchProject } from "./launchProject";
 import { createRouter } from "./router";
+import { resolveLaunchRepositories } from "./router/repositories";
+import { locationDirectory } from "./paths";
 
 export async function createAdapter(launchBootstrap: TuiBootstrap) {
   const sessionDirectory = tuiSessionDirectory(launchBootstrap.home, launchBootstrap.server?.id);
@@ -31,6 +33,7 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
     ? await connectRemoteSession(sessionDirectory)
     : await createRemoteClient(launchBootstrap.pairingUrl, sessionDirectory);
   let launch: Awaited<ReturnType<typeof resolveLaunchProject>>;
+  let launchRepositories: Awaited<ReturnType<typeof resolveLaunchRepositories>> | undefined;
   try {
     launch = await resolveLaunchProject({
       client,
@@ -40,6 +43,12 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
       platform: process.platform,
       gitRoots: readGitRoots,
     });
+    const wanted = launchBootstrap.args.repositories;
+    if (wanted) {
+      launchRepositories = await resolveLaunchRepositories(client, launch.project, wanted);
+      // New threads get their own folder, not the worktree this was opened in.
+      launch = { ...launch, directory: locationDirectory(launch.project.location) };
+    }
   } catch (error) {
     disposeClient();
     throw error;
@@ -102,6 +111,7 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
     resetThread: translator.resetThread,
     hasActiveRun: translator.hasActiveRun,
     registerThreadContext: (threadId, context) => contexts.set(threadId, context),
+    ...(launchRepositories ? { launchRepositories } : {}),
   });
   socket = connectRemoteSocket(
     client,
@@ -135,6 +145,8 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
     fetch,
     /** The bound project; `home` when the launch folder belongs to no project. */
     launch,
+    /** The repositories `--repo` chose for new threads of the bound project. */
+    launchRepositories,
     /** The paired remote host, or undefined for the local host. */
     server: launchBootstrap.server,
     /** Saved servers the picker offers besides the local host. */
@@ -164,6 +176,7 @@ export async function createAdapter(launchBootstrap: TuiBootstrap) {
     setDraftWorktree: router.setDraftWorktree,
     draftWorktreeStartPoint: router.draftWorktreeStartPoint,
     gitChanges: router.gitChanges,
+    threadRepositories: router.threadRepositories,
     exportSession: router.exportSession,
     offeredProviders: router.offeredProviders,
     threadFlags: router.threadFlags,

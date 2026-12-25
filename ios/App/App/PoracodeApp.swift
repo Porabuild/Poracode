@@ -92,6 +92,7 @@ struct RootView: View {
         OnboardingView(session: session)
       case .home:
         HomeView(session: session)
+            .environment(\.repositorySession, session)
       }
     }
     .animation(.easeInOut(duration: 0.2), value: session.phase)

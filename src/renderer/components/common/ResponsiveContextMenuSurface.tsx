@@ -132,6 +132,8 @@ export function ResponsiveContextMenuSurface(props: {
   }
 
   const runAction = (key: string) => {
+    setSubmenuOpen(false);
+    setSubmenu(null);
     props.onClose();
     props.onAction(key);
   };
@@ -141,7 +143,11 @@ export function ResponsiveContextMenuSurface(props: {
       <ResponsiveMenuSurface
         isOpen={props.position !== null}
         onOpenChange={(open) => {
-          if (!open) props.onClose();
+          if (!open) {
+            setSubmenuOpen(false);
+            setSubmenu(null);
+            props.onClose();
+          }
         }}
         label={props.label}
         trigger={null}

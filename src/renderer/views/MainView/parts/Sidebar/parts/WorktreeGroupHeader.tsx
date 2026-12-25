@@ -7,6 +7,7 @@ import { AnimatedTerminalIcon } from "@/renderer/components/common/AnimatedTermi
 import { RelativeTime } from "@/renderer/components/common/RelativeTime";
 import type { StatusTone } from "@/renderer/components/providers/statusTone";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { RepositoryNames } from "@/renderer/components/repositories/RepositorySummary";
 import { GitBadge } from "./GitBadge";
 import { SidebarPanelDragButton } from "./SidebarPanelDragButton";
 import { SyncBadge } from "./SyncBadge";
@@ -218,7 +219,10 @@ export function WorktreeGroupHeader({
             </span>
           </span>
         ) : (
-          <span className="flex items-center gap-1.5">{branchLabel}</span>
+          <span className="flex items-center gap-1.5">
+            {branchLabel}
+            <RepositoryNames className="max-w-[50%] shrink-0 text-[10px]" />
+          </span>
         )
       }
       tooltip={t`Worktree: ${props.worktreeBranch}`}

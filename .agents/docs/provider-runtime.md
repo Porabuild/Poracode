@@ -45,7 +45,8 @@ must not turn provider session discovery into a second thread index.
   stop/steering UI to terminal-native threads.
 - `providers/acp_content.rs` sends attachments and file mentions as ACP content
   blocks: inline when the agent advertises the capability, up to
-  `INLINE_MAX_BYTES` a prompt, and as resource links otherwise.
+  `INLINE_MAX_BYTES` a prompt once encoded, and as resource links otherwise. The
+  budget stays under the executor's input limit, which refuses a larger message.
 
 ### Client terminals
 

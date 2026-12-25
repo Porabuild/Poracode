@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { agentKindSchema, projectLocationSchema, sessionRefSchema } from "./common";
+import { confirmedRepositoryWorkSchema } from "./repositories";
 import { modelSelectionSchema } from "../selectionBinding.schemas.ts";
 
 export type RemoteHostPlatform = "github" | "gitlab" | "bitbucket" | "unknown";
@@ -73,6 +74,11 @@ export const fileCheckpointChangedFileSchema = z.object({
   path: z.string().min(1),
   oldPath: z.string().min(1).optional(),
   status: z.string().min(1),
+  /**
+   * The project repository the file belongs to, and that `path` is relative to.
+   * Absent for the repository at the project folder.
+   */
+  repositoryId: z.string().min(1).optional(),
 });
 export type FileCheckpointChangedFile = z.infer<typeof fileCheckpointChangedFileSchema>;
 
@@ -82,6 +88,11 @@ export const fileCheckpointRecordSchema = z.object({
   ref: z.string().min(1),
   commit: z.string().min(1),
   capturedAt: z.string().min(1),
+  /**
+   * The repositories saved at this checkpoint, the root as "". A rewind to it
+   * leaves all others as they are. Absent when only the project folder was saved.
+   */
+  repositoryIds: z.array(z.string()).optional(),
 });
 export type FileCheckpointRecord = z.infer<typeof fileCheckpointRecordSchema>;
 
@@ -607,6 +618,7 @@ export const gitRemoveWorktreePayloadSchema = z
     deleteBranch: z.boolean().default(false),
     expectedBranch: z.string().min(1).optional(),
     expectedOwnerToken: z.string().min(1).max(128).optional(),
+    confirmedRepositoryWork: confirmedRepositoryWorkSchema.optional(),
   })
   .superRefine((payload, ctx) => {
     if (payload.expectedOwnerToken && !payload.expectedBranch) {
@@ -648,6 +660,11 @@ export const gitSwitchBranchPayloadSchema = z.object({
   projectLocation: projectLocationSchema,
   branch: z.string().min(1),
   createNew: z.boolean().default(false),
+  /**
+   * Detach the linked worktree that has `branch` checked out, so this checkout
+   * can take it. Older hosts ignore this and answer with Git's refusal.
+   */
+  detachOtherWorktree: z.boolean().optional(),
 });
 export type GitSwitchBranchPayload = z.infer<typeof gitSwitchBranchPayloadSchema>;
 

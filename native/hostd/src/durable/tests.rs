@@ -1533,6 +1533,60 @@ mod housekeeping_tests {
         assert!(report.purged.is_empty());
         assert_eq!(remaining(&svc), ["locked"]);
     }
+
+    /// Nobody is asked before a purge, so it must never confirm a loss.
+    #[test]
+    fn unpushed_work_in_a_repository_keeps_the_archived_thread_and_its_folder() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        let folder = tmp.path().join("trees/fix");
+        std::fs::create_dir_all(folder.join("api")).expect("folder");
+        let folder = folder.to_str().expect("path");
+        thread(
+            &svc,
+            "several",
+            archived_in_worktree(NOW - 60 * DAY, folder, "fix"),
+        );
+        let row = serde_json::from_value(json!({
+            "worktreePath": folder, "repositoryId": "api", "projectId": "p", "name": "api",
+            "locationKind": "posix", "sourcePath": "/tmp/p/api",
+            "checkoutPath": format!("{folder}/api"), "branch": "fix", "createdByUs": true,
+            "state": "ready",
+        }))
+        .expect("row");
+        svc.db.save_worktree_repositories(&[row]).expect("saved");
+
+        let at_risk = std::cell::Cell::new(true);
+        let calls = std::cell::RefCell::new(Vec::<String>::new());
+        let supervisor = |method: &str, payload: Value| {
+            calls.borrow_mut().push(method.to_owned());
+            assert!(payload["confirmedRepositoryWork"].is_null());
+            Some(match method {
+                "checkThreadFolder" if at_risk.get() => Err(crate::command::CommandError::new(
+                    409,
+                    "repository_work_at_risk",
+                    "api",
+                )),
+                "checkThreadFolder" => Ok(json!({ "workAtRisk": false })),
+                "removeThreadFolder" => Ok(json!([])),
+                _ => Ok(Value::Null),
+            })
+        };
+        let sweep = || {
+            svc.run_thread_housekeeping_with(NOW, &|_| Ok(true), &supervisor, &|_, _| Ok(()))
+                .expect("sweep")
+                .purged
+        };
+        assert!(sweep().is_empty());
+        assert_eq!(remaining(&svc), ["several"]);
+        let removes = |calls: &[String]| calls.iter().any(|method| method.contains("emove"));
+        assert!(!removes(&calls.borrow()));
+
+        at_risk.set(false);
+        assert_eq!(sweep(), ["several"]);
+        assert!(calls.borrow().iter().any(|m| m == "removeThreadFolder"));
+        assert!(!calls.borrow().iter().any(|m| m == "gitRemoveWorktree"));
+    }
 }
 
 #[test]

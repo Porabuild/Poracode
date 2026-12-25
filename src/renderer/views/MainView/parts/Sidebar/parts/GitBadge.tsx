@@ -6,6 +6,10 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { useDraggable } from "@dnd-kit/react";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { DiffStat } from "@/renderer/components/common/DiffStat";
+import {
+  RepositoryDiffs,
+  useRepositorySummary,
+} from "@/renderer/components/repositories/RepositorySummary";
 import { useAppStore } from "@/renderer/state/appStore";
 import { isMergedPrRegression, useGitStore } from "@/renderer/state/gitStore";
 import { buildBranchPrKey, isPrLookupBlocked } from "@/renderer/state/gitSelectors";
@@ -105,12 +109,12 @@ export function GitBadge(props: {
 
   const {
     hasStatus,
-    isRepo,
+    isRepo: isRootRepo,
     branch,
     ghAvailable,
     hasPollingProblem,
-    totalInsertions,
-    totalDeletions,
+    totalInsertions: rootInsertions,
+    totalDeletions: rootDeletions,
     prState,
     prIsDraft,
     prIsInMergeQueue,
@@ -118,7 +122,7 @@ export function GitBadge(props: {
     reviewDecision,
     mergeable,
     mergeStateStatus,
-    canCreatePr,
+    canCreatePr: canCreateRootPr,
   } = useGitStore(
     useShallow((s) => {
       const gitStatus = props.worktreePath
@@ -161,6 +165,13 @@ export function GitBadge(props: {
     }),
   );
 
+  // A thread with several repositories shows one total for all of them.
+  const repositories = useRepositorySummary();
+  const isRepo = isRootRepo || repositories !== undefined;
+  const totalInsertions = repositories?.insertions ?? rootInsertions;
+  const totalDeletions = repositories?.deletions ?? rootDeletions;
+  const canCreatePr = canCreateRootPr && repositories === undefined;
+
   // Invalidating the verified branch when the key inputs change derives from
   // render state, so adjust during render. The async verification (and the
   // shared PR lookup) stays in the effect below.
@@ -173,7 +184,7 @@ export function GitBadge(props: {
 
   useEffect(() => {
     if (props.worktreePath) return;
-    if (!isRepo || !branch || !projectLocation || !ghAvailable) {
+    if (!isRootRepo || !branch || !projectLocation || !ghAvailable) {
       useGitStore.getState().setPrData(projectPrKey, null);
       return;
     }
@@ -203,7 +214,7 @@ export function GitBadge(props: {
     props.worktreePath,
     props.projectId,
     projectPrKey,
-    isRepo,
+    isRootRepo,
     branch,
     projectLocation,
     ghAvailable,
@@ -309,7 +320,7 @@ export function GitBadge(props: {
             prIsInMergeQueue,
           )
         ];
-  return (
+  const badge = (
     <div
       ref={elementRef}
       role="button"
@@ -354,5 +365,16 @@ export function GitBadge(props: {
         )}
       </span>
     </div>
+  );
+  if (!repositories || !hasChanges) return badge;
+  return (
+    <Tooltip delay={300}>
+      <Tooltip.Trigger tabIndex={-1} role="none" className="flex shrink-0 items-center">
+        {badge}
+      </Tooltip.Trigger>
+      <Tooltip.Content placement="right">
+        <RepositoryDiffs repositories={repositories.changed} />
+      </Tooltip.Content>
+    </Tooltip>
   );
 }

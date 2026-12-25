@@ -255,7 +255,7 @@ describe("SubAgentContent", () => {
     expect(header).not.toHaveClass("bg-[var(--composer-surface)]");
 
     const closeButton = within(dialog).getByRole("button", { name: "Close subagent" });
-    expect(closeButton).toHaveClass("rounded", "p-1", "text-muted/60");
+    expect(closeButton).toHaveClass("button--ghost", "size-6", "rounded-3xl", "text-muted/60");
 
     const icons = header.querySelectorAll("svg");
     expect(icons).toHaveLength(2);

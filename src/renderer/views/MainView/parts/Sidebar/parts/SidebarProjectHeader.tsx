@@ -23,6 +23,7 @@ import {
 } from "@/renderer/hooks/uiSelectors";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
 import { formatProjectLocation } from "./formatProjectLocation";
+import { RepositorySummaryProvider } from "@/renderer/components/repositories/RepositorySummary";
 import { AnimatedTerminalIcon } from "@/renderer/components/common/AnimatedTerminalIcon";
 import { GitBadge } from "./GitBadge";
 import { SidebarPanelDragButton } from "./SidebarPanelDragButton";
@@ -137,13 +138,15 @@ export function SidebarProjectHeader(props: {
               >
                 <AnimatedTerminalIcon isBusy={isBusyTerminal} className="size-3.5" />
               </SidebarPanelDragButton>
-              <SyncBadge projectId={project.id} showFetchProblemWhenSynced />
-              <GitBadge
-                projectId={project.id}
-                projectName={project.name}
-                onPress={() => openGitReview(project.id)}
-                isActive={isActiveGitPanel}
-              />
+              <RepositorySummaryProvider projectId={project.id} worktreePath={undefined}>
+                <SyncBadge projectId={project.id} showFetchProblemWhenSynced />
+                <GitBadge
+                  projectId={project.id}
+                  projectName={project.name}
+                  onPress={() => openGitReview(project.id)}
+                  isActive={isActiveGitPanel}
+                />
+              </RepositorySummaryProvider>
             </>
           )
         }

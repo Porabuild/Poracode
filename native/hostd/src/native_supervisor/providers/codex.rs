@@ -1119,7 +1119,7 @@ fn is_codex_auth_error(info: &Value) -> bool {
 }
 
 /// What a Codex launch may take into a distribution: a profile home native to
-/// it, locale settings, and blanks that keep a profile off the account's own
+/// it, locale settings, the main checkout's folder, and blanks that keep a profile off the account's own
 /// credentials. Host credentials never cross.
 pub(crate) fn codex_wsl_env(
     env: &BTreeMap<String, String>,
@@ -1164,6 +1164,10 @@ pub(crate) fn codex_wsl_env(
             }
             carried.insert(key.to_owned(), value.clone());
         }
+    }
+    let project = crate::native_supervisor::terminal::project_root::PROJECT_ROOT;
+    if let Some(root) = env.get(project) {
+        carried.insert(project.to_owned(), root.clone());
     }
     Ok(carried)
 }
@@ -1422,12 +1426,15 @@ pub(super) fn open_codex_session(
     })?;
 
     let codex_thread_id = outcome.thread_id;
+    let initial_usage_model = outcome.model.as_deref().or(config.model.as_deref());
     if config.resume_session_id.as_deref() != Some(&codex_thread_id) {
         sink.on_session_ref(&codex_thread_id);
     }
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.codex_items.wsl_distro = config.wsl.as_ref().map(|target| target.distro.clone());
-    mapper.codex_usage = Some(codex_usage::CodexUsage::new(&codex_thread_id, fresh_thread));
+    let mut codex_usage = codex_usage::CodexUsage::new(&codex_thread_id, fresh_thread);
+    codex_usage.set_model(initial_usage_model);
+    mapper.codex_usage = Some(codex_usage);
     mapper.emit_session_started(sink.as_ref());
 
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
@@ -1538,8 +1545,13 @@ pub(super) fn open_codex_session(
                         params.settings = settings
                             .map(|s| s.turn)
                             .unwrap_or_else(|| initial_settings.turn.clone());
+                        if let Some(usage) = &mut mapper.codex_usage {
+                            usage.set_model(params.settings["model"].as_str());
+                        }
                         sub_agents.set_defaults(
-                            params.settings["model"].as_str(),
+                            params.settings["model"]
+                                .as_str()
+                                .or_else(|| mapper.codex_usage.as_ref().and_then(|u| u.model())),
                             params.settings["effort"].as_str(),
                         );
                         let mut on_started = |codex_tid: &str| {

@@ -1,7 +1,8 @@
 import { Suspense, useState } from "react";
-import { AlertDialog, Checkbox } from "@heroui/react";
+import { Checkbox } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
 import { AgentDiscoveryOverlay } from "@/renderer/components/thread/AgentDiscoveryOverlay";
+import { AlertModal } from "@/renderer/components/common/ConfirmDialog";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { buildWorktreeLocation } from "@/shared/worktree";
 import {
@@ -33,10 +34,10 @@ import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { selectPullRequestsOverlayVisible, usePanelStore } from "@/renderer/state/panelStore";
 
 import { resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
-import { deleteWorktreeGroup, linkedWorktreeThreadIds } from "@/renderer/actions/worktreeActions";
+import { linkedWorktreeThreadIds } from "@/renderer/actions/worktreeActions";
+import { requestWorktreeGroupRemoval } from "@/renderer/actions/worktreeRemovalActions";
 
 import { readBridge } from "@/renderer/bridge";
-import { Button } from "@/renderer/components/common/Button";
 import { useBrowserPanelStore } from "@/renderer/state/browserPanelStore";
 import type { UsageLoginConfirmationAction } from "@/shared/contracts";
 import { WelcomeOverlay } from "@/renderer/views/WelcomeOverlay";
@@ -216,7 +217,11 @@ export function AppOverlays() {
                                 [],
                                 gitReviewProject.location.kind === "windows",
                               );
-                              deleteWorktreeGroup(gitReviewProject.id, wtPath, siblingIds);
+                              void requestWorktreeGroupRemoval(
+                                gitReviewProject.id,
+                                wtPath,
+                                siblingIds,
+                              );
                             }
                           },
                         }),
@@ -402,54 +407,43 @@ function UsageLoginConfirmationDialog() {
   }
 
   return (
-    <AlertDialog.Backdrop isOpen onOpenChange={(open) => !open && respond("cancel")}>
-      <AlertDialog.Container size="sm">
-        <AlertDialog.Dialog className="sm:max-w-[420px] !p-4">
-          <AlertDialog.Header className="gap-1">
-            <AlertDialog.Heading>
-              <Trans>Use detected session?</Trans>
-            </AlertDialog.Heading>
-            <p className="text-sm leading-5 text-muted">
-              <Trans>Found a signed-in {activeRequest.providerLabel} session.</Trans>
-            </p>
-          </AlertDialog.Header>
-          <AlertDialog.Body>
-            <p className="text-sm leading-5 text-muted">
+    <AlertModal isOpen onClose={() => respond("cancel")}>
+      <AlertModal.Header
+        title={<Trans>Use detected session?</Trans>}
+        description={<Trans>Found a signed-in {activeRequest.providerLabel} session.</Trans>}
+      />
+      <AlertModal.Body>
+        <p className="text-sm leading-5 text-muted">
+          <Trans>
+            Use this account for usage tracking, or change users in the browser before continuing.
+          </Trans>
+        </p>
+        {request.allowBackgroundReload ? (
+          <Checkbox
+            className="mt-3"
+            isSelected={reload}
+            onChange={(checked) => setReloadRequest(checked ? request.requestId : null)}
+          >
+            <Checkbox.Content>
+              <Checkbox.Control>
+                <Checkbox.Indicator />
+              </Checkbox.Control>
               <Trans>
-                Use this account for usage tracking, or change users in the browser before
-                continuing.
+                Reload the billing page in the background every 30 minutes for this session
               </Trans>
-            </p>
-            {request.allowBackgroundReload ? (
-              <Checkbox
-                className="mt-3"
-                isSelected={reload}
-                onChange={(checked) => setReloadRequest(checked ? request.requestId : null)}
-              >
-                <Checkbox.Content>
-                  <Checkbox.Control>
-                    <Checkbox.Indicator />
-                  </Checkbox.Control>
-                  <Trans>
-                    Reload the billing page in the background every 30 minutes for this session
-                  </Trans>
-                </Checkbox.Content>
-              </Checkbox>
-            ) : null}
-          </AlertDialog.Body>
-          <AlertDialog.Footer>
-            <Button slot="close" variant="ghost" className="text-muted">
-              <Trans>Cancel</Trans>
-            </Button>
-            <Button variant="tertiary" onPress={() => respond("change")}>
-              <Trans>Change User</Trans>
-            </Button>
-            <Button variant="primary" onPress={() => respond(reload ? "use-and-reload" : "use")}>
-              <Trans>Use Session</Trans>
-            </Button>
-          </AlertDialog.Footer>
-        </AlertDialog.Dialog>
-      </AlertDialog.Container>
-    </AlertDialog.Backdrop>
+            </Checkbox.Content>
+          </Checkbox>
+        ) : null}
+      </AlertModal.Body>
+      <AlertModal.Footer>
+        <AlertModal.CancelButton />
+        <AlertModal.ActionButton variant="secondary" onPress={() => respond("change")}>
+          <Trans>Change User</Trans>
+        </AlertModal.ActionButton>
+        <AlertModal.ActionButton onPress={() => respond(reload ? "use-and-reload" : "use")}>
+          <Trans>Use Session</Trans>
+        </AlertModal.ActionButton>
+      </AlertModal.Footer>
+    </AlertModal>
   );
 }

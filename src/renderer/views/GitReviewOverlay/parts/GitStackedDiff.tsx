@@ -25,6 +25,11 @@ import { loadGitDiffForDisplay } from "./gitDiffLoader";
 import { useExpandableDiffLoad } from "./useExpandableDiffLoad";
 import { handleKeyActivate } from "@/renderer/utils/a11y";
 import { openFileInEditor } from "@/renderer/utils/gitHelpers";
+import {
+  owningProject,
+  owningProjectPath,
+  owningWorktreePath,
+} from "@/renderer/state/projectRepositories/repositoryScope";
 import { useLongPress } from "@/renderer/hooks/useLongPress";
 import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
 import { useGitTouch } from "./GitReviewSidebar/gitTouchContext";
@@ -399,7 +404,7 @@ export function StackedFileCard(props: {
             onDragStart={(event) => {
               event.dataTransfer.setData(
                 COMPOSER_FILE_DRAG_TYPE,
-                JSON.stringify({ path: file.path, type: "file" }),
+                JSON.stringify({ path: owningProjectPath(project, file.path), type: "file" }),
               );
               event.dataTransfer.effectAllowed = "copy";
             }}
@@ -549,19 +554,19 @@ export function StackedFileCard(props: {
                     theme={theme}
                     wrapLines={wrapLines}
                     isNewFile={isNewFile}
-                    filePath={file.path}
-                    projectId={project.id}
+                    filePath={owningProjectPath(project, file.path)}
+                    projectId={owningProject(project).id}
                     staged={file.staged}
-                    worktreePath={worktreePath}
+                    worktreePath={owningWorktreePath(project, worktreePath)}
                   />
                 ) : (
                   <div className={isNewFile ? "diff-new-file" : undefined}>
                     <DiffAnnotationView
                       diffFile={body.diffFile}
-                      filePath={file.path}
-                      projectId={project.id}
+                      filePath={owningProjectPath(project, file.path)}
+                      projectId={owningProject(project).id}
                       staged={file.staged}
-                      worktreePath={worktreePath}
+                      worktreePath={owningWorktreePath(project, worktreePath)}
                       diffViewMode={4}
                       diffViewTheme={theme}
                       diffViewFontSize={12}

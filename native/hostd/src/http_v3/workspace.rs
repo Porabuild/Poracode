@@ -695,16 +695,43 @@ fn authorize_registered_location(
 ) -> Result<Value, V3Response> {
     let _ = extract_project_location_path(requested)?;
     let locations = collect_registered_locations(ctx, include_home)?;
-    locations
-        .into_iter()
+    if let Some((_, location)) = locations
+        .iter()
         .find(|(_, loc)| same_registered_location(loc, requested))
-        .map(|(_, loc)| loc)
-        .ok_or_else(|| {
-            V3Response::error(
-                403,
-                "project_location_not_registered",
-                "Project location is not registered on this desktop.",
-            )
+    {
+        return Ok(location.clone());
+    }
+    found_repository_location(ctx, &locations, requested).ok_or_else(|| {
+        V3Response::error(
+            403,
+            "project_location_not_registered",
+            "Project location is not registered on this desktop.",
+        )
+    })
+}
+
+/// A repository inside a registered project folder. Asked last, because it may
+/// have to look at the disk.
+fn found_repository_location(
+    ctx: &V3DispatchContext<'_>,
+    locations: &[(String, Value)],
+    requested: &Value,
+) -> Option<Value> {
+    use crate::repositories::parse_location;
+    let repositories = ctx.native_supervisor?.repositories();
+    let wanted = parse_location(requested)?;
+    let mut seen = std::collections::HashSet::new();
+    locations
+        .iter()
+        // A project's own folder is listed before its worktrees.
+        .filter(|(project, _)| seen.insert(project.as_str()))
+        .filter(|(_, folder)| folder["kind"] == requested["kind"])
+        .find_map(|(project, folder)| {
+            let path =
+                repositories.found_repository_path(project, &parse_location(folder)?, &wanted)?;
+            let location = build_worktree_location(folder, &path)?;
+            // Also settles the distribution and the server it belongs to.
+            same_registered_location(&location, requested).then_some(location)
         })
 }
 
@@ -2598,6 +2625,13 @@ fn remote_procedure_owner(procedure: &str, scope: &str) -> ProcedureLocationOwne
         | "importSkills"
         | "ghListAccounts"
         | "ghListRepos"
+        | "listProjectRepositories"
+        | "listWorktreeRepositories"
+        | "inspectWorktreeRemoval"
+        | "createRepositoryWorktree"
+        | "addWorktreeRepositories"
+        | "moveThreadToRepositoryWorktree"
+        | "restoreRepositoryBranch"
         | "gitWatchWorktrees"
         | "gitUnwatchProject"
         | "listThreadSessionActions"
@@ -2855,7 +2889,8 @@ fn handle_procedure_call(
         return resp;
     }
     if let Some(db) = ctx.db
-        && !session.is_some_and(AuthenticatedSession::is_app_window)
+        && (!session.is_some_and(AuthenticatedSession::is_app_window)
+            || crate::experiment_guard::takes_held_branch(procedure, &payload))
         && let Err(error) = crate::experiment_guard::check_procedure(db, procedure, &payload)
     {
         return V3Response::error(error.status, &error.code, &error.message);
@@ -2912,6 +2947,25 @@ fn handle_procedure_call(
             &payload,
             |started| json!({ "result": started }),
         );
+    }
+    if let Some(native) = ctx.native_supervisor
+        && let Some(outcome) = native.run_repository_procedure(procedure, &payload)
+    {
+        return match outcome {
+            Ok(result) => {
+                let out = if is_void_remote_procedure(procedure) {
+                    json!({})
+                } else {
+                    json!({ "result": result })
+                };
+                receipt.complete(&out);
+                V3Response::json(200, out)
+            }
+            Err(error) => {
+                receipt.fail();
+                V3Response::error(error.status, &error.code, &error.message)
+            }
+        };
     }
     // Numbered before Git is asked, so a slow older listing changes nothing.
     let observed = matches!(procedure, "gitProjectSnapshot" | "gitListWorktrees")
@@ -3324,6 +3378,9 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
         | "searchProjectTree"
         | "readProjectFile"
         | "detectSetupScript"
+        | "listProjectRepositories"
+        | "listWorktreeRepositories"
+        | "inspectWorktreeRemoval"
         | "getGitStatus"
         | "getGitDiff"
         | "getGitDiffBatch"
@@ -3379,10 +3436,18 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
         | "readExternalFile"
         | "writeExternalFile"
         | "relocateProject"
+        | "updateProjectRepository"
+        | "addProjectRepository"
+        | "removeProjectRepository"
+        | "createProjectFromFolders"
         | "cloneRepo" => Some("projects:manage"),
 
         // session:operate procedures
         "hexVoice"
+        | "createRepositoryWorktree"
+        | "addWorktreeRepositories"
+        | "moveThreadToRepositoryWorktree"
+        | "restoreRepositoryBranch"
         | "refreshProviderUsage"
         | "applyNativeMcpSetup"
         | "reloadAgentMcpServers"
@@ -3750,5 +3815,9 @@ fn format_iso_ms(epoch_ms: u64) -> String {
     )
 }
 
+#[cfg(test)]
+mod repository_tests;
+#[cfg(test)]
+mod repository_thread_tests;
 #[cfg(test)]
 mod tests;

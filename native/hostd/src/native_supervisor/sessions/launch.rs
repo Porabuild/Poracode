@@ -573,6 +573,7 @@ impl ThreadSessionService {
             )?,
             Err(_) => None,
         };
+        let repositories = self.launch_repositories(&thread_id, payload);
         let launch_instructions = (presentation_mode == PresentationMode::Gui)
             .then(|| {
                 super::launch_instructions::LaunchInstructions::prepare(
@@ -580,6 +581,7 @@ impl ThreadSessionService {
                     &settings,
                     &thread_id,
                     payload,
+                    repositories,
                 )
             })
             .transpose()?
@@ -765,7 +767,7 @@ impl ThreadSessionService {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned),
                 args_override: parse_string_array(payload.get("argsOverride")),
-                collected_env: self.inner.collect_mcp_env(),
+                collected_env: self.inner.collect_host_env(&payload["projectLocation"]),
                 payload_env: parse_env_map(payload.get("env")),
                 sdk_sign_in,
             },
@@ -849,6 +851,7 @@ impl ThreadSessionService {
             session_config_options: Some(Value::Null),
             thread_mention_tools_available: false,
             handoff_note: None,
+            repository_note: None,
             mcp_title,
             launch_instructions,
             launch_instructions_turn: None,
@@ -1226,7 +1229,9 @@ impl ThreadSessionService {
             env.insert("TERM".to_owned(), term.to_owned());
             env
         };
-        env.extend(self.inner.collect_mcp_env());
+        // One that Poracode itself was started with names another project.
+        env.remove(super::super::terminal::project_root::PROJECT_ROOT);
+        env.extend(self.inner.collect_host_env(&payload["projectLocation"]));
         env.extend(instance_env);
         env.extend(parse_env_map(payload.get("env")));
         env.extend(mcp_env);
@@ -1499,6 +1504,7 @@ impl ThreadSessionService {
             session_config_options: Some(Value::Null),
             thread_mention_tools_available: false,
             handoff_note: None,
+            repository_note: None,
             mcp_title: first_line_trimmed(&prompt),
             launch_instructions: None,
             launch_instructions_turn: None,

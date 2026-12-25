@@ -22,8 +22,8 @@ use super::muse_dashboard;
 use super::opencode_web;
 use super::token_file;
 use super::{
-    CollectorContext, HttpReply, clamp_percent, http_request, json_f64, parse_retry_after,
-    simple_snapshot, to_epoch_ms, wsl_signins::WslSignIns,
+    CollectorContext, HttpReply, clamp_percent, http_request, json_f64, non_empty_str,
+    parse_retry_after, simple_snapshot, to_epoch_ms, wsl_signins::WslSignIns,
 };
 
 // ── Grok Build ─────────────────────────────────────────────────────────────
@@ -2365,22 +2365,131 @@ fn parse_antigravity_print(printed: &str, now_ms: u64) -> Option<Value> {
 
 // ── Muse (`muse usage --json`) ─────────────────────────────────────────────
 
+struct MuseCliQuota {
+    snapshot: Value,
+    /// Ids of windows backed by real server measurements (not synthesized 0%
+    /// placeholders from `server_sent_no_usage` or an omitted window slot).
+    real_window_ids: Vec<&'static str>,
+    /// True when the CLI explicitly reported a signed-in non-subscription
+    /// account (for example `api_key` or `no_allowance`).
+    no_subscription: bool,
+}
+
+impl MuseCliQuota {
+    fn plain(snapshot: Value) -> Self {
+        Self {
+            snapshot,
+            real_window_ids: Vec::new(),
+            no_subscription: false,
+        }
+    }
+
+    fn needs_dashboard_quota(&self) -> bool {
+        if self.no_subscription {
+            return false;
+        }
+        let missing_plan = self.snapshot.get("plan").and_then(non_empty_str).is_none();
+        self.snapshot["status"] != "ok" || missing_plan || self.real_window_ids.len() < 2
+    }
+}
+
 pub fn collect_muse(ctx: &CollectorContext) -> Value {
     collect_muse_from(ctx, muse_dashboard::API_URL)
 }
 
-/// The CLI's quota, plus the linked team's spend whatever the CLI said.
+/// The CLI's quota, plus the linked team's spend and (when the CLI omitted
+/// quota or plan, such as at 0% usage) dashboard subscription quota.
 fn collect_muse_from(ctx: &CollectorContext, dashboard: &str) -> Value {
-    let mut snapshot = muse_quota(ctx);
-    if let Some(cost) = muse_dashboard::spend(ctx, dashboard) {
+    let cli = muse_quota(ctx);
+    collect_muse_with_cli(ctx, cli, dashboard)
+}
+
+fn collect_muse_with_cli(ctx: &CollectorContext, cli: MuseCliQuota, dashboard: &str) -> Value {
+    let need_quota = cli.needs_dashboard_quota();
+    let details = muse_dashboard::read(ctx, dashboard, need_quota);
+    merge_muse_dashboard(cli, details)
+}
+
+fn merge_muse_dashboard(cli: MuseCliQuota, details: muse_dashboard::DashboardDetails) -> Value {
+    let MuseCliQuota {
+        mut snapshot,
+        real_window_ids,
+        no_subscription: _,
+    } = cli;
+    if let Some(cost) = details.cost {
         snapshot["cost"] = cost;
+    }
+    let cli_ok = snapshot["status"] == "ok";
+    if snapshot.get("plan").and_then(non_empty_str).is_none()
+        && let Some(plan) = details.plan.as_deref()
+    {
+        snapshot["plan"] = json!(plan);
+    }
+    if !details.windows.is_empty() {
+        let cli_windows = snapshot["windows"]
+            .take()
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        snapshot["windows"] = Value::Array(merge_muse_window_lists(
+            cli_windows,
+            details.windows,
+            &real_window_ids,
+        ));
+        if !cli_ok {
+            snapshot["status"] = json!("ok");
+            if let Some(obj) = snapshot.as_object_mut() {
+                obj.remove("error");
+            }
+        }
+    } else if !cli_ok {
+        if let Some(until) = details.rate_limited_until {
+            snapshot["status"] = json!("rate-limited");
+            snapshot["rateLimitedUntil"] = json!(until);
+            if let Some(obj) = snapshot.as_object_mut() {
+                obj.remove("error");
+            }
+        } else if details.plan.is_some()
+            && matches!(
+                snapshot["status"].as_str(),
+                Some("auth-missing" | "unsupported")
+            )
+        {
+            snapshot["status"] = json!("ok");
+        }
     }
     snapshot
 }
 
-fn muse_quota(ctx: &CollectorContext) -> Value {
+fn merge_muse_window_lists(
+    mut cli_windows: Vec<Value>,
+    mut dashboard_windows: Vec<Value>,
+    real_cli_ids: &[&'static str],
+) -> Vec<Value> {
+    let take_by_id = |list: &mut Vec<Value>, id: &str| {
+        list.iter()
+            .position(|w| w["id"].as_str() == Some(id))
+            .map(|idx| list.remove(idx))
+    };
+    let mut out = Vec::new();
+    for id in ["session-5h", "weekly"] {
+        let from_cli = take_by_id(&mut cli_windows, id);
+        let from_dash = take_by_id(&mut dashboard_windows, id);
+        let chosen = if real_cli_ids.contains(&id) {
+            from_cli.or(from_dash)
+        } else {
+            from_dash.or(from_cli)
+        };
+        if let Some(window) = chosen {
+            out.push(window);
+        }
+    }
+    out
+}
+
+fn muse_quota(ctx: &CollectorContext) -> MuseCliQuota {
     let native = collect_native_muse(ctx);
-    if native["status"] != "auth-missing" && native["status"] != "unsupported" {
+    if native.snapshot["status"] != "auth-missing" && native.snapshot["status"] != "unsupported" {
         return native;
     }
     // Signed in only inside a distribution: its own CLI reports the quota.
@@ -2390,22 +2499,29 @@ fn muse_quota(ctx: &CollectorContext) -> Value {
             wsl.outputs("cd /tmp && MUSE_NO_AUTO_UPDATE=1 muse usage --json 2>/dev/null")
         })
         .filter_map(|printed| serde_json::from_str::<Value>(&printed).ok())
-        .map(|report| parse_muse_usage(&report, &ctx.provider_id, ctx.now_ms))
-        .find(|snapshot| snapshot["status"] != "auth-missing")
+        .map(|report| parse_muse_usage_report(&report, &ctx.provider_id, ctx.now_ms))
+        .find(|cli| cli.snapshot["status"] != "auth-missing")
         .unwrap_or(native)
 }
 
-fn collect_native_muse(ctx: &CollectorContext) -> Value {
+fn collect_native_muse(ctx: &CollectorContext) -> MuseCliQuota {
     match ctx.resolve_cli("muse") {
-        Some(bin) => read_muse_cli(&bin, &ctx.provider_id, ctx.now_ms),
-        None => simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None),
+        Some(bin) => read_muse_cli_report(&bin, &ctx.provider_id, ctx.now_ms),
+        None => MuseCliQuota::plain(simple_snapshot(
+            &ctx.provider_id,
+            "auth-missing",
+            ctx.now_ms,
+            None,
+            None,
+        )),
     }
 }
 
 /// What the CLI prints may name the account, so none of it reaches the
 /// snapshot.
-fn read_muse_cli(bin: &std::path::Path, provider_id: &str, now_ms: u64) -> Value {
-    let plain = |status| simple_snapshot(provider_id, status, now_ms, None, None);
+fn read_muse_cli_report(bin: &std::path::Path, provider_id: &str, now_ms: u64) -> MuseCliQuota {
+    let plain =
+        |status| MuseCliQuota::plain(simple_snapshot(provider_id, status, now_ms, None, None));
     let run = |args: &[&str], seconds| {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         let mut cmd = command_for_binary(bin, &args);
@@ -2431,7 +2547,7 @@ fn read_muse_cli(bin: &std::path::Path, provider_id: &str, now_ms: u64) -> Value
         return plain("error");
     };
     if succeeded && let Ok(report) = serde_json::from_str::<Value>(stdout.trim()) {
-        return parse_muse_usage(&report, provider_id, now_ms);
+        return parse_muse_usage_report(&report, provider_id, now_ms);
     }
     let said = format!("{stdout}\n{stderr}").to_ascii_lowercase();
     let says = |words: &[&str]| words.iter().any(|word| said.contains(word));
@@ -2449,52 +2565,82 @@ fn read_muse_cli(bin: &std::path::Path, provider_id: &str, now_ms: u64) -> Value
     }
 }
 
+#[cfg(test)]
 fn parse_muse_usage(parsed: &Value, provider_id: &str, now_ms: u64) -> Value {
+    parse_muse_usage_report(parsed, provider_id, now_ms).snapshot
+}
+
+fn parse_muse_usage_report(parsed: &Value, provider_id: &str, now_ms: u64) -> MuseCliQuota {
     if parsed["schemaVersion"].as_u64() != Some(1) {
-        return simple_snapshot(provider_id, "error", now_ms, None, None);
+        return MuseCliQuota::plain(simple_snapshot(provider_id, "error", now_ms, None, None));
     }
     let allowance = &parsed["allowance"];
-    let signed_out = parsed["reason"]
+    let reason = parsed["reason"]
         .as_str()
-        .is_some_and(|s| s.to_ascii_lowercase().contains("not logged in"));
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let signed_out = reason.contains("not logged in");
     if allowance.is_null() && parsed.get("allowance").is_some() {
         if signed_out {
-            return simple_snapshot(provider_id, "auth-missing", now_ms, None, None);
+            return MuseCliQuota::plain(simple_snapshot(
+                provider_id,
+                "auth-missing",
+                now_ms,
+                None,
+                None,
+            ));
         }
-        return simple_snapshot(provider_id, "ok", now_ms, None, None);
+        // An active subscription before its first turn in a fresh window reports
+        // `allowance: null` with `reason: "server_sent_no_usage"`. Show 0% bars
+        // rather than "No windows reported".
+        if reason == "server_sent_no_usage" {
+            return MuseCliQuota::plain(json!({
+                "providerId": provider_id,
+                "status": "ok",
+                "windows": [
+                    muse_dashboard::percent_window("session-5h", "Session (5h)", 0.0, None),
+                    muse_dashboard::percent_window("weekly", "Weekly", 0.0, None),
+                ],
+                "fetchedAt": now_ms,
+            }));
+        }
+        return MuseCliQuota {
+            snapshot: simple_snapshot(provider_id, "ok", now_ms, None, None),
+            real_window_ids: Vec::new(),
+            no_subscription: true,
+        };
     }
     if !allowance.is_object() {
-        return simple_snapshot(provider_id, "error", now_ms, None, None);
+        return MuseCliQuota::plain(simple_snapshot(provider_id, "error", now_ms, None, None));
     }
     let mut windows = Vec::new();
+    let mut real_window_ids = Vec::new();
     for (id, label, key) in [
         ("session-5h", "Session (5h)", "window"),
         ("weekly", "Weekly", "weekly"),
     ] {
         let block = &allowance[key];
-        if let Some(pct) = block["usedPercent"]
+        if block.is_null() {
+            windows.push(muse_dashboard::percent_window(id, label, 0.0, None));
+        } else if let Some(pct) = block["usedPercent"]
             .as_f64()
-            .filter(|p| (0.0..=100.0).contains(p))
+            .filter(|p| p.is_finite() && *p >= 0.0)
         {
-            let mut window = json!({"id": id, "label": label, "usedPercent": (pct * 10.0).round() / 10.0, "unit": "percent"});
-            if let Some(reset) = block["resetsAtMs"].as_u64().filter(|n| *n > 0) {
-                window["resetsAt"] = json!(reset);
-            }
-            windows.push(window);
+            let reset = block["resetsAtMs"].as_u64().filter(|n| *n > 0);
+            windows.push(muse_dashboard::percent_window(id, label, pct, reset));
+            real_window_ids.push(id);
         }
     }
-    let plan = allowance["tier"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if windows.is_empty() && plan.is_none() {
-        return simple_snapshot(
+    let plan = allowance.get("tier").and_then(non_empty_str);
+    if real_window_ids.is_empty() && plan.is_none() {
+        return MuseCliQuota::plain(simple_snapshot(
             provider_id,
             if signed_out { "auth-missing" } else { "error" },
             now_ms,
             None,
             None,
-        );
+        ));
     }
     let mut snap = Map::new();
     snap.insert("providerId".into(), json!(provider_id));
@@ -2504,7 +2650,11 @@ fn parse_muse_usage(parsed: &Value, provider_id: &str, now_ms: u64) -> Value {
     if let Some(plan) = plan {
         snap.insert("plan".into(), json!(plan));
     }
-    Value::Object(snap)
+    MuseCliQuota {
+        snapshot: Value::Object(snap),
+        real_window_ids,
+        no_subscription: false,
+    }
 }
 
 // ── fx (`fx usage --json`) ─────────────────────────────────────────────────
@@ -2819,9 +2969,67 @@ mod cli_usage_tests {
             100,
         );
         assert_eq!(usage["status"], "ok");
+        assert_eq!(usage["plan"], "Muse Code Power Usage");
         assert_eq!(usage["windows"][0]["usedPercent"], 12.3);
         assert_eq!(usage["windows"][0]["resetsAt"], 12345);
         assert_eq!(usage["windows"][1]["usedPercent"], 60.0);
+
+        // Zero usage before the first turn in a new window still renders 0% bars.
+        let zero = parse_muse_usage(
+            &json!({
+                "schemaVersion": 1,
+                "allowance": null,
+                "reason": "server_sent_no_usage",
+                "hint": "the server sent no usage data for this subscription"
+            }),
+            "muse",
+            100,
+        );
+        assert_eq!(zero["status"], "ok");
+        assert_eq!(zero["windows"][0]["id"], "session-5h");
+        assert_eq!(zero["windows"][0]["usedPercent"], 0.0);
+        assert!(zero["windows"][0].get("resetsAt").is_none());
+        assert_eq!(zero["windows"][1]["id"], "weekly");
+        assert_eq!(zero["windows"][1]["usedPercent"], 0.0);
+        assert!(zero["windows"][1].get("resetsAt").is_none());
+
+        // An active allowance with a reset 5h window fills the absent slot at 0%
+        // and clamps over-quota weekly values to 100%.
+        let partial = parse_muse_usage(
+            &json!({
+                "schemaVersion": 1,
+                "allowance": {
+                    "tier": "Muse Code Everyday Usage",
+                    "window": null,
+                    "weekly": {"usedPercent": 112.4}
+                }
+            }),
+            "muse",
+            100,
+        );
+        assert_eq!(partial["status"], "ok");
+        assert_eq!(partial["plan"], "Muse Code Everyday Usage");
+        assert_eq!(partial["windows"][0]["id"], "session-5h");
+        assert_eq!(partial["windows"][0]["usedPercent"], 0.0);
+        assert_eq!(partial["windows"][1]["id"], "weekly");
+        assert_eq!(partial["windows"][1]["usedPercent"], 100.0);
+
+        // Malformed window objects are omitted rather than fabricated as 0%.
+        let malformed_slot = parse_muse_usage(
+            &json!({
+                "schemaVersion": 1,
+                "allowance": {
+                    "tier": "Muse Code Everyday Usage",
+                    "window": {"usedPercent": -5},
+                    "weekly": {"usedPercent": 20}
+                }
+            }),
+            "muse",
+            100,
+        );
+        assert_eq!(malformed_slot["windows"].as_array().map(Vec::len), Some(1));
+        assert_eq!(malformed_slot["windows"][0]["id"], "weekly");
+
         assert_eq!(
             parse_muse_usage(
                 &json!({"schemaVersion":1,"allowance":null,"reason":"not logged in"}),
@@ -2830,9 +3038,20 @@ mod cli_usage_tests {
             )["status"],
             "auth-missing"
         );
+        let no_plan = parse_muse_usage(
+            &json!({"schemaVersion":1,"allowance":null,"reason":"api_key"}),
+            "muse",
+            100,
+        );
+        assert_eq!(no_plan["status"], "ok");
+        assert_eq!(no_plan["windows"].as_array().map(Vec::len), Some(0));
         assert_eq!(
             parse_muse_usage(&json!({"schemaVersion":1,"allowance":null}), "muse", 100)["status"],
             "ok"
+        );
+        assert_eq!(
+            parse_muse_usage(&json!({"schemaVersion":1,"allowance":{}}), "muse", 100)["status"],
+            "error"
         );
         assert_eq!(
             parse_muse_usage(&json!({"schemaVersion":2,"allowance":null}), "muse", 100)["status"],
@@ -3049,6 +3268,7 @@ mod antigravity_tests {
             isolated_home,
             home: Some(dir.path().to_path_buf()),
             wsl: None,
+            renewed_generation: std::sync::Mutex::new(None),
         };
 
         let isolated = collect_antigravity(&make_ctx("antigravity", true));
@@ -3346,18 +3566,40 @@ mod muse_spend_tests {
     use super::super::test_server::{context, server};
     use super::*;
 
+    fn linked_muse(cookie: &str, team: &str) -> (tempfile::TempDir, CollectorContext) {
+        let home = tempfile::tempdir().expect("home");
+        let ctx = context("muse", home.path());
+        assert!(
+            ctx.secrets
+                .set_key_base64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                .is_ok()
+        );
+        ctx.set_secret("cookie", cookie);
+        ctx.set_secret("teamId", team);
+        (home, ctx)
+    }
+
+    const SPEND_BODY: &str = r#"{"metric":"usage_billable_cost","series":[
+        {"type":"TOTAL","data_points":[{"value":"1000000000"},
+            {"value":{"formatted_amount":"$2.50"}}]},
+        {"type":"MODEL","data_points":[{"value":900}]}]}"#;
+
+    const QUOTA_ZERO_BODY: &str = r#"{"subscription_quota":{
+        "tier":"Muse Code Everyday Usage",
+        "window_weighted_used":"0",
+        "window_weighted_limit":"20000000000",
+        "window_resets_at":1788558965,
+        "weekly_weighted_used":"0",
+        "weekly_weighted_limit":"60000000000",
+        "weekly_resets_at":1788739200
+    }}"#;
+
     #[test]
     fn a_linked_dashboard_adds_billed_spend_and_backs_off_alone() {
         let served = AtomicUsize::new(0);
         let (base, seen) = server(move |_| {
             if served.fetch_add(1, Ordering::SeqCst) == 0 {
-                (
-                    200,
-                    r#"{"metric":"usage_billable_cost","series":[
-                        {"type":"TOTAL","data_points":[{"value":"1000000000"},
-                            {"value":{"formatted_amount":"$2.50"}}]},
-                        {"type":"MODEL","data_points":[{"value":900}]}]}"#,
-                )
+                (200, SPEND_BODY)
             } else {
                 (429, "{}")
             }
@@ -3369,21 +3611,293 @@ mod muse_spend_tests {
                 .set_key_base64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
                 .is_ok()
         );
-        assert!(collect_muse_from(&ctx, &base).get("cost").is_none());
-        ctx.set_secret("cookie", "session=muse");
+        let api_key_cli = || {
+            parse_muse_usage_report(
+                &json!({"schemaVersion": 1, "allowance": null, "reason": "api_key"}),
+                "muse",
+                100,
+            )
+        };
+        assert!(
+            collect_muse_with_cli(&ctx, api_key_cli(), &base)
+                .get("cost")
+                .is_none()
+        );
+        ctx.set_secret("cookie", "session=muse-spend-429");
         ctx.set_secret("teamId", "42");
 
         for _ in 0..3 {
-            let snapshot = collect_muse_from(&ctx, &base);
+            let snapshot = collect_muse_with_cli(&ctx, api_key_cli(), &base);
             assert_eq!(snapshot["cost"]["amount"], 12.5, "{snapshot}");
             assert_eq!(snapshot["cost"]["period"], "30d");
+            assert_eq!(snapshot["windows"].as_array().map(Vec::len), Some(0));
+            assert!(snapshot.get("plan").is_none());
         }
 
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 2, "the rate limit is honoured");
+        assert_eq!(seen.len(), 2, "the /usage rate limit is honoured");
         assert!(seen[0].starts_with(
             "GET /portal/teams/42/usage?metric=USAGE_BILLABLE_COST&start_date=1969-12-03&end_date=1970-01-01"
         ));
+        assert!(seen[1].starts_with("GET /portal/teams/42/usage?"));
+    }
+
+    #[test]
+    fn dashboard_supplies_plan_and_zero_windows_when_cli_reports_no_usage() {
+        let (base, seen) = server(|request| {
+            if request.contains("/subscription-quota") {
+                (200, QUOTA_ZERO_BODY)
+            } else {
+                (200, SPEND_BODY)
+            }
+        });
+        let (_home, ctx) = linked_muse("session=muse-zero", "77");
+        let cli = parse_muse_usage_report(
+            &json!({
+                "schemaVersion": 1,
+                "allowance": null,
+                "reason": "server_sent_no_usage"
+            }),
+            "muse",
+            100,
+        );
+        let snapshot = collect_muse_with_cli(&ctx, cli, &base);
+        assert_eq!(snapshot["status"], "ok");
+        assert_eq!(snapshot["plan"], "Muse Code Everyday Usage");
+        assert_eq!(snapshot["windows"][0]["id"], "session-5h");
+        assert_eq!(snapshot["windows"][0]["usedPercent"], 0.0);
+        assert_eq!(snapshot["windows"][0]["resetsAt"], 1788558965000u64);
+        assert_eq!(snapshot["windows"][1]["id"], "weekly");
+        assert_eq!(snapshot["windows"][1]["usedPercent"], 0.0);
+        assert_eq!(snapshot["windows"][1]["resetsAt"], 1788739200000u64);
+        assert_eq!(snapshot["cost"]["amount"], 12.5);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("/portal/teams/77/usage?"));
+        assert!(requests[1].contains("/portal/teams/77/subscription-quota"));
+    }
+
+    #[test]
+    fn stale_dashboard_windows_never_overwrite_live_cli_zero_bars_on_429() {
+        let step = AtomicUsize::new(0);
+        let (base, seen) = server(move |request| {
+            let n = step.fetch_add(1, Ordering::SeqCst);
+            match n {
+                0 => (200, SPEND_BODY),
+                1 if request.contains("/subscription-quota") => (
+                    200,
+                    r#"{"subscription_quota":{
+                        "tier":"Muse Code Power Usage",
+                        "window_weighted_used":"50",
+                        "window_weighted_limit":"200",
+                        "window_resets_at":1788558965,
+                        "weekly_weighted_used":"60",
+                        "weekly_weighted_limit":"100"
+                    }}"#,
+                ),
+                // Poll 2: /usage transiently fails (500) and /subscription-quota hits 429.
+                2 => (500, "{}"),
+                _ => (429, "{}"),
+            }
+        });
+        let (_home, ctx) = linked_muse("session=muse-no-stale", "78");
+
+        // Poll 1: partial CLI (weekly real 60%, 5h absent) + 200 dashboard upgrades 5h only.
+        let partial = parse_muse_usage_report(
+            &json!({
+                "schemaVersion": 1,
+                "allowance": {
+                    "window": null,
+                    "weekly": {"usedPercent": 61.0, "resetsAtMs": 99999}
+                }
+            }),
+            "muse",
+            100,
+        );
+        let first = collect_muse_with_cli(&ctx, partial, &base);
+        assert_eq!(first["plan"], "Muse Code Power Usage");
+        assert_eq!(first["windows"][0]["id"], "session-5h");
+        assert_eq!(first["windows"][0]["usedPercent"], 25.0);
+        assert_eq!(first["windows"][0]["resetsAt"], 1788558965000u64);
+        assert_eq!(first["windows"][1]["id"], "weekly");
+        assert_eq!(first["windows"][1]["usedPercent"], 61.0);
+        assert_eq!(first["windows"][1]["resetsAt"], 99999);
+        assert_eq!(first["cost"]["amount"], 12.5);
+
+        // Poll 2: CLI reset to 0% (`server_sent_no_usage`), dashboard /usage 500 + quota 429.
+        // Cached cost and plan survive; stale 25%/60% windows must NOT overwrite live 0% bars.
+        let reset = parse_muse_usage_report(
+            &json!({
+                "schemaVersion": 1,
+                "allowance": null,
+                "reason": "server_sent_no_usage"
+            }),
+            "muse",
+            200,
+        );
+        let second = collect_muse_with_cli(&ctx, reset, &base);
+        assert_eq!(second["status"], "ok");
+        assert_eq!(second["plan"], "Muse Code Power Usage");
+        assert_eq!(second["cost"]["amount"], 12.5);
+        assert_eq!(second["windows"][0]["usedPercent"], 0.0);
+        assert_eq!(second["windows"][1]["usedPercent"], 0.0);
+
+        // Poll 3 during cooldown makes zero additional HTTP requests.
+        let third = collect_muse_with_cli(
+            &ctx,
+            parse_muse_usage_report(
+                &json!({"schemaVersion": 1, "allowance": null, "reason": "server_sent_no_usage"}),
+                "muse",
+                300,
+            ),
+            &base,
+        );
+        assert_eq!(third["windows"][0]["usedPercent"], 0.0);
+        assert_eq!(seen.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn signed_out_cli_surfaces_dashboard_rate_limit_and_skips_quota_on_401() {
+        // Cold 429 with signed-out CLI surfaces rate-limited instead of auth-missing.
+        let (base_429, seen_429) = server(|_| (429, "{}"));
+        let (_home1, ctx1) = linked_muse("session=muse-429-only", "79");
+        let signed_out =
+            || MuseCliQuota::plain(simple_snapshot("muse", "auth-missing", 100, None, None));
+        let limited = collect_muse_with_cli(&ctx1, signed_out(), &base_429);
+        assert_eq!(limited["status"], "rate-limited");
+        assert!(limited["rateLimitedUntil"].as_u64().is_some());
+        assert_eq!(seen_429.lock().unwrap().len(), 1);
+
+        // 401 on /usage skips /subscription-quota (only 1 request).
+        let (base_401, seen_401) = server(|_| (401, "{}"));
+        let (_home2, ctx2) = linked_muse("session=muse-401", "80");
+        let rejected = collect_muse_with_cli(&ctx2, signed_out(), &base_401);
+        assert_eq!(rejected["status"], "auth-missing");
+        assert_eq!(seen_401.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cli_allowance_stays_authoritative_and_skips_dashboard_quota_request() {
+        let (base, seen) = server(|_| (200, SPEND_BODY));
+        let (_home, ctx) = linked_muse("session=muse-cli-wins", "88");
+
+        let cli = parse_muse_usage_report(
+            &json!({
+                "schemaVersion": 1,
+                "allowance": {
+                    "tier": "Muse Code Power Usage",
+                    "window": {"usedPercent": 15.0, "resetsAtMs": 5555},
+                    "weekly": {"usedPercent": 42.0, "resetsAtMs": 9999}
+                }
+            }),
+            "muse",
+            100,
+        );
+        let snapshot = collect_muse_with_cli(&ctx, cli, &base);
+        assert_eq!(snapshot["plan"], "Muse Code Power Usage");
+        assert_eq!(snapshot["windows"][0]["usedPercent"], 15.0);
+        assert_eq!(snapshot["windows"][1]["usedPercent"], 42.0);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("/portal/teams/88/usage?"));
+    }
+
+    #[test]
+    fn dashboard_quota_parser_and_merge_handle_zero_errors_and_malformed_weights() {
+        let (plan, windows) = muse_dashboard::parse_subscription_quota(&json!({
+            "subscription_quota": {
+                "tier": "Muse Code Power Usage",
+                "window_weighted_used": null,
+                "window_weighted_limit": "10",
+                "weekly_weighted_used": "15",
+                "weekly_weighted_limit": "10"
+            }
+        }));
+        assert_eq!(plan.as_deref(), Some("Muse Code Power Usage"));
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0]["id"], "session-5h");
+        assert_eq!(windows[0]["usedPercent"], 0.0);
+        assert_eq!(windows[1]["id"], "weekly");
+        assert_eq!(windows[1]["usedPercent"], 100.0);
+
+        let (_, rejected) = muse_dashboard::parse_subscription_quota(&json!({
+            "subscription_quota": {
+                "window_weighted_used": "-1",
+                "window_weighted_limit": "10",
+                "weekly_weighted_used": true,
+                "weekly_weighted_limit": "10"
+            }
+        }));
+        assert!(rejected.is_empty());
+
+        let (_, zero_limit) = muse_dashboard::parse_subscription_quota(&json!({
+            "subscription_quota": {
+                "window_weighted_used": "1",
+                "window_weighted_limit": "0"
+            }
+        }));
+        assert!(zero_limit.is_empty());
+
+        // Plan-only dashboard quota preserves synthesized 0% CLI windows.
+        let cli = parse_muse_usage_report(
+            &json!({
+                "schemaVersion": 1,
+                "allowance": null,
+                "reason": "server_sent_no_usage"
+            }),
+            "muse",
+            100,
+        );
+        let merged = merge_muse_dashboard(
+            cli,
+            muse_dashboard::DashboardDetails {
+                cost: None,
+                plan: Some("Muse Code Everyday Usage".to_owned()),
+                windows: Vec::new(),
+                rate_limited_until: None,
+            },
+        );
+        assert_eq!(merged["status"], "ok");
+        assert_eq!(merged["plan"], "Muse Code Everyday Usage");
+        assert_eq!(merged["windows"][0]["usedPercent"], 0.0);
+        assert_eq!(merged["windows"][1]["usedPercent"], 0.0);
+
+        // Plan-only dashboard promotes signed-out CLI to ok.
+        let signed_out =
+            MuseCliQuota::plain(simple_snapshot("muse", "auth-missing", 100, None, None));
+        let plan_only = merge_muse_dashboard(
+            signed_out,
+            muse_dashboard::DashboardDetails {
+                cost: None,
+                plan: plan.clone(),
+                windows: Vec::new(),
+                rate_limited_until: None,
+            },
+        );
+        assert_eq!(plan_only["status"], "ok");
+        assert_eq!(plan_only["plan"], "Muse Code Power Usage");
+
+        // Dashboard windows clear a CLI error status and its error field.
+        let cli_err = MuseCliQuota::plain(simple_snapshot(
+            "muse",
+            "error",
+            100,
+            Some("cli failed"),
+            None,
+        ));
+        let recovered = merge_muse_dashboard(
+            cli_err,
+            muse_dashboard::DashboardDetails {
+                cost: None,
+                plan,
+                windows,
+                rate_limited_until: None,
+            },
+        );
+        assert_eq!(recovered["status"], "ok");
+        assert!(recovered.get("error").is_none());
+        assert_eq!(recovered["plan"], "Muse Code Power Usage");
+        assert_eq!(recovered["windows"][0]["usedPercent"], 0.0);
     }
 }
 
@@ -3565,8 +4079,9 @@ mod muse_cli_tests {
     #[test]
     fn an_old_cli_is_unsupported_and_no_cli_text_is_kept() {
         let dir = tempfile::tempdir().expect("fixture");
-        let read =
-            |version, complaint| read_muse_cli(&cli(dir.path(), version, complaint), "muse", 7);
+        let read = |version, complaint| {
+            read_muse_cli_report(&cli(dir.path(), version, complaint), "muse", 7).snapshot
+        };
         let private = "quota service failed for someone@example.invalid";
         assert_eq!(read("1.4.12", private)["status"], "unsupported");
         let failed = read("1.4.13", private);

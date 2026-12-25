@@ -230,8 +230,16 @@ internal fun RichChatRightPanel(
                             thread = thread,
                             projectName = projectName ?: project?.name,
                             gitSummary = gitSummary,
+                            projectId = project?.id ?: thread?.projectId ?: workspaceTarget?.identity?.projectId,
                             onOpenGit = if (hasProjectWorkspace) {
                                 { selectTab(RichChatRightPanelTab.Git) }
+                            } else {
+                                null
+                            },
+                            onPullRequestAction = if (canOperate && projectRuntime != null && workspaceTarget != null) {
+                                { link, action ->
+                                    executeRichChatPullRequestAction(projectRuntime, workspaceTarget, link, action)
+                                }
                             } else {
                                 null
                             },
@@ -306,6 +314,7 @@ internal fun RichChatRightPanel(
                                 ProjectWorkspaceSection.Files
                             },
                             embeddedInInspector = true,
+                            worktreePath = thread?.worktreePath,
                         )
                     }
                 }

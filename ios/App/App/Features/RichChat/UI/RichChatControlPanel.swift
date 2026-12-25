@@ -22,6 +22,8 @@ struct RichChatControlPanel: View {
   var openCrew: (() -> Void)?
   var workflowActivity: WorkflowActivityStore? = nil
   var openProjectFile: RichChatProjectFileOpener? = nil
+  var onPullRequestAction: (@MainActor (RemoteThreadPullRequestLink, RichChatPullRequestAction) async -> GitHubOperationsFailure?)? = nil
+  var onUnlinkPullRequest: (@MainActor (RemoteThreadPullRequestLink) async -> Void)? = nil
 
   @AppStorage("ios.layout.inspectorCards.v1") private var storedPreferences = ""
   @AppStorage(SettingsUsageDisplayPreferences.storageKey, store: .standard)
@@ -224,7 +226,11 @@ struct RichChatControlPanel: View {
     case .backgroundTasks:
       RichChatBackgroundTasksPanel(suite: suite, tasks: tasks, canOperate: canOperate, embedded: true)
     case .changes:
-      RichChatChangesCard(presentation: changesPresentation)
+      RichChatChangesCard(
+        presentation: changesPresentation,
+        onPullRequestAction: canOperate ? onPullRequestAction : nil,
+        onUnlinkPullRequest: canOperate ? onUnlinkPullRequest : nil
+      )
     case .info:
       RichChatThreadInfoCard(
         thread: thread,

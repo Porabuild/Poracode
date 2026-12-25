@@ -1,13 +1,26 @@
-import { act, createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  createEvent,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { groupExperiment } from "@/shared/test/threadGroups";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { testRepositories, testRepository, testStatus } from "@/renderer/testUtils/repositories";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
 import { useGitStore } from "@/renderer/state/gitStore";
+import {
+  __resetProjectRepositoriesForTest,
+  useProjectRepositoriesStore,
+} from "@/renderer/state/projectRepositories/projectRepositoriesStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
 import { useWorktreeDeleteStore } from "@/renderer/state/worktreeDeleteStore";
@@ -117,6 +130,11 @@ async function openMenu() {
 const settle = (ms: number) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
 
 describe("ThreadHeaderActions", () => {
+  afterEach(() => {
+    cleanup();
+    __resetProjectRepositoriesForTest();
+    vi.unstubAllGlobals();
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -202,6 +220,33 @@ describe("ThreadHeaderActions", () => {
       expect(screen.queryByRole("menuitem", { name: "Clean Worktree" })).toBeNull(),
     );
     expect(screen.getByRole("menuitem", { name: "Move to Worktree" })).toBeInTheDocument();
+  });
+
+  it("offers to bring changes that are only in a repository inside the project", async () => {
+    const api = testRepository("api", { location: { kind: "windows", path: "C:\\repo\\api" } });
+    vi.stubGlobal("poracode", {
+      ...window.poracode,
+      setWindowChrome: async () => undefined,
+      listProjectRepositories: async () =>
+        testRepositories("superproject", [testRepository(""), api]),
+      getGitStatus: async () => testStatus(["a.ts"]),
+    });
+    useProjectRepositoriesStore.setState({
+      entries: {
+        [project.id]: {
+          data: testRepositories("superproject", [testRepository(""), api]),
+          loading: false,
+        },
+      },
+    });
+    useGitStore.setState({ statuses: { [project.id]: testStatus() } });
+    renderActions(thread());
+    fireEvent.click(screen.getByRole("button", { name: /^Thread actions:/ }));
+    const submenu = await screen.findByRole("menuitem", { name: "Move to Worktree" });
+    fireEvent.pointerEnter(submenu, { pointerType: "mouse" });
+    expect(
+      await screen.findByRole("menuitem", { name: "Bring Uncommitted Changes" }),
+    ).toBeInTheDocument();
   });
 
   it("keeps a newly opened menu alive when another pane's actions trigger is pressed", async () => {

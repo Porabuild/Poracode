@@ -68,7 +68,7 @@ export function SortableFavoriteModelRow(
           hidden={!canReorder}
           variant="ghost"
           aria-label={t`Reorder ${splitModelLabel(props.item.label).name}`}
-          className={`${canReorder ? "" : "hidden "}size-4 min-h-0 min-w-0 shrink-0 touch-none cursor-grab rounded p-0 text-muted/60 hover:text-foreground active:cursor-grabbing`}
+          className={`${canReorder ? "" : "hidden "}size-4 min-h-0 min-w-0 shrink-0 touch-none cursor-grab rounded-3xl p-0 text-muted/60 [--button-bg-hover:var(--row-hover)] hover:text-foreground active:cursor-grabbing`}
           onClick={(event) => event.stopPropagation()}
           onKeyDown={(event) => {
             if (event.key === "Tab" || (event.key === "Escape" && !event.defaultPrevented)) {

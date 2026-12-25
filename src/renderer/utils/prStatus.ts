@@ -4,6 +4,7 @@ import {
   PR_CHECK_FAILURE_CONCLUSIONS,
   type PrCheck,
   type PrData,
+  type PrMergeMethod,
   type PrState,
 } from "@/shared/contracts";
 import { formatElapsed } from "@/renderer/utils/formatTime";
@@ -434,6 +435,57 @@ function getMergeQueueEtaFormatter(locale: string, unit: "second" | "minute" | "
     mergeQueueEtaFormatters.set(key, formatter);
   }
   return formatter;
+}
+
+export const DEFAULT_MERGE_METHODS: readonly PrMergeMethod[] = ["squash", "merge", "rebase"];
+
+export const PR_MERGE_METHOD_LABEL: Record<PrMergeMethod, MessageDescriptor> = {
+  merge: msg`Merge commit`,
+  squash: msg`Squash and merge`,
+  rebase: msg`Rebase and merge`,
+};
+
+export interface PrControlFlags {
+  isClosed: boolean;
+  isMerged: boolean;
+  isDraft: boolean;
+  isOpen: boolean;
+  isQueued: boolean;
+  isBehind: boolean;
+  isConflicting: boolean;
+  isEnqueueBlocked: boolean;
+  effectiveState: PrState;
+}
+
+/** Shared lifecycle and merge-readiness flags for PR rows and quick actions. */
+export function derivePrControlFlags(item: {
+  state: PrState;
+  isDraft?: boolean | undefined;
+  isInMergeQueue?: boolean | undefined;
+  mergeable?: PrData["mergeable"] | undefined;
+  mergeStateStatus?: PrData["mergeStateStatus"] | undefined;
+  reviewDecision?: PrData["reviewDecision"] | undefined;
+}): PrControlFlags {
+  const isClosed = item.state === "closed";
+  const isMerged = item.state === "merged";
+  const isDraft = !isClosed && !isMerged && (item.state === "draft" || Boolean(item.isDraft));
+  const isOpen = item.state === "open" && !isDraft;
+  const isQueued = Boolean(item.isInMergeQueue) && isOpen;
+  const isBehind = isOpen && !isQueued && item.mergeStateStatus === "BEHIND";
+  const isConflicting = item.mergeable === "CONFLICTING" || item.mergeStateStatus === "DIRTY";
+  const isEnqueueBlocked = isConflicting || item.reviewDecision === "CHANGES_REQUESTED";
+  const effectiveState: PrState = isDraft && item.state === "open" ? "draft" : item.state;
+  return {
+    isClosed,
+    isMerged,
+    isDraft,
+    isOpen,
+    isQueued,
+    isBehind,
+    isConflicting,
+    isEnqueueBlocked,
+    effectiveState,
+  };
 }
 
 export function formatMergeQueueEta(seconds: number, locale: string): string {

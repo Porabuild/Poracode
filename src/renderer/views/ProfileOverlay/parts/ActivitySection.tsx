@@ -1,8 +1,7 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
-import { Skeleton } from "@heroui/react";
+import { Skeleton, Tabs } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import type { ProfileCoreStats, ProfileStatsWindow, ProfileTokenStats } from "@/shared/contracts";
-import { LightballTabs, type LightballTab } from "@/renderer/components/common";
 import { formatCompact, formatDayLabel } from "../format";
 import { ActivityHeatmap } from "./ActivityHeatmap";
 
@@ -123,11 +122,6 @@ export function ActivitySection(props: {
     "-"
   );
 
-  const tabs: ReadonlyArray<LightballTab<ActivityMetric>> = [
-    { id: "prompts", label: t`Prompts` },
-    { id: "tokens", label: t`Tokens`, disabled: !tokensAvailable },
-  ];
-
   return (
     <ContentSurface className="grid gap-6 p-4 @min-[640px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] @min-[640px]:p-5">
       <section
@@ -158,16 +152,27 @@ export function ActivitySection(props: {
             <h2 className="text-sm font-semibold text-foreground">{t`Activity`}</h2>
             <p className="mt-0.5 text-[11px] text-muted">{showTokens ? t`Tokens` : t`Prompts`}</p>
           </div>
-          <LightballTabs
-            tabs={tabs}
-            active={metric}
-            onChange={onMetricChange}
-            ariaLabel={t`Activity metric`}
-            className="w-[150px]"
-            equalWidth
-            shape="rounded"
-            delayActiveText
-          />
+          <Tabs
+            selectedKey={metric}
+            onSelectionChange={(key) => {
+              if (key === "prompts" || (key === "tokens" && tokensAvailable)) {
+                onMetricChange(key);
+              }
+            }}
+          >
+            <Tabs.ListContainer className="form-tablist form-tablist-inline w-fit max-w-full shrink-0">
+              <Tabs.List aria-label={t`Activity metric`}>
+                <Tabs.Tab id="prompts" className="whitespace-nowrap">
+                  {t`Prompts`}
+                  <Tabs.Indicator />
+                </Tabs.Tab>
+                <Tabs.Tab id="tokens" isDisabled={!tokensAvailable} className="whitespace-nowrap">
+                  {t`Tokens`}
+                  <Tabs.Indicator />
+                </Tabs.Tab>
+              </Tabs.List>
+            </Tabs.ListContainer>
+          </Tabs>
         </div>
         {corePending || !heatmap ? (
           <HeatmapSkeleton window={window} />

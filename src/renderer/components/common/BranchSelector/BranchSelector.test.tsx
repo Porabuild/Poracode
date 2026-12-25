@@ -6,6 +6,10 @@ import type { PrData } from "@/shared/contracts";
 import { buildBranchNamePrKey } from "@/renderer/state/gitSelectors";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
+import {
+  __reloadKnownRepositoriesForTest,
+  rememberRepositories,
+} from "@/renderer/state/projectRepositories/knownRepositoryProjects";
 import { BranchSelector, type BranchSelection } from "./BranchSelector";
 
 const bridge = vi.hoisted(() => ({
@@ -164,8 +168,34 @@ describe("BranchSelector", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
 
     await waitFor(() => {
-      expect(deleteWorktreeGroup).toHaveBeenCalledWith("project-1", "/wt/feature-x", ["t1"]);
+      expect(deleteWorktreeGroup).toHaveBeenCalledWith("project-1", "/wt/feature-x", ["t1"], {});
     });
+  });
+
+  it("lists unpushed work before removing a worktree with several repositories", async () => {
+    rememberRepositories("project-1", true);
+    useBranchListMock.mockReturnValue({
+      ...emptyBranchList,
+      hasLocal: true,
+      items: [
+        {
+          type: "branch",
+          id: "feature/x",
+          branch: { name: "feature/x", current: false, commit: "abc123", isRemote: false },
+        },
+      ],
+      worktreeBranches: new Set(["feature/x"]),
+      branchWorktreePath: new Map([["feature/x", "/wt/feature-x"]]),
+    });
+    render(<BranchSelector projectId="project-1" currentBranch="main" value="main" />);
+    fireEvent.click(screen.getByLabelText("Select branch"));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete feature/x" }));
+    // This bridge has no such call, so the check fails and the dialog says so.
+    expect(
+      await screen.findByText("Couldn't check for work that has not been pushed."),
+    ).toBeTruthy();
+    expect(deleteWorktreeGroup).not.toHaveBeenCalled();
+    __reloadKnownRepositoriesForTest({ clear: true });
   });
 
   it("includes archived threads linked to the worktree when deleting a worktree branch (including Windows path casing)", async () => {
@@ -200,10 +230,12 @@ describe("BranchSelector", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
 
     await waitFor(() => {
-      expect(deleteWorktreeGroup).toHaveBeenCalledWith("project-1", "C:\\wt\\feature-x", [
-        "t1",
-        "t-archived",
-      ]);
+      expect(deleteWorktreeGroup).toHaveBeenCalledWith(
+        "project-1",
+        "C:\\wt\\feature-x",
+        ["t1", "t-archived"],
+        {},
+      );
     });
   });
 
@@ -567,5 +599,34 @@ describe("BranchSelector", () => {
     expect(screen.queryByRole("button", { name: "Delete feature/x" })).not.toBeInTheDocument();
     expect(screen.queryByText("Create branch")).not.toBeInTheDocument();
     expect(prefetchBranchPrData).not.toHaveBeenCalled();
+  });
+
+  it("switches to a branch that another worktree holds without asking", async () => {
+    const onSwitchBranch = vi.fn<(...args: unknown[]) => void>();
+    const onSelect = vi.fn<(selection: BranchSelection) => void>();
+    useBranchListMock.mockReturnValue({
+      ...emptyBranchList,
+      items: localBranchItems(["feature", "master"]),
+      hasLocal: true,
+      worktreeBranches: new Set(["master"]),
+      branchWorktreePath: new Map([["master", "/worktrees/ios-ui"]]),
+    });
+    render(
+      <BranchSelector
+        projectId="p1"
+        currentBranch="feature"
+        value="feature"
+        onSwitchBranch={onSwitchBranch}
+        onSelect={onSelect}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Select branch" }));
+    fireEvent.click(screen.getByRole("option", { name: /master/ }));
+
+    expect(onSwitchBranch).toHaveBeenCalledWith("master", false, {
+      takeFromWorktree: "/worktrees/ios-ui",
+    });
+    expect(onSelect).toHaveBeenCalledWith({ branch: "master", isWorktree: false });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 });

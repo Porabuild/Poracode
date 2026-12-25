@@ -18,6 +18,9 @@ import { emptyGitStateSnapshot, gitTargetKey, pullRequestKey } from "@/shared/gi
 import { projectGitReadModelIntoLegacyStore } from "./gitReadModelLegacyProjection";
 import { useExperimentStore } from "./experimentStore";
 import { buildBranchPrKey } from "./gitSelectors";
+import { rememberRepositories } from "./projectRepositories/knownRepositoryProjects";
+import { __resetProjectRepositoriesForTest } from "./projectRepositories/projectRepositoriesStore";
+import { testRepositories, testRepository } from "@/renderer/testUtils/repositories";
 import { usePanelStore } from "./panelStore";
 import { useSidebarUiStore } from "./sidebarUiStore";
 import { useDevTerminalStore } from "./devTerminalStore";
@@ -959,6 +962,40 @@ describe("pending PR refresh", () => {
 
     expect(ghGetPrForBranchMock).toHaveBeenCalledTimes(3);
   });
+});
+
+describe("a project whose folder is no repository", () => {
+  it.each([
+    ["folder", "found"],
+    ["separate", "added"],
+  ] as const)(
+    "asks Git nothing about a %s project, also right after a restart",
+    async (layout, source) => {
+      const git = vi.fn<(name: string) => void>();
+      const bridge = new Proxy(
+        {
+          listProjectRepositories: async () =>
+            testRepositories(layout, [testRepository("api", { source })]),
+        } as Record<string, unknown>,
+        {
+          get: (known, name: string) =>
+            known[name] ??
+            (async () => {
+              git(name);
+              return {};
+            }),
+        },
+      );
+      Object.defineProperty(window, "poracode", { configurable: true, value: bridge });
+      useAppStore.setState({ projects: [project] });
+      rememberRepositories(project.id, true);
+      for (const mode of ["full", "status"] as const) {
+        await refreshGitProject(project, "manual", mode, { fetchRemote: true });
+      }
+      expect(git.mock.calls).toEqual([]);
+      __resetProjectRepositoriesForTest();
+    },
+  );
 });
 
 describe("watcher git status refresh", () => {

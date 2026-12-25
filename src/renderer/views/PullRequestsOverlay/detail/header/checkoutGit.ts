@@ -1,6 +1,4 @@
-import type { GitBranchListResult, GitStatusResult, Project } from "@/shared/contracts";
-import { readBridge } from "@/renderer/bridge";
-import { useGitStore } from "@/renderer/state/gitStore";
+import type { GitBranchListResult, GitStatusResult } from "@/shared/contracts";
 
 /** Whether `commit` and `headSha` name the same commit; either may be abbreviated (7+ characters). */
 export function commitMatchesHead(commit: string, headSha: string): boolean {
@@ -51,20 +49,4 @@ export function headMismatch(
   if (tip === undefined) return null;
   if (commitMatchesHead(tip, headSha) || Math.min(tip.length, headSha.length) < 7) return null;
   return local ? "local" : "remote";
-}
-
-/** Re-reads branches and worktrees so the menu and the sidebar see the change. */
-export async function refreshProjectRefs(project: Project): Promise<void> {
-  const bridge = readBridge();
-  try {
-    const [branches, worktrees] = await Promise.all([
-      bridge.gitListBranches({ projectLocation: project.location, includeRemote: true }),
-      bridge.gitListWorktrees({ projectLocation: project.location }),
-    ]);
-    const store = useGitStore.getState();
-    store.setBranches(project.id, branches);
-    store.setWorktrees(project.id, worktrees.worktrees);
-  } catch {
-    // The periodic git refresh converges the same data; a miss here is not an error.
-  }
 }

@@ -6,6 +6,11 @@ import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { groupExperiment } from "@/shared/test/threadGroups";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
 import { useAppStore } from "@/renderer/state/appStore";
+import {
+  __resetProjectRepositoriesForTest,
+  useProjectRepositoriesStore,
+} from "@/renderer/state/projectRepositories/projectRepositoriesStore";
+import { testRepositories, testRepository } from "@/renderer/testUtils/repositories";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { resetDevTerminalStore, useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
@@ -201,6 +206,22 @@ describe("ThreadContextMenu project actions", () => {
     expect(screen.getByRole("menuitem", { name: "Move to Worktree" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Git" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Run" })).toBeInTheDocument();
+  });
+
+  it("offers no unnamed Sync in a project with several repositories", async () => {
+    useProjectRepositoriesStore.setState({
+      entries: {
+        [project.id]: {
+          loading: false,
+          data: testRepositories("superproject", [testRepository(""), testRepository("api")]),
+        },
+      },
+    });
+    await renderMenu(thread(), project, { showProjectActions: true });
+    fireEvent.pointerEnter(screen.getByRole("menuitem", { name: "Git" }));
+    expect(await screen.findByRole("menuitem", { name: "Review Changes" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Sync" })).not.toBeInTheDocument();
+    __resetProjectRepositoriesForTest();
   });
 
   it("omits project actions without the flat-row flag (grouped layout)", async () => {

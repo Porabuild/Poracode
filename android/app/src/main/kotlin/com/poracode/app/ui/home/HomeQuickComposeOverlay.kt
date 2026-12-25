@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
 import com.poracode.app.chat.RichPromptSegment
+import com.poracode.app.model.RemoteProject
 import com.poracode.app.model.ThreadConfig
 import com.poracode.app.model.threads.ThreadPresentationMode
 import com.poracode.app.session.AppSession
@@ -41,6 +42,7 @@ import com.poracode.app.ui.richchat.uploadAttachmentForThread
 import com.poracode.app.ui.thread.ThreadLifecycleUiLogic
 import com.poracode.app.ui.voice.VoiceDictationSheet
 import java.util.UUID
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
 @Composable
@@ -170,7 +172,10 @@ internal fun HomeQuickComposeOverlay(
     val currentBranch = currentItems.asSequence().filter { it.project.id == project?.id }
         .maxByOrNull { it.thread.updatedAt }?.thread?.worktreeBranch
     val slashCommands = selectedCatalog?.slashCommands.orEmpty()
-    val busy = controllerState.active != null
+    val repositories = rememberHomeComposerRepositories(connectionId, project?.id, project?.worktreeBaseBranch)
+    val busy = controllerState.active != null || repositories.state.isPreparing
+    // Closing the composer now would leave new worktrees without a thread.
+    val dismiss = { if (!repositories.state.isPreparing) onDismiss() }
     val unresolvedRuntime = selectedRuntimeId != null && runtimeOptions.none { it.id == selectedRuntimeId }
     val hasLaunchTarget = project != null && (selectedAgent != null || (defaults != null && runtimeOptions.isEmpty()))
     val mentionThreadsForSuggestions = remember(currentItems) { currentItems.map { it.thread } }
@@ -217,22 +222,31 @@ internal fun HomeQuickComposeOverlay(
     LaunchedEffect(prompt) { onPromptDraftChange(prompt) }
     val canStartNow = (prompt.isNotBlank() || queuedMentionSegments.isNotEmpty() || attachments.isNotEmpty()) &&
         !busy && !uploading && state.canSessionOperate && !unresolvedRuntime
+    val start: (RemoteProject) -> Unit = { target ->
+        failed = false
+        scope.launch {
+            repositories.prepare(selectedWorktree) { worktree ->
+                launchHomeQuickCompose(
+                    scope = scope, runtime = runtime, project = target, threadId = threadId,
+                    defaults = defaults, selectedAgent = selectedAgent, catalog = selectedCatalog,
+                    configuration = configuration.copy(runtimeVariant = runtimeVariant), prompt = prompt,
+                    presentationMode = effectiveMode, worktree = worktree, skill = selectedSkill,
+                    mentionSegments = queuedMentionSegments, attachments = attachments,
+                    onFailure = { failed = true },
+                    onStarted = {
+                        repositories.reset()
+                        onPromptDraftChange("")
+                        onDismiss()
+                        onStarted(it)
+                    },
+                )
+            }
+        }
+    }
     LaunchedEffect(autoSubmitOnOpen, hasLaunchTarget, canStartNow) {
         if (autoSubmitOnOpen && !autoSubmitted && hasLaunchTarget && canStartNow && project != null) {
             autoSubmitted = true
-            launchHomeQuickCompose(
-                scope = scope, runtime = runtime, project = project, threadId = threadId,
-                defaults = defaults, selectedAgent = selectedAgent, catalog = selectedCatalog,
-                configuration = configuration.copy(runtimeVariant = runtimeVariant), prompt = prompt,
-                presentationMode = effectiveMode, worktree = selectedWorktree, skill = selectedSkill,
-                mentionSegments = queuedMentionSegments, attachments = attachments,
-                onFailure = { failed = true },
-                onStarted = {
-                    onPromptDraftChange("")
-                    onDismiss()
-                    onStarted(it)
-                },
-            )
+            start(project)
         }
     }
     LaunchedEffect(project?.id) {
@@ -242,7 +256,7 @@ internal fun HomeQuickComposeOverlay(
         }
     }
 
-    HomeQuickComposeSheetShell(centeredModal = centeredModal, onDismiss = onDismiss) {
+    HomeQuickComposeSheetShell(centeredModal = centeredModal, onDismiss = dismiss) {
         if (hasLaunchTarget) {
             val activeProject = checkNotNull(project)
             HomeQuickComposeChipRow(
@@ -254,7 +268,7 @@ internal fun HomeQuickComposeOverlay(
                     selectedAgentKind = it; selectedRuntimeId = null; configurationSelectionKey = null
                     selectedSkill = null; queuedMentionSegments = queuedMentionSegments.filterNot { seg -> seg is RichPromptSegment.Skill }
                 },
-                onDismiss = onDismiss, runtimes = runtimeOptions, selectedRuntime = selectedRuntime,
+                onDismiss = dismiss, runtimes = runtimeOptions, selectedRuntime = selectedRuntime,
                 onRuntimeSelected = { selectedRuntimeId = it.id; selectedPresentationWireValue = it.mode.wireValue },
             )
             val (skillReference, skillSuggestions) = resolveQuickComposeSkillSuggestions(
@@ -303,23 +317,19 @@ internal fun HomeQuickComposeOverlay(
                 onOpenAddMenu = { showingAddMenu = true },
                 onOpenVoice = { showingVoice = true },
                 onStart = {
-                    launchHomeQuickCompose(
-                        scope = scope, runtime = runtime, project = activeProject, threadId = threadId,
-                        defaults = defaults, selectedAgent = selectedAgent, catalog = selectedCatalog,
-                        configuration = configuration.copy(runtimeVariant = runtimeVariant), prompt = prompt,
-                        presentationMode = effectiveMode, worktree = selectedWorktree, skill = selectedSkill,
-                        mentionSegments = queuedMentionSegments, attachments = attachments,
-                        onFailure = { failed = true },
-                        onStarted = {
-                            onPromptDraftChange("")
-                            onDismiss()
-                            onStarted(it)
-                        },
-                    )
+                    start(activeProject)
                 },
             )
+            val showsRepositories = repositories.offersRepositories && selectedWorktree?.path == null
+            if (selectedWorktree?.path == null) {
+                HomeQuickComposeRepositoryRow(
+                    repositories = repositories, canStart = canStartNow,
+                    onPickMode = { showingWorktrees = true }, onRetry = { start(activeProject) },
+                )
+            }
             HomeQuickComposeBranchRow(
                 worktreeBranch = selectedWorktree?.branch, showCommands = slashCommands.isNotEmpty(),
+                showBranch = !showsRepositories,
                 onPickWorktree = { showingWorktrees = true }, onOpenCommands = { showingCommands = true },
             )
             HomeQuickComposeErrors(
@@ -390,8 +400,20 @@ internal fun HomeQuickComposeOverlay(
             onDismiss = { showingVoice = false },
         )
     }
+    if (showingWorktrees && repositories.offersRepositories) {
+        HomeQuickComposeModeSheet(
+            repositories = repositories, worktrees = worktrees, selected = selectedWorktree,
+            onSelectMode = {
+                repositories.setMode(it)
+                selectedWorktreePath = ""
+                showingWorktrees = false
+            },
+            onSelectWorktree = { selectedWorktreePath = it.path.orEmpty(); showingWorktrees = false },
+            onDismiss = { showingWorktrees = false },
+        )
+    }
     HomeQuickComposeSheetHost(
-        showControls = showingControls, showWorktrees = showingWorktrees, showCommands = showingCommands,
+        showControls = showingControls, showWorktrees = showingWorktrees && !repositories.offersRepositories, showCommands = showingCommands,
         catalog = selectedCatalog, configuration = configuration, availableModes = availableModes,
         selectedMode = effectiveMode,
         availableMcpServers = availableMcpServers,
@@ -414,5 +436,6 @@ internal fun HomeQuickComposeOverlay(
             prompt = if (prompt.isBlank()) "${command.invocation} " else "${prompt.trimEnd()} ${command.invocation} "
             selectedSkill = command.skill; showingCommands = false; failed = false
         },
+        allowsWorktreeCreation = repositories::allowsSingleWorktree,
     )
 }

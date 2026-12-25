@@ -43,9 +43,11 @@ import com.poracode.app.chat.RichRequestType
 import com.poracode.app.chat.RichRuntimeItem
 import com.poracode.app.transport.richchat.RequestResolution
 import com.poracode.app.transport.richchat.ThreadGoalUpdate
+import com.poracode.app.model.repositories.AddRepositoryRequest
 import com.poracode.app.ui.components.PoracodeActionButton
 import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.repositories.AddRepositoryRequestContent
 import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.theme.PoracodeIcons
@@ -88,6 +90,15 @@ private fun RichRequestCard(
     resolving: Boolean,
     onResolve: (RequestResolution) -> Unit,
 ) {
+    val addRepository = remember(request) { AddRepositoryRequest.parse(request) }
+    if (addRepository != null) {
+        PoracodeCard {
+            AddRepositoryRequestContent(addRepository, enabled = !resolving, onResolve = { optionId ->
+                onResolve(RichChatUiLogic.requestResolution(request.id.jsonValue, optionId))
+            })
+        }
+        return
+    }
     val colors = PoracodeTheme.colors
     var showDetails by rememberSaveable(request.id.identityKey) { mutableStateOf(false) }
     var showFormSheet by rememberSaveable(request.id.identityKey) { mutableStateOf(false) }

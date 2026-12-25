@@ -57,4 +57,19 @@ describe("optional billed-spend actions", () => {
     render(<UsageProviderRow id="grok" label="Grok" />);
     expect(screen.getByRole("button", { name: "Sign out Grok" })).toBeInTheDocument();
   });
+
+  it("uses the 5m global default for Antigravity while keeping Muse at 15m", () => {
+    render(
+      <>
+        <UsageProviderRow id="antigravity" label="Antigravity" />
+        <UsageProviderRow id="muse" label="Muse Code" />
+      </>,
+    );
+    expect(
+      screen.getByRole("textbox", { name: "Antigravity auto-refresh interval in minutes" }),
+    ).toHaveAttribute("placeholder", "5");
+    expect(
+      screen.getByRole("textbox", { name: "Muse Code auto-refresh interval in minutes" }),
+    ).toHaveAttribute("placeholder", "15");
+  });
 });

@@ -79,19 +79,50 @@ const REVIEWED_2026_10_28 = "2026-10-28";
 const MODELS_2026_10_28: ModelRow[] = [
   ["claude-fable-5-1", 10, 50, 0.25, 12.5, 20, CLAUDE_SOURCE],
   ["claude-fable-5", 10, 50, 1, 12.5, 20, CLAUDE_SOURCE],
-  ["claude-opus-5-5", 4, 20, 0.2, 5, 8, CLAUDE_SOURCE],
   ["claude-opus-5", 5, 25, 0.5, 6.25, 10, CLAUDE_SOURCE],
   ["claude-opus-4-8", 5, 25, 0.5, 6.25, 10, CLAUDE_SOURCE],
-  ["claude-sonnet-5-5", 2, 10, 0.1, 2.5, 4, CLAUDE_SOURCE],
   ["claude-sonnet-5", 2, 10, 0.2, 2.5, 4, CLAUDE_SOURCE],
-  ["gpt-6-astra", 10, 50, 1, 0, 0, OPENAI_SOURCE],
-  ["gpt-6.1-sol", 2, 10, 0.1, 0, 0, OPENAI_SOURCE],
-  ["gpt-6.1-terra", 1, 5, 0.05, 0, 0, OPENAI_SOURCE],
-  ["gpt-6-sol", 2, 10, 0.2, 0, 0, OPENAI_SOURCE],
-  ["gpt-6-luna", 0.1, 0.5, 0.01, 0, 0, OPENAI_SOURCE],
   ["gpt-5.6-sol", 4, 20, 0.4, 0, 0, OPENAI_SOURCE],
   ["gpt-5.6-terra", 2, 12, 0.2, 0, 0, OPENAI_SOURCE],
   ["gpt-5.6-luna", 0.2, 1.2, 0.02, 0, 0, OPENAI_SOURCE],
+];
+
+// Models launched before the 2026-10-28 review whose published launch-day
+// Standard rates did not change between launch and review.
+const MODELS_LAUNCHED_2026_09_03: ModelRow[] = [
+  ["gpt-6-astra", 10, 50, 1, 0, 0, OPENAI_SOURCE],
+  ["gpt-6-sol", 2, 10, 0.2, 0, 0, OPENAI_SOURCE],
+  ["gpt-6-luna", 0.1, 0.5, 0.01, 0, 0, OPENAI_SOURCE],
+];
+const MODELS_LAUNCHED_2026_09_22: ModelRow[] = [
+  ["claude-opus-5-5", 4, 20, 0.2, 5, 8, CLAUDE_SOURCE],
+];
+const MODELS_LAUNCHED_2026_09_28: ModelRow[] = [
+  ["claude-sonnet-5-5", 2, 10, 0.1, 2.5, 4, CLAUDE_SOURCE],
+];
+const MODELS_LAUNCHED_2026_09_29: ModelRow[] = [
+  ["gpt-6.1-sol", 2, 10, 0.1, 0, 0, OPENAI_SOURCE],
+  ["gpt-6.1-terra", 1, 5, 0.05, 0, 0, OPENAI_SOURCE],
+];
+const MODELS_LAUNCHED_2026_10_01: ModelRow[] = [
+  [
+    "claude-haiku-5-5",
+    0.1,
+    0.5,
+    0.01,
+    0.125,
+    0.2,
+    CLAUDE_SOURCE,
+    undefined,
+    {
+      thresholdTokens: 100_000,
+      input: 0.5,
+      output: 2.5,
+      cacheRead: 0.05,
+      cacheWrite: 0.625,
+      cacheWrite1h: 1,
+    },
+  ],
 ];
 
 // Multi-provider list-rate snapshot expanding coverage across OpenAI, Anthropic,
@@ -143,10 +174,6 @@ const MODELS_2026_11_21: ModelRow[] = [
   ["o4-mini", 1.1, 4.4, 0.275, 0, 0, OPENAI_SOURCE],
 
   // Google Gemini & Antigravity models (including >200k long-context tiers)
-  ["gemini-4-carbon", 2, 10, 0.1, 0, 0, GEMINI_SOURCE],
-  ["gemini-4-neon", 3, 15, 0.15, 0, 0, GEMINI_SOURCE],
-  ["gemini-4-argon", 2, 10, 0.1, 0, 0, GEMINI_SOURCE],
-  ["gemini-4-hydrogen", 1.5, 7.5, 0.075, 0, 0, GEMINI_SOURCE],
   ["gemini-3.8-flash", 0.75, 3.75, 0.075, 0, 0, GEMINI_SOURCE],
   ["gemini-3.6-flash", 0.75, 3.75, 0.075, 0, 0, GEMINI_SOURCE],
   ["gemini-3.5-flash", 0.75, 3.75, 0.075, 0, 0, GEMINI_SOURCE],
@@ -251,24 +278,6 @@ const MODELS_2026_11_21: ModelRow[] = [
   ["gemini-2.0-flash-lite", 0.075, 0.3, 0, 0, 0, GEMINI_SOURCE],
 
   // xAI Grok models (including >200k long-context tiers)
-  [
-    "grok-4.7",
-    2,
-    6,
-    0.5,
-    0,
-    0,
-    XAI_SOURCE,
-    undefined,
-    {
-      thresholdTokens: 200_000,
-      input: 4,
-      output: 12,
-      cacheRead: 1,
-      cacheWrite: 0,
-      cacheWrite1h: 0,
-    },
-  ],
   // Grok Build / CLI Fast tier: the same model on faster infrastructure at
   // 2x standard rates (1.5x on long-context requests). Plan-billed, so this
   // is an API-equivalent list estimate, not an invoice.
@@ -412,7 +421,6 @@ const MODELS_2026_11_21: ModelRow[] = [
 
   // DeepSeek models (standard peak list rates)
   ["deepseek-flash", 0.3, 1.2, 0.006, 0, 0, DEEPSEEK_SOURCE],
-  ["deepseek-v4.1-flash", 0.3, 1.2, 0.006, 0, 0, DEEPSEEK_SOURCE],
   ["deepseek-v4-flash", 0.3, 1.2, 0.006, 0, 0, DEEPSEEK_SOURCE],
   ["deepseek-v4-flash-vision-exp", 0.3, 1.2, 0.006, 0, 0, DEEPSEEK_SOURCE],
   ["deepseek-v4-pro", 1.32, 3.96, 0.044, 0, 0, DEEPSEEK_SOURCE],
@@ -509,6 +517,57 @@ const MODELS_LAUNCHED_2026_11_17: ModelRow[] = [
   ["gpt-6.2-astra", 8, 40, 0.4, 0, 0, OPENAI_SOURCE],
 ];
 
+// Launch-day standard rates for models released before the 2026-11-21 review.
+const MODELS_LAUNCHED_2026_09_21: ModelRow[] = [
+  [
+    "grok-4.7",
+    2,
+    6,
+    0.5,
+    0,
+    0,
+    XAI_SOURCE,
+    undefined,
+    {
+      thresholdTokens: 200_000,
+      input: 4,
+      output: 12,
+      cacheRead: 1,
+      cacheWrite: 0,
+      cacheWrite1h: 0,
+    },
+  ],
+];
+const MODELS_LAUNCHED_2026_10_17: ModelRow[] = [
+  ["deepseek-v4.1-flash", 0.3, 1.2, 0.006, 0, 0, DEEPSEEK_SOURCE],
+];
+const MODELS_LAUNCHED_2026_11_12: ModelRow[] = [
+  ["gemini-4-carbon", 2, 10, 0.1, 0, 0, GEMINI_SOURCE],
+  ["gemini-4-argon", 2, 10, 0.1, 0, 0, GEMINI_SOURCE],
+  ["gemini-4-hydrogen", 1.5, 7.5, 0.075, 0, 0, GEMINI_SOURCE],
+];
+const MODELS_LAUNCHED_2026_11_18: ModelRow[] = [
+  ["gemini-4-neon", 3, 15, 0.15, 0, 0, GEMINI_SOURCE],
+];
+
+// December 2026 review: new flagship releases and verified December 1 rate
+// update for Gemini 4 Carbon / Argon ($2/$10 intro -> $4/$20 standard).
+const REVIEWED_2026_12_25 = "2026-12-25";
+const MODELS_LAUNCHED_2026_11_23: ModelRow[] = [["glm-5.4", 1.4, 4.4, 0.26, 0, 0, ZAI_SOURCE]];
+const MODELS_EFFECTIVE_2026_12_01: ModelRow[] = [
+  ["gemini-4-carbon", 4, 20, 0.2, 0, 0, GEMINI_SOURCE],
+  ["gemini-4-argon", 4, 20, 0.2, 0, 0, GEMINI_SOURCE],
+  ["gpt-6.2-cyber", 40, 200, 2, 0, 0, OPENAI_SOURCE],
+];
+const MODELS_LAUNCHED_2026_12_11: ModelRow[] = [["gpt-6.3-astra", 8, 40, 0.4, 0, 0, OPENAI_SOURCE]];
+const MODELS_LAUNCHED_2026_12_18: ModelRow[] = [
+  ["gemini-helium", 1.5, 7.5, 0.075, 0, 0, GEMINI_SOURCE],
+];
+const MODELS_LAUNCHED_2026_12_21: ModelRow[] = [
+  ["claude-opus-5-6", 4, 20, 0.2, 5, 8, CLAUDE_SOURCE],
+  ["claude-sonnet-5-6", 2, 10, 0.1, 2.5, 4, CLAUDE_SOURCE],
+];
+
 function snapshots(
   reviewed: string,
   rows: ModelRow[],
@@ -544,10 +603,24 @@ function snapshots(
 
 export const HISTORICAL_PRICES: readonly HistoricalPrice[] = [
   ...snapshots(REVIEWED, MODELS),
+  ...snapshots(REVIEWED_2026_10_28, MODELS_LAUNCHED_2026_09_03, "2026-09-03"),
+  ...snapshots(REVIEWED_2026_10_28, MODELS_LAUNCHED_2026_09_22, "2026-09-22"),
+  ...snapshots(REVIEWED_2026_10_28, MODELS_LAUNCHED_2026_09_28, "2026-09-28"),
+  ...snapshots(REVIEWED_2026_10_28, MODELS_LAUNCHED_2026_09_29, "2026-09-29"),
   ...snapshots(REVIEWED_2026_10_28, MODELS_2026_10_28),
+  ...snapshots(REVIEWED_2026_11_21, MODELS_LAUNCHED_2026_09_21, "2026-09-21"),
+  ...snapshots(REVIEWED_2026_11_21, MODELS_LAUNCHED_2026_10_01, "2026-10-01"),
+  ...snapshots(REVIEWED_2026_11_21, MODELS_LAUNCHED_2026_10_17, "2026-10-17"),
   ...snapshots(REVIEWED_2026_11_21, MODELS_LAUNCHED_2026_11_09, LAUNCH_2026_11_09),
+  ...snapshots(REVIEWED_2026_11_21, MODELS_LAUNCHED_2026_11_12, "2026-11-12"),
   ...snapshots(REVIEWED_2026_11_21, MODELS_LAUNCHED_2026_11_17, LAUNCH_2026_11_17),
+  ...snapshots(REVIEWED_2026_11_21, MODELS_LAUNCHED_2026_11_18, "2026-11-18"),
   ...snapshots(REVIEWED_2026_11_21, MODELS_2026_11_21),
+  ...snapshots(REVIEWED_2026_12_25, MODELS_LAUNCHED_2026_11_23, "2026-11-23"),
+  ...snapshots(REVIEWED_2026_12_25, MODELS_EFFECTIVE_2026_12_01, "2026-12-01"),
+  ...snapshots(REVIEWED_2026_12_25, MODELS_LAUNCHED_2026_12_11, "2026-12-11"),
+  ...snapshots(REVIEWED_2026_12_25, MODELS_LAUNCHED_2026_12_18, "2026-12-18"),
+  ...snapshots(REVIEWED_2026_12_25, MODELS_LAUNCHED_2026_12_21, "2026-12-21"),
 ];
 
 /** Pre-indexed default price snapshots grouped by model, sorted newest-first. */
@@ -631,6 +704,32 @@ const KNOWN_PROVIDER_PREFIXES = [
 const BEDROCK_VERSION_SUFFIX_RE = /-v\d+:\d+$/;
 const CURSOR_VARIANT_SUFFIX_RE =
   /(?:-thinking)?(?:-(?:none|minimal|low|medium|high|xhigh|max))?(?:-fast)?$/;
+const MUSE_VERSION_SUFFIX_RE = /(?:-full)?-1\.0$/;
+
+/** Swap single-digit minor version separators (`5-5` <-> `5.5`) without touching dates. */
+function minorVersionVariant(id: string, from: "-" | ".", to: "-" | "."): string {
+  if (!id.includes(from)) return id;
+  let out = "";
+  for (let i = 0; i < id.length; i++) {
+    const ch = id[i]!;
+    if (
+      ch === from &&
+      i > 0 &&
+      i + 1 < id.length &&
+      id[i - 1]! >= "0" &&
+      id[i - 1]! <= "9" &&
+      id[i + 1]! >= "0" &&
+      id[i + 1]! <= "9" &&
+      !(i >= 2 && id[i - 2]! >= "0" && id[i - 2]! <= "9") &&
+      !(i + 2 < id.length && id[i + 2]! >= "0" && id[i + 2]! <= "9")
+    ) {
+      out += to;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
 
 function unwrapRouteTupleModelId(raw: string): string {
   if (!raw.startsWith("[") || !raw.endsWith("]")) return raw;
@@ -677,11 +776,22 @@ export function candidateHistoricalModelIds(model: string | undefined): string[]
   push(trimmed);
 
   let unwrapped = trimmed;
+  let strippedKnownPrefix = false;
   for (const prefix of KNOWN_PROVIDER_PREFIXES) {
     if (unwrapped.startsWith(prefix)) {
       unwrapped = unwrapped.slice(prefix.length);
       push(unwrapped);
+      strippedKnownPrefix = true;
       break;
+    }
+  }
+  // OpenCode and custom gateways wrap exact model IDs in user/plan namespaces
+  // such as `google-ai-plan/gemini-4-neon` or `zai-coding-plan/glm-5.4`.
+  if (!strippedKnownPrefix) {
+    const slash = unwrapped.indexOf("/");
+    if (slash > 0 && slash === unwrapped.lastIndexOf("/")) {
+      unwrapped = unwrapped.slice(slash + 1);
+      push(unwrapped);
     }
   }
 
@@ -692,10 +802,29 @@ export function candidateHistoricalModelIds(model: string | undefined): string[]
     push(unwrapped);
   }
 
-  // Also strip Cursor-style effort/thinking suffixes (e.g. "claude-opus-4-6-thinking-high").
+  // Also strip Cursor/Devin-style effort/thinking suffixes (e.g. "claude-opus-4-6-thinking-high").
   const strippedVariant = unwrapped.replace(CURSOR_VARIANT_SUFFIX_RE, "");
   if (strippedVariant && strippedVariant !== unwrapped) {
-    push(strippedVariant);
+    unwrapped = strippedVariant;
+    push(unwrapped);
+  }
+
+  // Muse desktop emits `-full-1.0` / `-1.0` suffixes on cataloged Muse models.
+  if (unwrapped.startsWith("muse-")) {
+    const strippedMuse = unwrapped.replace(MUSE_VERSION_SUFFIX_RE, "");
+    if (strippedMuse && strippedMuse !== unwrapped) {
+      unwrapped = strippedMuse;
+      push(unwrapped);
+    }
+  }
+
+  // Bridge hyphen vs dot minor version IDs across first-party APIs, Devin, and OpenRouter
+  // (e.g. `claude-haiku-5-5` <-> `claude-haiku-5.5`, `gpt-6-2-astra` -> `gpt-6.2-astra`).
+  for (const base of [...candidates]) {
+    const dotted = minorVersionVariant(base, "-", ".");
+    if (dotted !== base) push(dotted);
+    const hyphenated = minorVersionVariant(base, ".", "-");
+    if (hyphenated !== base) push(hyphenated);
   }
 
   return candidates;

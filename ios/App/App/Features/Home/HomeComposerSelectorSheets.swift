@@ -7,6 +7,8 @@ extension HomeQuickComposeView {
   func selectorSheet(_ destination: HomeComposerSelector) -> some View {
     if destination == .crew {
       crewRosterSheet
+    } else if destination == .repositories {
+      repositorySheet
     } else {
     NavigationStack(path: $draft.selectorPath) {
       Group {
@@ -33,7 +35,7 @@ extension HomeQuickComposeView {
       case .model: modelRows
       case .add: addRows
       case .controls: configurationRows
-      case .crew: EmptyView()
+      case .crew, .repositories: EmptyView()
       }
     }
     .poracodeGroupedListTheme()
@@ -341,9 +343,9 @@ extension HomeQuickComposeView {
       .poracodeDrawerRowSurface()
     }
 
-    if launchSeed == nil {
+    if launchSeed == nil, repositoryControl != .branchOnly {
       Section(HomeStrings.worktreeMode) {
-        ForEach(HomeComposerWorktree.allCases) { option in
+        ForEach(worktreeModes) { option in
           Button {
             draft.worktreeSelection = option
             if option == .branch, draft.branchSelection?.reusesWorktree == true {
@@ -351,13 +353,13 @@ extension HomeQuickComposeView {
             }
             rememberComposerSelection()
           } label: {
-            selectorRow(option.label, icon: option.icon, selected: draft.worktreeSelection == option)
+            selectorRow(option.label, icon: option.icon, selected: worktreeMode == option)
           }
           .buttonStyle(.plain)
           .poracodeDrawerRowSurface()
         }
 
-        NavigationLink(value: HomeComposerDestination.branches) {
+        if repositoryControl == .none { NavigationLink(value: HomeComposerDestination.branches) {
           HStack(spacing: 12) {
             Image(
               systemName: draft.branchSelection?.reusesWorktree == true
@@ -371,8 +373,9 @@ extension HomeQuickComposeView {
           }
         }
         .poracodeDrawerRowSurface()
+        }
 
-        if draft.worktreeSelection != .branch, draft.branchSelection?.reusesWorktree != true {
+        if worktreeMode != .branch, draft.branchSelection?.reusesWorktree != true {
           TextField(GitOperationsStrings.branchName, text: $draft.worktreeBranchName)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -469,6 +472,7 @@ extension HomeComposerSelector {
     switch self {
     case .project: [.fraction(0.56), .large]
     case .add, .model, .controls, .crew: [.large]
+    case .repositories: [.medium, .large]
     }
   }
 }

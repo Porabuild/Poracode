@@ -11,6 +11,8 @@ import {
 } from "@/renderer/components/common/mobileSheetStack";
 import { SettingsSidebar } from "./parts/SettingsSidebar";
 import { MobileProjectSettingsIndex } from "./parts/MobileProjectSettingsIndex";
+import { useHasRepositoriesSection } from "./parts/AddRepositoryRow";
+import { RepositoriesSection } from "./parts/RepositoriesSection";
 import { GeneralSection } from "./parts/GeneralSection";
 import { ScriptsSection } from "./parts/ScriptsSection";
 import { ActionsSection } from "./parts/ActionsSection";
@@ -44,6 +46,7 @@ export function ProjectSettingsOverlay(props: {
     (s) => s.projects.find((p) => p.id === projectId)?.name ?? t`Project`,
   );
   const showsScopeBar = useProjectEnvironmentMachines(projectId).length > 1;
+  const hasRepositories = useHasRepositoriesSection(projectId);
   const [activeSection, setActiveSection] = useState<ProjectSettingsSection>(
     props.initialSection ?? "general",
   );
@@ -74,23 +77,27 @@ export function ProjectSettingsOverlay(props: {
   const sectionTitle =
     activeSection === "general"
       ? t`General`
-      : activeSection === "worktrees"
-        ? t`Worktrees`
-        : activeSection === "actions"
-          ? t`Actions`
-          : activeSection === "skills"
-            ? t`Skills`
-            : activeSection === "memory"
-              ? t`Memory`
-              : activeSection === "mcp"
-                ? t`MCP Servers`
-                : activeSection === "plugins"
-                  ? t`Plugins`
-                  : t`Search`;
+      : activeSection === "repositories"
+        ? t`Repositories`
+        : activeSection === "worktrees"
+          ? t`Worktrees`
+          : activeSection === "actions"
+            ? t`Actions`
+            : activeSection === "skills"
+              ? t`Skills`
+              : activeSection === "memory"
+                ? t`Memory`
+                : activeSection === "mcp"
+                  ? t`MCP Servers`
+                  : activeSection === "plugins"
+                    ? t`Plugins`
+                    : t`Search`;
 
   const sectionBody =
     activeSection === "general" ? (
       <GeneralSection projectId={projectId} />
+    ) : activeSection === "repositories" ? (
+      <RepositoriesSection projectId={projectId} />
     ) : activeSection === "worktrees" ? (
       <ScriptsSection projectId={projectId} />
     ) : activeSection === "actions" ? (
@@ -159,13 +166,17 @@ export function ProjectSettingsOverlay(props: {
       sidebar={
         <SettingsSidebar
           activeSection={activeSection}
+          hasRepositories={hasRepositories}
           onSectionChange={openSection}
           onClose={onClose}
         />
       }
       content={
         compactLayout && compactPage === "index" ? (
-          <MobileProjectSettingsIndex onOpenSection={openSection} />
+          <MobileProjectSettingsIndex
+            hasRepositories={hasRepositories}
+            onOpenSection={openSection}
+          />
         ) : compactLayout ? (
           <div
             className={`m-settings__body${activeSection === "actions" ? " m-settings__body--actions" : ""}`}

@@ -763,6 +763,7 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
         ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
         ...(input.worktreeBranch ? { worktreeBranch: input.worktreeBranch } : {}),
         ...(input.isNewWorktree ? { isNewWorktree: true } : {}),
+        ...(input.repositories ? { repositories: input.repositories } : {}),
         ...(input.title ? { title: input.title } : {}),
         ...(input.groupId ? { groupId: input.groupId } : {}),
         ...(input.groupName ? { groupName: input.groupName } : {}),
