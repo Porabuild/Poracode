@@ -390,12 +390,12 @@ msgstr "{0} en cola para actualizar a v{1}"
 msgid "{0} reasoning"
 msgstr "Razonamiento de {0}"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
 msgid "{0} run"
 msgstr "{0} ejecución"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #. placeholder {0}: runs.length
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
@@ -423,7 +423,6 @@ msgstr "{0} omitidas"
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 msgid "{0} tokens"
 msgstr "{0} tokens"
 
@@ -1346,10 +1345,6 @@ msgstr "Cancelar fusión"
 msgid "About"
 msgstr "Acerca de"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "About account billing cycles"
-msgstr "Acerca de los ciclos de facturación de cuentas"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "About context length"
 msgstr "Acerca de la longitud de contexto"
@@ -1377,10 +1372,6 @@ msgstr "Acerca de los proyectos remotos"
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "About SSH connections"
 msgstr "Acerca de las conexiones SSH"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "About subscription bill"
-msgstr "Acerca de la factura de suscripción"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About the served model ID"
@@ -1426,10 +1417,6 @@ msgstr "Inspector de accesibilidad"
 msgid "Account"
 msgstr "Cuenta"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account billing cycles"
-msgstr "Ciclos de facturación de cuentas"
-
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Account changes apply to new threads."
 msgstr "Los cambios de cuenta se aplican a los hilos nuevos."
@@ -1450,10 +1437,6 @@ msgstr "Opciones de cuenta"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Account sharing and launch defaults."
 msgstr "Uso compartido de cuentas y valores predeterminados de inicio."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account-wide · current cycle"
-msgstr "Toda la cuenta · ciclo actual"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -3051,10 +3034,6 @@ msgstr "Mejor (Whisper base)"
 msgid "Better status updates while agents run."
 msgstr "Mejores actualizaciones de estado mientras los agentes se ejecutan."
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Billed spend"
-msgstr "Gasto facturado"
-
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Binary"
@@ -3398,7 +3377,6 @@ msgstr "caché"
 msgid "Cache hit"
 msgstr "Aciertos de caché"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache read"
@@ -3408,7 +3386,6 @@ msgstr "Lectura de caché"
 msgid "Cache savings"
 msgstr "Ahorro de caché"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache write"
@@ -3449,65 +3426,32 @@ msgid "Can't use this model selection on that surface"
 msgstr "No se puede usar esta selección de modelo en esta interfaz"
 
 #: src/renderer/components/common/ConfirmationPopover.tsx
-#: src/renderer/components/common/ConfirmDialog.tsx
-#: src/renderer/components/common/FeedbackDialog.tsx
-#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+#: src/renderer/components/common/dialogPrimitives.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
-#: src/renderer/components/mcp/McpServerEditor.tsx
-#: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
-#: src/renderer/components/repositories/MoveThreadDialog.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
-#: src/renderer/components/skills/SkillViewModal.tsx
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/components/thread/ChatPane/ConversationSearchJump.tsx
-#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
-#: src/renderer/components/thread/ThreadForkDialog.tsx
-#: src/renderer/components/thread/ThreadGoalControls.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanCommentCard.tsx
-#: src/renderer/components/workspace/WorkspaceNameDialog.tsx
-#: src/renderer/pwa/push/WebPushPermissionPrompt.tsx
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
-#: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
-#: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/GitReviewOverlay/parts/DiffAnnotationView.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
-#: src/renderer/views/MainView/parts/AppOverlays.tsx
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
-#: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
-#: src/renderer/views/MainView/parts/PullFromSourceDialog.tsx
-#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
-#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
-#: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
-#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrEditSheet.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.tsx
-#: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -3628,6 +3572,10 @@ msgstr "carrusel"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Categories cover {0} of {1} retained tokens. Missing categories, prices and older history remain unknown."
 msgstr "Las categorías cubren {0} de {1} tokens conservados. Las categorías, los precios y el historial anterior que faltan siguen siendo desconocidos."
+
+#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+msgid "categorized"
+msgstr "categorizados"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -4383,7 +4331,6 @@ msgstr "Clonando…"
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalLayout.tsx
-#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
@@ -5594,10 +5541,6 @@ msgid "Cost history is unavailable from this host."
 msgstr "El historial de costes no está disponible en este host."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Cost source"
-msgstr "Origen del coste"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cost trend"
 msgstr "Tendencia de costes"
 
@@ -5885,14 +5828,6 @@ msgstr "No se pudo cambiar el modo de memoria de este hilo."
 #: src/renderer/components/skills/SkillViewModal.tsx
 msgid "Couldn't update the skill."
 msgstr "No se pudo actualizar el skill."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage"
-msgstr "Cobertura"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage across reported currencies"
-msgstr "Cobertura de las monedas declaradas"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -8012,12 +7947,8 @@ msgid "Estimated at list prices. Some usage has no known price."
 msgstr "Estimado con precios de lista. Parte del uso no tiene precio conocido."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates and provider-reported costs are separate views of usage; do not add them together. Subscription invoices are not collected."
-msgstr "Las estimaciones y los costes informados por el proveedor son vistas separadas del uso; no los sumes. No se recopilan facturas de suscripción."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
-msgstr "Las estimaciones usan tarifas de lista en USD guardadas y fechadas para identificadores de modelo exactos a velocidad estándar de API. Excluyen suscripciones, descuentos negociados, suplementos de velocidad, herramientas e impuestos. Los precios nunca se aplican a fechas anteriores a su primera referencia verificada."
+msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
+msgstr "Las estimaciones aplican tarifas de lista API en USD guardadas y fechadas por millón de tokens y excluyen suscripciones, descuentos, herramientas e impuestos."
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -10139,10 +10070,6 @@ msgstr "Contraseñas importadas: {0}. Cookies importadas: {1}."
 msgid "Imported session"
 msgstr "Sesión importada"
 
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Imported sessions contribute only recorded usage. Deleted threads keep their ledger history. Account dashboard snapshots and external log estimates are not added, preventing overlapping totals across hosts or accounts."
-msgstr "Las sesiones importadas solo aportan el uso registrado. Los hilos eliminados conservan su historial de uso. No se suman las capturas del panel de cuenta ni las estimaciones de registros externos, para evitar totales superpuestos entre hosts o cuentas."
-
 #: src/renderer/components/changelog/ChangelogView.tsx
 msgid "Improved"
 msgstr "Mejorado"
@@ -10274,7 +10201,6 @@ msgstr "Inicializar repositorio"
 msgid "Inner display"
 msgstr "Pantalla interior"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Input"
@@ -11137,10 +11063,6 @@ msgstr "La vista previa en directo no está disponible. Reinténtalo o usa captu
 #: src/renderer/components/thread/LiveStreamCapacityAlert.tsx
 msgid "Live updates are paused for {droppedRuntimeThreadCount, plural, one {# thread} other {# threads}} because this window exceeds the {MANAGED_ITEM_INTERESTS_MAX}-thread live streaming limit. Close or reopen a thread to resume the paused ones."
 msgstr "Las actualizaciones en vivo están en pausa para {droppedRuntimeThreadCount, plural, one {# hilo} other {# hilos}} porque esta ventana supera el límite de {MANAGED_ITEM_INTERESTS_MAX} hilos en transmisión en vivo. Cierra o vuelve a abrir un hilo para reanudar los que están en pausa."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Live usage reported by connected provider accounts for their active billing cycle. Includes activity outside Poracode and is kept separate from ledger totals above."
-msgstr "Uso en vivo reportado por las cuentas de proveedores conectadas para su ciclo de facturación activo. Incluye actividad fuera de Poracode y se mantiene separado de los totales del registro anteriores."
 
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "Live voice"
@@ -14199,6 +14121,7 @@ msgstr "Abrir carpeta"
 msgid "Open for this thread"
 msgstr "Abierto para este hilo"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorModal.tsx
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorToolbar.tsx
 msgid "Open fullscreen"
 msgstr "Abrir en pantalla completa"
@@ -14613,7 +14536,6 @@ msgstr "Pantalla exterior"
 msgid "Outlook"
 msgstr "Outlook"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Output"
@@ -14803,8 +14725,17 @@ msgid "Part of this conversation's history was lost on the server and could not 
 msgstr "Parte del historial de esta conversación se perdió en el servidor y no se pudo mostrar. Se ven afectados al menos {refusedEvents} eventos / {refusedBytes} bytes."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Partial"
 msgstr "Parcial"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — covers part of recorded usage"
+msgstr "Parcial — cubre parte del uso registrado"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — includes unpriced tokens"
+msgstr "Parcial — incluye tokens sin precio"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
@@ -17211,10 +17142,6 @@ msgstr "Restablecer zoom"
 msgid "resets in {countdown}"
 msgstr "se restablece en {countdown}"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Resets in {resetLabel}"
-msgstr "Se reinicia en {resetLabel}"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserHost.tsx
 msgid "Resize browser drawer"
 msgstr "Redimensionar cajón del navegador"
@@ -18585,10 +18512,6 @@ msgstr "Seleccionar {0} de {1}"
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Select {serverName} from {providerLabel}"
 msgstr "Seleccionar {serverName} de {providerLabel}"
-
-#: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-msgid "Select a device to view these details."
-msgstr "Selecciona un dispositivo para ver estos detalles."
 
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorModal.tsx
 msgid "Select a file from the tree"
@@ -20279,10 +20202,6 @@ msgstr "Enviar formulario de Git"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Submit review"
 msgstr "Enviar revisión"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Subscription bill"
-msgstr "Factura de suscripción"
 
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
@@ -22445,11 +22364,6 @@ msgstr "Tokens"
 msgid "Tokens by type"
 msgstr "Tokens por tipo"
 
-#. placeholder {0}: tokens!.providers.map((p) => p.label).join(", ")
-#: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
-msgid "Tokens from {0}"
-msgstr "Tokens de {0}"
-
 #: src/renderer/components/crew/CrewMemberRow.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "Indicación de no editar archivos. No se aplica."
@@ -22494,12 +22408,10 @@ msgstr "Total"
 msgid "Total installs"
 msgstr "Instalaciones totales"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total prompts"
 msgstr "Total de prompts"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total threads"
 msgstr "Total de hilos"
@@ -23595,10 +23507,6 @@ msgstr "Uso desconocido"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Usage: /goal edit <objective>"
 msgstr "Uso: /goal edit <objective>"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "USD per million tokens"
-msgstr "USD por millón de tokens"
 
 #. placeholder {0}: branch.name
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx

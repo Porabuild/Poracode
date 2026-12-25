@@ -108,7 +108,7 @@ function makeTokens(overrides: Partial<ProfileTokenStats>): ProfileTokenStats {
 }
 
 describe("mergeProfileCoreStats", () => {
-  it("does not invent global winners or complete plugin rankings from legacy summaries", () => {
+  it("merges top skills and MCPs across devices without inventing global hour/reasoning winners from legacy summaries", () => {
     const a = makeCore({});
     const b = makeCore({ device: makeDevice("dev-b", "Remote") });
     a.insights.mostActiveHour = { hour: 10, label: "10 AM", count: 10 };
@@ -121,8 +121,10 @@ describe("mergeProfileCoreStats", () => {
     const merged = mergeProfileCoreStats([a, b]);
     expect(merged.insights.mostActiveHour).toBeUndefined();
     expect(merged.insights.topReasoning).toBeUndefined();
-    expect(merged.incompleteDetails?.skills).toBe(true);
-    expect(merged.skills).toEqual([]);
+    expect(merged.skills).toEqual([
+      { name: "verify", displayName: "verify", kind: "skill", runCount: 10 },
+    ]);
+    expect(merged.insights.skillsExplored).toBe(9);
     expect(merged.insights.totalSkillsUsed).toBe(100);
     expect(mergeProfileCoreStats([a]).insights).toEqual(a.insights);
   });
@@ -249,10 +251,13 @@ describe("mergeProfileCoreStats", () => {
     expect(merged.insights.fastModePercent).toBe(20);
     expect(merged.insights.mostActiveHour).toBeUndefined();
     expect(merged.insights.topReasoning).toBeUndefined();
-    expect(merged.skills).toEqual([]);
-    expect(merged.incompleteDetails?.skills).toBe(true);
-    expect(merged.mcps).toEqual([]);
-    expect(merged.incompleteDetails?.mcps).toBe(true);
+    expect(merged.skills).toEqual([
+      { name: "verify", displayName: "verify", kind: "skill", runCount: 5 },
+    ]);
+    expect(merged.mcps).toEqual([
+      { name: "linear", displayName: "Linear", kind: "mcp", runCount: 8 },
+      { name: "github", displayName: "GitHub", kind: "mcp", runCount: 5 },
+    ]);
     expect(merged.aiActions).toEqual([
       { type: "commit", label: "AI commits", count: 7 },
       { type: "pr", label: "AI pull requests", count: 1 },

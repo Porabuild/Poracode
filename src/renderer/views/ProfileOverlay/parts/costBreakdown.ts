@@ -57,15 +57,6 @@ export function providerColor(providerKey: string): string {
   return SERIES_PALETTE[hash % SERIES_PALETTE.length]!;
 }
 
-const MODEL_KEY_SEPARATOR = String.fromCharCode(0x1f);
-
-/** Extract the base provider key from a `modelKey` (`"provider:work\x1fmodel"` -> `"provider"`). */
-export function providerKeyFromModelKey(key: string): string | undefined {
-  const sep = key.indexOf(MODEL_KEY_SEPARATOR);
-  if (sep <= 0) return undefined;
-  return baseAgentKind(key.slice(0, sep));
-}
-
 /** Prompt cache hit rate (cache reads / total input including reads and writes). */
 export function cacheHitRate(totals: ProfileCostTotals): number | null {
   if (totals.categorizedTokens <= 0) return null;

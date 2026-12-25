@@ -3,7 +3,6 @@ import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Button } from "@/renderer/components/common/Button";
 import { Input } from "@/renderer/components/common/Input";
-import { LightballTabs } from "@/renderer/components/common/LightballTabs";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import type { ProfileData, ProfileSelection } from "@/renderer/views/ProfileOverlay/useProfileData";
 import { ProfileSettings } from "@/renderer/views/SettingsOverlay/parts/ProfileSettings";
@@ -28,10 +27,6 @@ vi.mock("@/renderer/adaptiveLayout", () => ({
 
 vi.mock("@/renderer/components/providers/ProviderIcon", () => ({
   ProviderIcon: () => <span />,
-}));
-
-vi.mock("@/renderer/components/providers/useProviderUsageHydration", () => ({
-  useProviderUsageHydration: vi.fn<(enabled?: boolean) => void>(),
 }));
 
 vi.mock("@/renderer/views/ProfileOverlay/useProfileData", async (importOriginal) => ({
@@ -168,7 +163,6 @@ vi.mock("@/renderer/views/ProfileOverlay/useProfileData", async (importOriginal)
 vi.mock("@/renderer/components/common", () => ({
   Button,
   Input,
-  LightballTabs,
   PixelLoader: () => <span>loading</span>,
   Select: ({
     options,
@@ -204,11 +198,6 @@ afterEach(() => {
 
 function choose(label: string, value: string) {
   fireEvent.change(screen.getByRole("combobox", { name: label }), { target: { value } });
-}
-function chooseReportedCurrency(currency: string) {
-  choose("Cost source", "reported");
-  const picker = screen.queryByRole("combobox", { name: "Currency" });
-  if (picker) fireEvent.change(picker, { target: { value: currency } });
 }
 
 function reportedStats(amount: number, currency: string): ProfileCostStats {
@@ -246,28 +235,23 @@ it.each([
   "formats %s %s with native minor units and sub-cent precision",
   (amount, currency, expected) => {
     render(<CostHistory stats={reportedStats(amount, currency)} loading={false} locale="en" />);
-    expect(screen.getByText("Provider-reported cost").nextElementSibling?.textContent).toBe(
-      expected,
-    );
+    expect(screen.getByTestId("profile-cost-total").textContent).toBe(expected);
   },
 );
 
-it("shows a known zero-token observation as zero while an unobserved day stays unknown", () => {
+it("shows a known zero-token observation as zero while an unobserved day stays unknown without redundant controls", () => {
   const stats = reportedStats(0, "USD");
   stats.days.unshift({
     day: "2026-10-16",
     totals: { ...stats.totals, observedSamples: 0, observed: [] },
   });
   render(<CostHistory stats={stats} loading={false} locale="en" />);
-  expect(screen.getByText("Provider-reported cost").nextElementSibling?.textContent).toBe("$0.00");
-  expect(screen.getByText("API-equivalent estimate").nextElementSibling?.textContent).toBe(
-    "Unknown",
-  );
-  expect(screen.getByText("Subscription bill").nextElementSibling?.textContent).toBe("Unknown");
+  expect(screen.queryByRole("combobox", { name: "Cost source" })).toBeNull();
+  expect(screen.queryByText("Subscription bill")).toBeNull();
+  expect(screen.getByTestId("profile-cost-total").textContent).toBe("$0.00");
   expect(
     within(screen.getByRole("region", { name: "Cost trend" })).getAllByText("$0.00"),
   ).toHaveLength(1);
-  chooseReportedCurrency("USD");
   choose("Cost breakdown", "days");
   const rows = within(screen.getByRole("table")).getAllByRole("rowheader");
   expect(rows.map((row) => row.textContent)).toEqual(["2026-10-17", "2026-10-16"]);
@@ -275,7 +259,7 @@ it("shows a known zero-token observation as zero while an unobserved day stays u
   expect(within(rows[1]!.parentElement!).getAllByRole("cell")[0]!.textContent).toContain("Unknown");
 });
 
-it("keeps unknown history and invoices distinct from zero reported cost and API estimates", () => {
+it("renders unified API-equivalent view with compact category tiles, categorization coverage, and provenance", () => {
   const tokens = { input: 1_000_000, output: 100_000, cacheRead: 500_000, cacheWrite: 0 };
   const price = {
     id: "price",
@@ -328,62 +312,52 @@ it("keeps unknown history and invoices distinct from zero reported cost and API 
     ],
   };
   render(<CostHistory stats={stats} loading={false} locale="en" />);
-  expect(screen.getAllByText("$4.65 · Partial").length).toBeGreaterThan(0);
-  expect(screen.getAllByText("€0.00 · Partial").length).toBeGreaterThan(0);
-  expect(screen.getByText("Subscription bill").nextElementSibling?.textContent).toBe("Unknown");
-  expect(screen.getAllByText("500").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("$4.65").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("€0.00").length).toBeGreaterThan(0);
+  expect(screen.getAllByRole("img", { name: "Partial" }).length).toBeGreaterThan(0);
+  expect(screen.queryByText("Subscription bill")).toBeNull();
   const categories = within(screen.getByRole("region", { name: "Recorded token categories" }));
-  expect(categories.getByText("Input").nextElementSibling?.textContent).toBe("1,000,000");
-  expect(categories.getByText("Cache read").nextElementSibling?.textContent).toBe("500,000");
+  expect(categories.getByText("Tokens").nextElementSibling?.textContent).toBe("1.6M");
+  expect(categories.getByText("Input").nextElementSibling?.textContent).toBe("1M");
+  expect(categories.getByText("Input").nextElementSibling?.getAttribute("title")).toBe("1,000,000");
+  expect(categories.getByText("Cache read").nextElementSibling?.textContent).toBe("500K");
   expect(categories.getByText("Cache write").nextElementSibling?.textContent).toBe("0");
-  fireEvent.click(screen.getByRole("button", { name: "Pricing provenance" }));
-  expect(screen.getByRole("link", { name: /claude-sonnet-4-6/ }).getAttribute("href")).toBe(
-    price.source,
-  );
+  expect(categories.getByText("Unpriced tokens").nextElementSibling?.textContent).toBe("500");
+  expect(categories.getByText(/categorized/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Pricing provenance/ }));
+  expect(
+    screen.getByRole("link", { name: /Sonnet 4\.6.*claude-sonnet-4-6/ }).getAttribute("href"),
+  ).toBe(price.source);
   expect(screen.getByText(/^2026-10-15: Unknown/, { selector: "title" })).toBeTruthy();
   choose("Cost breakdown", "accounts");
   expect(screen.getByRole("rowheader", { name: "fixture:work" })).toBeTruthy();
-  chooseReportedCurrency("EUR");
-  expect(screen.getByText(/^2026-10-16: €0.00/, { selector: "title" })).toBeTruthy();
   choose("Cost breakdown", "days");
   const unknownDay = screen.getByRole("rowheader", { name: "2026-10-15" }).parentElement!;
   const pricedDay = screen.getByRole("rowheader", { name: "2026-10-16" }).parentElement!;
   expect(within(unknownDay).getAllByRole("cell")[0]!.textContent).toContain("Unknown");
-  expect(within(pricedDay).getAllByRole("cell")[0]!.textContent).toContain("€0.00");
+  expect(within(pricedDay).getAllByRole("cell")[0]!.textContent).toContain("$4.65");
 });
 
-it("uses the same selected currency in the total, trend and model breakdown without combining currencies", () => {
+it("falls back cleanly to observed billing currencies when no API-equivalent estimates exist", () => {
   const stats = reportedStats(2, "USD");
   stats.totals.observed.push({ amount: 3, currency: "EUR" }, { amount: 1.2345, currency: "BHD" });
   stats.totals.observedSamples = 3;
   stats.models.push({ key: "model", label: "Recorded model", totals: stats.totals });
   render(<CostHistory stats={stats} loading={false} locale="en" />);
   expect(screen.getByTestId("profile-cost-total").textContent).toBe("BHD\u00a01.235");
-  chooseReportedCurrency("USD");
+  choose("Currency", "USD");
   expect(screen.getByTestId("profile-cost-total").textContent).toBe("$2.00");
   expect(screen.getByRole("columnheader", { name: "Provider reported · USD" })).toBeTruthy();
   expect(screen.getByText(/^2026-10-17: \$2.00/, { selector: "title" })).toBeTruthy();
-  expect(
-    within(screen.getByRole("rowheader", { name: "Recorded model" }).parentElement!).getAllByRole(
-      "cell",
-    )[0]!.textContent,
-  ).toContain("$2.00 · Partial");
-  expect(screen.getByText("Coverage across reported currencies: 0 / 0 Tokens")).toBeTruthy();
+  const modelCell = within(
+    screen.getByRole("rowheader", { name: "Recorded model" }).parentElement!,
+  ).getAllByRole("cell")[0]!;
+  expect(modelCell.textContent).toContain("$2.00");
+  expect(within(modelCell).getByRole("img", { name: "Partial" })).toBeTruthy();
   expect(screen.queryByText(/BHD\u00a01\.235/)).toBeNull();
-  chooseReportedCurrency("EUR");
+  choose("Currency", "EUR");
   expect(screen.getByTestId("profile-cost-total").textContent).toBe("€3.00");
   expect(screen.getByRole("columnheader", { name: "Provider reported · EUR" })).toBeTruthy();
-  choose("Cost source", "estimate");
-  expect(screen.getByTestId("profile-cost-total").textContent).toBe("Unknown");
-  expect(screen.getByText("Provider-reported cost · EUR").nextElementSibling?.textContent).toBe(
-    "€3.00 · Partial",
-  );
-  expect(screen.queryByRole("combobox", { name: "Currency" })).toBeNull();
-  choose("Cost source", "reported");
-  expect((screen.getByRole("combobox", { name: "Currency" }) as HTMLSelectElement).value).toBe(
-    "EUR",
-  );
-  expect(screen.getByTestId("profile-cost-total").textContent).toBe("€3.00");
 });
 
 it("leaves gaps between recorded days and draws known zero instead of joining through unknown history", () => {
@@ -436,7 +410,7 @@ it("leaves gaps between recorded days and draws known zero instead of joining th
   expect(screen.getByRole("img").querySelectorAll("circle")).toHaveLength(2);
 });
 
-it("does not turn missing category or monetary coverage into zero totals or imply a phantom reported USD currency", () => {
+it("omits unknown category tiles when uncategorized and hides prior totals while loading", () => {
   const stats = reportedStats(0, "USD");
   Object.assign(stats.totals, {
     tokens: 500,
@@ -454,67 +428,15 @@ it("does not turn missing category or monetary coverage into zero totals or impl
     ),
   ).toBeTruthy();
   const categories = within(screen.getByRole("region", { name: "Recorded token categories" }));
-  expect(categories.getByText("Input").nextElementSibling?.textContent).toBe("Unknown");
-  expect(categories.getByText("Cache read").nextElementSibling?.textContent).toBe("Unknown");
+  expect(categories.queryByText("Input")).toBeNull();
+  expect(categories.queryByText("Cache read")).toBeNull();
   expect(categories.getByText("Tokens").nextElementSibling?.textContent).toBe("500");
-  choose("Cost source", "reported");
-  expect(screen.getByTestId("profile-cost-total").textContent).toBe("Unknown");
-  expect(
-    within(screen.getByRole("region", { name: "Costs" })).getByText(/Coverage: 0 \/ 500 Tokens/)
-      .textContent,
-  ).toBe("Coverage: 0 / 500 Tokens");
-  expect(
-    within(screen.getByRole("region", { name: "Cost trend" })).getByText("Provider-reported cost")
-      .textContent,
-  ).toBe("Provider-reported cost");
-  expect(screen.getByRole("columnheader", { name: "Provider reported" })).toBeTruthy();
-  expect(screen.queryByRole("columnheader", { name: /USD/ })).toBeNull();
-  expect(screen.queryByText(/Provider-reported cost.*USD/)).toBeNull();
-  expect(screen.queryByText(/Provider reported.*USD/)).toBeNull();
-  expect(screen.queryByText("USD")).toBeNull();
+  expect(categories.getByText("Unpriced tokens").nextElementSibling?.textContent).toBe("500");
 
-  const estimatedOnlyTotals: ProfileCostTotals = {
-    ...stats.totals,
-    unpricedTokens: 0,
-    estimatedTokens: 500,
-    estimatedSamples: 1,
-    estimatedUsd: 4.65,
-  };
-  rerender(
-    <CostHistory
-      stats={{
-        ...stats,
-        totals: estimatedOnlyTotals,
-        days: [{ day: "2026-10-17", totals: estimatedOnlyTotals }],
-      }}
-      loading={false}
-      locale="en"
-    />,
-  );
-  expect(screen.getByTestId("profile-cost-total").textContent).toBe("Unknown");
-  expect(screen.getByText("API-equivalent estimate").nextElementSibling?.textContent).toBe("$4.65");
-  expect(
-    within(screen.getByRole("region", { name: "Costs" })).getByText(/Coverage: 0 \/ 500 Tokens/)
-      .textContent,
-  ).toBe("Coverage: 0 / 500 Tokens");
-  expect(
-    within(screen.getByRole("region", { name: "Cost trend" })).getByText("Provider-reported cost")
-      .textContent,
-  ).toBe("Provider-reported cost");
-  expect(screen.getByRole("columnheader", { name: "Provider reported" })).toBeTruthy();
-  expect(screen.queryByRole("columnheader", { name: /USD/ })).toBeNull();
-});
-
-it("drops an unavailable selected currency when account data changes and hides prior totals while loading", () => {
-  const { rerender } = render(
-    <CostHistory stats={reportedStats(2, "USD")} loading={false} locale="en" />,
-  );
-  chooseReportedCurrency("USD");
   rerender(<CostHistory stats={undefined} loading={true} locale="en" />);
   expect(screen.queryByTestId("profile-cost-total")).toBeNull();
   rerender(<CostHistory stats={reportedStats(3, "EUR")} loading={false} locale="de" />);
   expect(screen.getByTestId("profile-cost-total").textContent).toBe("3,00\u00a0€");
-  expect(screen.queryByRole("option", { name: "Provider reported · USD" })).toBeNull();
   expect(screen.getByRole("columnheader", { name: "Provider reported · EUR" })).toBeTruthy();
 });
 
@@ -524,50 +446,8 @@ it("reports an old host without optional cost history as unavailable", () => {
   expect(screen.queryByText("$0.00")).toBeNull();
 });
 
-it("keeps labelled source and breakdown selectors independent without overflowing tab strips", () => {
-  render(<CostHistory stats={reportedStats(2, "USD")} loading={false} locale="en" />);
-  const modelsRegion = screen.getByRole("region", { name: "Models" });
-  modelsRegion.focus();
-  expect(document.activeElement).toBe(modelsRegion);
-  expect(modelsRegion.tabIndex).toBe(0);
-  chooseReportedCurrency("USD");
-  choose("Cost breakdown", "providers");
-  expect((screen.getByRole("combobox", { name: "Cost source" }) as HTMLSelectElement).value).toBe(
-    "reported",
-  );
-  expect(
-    (screen.getByRole("combobox", { name: "Cost breakdown" }) as HTMLSelectElement).value,
-  ).toBe("providers");
-  const providersRegion = within(screen.getByRole("region", { name: "Cost breakdown" })).getByRole(
-    "region",
-    { name: "Providers" },
-  );
-  providersRegion.focus();
-  expect(document.activeElement).toBe(providersRegion);
-  expect(providersRegion.tabIndex).toBe(0);
-  expect(screen.getByTestId("profile-cost-total").textContent).toBe("$2.00");
-});
-
-it("explains missing estimates without hiding a recorded zero reported cost", () => {
-  const stats = reportedStats(0, "USD");
-  const entry = { key: "reported", label: "Reported-only entry", totals: stats.totals };
-  stats.providers = [entry];
-  stats.models = [entry];
-  stats.accounts = [entry];
-  render(<CostHistory stats={stats} loading={false} locale="en" />);
-  choose("Cost source", "estimate");
-  expect(screen.getAllByText("No priced usage in this range.")).toHaveLength(3);
-  expect(screen.queryByText("No data yet.")).toBeNull();
-  expect(screen.getByTestId("profile-cost-total").textContent).toBe("Unknown");
-  chooseReportedCurrency("USD");
-  expect(screen.getByTestId("profile-cost-total").textContent).toBe("$0.00");
-  expect(screen.getByRole("rowheader", { name: "Reported-only entry" })).toBeTruthy();
-  expect(screen.getAllByRole("listitem")).toHaveLength(1);
-  expect(screen.queryByText("No priced usage in this range.")).toBeNull();
-});
-
 it.each(["models", "accounts", "providers"] as const)(
-  "limits %s estimates to covered entries while retaining reported costs and token coverage",
+  "limits %s estimates to covered entries and omits empty unpriced column when zero",
   (breakdown) => {
     const stats = reportedStats(2, "USD");
     const unknownTotals: ProfileCostTotals = {
@@ -626,6 +506,8 @@ it.each(["models", "accounts", "providers"] as const)(
       "Estimated entry",
       "Zero estimate",
     ]);
+    // Both visible entries have 0 unpriced tokens, so the Unpriced tokens column is omitted.
+    expect(screen.queryByRole("columnheader", { name: "Unpriced tokens" })).toBeNull();
     const cards = screen.getAllByRole("listitem").map((item) => item.textContent);
     expect(cards).toHaveLength(2);
     expect(cards.some((text) => text?.includes("Zero estimate") && text.includes("$0.00"))).toBe(
@@ -633,11 +515,6 @@ it.each(["models", "accounts", "providers"] as const)(
     );
     expect(cards.some((text) => text?.includes("Reported-only entry"))).toBe(false);
     expect(screen.getByTestId("profile-cost-total").textContent).toBe("$5.00");
-    expect(
-      within(screen.getByRole("region", { name: "Costs" })).getByText(
-        /Coverage: 100 \/ 300 Tokens/,
-      ),
-    ).toBeTruthy();
     expect(
       within(screen.getByRole("region", { name: "Recorded token categories" }))
         .getAllByRole("definition")
@@ -648,77 +525,30 @@ it.each(["models", "accounts", "providers"] as const)(
       "2026-10-17",
       "2026-10-16",
     ]);
-    expect(
-      within(screen.getAllByRole("rowheader")[1]!.parentElement!).getAllByRole("cell")[0]!
-        .textContent,
-    ).toContain("Unknown");
-    choose("Cost breakdown", breakdown);
-    chooseReportedCurrency("USD");
-    expect(
-      screen
-        .getAllByRole("rowheader")
-        .map((row) => row.textContent)
-        .sort(),
-    ).toEqual(entries.map((entry) => entry.label).sort());
-    expect(screen.getAllByRole("listitem")).toHaveLength(4);
-    expect(screen.getByTestId("profile-cost-total").textContent).toBe("$2.00");
+    expect(screen.getByRole("columnheader", { name: "Unpriced tokens" })).toBeTruthy();
     expect(stats).toEqual(before);
   },
 );
 
-it("orders breakdowns by the selected monetary basis, with recorded zero before unknown", () => {
-  const stats = reportedStats(2, "USD");
-  Object.assign(stats.totals, { estimatedSamples: 2, estimatedUsd: 9 });
-  const entries = [
-    {
-      key: "unknown",
-      label: "Unknown model",
-      totals: { ...stats.totals, observed: [], estimatedSamples: 0 },
-    },
-    { key: "reported", label: "Reported model", totals: { ...stats.totals, estimatedUsd: 1 } },
-    {
-      key: "estimated",
-      label: "Estimated model",
-      totals: { ...stats.totals, estimatedUsd: 8, observed: [{ amount: 0, currency: "USD" }] },
-    },
-  ];
-  stats.models = entries;
-  stats.providers = entries;
-  render(<CostHistory stats={stats} loading={false} locale="en" />);
-  expect(screen.getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
-    "Estimated model",
-    "Reported model",
-  ]);
-  chooseReportedCurrency("USD");
-  expect(screen.getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
-    "Reported model",
-    "Estimated model",
-    "Unknown model",
-  ]);
-  expect(entries.map((entry) => entry.key)).toEqual(["unknown", "reported", "estimated"]);
-});
-
-it("pairs compact profile and range tabs across views while grouping Edit in ProfileHeader and preserving Share guards", () => {
+it("pairs standard HeroUI profile and range tabs across views without redundant billing cycles", () => {
   const { rerender } = render(<ProfileSettings />);
   const profileTabs = screen.getByRole("tablist", { name: "Profile tabs" });
   const rangeTabs = screen.getByRole("tablist", { name: "Profile stats range" });
-  expect(profileTabs.parentElement).toBe(rangeTabs.parentElement);
+  expect(profileTabs.closest(".form-tablist")).toBeTruthy();
+  expect(rangeTabs.closest(".form-tablist")).toBeTruthy();
   expect(screen.getByRole("heading", { level: 1, name: "Ada Lovelace" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Share" })).toBeTruthy();
+  // Empty optional sections (Skills, MCP servers, Modes, AI git actions) are not rendered.
+  expect(screen.queryByText("No skills used yet.")).toBeNull();
+  expect(screen.queryByText("No MCP tools used yet.")).toBeNull();
+  expect(screen.queryByText("No AI commits, PRs, or conflict resolutions tracked yet.")).toBeNull();
 
   fireEvent.click(screen.getByRole("tab", { name: "Costs" }));
-  expect(screen.getByRole("tablist", { name: "Profile tabs" }).parentElement).toBe(
-    screen.getByRole("tablist", { name: "Profile stats range" }).parentElement,
-  );
+  expect(screen.queryByTestId("profile-account-billing-cycles")).toBeNull();
   expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
   const editButton = screen.getByRole("button", { name: "Edit" });
   const [deviceTrigger] = screen.getAllByRole("button", { name: /This Mac/ });
   expect(editButton.parentElement).toBe(deviceTrigger?.parentElement);
-  expect(
-    screen
-      .getByRole("tablist", { name: "Profile stats range" })
-      .parentElement?.contains(editButton),
-  ).toBe(false);
 
   fireEvent.click(screen.getByRole("tab", { name: "Activity" }));
   profileTestState.remote = true;
@@ -731,7 +561,7 @@ it("keeps the top bar and container width stable across Activity and Costs with 
   const { container } = render(<ProfileSettings />);
   const outer = container.firstElementChild as HTMLElement;
   const profileTabs = screen.getByRole("tablist", { name: "Profile tabs" });
-  const topBar = profileTabs.parentElement?.parentElement as HTMLElement;
+  const topBar = profileTabs.closest(".border-b") as HTMLElement;
   const editButton = screen.getByRole("button", { name: "Edit" });
   const shareButton = screen.getByRole("button", { name: "Share" });
   const activityPanel = screen.getByRole("tabpanel", { name: "Activity" });
@@ -754,17 +584,13 @@ it("keeps the top bar and container width stable across Activity and Costs with 
   const costsPanel = screen.getByRole("tabpanel", { name: "Costs" });
   expect(container.firstElementChild).toBe(outer);
   expect(outer.className).toContain("max-w-[1080px]");
-  expect(screen.getByRole("tablist", { name: "Profile tabs" }).parentElement?.parentElement).toBe(
-    topBar,
-  );
+  expect(screen.getByRole("tablist", { name: "Profile tabs" }).closest(".border-b")).toBe(topBar);
   expect(costsPanel.className).toContain("poracode-tab-panel-from-right");
 
   // Switch Costs -> Activity: enters from left without remounting the top bar.
   fireEvent.click(screen.getByRole("tab", { name: "Activity" }));
   const returnedActivityPanel = screen.getByRole("tabpanel", { name: "Activity" });
-  expect(screen.getByRole("tablist", { name: "Profile tabs" }).parentElement?.parentElement).toBe(
-    topBar,
-  );
+  expect(screen.getByRole("tablist", { name: "Profile tabs" }).closest(".border-b")).toBe(topBar);
   expect(returnedActivityPanel.className).toContain("poracode-tab-panel-from-left");
 });
 
@@ -855,15 +681,14 @@ it("renders multi-provider trend, cache savings, type share bars, and model dril
 
   render(<CostHistory stats={stats} loading={false} locale="en" />);
 
-  // Cache savings aside + Cost by type & Tokens by type share bars render in estimate mode.
   expect(screen.getByTestId("profile-cost-cache-savings").textContent).toContain("$1.60");
   expect(screen.getByRole("group", { name: "Cost by type" })).toBeTruthy();
   expect(screen.getByRole("group", { name: "Tokens by type" })).toBeTruthy();
-
-  // Multi-provider chart draws curves/markers even on alternating active days.
   expect(screen.getByRole("img").querySelectorAll("path").length).toBeGreaterThanOrEqual(2);
 
-  // Trend metric toggles between Cost and Tokens.
+  // Trend metric uses standard HeroUI Tabs.
+  const trendTablist = screen.getByRole("tablist", { name: "Trend metric" });
+  expect(trendTablist.closest(".form-tablist")).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "Tokens" }));
   expect(screen.getByRole("img", { name: "Daily recorded tokens." })).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "Cost" }));
@@ -871,17 +696,14 @@ it("renders multi-provider trend, cache savings, type share bars, and model dril
     screen.getByRole("img", { name: "Daily recorded cost; gaps may contain unpriced usage." }),
   ).toBeTruthy();
 
-  // Clicking anywhere on a model row opens the model drill-down dialog with Per 1M tokens and Cache hit.
-  const modelRow = screen
-    .getByRole("button", { name: "claude-sonnet-4-6 (Claude - work)" })
-    .closest("tr")!;
+  const modelRow = screen.getByRole("button", { name: /Sonnet 4\.6.*work/ }).closest("tr")!;
   fireEvent.click(modelRow);
   const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByText("Sonnet 4.6")).toBeTruthy();
   expect(within(dialog).getByText("Per 1M tokens")).toBeTruthy();
   expect(within(dialog).getByText("$3.10")).toBeTruthy();
   expect(within(dialog).getByText("Cache hit")).toBeTruthy();
   expect(within(dialog).getByText("29%")).toBeTruthy();
-  // Inactive day on a fully-attributed date renders as $0.00 rather than Unknown.
   expect(within(dialog).getByText(/^2026-11-21: \$0\.00$/, { selector: "title" })).toBeTruthy();
 });
 
@@ -894,12 +716,12 @@ it("handles pre-upgrade host payloads without optional dayProviders, dayModels, 
   });
   render(<CostHistory stats={stats} loading={false} locale="en" />);
   expect(screen.queryByTestId("profile-cost-cache-savings")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "claude-sonnet-4-6 (Claude - work)" }));
+  fireEvent.click(screen.getByRole("button", { name: /Sonnet 4\.6.*work/ }));
   const dialog = screen.getByRole("dialog");
   expect(within(dialog).getAllByText("€3.20").length).toBeGreaterThanOrEqual(1);
 });
 
-it("keeps noisy explanatory disclaimers tucked inside info icon tooltips until opened", () => {
+it("keeps explanatory disclaimers tucked inside info icon tooltips until opened", () => {
   const stats = reportedStats(2, "USD");
   stats.totals.tokens = 1_000;
   stats.totals.categorizedTokens = 600;
@@ -908,7 +730,6 @@ it("keeps noisy explanatory disclaimers tucked inside info icon tooltips until o
   expect(screen.queryByText(/Categories cover/)).toBeNull();
   expect(screen.queryByText(/do not overlap/)).toBeNull();
   expect(screen.queryByText(/Unpriced tokens have neither/)).toBeNull();
-  expect(screen.queryByText(/separate views of usage/)).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "About recorded token categories" }));
   expect(screen.getByText(/Categories cover 600 of 1,000 retained tokens/)).toBeTruthy();
@@ -918,7 +739,34 @@ it("keeps noisy explanatory disclaimers tucked inside info icon tooltips until o
   expect(
     screen.getByText("Unpriced tokens have neither a provider-reported cost nor an API estimate."),
   ).toBeTruthy();
+});
 
-  fireEvent.click(screen.getByRole("button", { name: "About subscription bill" }));
-  expect(screen.getByText(/Estimates and provider-reported costs are separate views/)).toBeTruthy();
+it("shows all observed billing currencies in unified estimate mode and distinguishes coverage vs unpriced partial hints", () => {
+  const totals: ProfileCostTotals = {
+    tokens: 1_000,
+    categorizedTokens: 1_000,
+    unpricedTokens: 0,
+    observedTokens: 500,
+    estimatedTokens: 1_000,
+    observedSamples: 2,
+    estimatedSamples: 1,
+    observed: [
+      { amount: 42, currency: "USD" },
+      { amount: 0, currency: "EUR" },
+    ],
+    estimatedUsd: 10,
+    categories: { input: 800, output: 200, cacheRead: 0, cacheWrite: 0 },
+  };
+  const stats: ProfileCostStats = {
+    totals,
+    days: [{ day: "2026-10-17", totals }],
+    providers: [{ key: "claude", label: "Claude", totals }],
+    models: [],
+    accounts: [],
+    pricing: [],
+  };
+  render(<CostHistory stats={stats} loading={false} locale="en" />);
+  expect(screen.getByText("€0.00 · $42.00")).toBeTruthy();
+  const partialIcon = screen.getByRole("img", { name: "Partial" });
+  expect(partialIcon.getAttribute("title")).toBe("Partial — covers part of recorded usage");
 });

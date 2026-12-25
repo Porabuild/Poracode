@@ -390,12 +390,12 @@ msgstr "{0} 已排队等待更新到 v{1}"
 msgid "{0} reasoning"
 msgstr "{0}的推理"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
 msgid "{0} run"
 msgstr "运行{0}次"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #. placeholder {0}: runs.length
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
@@ -423,7 +423,6 @@ msgstr "{0} 项已跳过"
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 msgid "{0} tokens"
 msgstr "{0} 令牌"
 
@@ -1346,10 +1345,6 @@ msgstr "中止合并"
 msgid "About"
 msgstr "关于"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "About account billing cycles"
-msgstr "关于账号计费周期"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "About context length"
 msgstr "关于上下文长度"
@@ -1377,10 +1372,6 @@ msgstr "关于远程项目"
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "About SSH connections"
 msgstr "关于 SSH 连接"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "About subscription bill"
-msgstr "关于订阅账单"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About the served model ID"
@@ -1426,10 +1417,6 @@ msgstr "无障碍检查器"
 msgid "Account"
 msgstr "帐户"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account billing cycles"
-msgstr "账号计费周期"
-
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Account changes apply to new threads."
 msgstr "账户更改将应用于新线程。"
@@ -1450,10 +1437,6 @@ msgstr "账户选项"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Account sharing and launch defaults."
 msgstr "账户共享和启动默认设置。"
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account-wide · current cycle"
-msgstr "整个账号 · 当前周期"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -3051,10 +3034,6 @@ msgstr "更好（Whisper base）"
 msgid "Better status updates while agents run."
 msgstr "代理运行时更好的状态更新。"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Billed spend"
-msgstr "账单支出"
-
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Binary"
@@ -3398,7 +3377,6 @@ msgstr "缓存"
 msgid "Cache hit"
 msgstr "缓存命中率"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache read"
@@ -3408,7 +3386,6 @@ msgstr "缓存读取"
 msgid "Cache savings"
 msgstr "缓存节省"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache write"
@@ -3449,65 +3426,32 @@ msgid "Can't use this model selection on that surface"
 msgstr "无法在此界面使用所选模型配置"
 
 #: src/renderer/components/common/ConfirmationPopover.tsx
-#: src/renderer/components/common/ConfirmDialog.tsx
-#: src/renderer/components/common/FeedbackDialog.tsx
-#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+#: src/renderer/components/common/dialogPrimitives.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
-#: src/renderer/components/mcp/McpServerEditor.tsx
-#: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
-#: src/renderer/components/repositories/MoveThreadDialog.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
-#: src/renderer/components/skills/SkillViewModal.tsx
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/components/thread/ChatPane/ConversationSearchJump.tsx
-#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
-#: src/renderer/components/thread/ThreadForkDialog.tsx
-#: src/renderer/components/thread/ThreadGoalControls.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanCommentCard.tsx
-#: src/renderer/components/workspace/WorkspaceNameDialog.tsx
-#: src/renderer/pwa/push/WebPushPermissionPrompt.tsx
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
-#: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
-#: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/GitReviewOverlay/parts/DiffAnnotationView.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
-#: src/renderer/views/MainView/parts/AppOverlays.tsx
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
-#: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
-#: src/renderer/views/MainView/parts/PullFromSourceDialog.tsx
-#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
-#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
-#: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
-#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrEditSheet.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.tsx
-#: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
-#: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -3628,6 +3572,10 @@ msgstr "轮播"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Categories cover {0} of {1} retained tokens. Missing categories, prices and older history remain unknown."
 msgstr "分类涵盖已保留的 {1} 个令牌中的 {0} 个。缺失的分类、价格和较早的历史记录仍为未知。"
+
+#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+msgid "categorized"
+msgstr "已分类"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -4383,7 +4331,6 @@ msgstr "克隆…"
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalLayout.tsx
-#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 #: src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
@@ -5594,10 +5541,6 @@ msgid "Cost history is unavailable from this host."
 msgstr "此主机无法提供费用历史。"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Cost source"
-msgstr "费用来源"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cost trend"
 msgstr "费用趋势"
 
@@ -5885,14 +5828,6 @@ msgstr "无法更新此会话的记忆模式。"
 #: src/renderer/components/skills/SkillViewModal.tsx
 msgid "Couldn't update the skill."
 msgstr "无法更新技能。"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage"
-msgstr "覆盖范围"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage across reported currencies"
-msgstr "所有已报告币种的覆盖范围"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -8012,12 +7947,8 @@ msgid "Estimated at list prices. Some usage has no known price."
 msgstr "按标价估算。部分用量没有已知价格。"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates and provider-reported costs are separate views of usage; do not add them together. Subscription invoices are not collected."
-msgstr "估算与提供商报告的费用是用量的不同视图，请勿相加。不收集订阅账单。"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
-msgstr "估算使用已保存且注明日期的美元标价，适用于精确模型 ID 和标准 API 速度。不含订阅、协商折扣、速度附加费、工具和税费。价格绝不应用于首次核实价格快照之前的日期。"
+msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
+msgstr "估算采用已保存的按日期记录的每百万 Token 美元 API 标价，不含订阅、折扣、工具费用和税费。"
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -10139,10 +10070,6 @@ msgstr "已导入密码：{0}。已导入 Cookie：{1}。"
 msgid "Imported session"
 msgstr "已导入的会话"
 
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Imported sessions contribute only recorded usage. Deleted threads keep their ledger history. Account dashboard snapshots and external log estimates are not added, preventing overlapping totals across hosts or accounts."
-msgstr "导入的会话仅计入已记录的用量。已删除的线程会保留其用量历史。不添加账户仪表板快照和外部日志估算，以免跨主机或账户重复统计。"
-
 #: src/renderer/components/changelog/ChangelogView.tsx
 msgid "Improved"
 msgstr "已改进"
@@ -10274,7 +10201,6 @@ msgstr "初始化存储库"
 msgid "Inner display"
 msgstr "内屏"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Input"
@@ -11137,10 +11063,6 @@ msgstr "实时预览不可用。请重试或使用快照。"
 #: src/renderer/components/thread/LiveStreamCapacityAlert.tsx
 msgid "Live updates are paused for {droppedRuntimeThreadCount, plural, one {# thread} other {# threads}} because this window exceeds the {MANAGED_ITEM_INTERESTS_MAX}-thread live streaming limit. Close or reopen a thread to resume the paused ones."
 msgstr "由于此窗口超过了 {MANAGED_ITEM_INTERESTS_MAX} 个线程的实时流式传输上限，{droppedRuntimeThreadCount, plural, other {# 个线程}}的实时更新已暂停。关闭或重新打开线程即可恢复暂停的更新。"
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Live usage reported by connected provider accounts for their active billing cycle. Includes activity outside Poracode and is kept separate from ledger totals above."
-msgstr "由已连接的服务商账号报告的当前计费周期实时用量。包含 Poracode 之外的使用记录，并与上方本地账本总计分开显示。"
 
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "Live voice"
@@ -14198,6 +14120,7 @@ msgstr "打开文件夹"
 msgid "Open for this thread"
 msgstr "已为此线程打开"
 
+#: src/renderer/views/FileEditorOverlay/parts/FileEditorModal.tsx
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorToolbar.tsx
 msgid "Open fullscreen"
 msgstr "全屏打开"
@@ -14612,7 +14535,6 @@ msgstr "外屏"
 msgid "Outlook"
 msgstr "Outlook"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Output"
@@ -14802,8 +14724,17 @@ msgid "Part of this conversation's history was lost on the server and could not 
 msgstr "此对话的部分历史记录已在服务器上丢失，无法显示。至少影响 {refusedEvents} 个事件 / {refusedBytes} 字节。"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Partial"
 msgstr "部分"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — covers part of recorded usage"
+msgstr "部分 — 覆盖部分已记录的使用量"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — includes unpriced tokens"
+msgstr "部分 — 包含未定价的 Token"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
@@ -17210,10 +17141,6 @@ msgstr "重置缩放"
 msgid "resets in {countdown}"
 msgstr "{countdown} 后重置"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Resets in {resetLabel}"
-msgstr "{resetLabel} 后重置"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserHost.tsx
 msgid "Resize browser drawer"
 msgstr "调整浏览器抽屉的大小"
@@ -18584,10 +18511,6 @@ msgstr "从 {1} 中选择 {0}"
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Select {serverName} from {providerLabel}"
 msgstr "从 {providerLabel} 中选择 {serverName}"
-
-#: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-msgid "Select a device to view these details."
-msgstr "选择设备以查看这些详细信息。"
 
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorModal.tsx
 msgid "Select a file from the tree"
@@ -20278,10 +20201,6 @@ msgstr "提交 Git 表单"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Submit review"
 msgstr "提交审查"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Subscription bill"
-msgstr "订阅账单"
 
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
@@ -22444,11 +22363,6 @@ msgstr "Token"
 msgid "Tokens by type"
 msgstr "按类型 Token"
 
-#. placeholder {0}: tokens!.providers.map((p) => p.label).join(", ")
-#: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
-msgid "Tokens from {0}"
-msgstr "来自{0}的token"
-
 #: src/renderer/components/crew/CrewMemberRow.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "指示不要编辑文件。不会强制执行。"
@@ -22493,12 +22407,10 @@ msgstr "总计"
 msgid "Total installs"
 msgstr "总安装量"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total prompts"
 msgstr "提示总数"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total threads"
 msgstr "对话总数"
@@ -23594,10 +23506,6 @@ msgstr "用量未知"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Usage: /goal edit <objective>"
 msgstr "用法：/goal edit <objective>"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "USD per million tokens"
-msgstr "每百万令牌的美元价格"
 
 #. placeholder {0}: branch.name
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx

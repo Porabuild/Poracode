@@ -1,9 +1,10 @@
-import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useState } from "react";
-import { Disclosure, Skeleton } from "@heroui/react";
+import { Disclosure, Skeleton, Tabs } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ProfileCostStats, ProfileCostTotals } from "@/shared/contracts/costHistory";
-import { LightballTabs, Select, type LightballTab } from "@/renderer/components/common";
+import { formatHumanModelLabel } from "@/shared/modelLabels";
+import { Select } from "@/renderer/components/common";
+import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { InfoTooltip } from "@/renderer/components/common/InfoTooltip";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { formatCompact, formatCost } from "../format";
@@ -12,22 +13,20 @@ import {
   costTypeSegments,
   formatPercentShare,
   providerColor,
-  providerKeyFromModelKey,
   tokenTypeSegments,
 } from "./costBreakdown";
-import { CostModelDialog } from "./CostModelDialog";
+import { ProfileEntryLabel } from "./BreakdownBars";
+import { CostModelDialog, PartialCostIcon } from "./CostModelDialog";
 import { CostTypeShareSection } from "./CostShareBar";
 import { CostTrend, type CostTrendPoint, type CostTrendSeries } from "./CostTrend";
+import { formatProfileModelEntry, useProfileAgentStatuses } from "./profileModelLabel";
 
 function CostHistorySkeleton() {
   return (
     <div className="@container flex min-w-0 flex-col gap-6" data-testid="profile-cost-skeleton">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-2">
-          <Skeleton className="h-6 w-20 rounded-md bg-foreground/10" />
-          <Skeleton className="h-3.5 w-44 rounded bg-foreground/10" />
-        </div>
-        <Skeleton className="h-9 w-full rounded-xl bg-foreground/10 @min-[480px]:w-52" />
+      <div className="space-y-2">
+        <Skeleton className="h-6 w-20 rounded-md bg-foreground/10" />
+        <Skeleton className="h-3.5 w-44 rounded bg-foreground/10" />
       </div>
       <ContentSurface className="grid gap-6 p-4 @min-[640px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] @min-[640px]:p-5">
         <div className="flex min-w-0 flex-col gap-4 border-b border-[var(--hairline-soft)] pb-5 @min-[640px]:justify-between @min-[640px]:border-r @min-[640px]:border-b-0 @min-[640px]:pr-6 @min-[640px]:pb-0">
@@ -51,8 +50,8 @@ function CostHistorySkeleton() {
       </ContentSurface>
       <div className="flex flex-col gap-3">
         <Skeleton className="h-4 w-44 rounded bg-foreground/10" />
-        <div className="grid grid-cols-2 gap-3 @min-[480px]:grid-cols-3 @min-[880px]:grid-cols-6">
-          {Array.from({ length: 6 }).map((_, i) => (
+        <div className="grid grid-cols-2 gap-3 @min-[480px]:grid-cols-3 @min-[880px]:grid-cols-5">
+          {Array.from({ length: 5 }).map((_, i) => (
             <ContentSurface key={i} className="px-3 py-2.5">
               <Skeleton className="h-3 w-16 rounded bg-foreground/10" />
               <Skeleton className="mt-2 h-6 w-20 rounded bg-foreground/10" />
@@ -76,6 +75,14 @@ function CostHistorySkeleton() {
   );
 }
 
+function categoryGridColumns(count: number): string {
+  if (count >= 6) return "grid-cols-2 @min-[480px]:grid-cols-3 @min-[880px]:grid-cols-6";
+  if (count === 5) return "grid-cols-2 @min-[480px]:grid-cols-3 @min-[880px]:grid-cols-5";
+  if (count === 4) return "grid-cols-2 @min-[640px]:grid-cols-4";
+  if (count === 3) return "grid-cols-2 @min-[640px]:grid-cols-3";
+  return "grid-cols-2";
+}
+
 export function CostHistory({
   stats,
   loading,
@@ -88,10 +95,10 @@ export function CostHistory({
   allDevices?: boolean;
 }) {
   const { t } = useLingui();
+  const agentStatuses = useProfileAgentStatuses();
   const [breakdown, setBreakdown] = useState<"models" | "days" | "providers" | "accounts">(
     "models",
   );
-  const [basis, setBasis] = useState<"estimate" | "reported" | null>(null);
   const [reportedCurrency, setReportedCurrency] = useState<string | null>(null);
   const [chartMetric, setChartMetric] = useState<"cost" | "tokens">("cost");
   const [selectedModelKey, setSelectedModelKey] = useState<string | null>(null);
@@ -115,19 +122,17 @@ export function CostHistory({
   const { totals } = stats;
   const unknown = t`Unknown`;
   const partial = t`Partial`;
-  const currencies = [...new Set(totals.observed.map((entry) => entry.currency))].sort();
+  const sortedObserved = totals.observed.toSorted((a, b) => a.currency.localeCompare(b.currency));
+  const currencies = [...new Set(sortedObserved.map((entry) => entry.currency))];
   const selectedCurrency =
     reportedCurrency !== null && currencies.includes(reportedCurrency)
       ? reportedCurrency
       : (currencies[0] ?? "USD");
-  const reported = totals.observed.find((entry) => entry.currency === selectedCurrency);
-  const activeBasis =
-    (basis ??
-      (totals.estimatedSamples > 0 || currencies.length === 0 ? "estimate" : "reported")) ===
-    "estimate"
-      ? "estimate"
-      : selectedCurrency;
-  const activeBasisIsEstimate = activeBasis === "estimate";
+  // Unified view: API-equivalent USD estimate is always primary when available;
+  // fall back to provider-reported cost only when a host/range has observed
+  // billing and zero API-equivalent estimates.
+  const activeBasisIsEstimate = totals.estimatedSamples > 0 || currencies.length === 0;
+  const activeBasis = activeBasisIsEstimate ? "estimate" : selectedCurrency;
   const currency = activeBasisIsEstimate ? "USD" : activeBasis;
   const displayCurrency = activeBasisIsEstimate
     ? "USD"
@@ -149,6 +154,10 @@ export function CostHistory({
     activeBasisIsEstimate ? value.estimatedTokens : value.observedTokens;
   const isPartial = (value: ProfileCostTotals) =>
     coverage(value) < value.tokens || (!activeBasisIsEstimate && value.observed.length > 1);
+  const costAmountLabel = (value: ProfileCostTotals) => {
+    const known = amount(value);
+    return known !== undefined ? formatCost(known, currency, locale) : unknown;
+  };
   const costValue = (value: ProfileCostTotals) => {
     const known = amount(value);
     return known !== undefined
@@ -247,6 +256,7 @@ export function CostHistory({
             .toSorted(byCost);
 
   const rowPeakAmount = rows.reduce((peak, entry) => Math.max(peak, amount(entry.totals) ?? 0), 0);
+  const showUnpricedColumn = rows.some((entry) => entry.totals.unpricedTokens > 0);
   const rowHeading =
     breakdown === "models"
       ? t`Models`
@@ -258,8 +268,6 @@ export function CostHistory({
 
   const costSegments = costTypeSegments(totals, totalAmount, activeBasisIsEstimate);
   const tokenSegments = tokenTypeSegments(totals);
-  // Cache savings is an API-equivalent USD metric; only show it in estimate mode so
-  // non-USD provider-reported views never mix in hardcoded USD figures.
   const cacheSavingsUsd =
     activeBasisIsEstimate && totals.cacheSavingsUsd !== undefined && totals.cacheSavingsUsd > 0
       ? totals.cacheSavingsUsd
@@ -270,57 +278,62 @@ export function CostHistory({
       ? (stats.models.find((m) => m.key === selectedModelKey) ?? null)
       : null;
 
-  const chartMetricTabs: ReadonlyArray<LightballTab<"cost" | "tokens">> = [
-    { id: "cost", label: t`Cost` },
-    { id: "tokens", label: t`Tokens` },
+  const coverageTokens = coverage(totals);
+  const coverageShare = totals.tokens > 0 ? coverageTokens / totals.tokens : null;
+  const categorizedShare = totals.tokens > 0 ? totals.categorizedTokens / totals.tokens : null;
+
+  // Compact formatting prevents 11–12 digit totals from breaking mid-number inside tiles,
+  // while `title` exposes the exact comma-formatted integer on hover.
+  const categoryTiles: Array<{ label: string; value: string; title: string }> = [
+    ...(totals.tokens > 0
+      ? [
+          {
+            label: t`Tokens`,
+            value: formatCompact(totals.tokens),
+            title: totals.tokens.toLocaleString(locale),
+          },
+        ]
+      : []),
+    ...(totals.categorizedTokens > 0
+      ? [
+          {
+            label: t`Input`,
+            value: formatCompact(totals.categories.input),
+            title: totals.categories.input.toLocaleString(locale),
+          },
+          {
+            label: t`Cache read`,
+            value: formatCompact(totals.categories.cacheRead),
+            title: totals.categories.cacheRead.toLocaleString(locale),
+          },
+          {
+            label: t`Cache write`,
+            value: formatCompact(totals.categories.cacheWrite),
+            title: totals.categories.cacheWrite.toLocaleString(locale),
+          },
+          {
+            label: t`Output`,
+            value: formatCompact(totals.categories.output),
+            title: totals.categories.output.toLocaleString(locale),
+          },
+        ]
+      : []),
+    ...(totals.unpricedTokens > 0
+      ? [
+          {
+            label: t`Unpriced tokens`,
+            value: formatCompact(totals.unpricedTokens),
+            title: totals.unpricedTokens.toLocaleString(locale),
+          },
+        ]
+      : []),
   ];
 
-  const categoryTiles: Array<{ label: string; value: string; title?: string }> = [
-    {
-      label: t`Tokens`,
-      value: totals.tokens.toLocaleString(locale),
-      title: totals.tokens.toLocaleString(locale),
-    },
-    {
-      label: t`Input`,
-      value:
-        totals.categorizedTokens > 0 ? totals.categories.input.toLocaleString(locale) : unknown,
-      ...(totals.categorizedTokens > 0
-        ? { title: totals.categories.input.toLocaleString(locale) }
-        : {}),
-    },
-    {
-      label: t`Cache read`,
-      value:
-        totals.categorizedTokens > 0 ? totals.categories.cacheRead.toLocaleString(locale) : unknown,
-      ...(totals.categorizedTokens > 0
-        ? { title: totals.categories.cacheRead.toLocaleString(locale) }
-        : {}),
-    },
-    {
-      label: t`Cache write`,
-      value:
-        totals.categorizedTokens > 0
-          ? totals.categories.cacheWrite.toLocaleString(locale)
-          : unknown,
-      ...(totals.categorizedTokens > 0
-        ? { title: totals.categories.cacheWrite.toLocaleString(locale) }
-        : {}),
-    },
-    {
-      label: t`Output`,
-      value:
-        totals.categorizedTokens > 0 ? totals.categories.output.toLocaleString(locale) : unknown,
-      ...(totals.categorizedTokens > 0
-        ? { title: totals.categories.output.toLocaleString(locale) }
-        : {}),
-    },
-    {
-      label: t`Unpriced tokens`,
-      value: totals.unpricedTokens.toLocaleString(locale),
-      title: totals.unpricedTokens.toLocaleString(locale),
-    },
-  ];
+  const showReportedFooter = activeBasisIsEstimate && sortedObserved.length > 0;
+  const totalDisplay =
+    totalAmount !== undefined ? formatCost(totalAmount, currency, locale) : unknown;
+  const partialReasonFor = (value: ProfileCostTotals): "unpriced" | "coverage" =>
+    value.unpricedTokens > 0 ? "unpriced" : "coverage";
 
   return (
     <div className="@container flex min-w-0 flex-col gap-6" data-testid="profile-cost-history">
@@ -337,27 +350,15 @@ export function CostHistory({
             )}
           </p>
         </div>
-        <div className="flex w-full min-w-0 flex-wrap items-end gap-3 @min-[480px]:w-auto">
+        {!activeBasisIsEstimate && currencies.length > 1 ? (
           <Select
-            label={t`Cost source`}
-            options={[
-              { id: "estimate", label: t`API equivalent` },
-              { id: "reported", label: t`Provider reported` },
-            ]}
-            value={activeBasisIsEstimate ? "estimate" : "reported"}
-            onChange={(value) => setBasis(value === "estimate" ? "estimate" : "reported")}
-            className="min-w-0 flex-1 @min-[480px]:w-52 @min-[480px]:flex-none"
+            label={t`Currency`}
+            options={currencies.map((code) => ({ id: code, label: code }))}
+            value={activeBasis}
+            onChange={setReportedCurrency}
+            className="w-28 min-w-0"
           />
-          {!activeBasisIsEstimate && currencies.length > 1 && (
-            <Select
-              label={t`Currency`}
-              options={currencies.map((code) => ({ id: code, label: code }))}
-              value={activeBasis}
-              onChange={setReportedCurrency}
-              className="w-28 min-w-0"
-            />
-          )}
-        </div>
+        ) : null}
       </div>
 
       <ContentSurface className="grid gap-6 p-4 @min-[640px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] @min-[640px]:p-5">
@@ -369,21 +370,32 @@ export function CostHistory({
             <div>
               <h2 className="text-xs text-muted">{basisLabel}</h2>
               <div
-                className="mt-1 break-words text-3xl leading-tight font-semibold tracking-tight tabular-nums text-foreground @min-[880px]:text-4xl"
+                className="mt-1 truncate text-3xl leading-tight font-semibold tracking-tight tabular-nums text-foreground @min-[880px]:text-4xl"
                 data-testid="profile-cost-total"
+                title={totalDisplay}
               >
-                {totalAmount !== undefined ? formatCost(totalAmount, currency, locale) : unknown}
+                {totalDisplay}
               </div>
-              <p className="mt-2 text-[11px] leading-relaxed text-muted">
-                {displayCurrency}
-                {totalAmount !== undefined && isPartial(totals) ? ` · ${partial}` : ""}
-                <span className="block">
-                  {!activeBasisIsEstimate && currencies.length > 1
-                    ? t`Coverage across reported currencies`
-                    : t`Coverage`}
-                  : {coverage(totals).toLocaleString(locale)} /{" "}
-                  {totals.tokens.toLocaleString(locale)} {t`Tokens`}
+              <p
+                className="mt-2 text-[11px] leading-relaxed text-muted tabular-nums"
+                title={
+                  totals.tokens > 0
+                    ? `${coverageTokens.toLocaleString(locale)} / ${totals.tokens.toLocaleString(locale)}`
+                    : undefined
+                }
+              >
+                <span className="inline-flex items-center gap-1">
+                  {displayCurrency}
+                  {totalAmount !== undefined && isPartial(totals) ? (
+                    <PartialCostIcon reason={partialReasonFor(totals)} />
+                  ) : null}
                 </span>
+                {totals.tokens > 0 ? (
+                  <span className="block">
+                    {coverageShare !== null ? `${formatPercentShare(coverageShare)} · ` : ""}
+                    {formatCompact(coverageTokens)} / {formatCompact(totals.tokens)} {t`tokens`}
+                  </span>
+                ) : null}
               </p>
             </div>
 
@@ -426,31 +438,24 @@ export function CostHistory({
             ) : null}
           </div>
 
-          <dl className="border-t border-[var(--hairline-soft)] pt-3 text-xs">
-            <dt className="text-muted">
-              {activeBasisIsEstimate ? (
-                <>
-                  {t`Provider-reported cost`}
-                  {reported ? ` · ${selectedCurrency}` : ""}
-                </>
-              ) : (
-                t`API-equivalent estimate`
-              )}
-            </dt>
-            <dd className="mt-1 break-words font-medium tabular-nums">
-              {activeBasisIsEstimate
-                ? reported
-                  ? formatCost(reported.amount, selectedCurrency, locale) +
-                    (totals.observedTokens < totals.tokens || currencies.length > 1
-                      ? ` · ${partial}`
-                      : "")
-                  : unknown
-                : totals.estimatedSamples > 0
-                  ? formatCost(totals.estimatedUsd, "USD", locale) +
-                    (totals.estimatedTokens < totals.tokens ? ` · ${partial}` : "")
-                  : unknown}
-            </dd>
-          </dl>
+          {showReportedFooter ? (
+            <dl className="border-t border-[var(--hairline-soft)] pt-3 text-xs">
+              <dt className="text-muted">
+                {t`Provider-reported cost`}
+                {sortedObserved.length === 1 ? ` · ${sortedObserved[0]!.currency}` : ""}
+              </dt>
+              <dd className="mt-1 inline-flex flex-wrap items-center gap-1.5 break-words font-medium tabular-nums">
+                <span>
+                  {sortedObserved
+                    .map((entry) => formatCost(entry.amount, entry.currency, locale))
+                    .join(" · ")}
+                </span>
+                {totals.observedTokens < totals.tokens ? (
+                  <PartialCostIcon reason="coverage" />
+                ) : null}
+              </dd>
+            </dl>
+          ) : null}
         </section>
 
         <section className="flex min-w-0 flex-col justify-between gap-4" aria-label={t`Cost trend`}>
@@ -464,16 +469,25 @@ export function CostHistory({
               </p>
             </div>
             {totals.tokens > 0 ? (
-              <LightballTabs
-                tabs={chartMetricTabs}
-                active={effectiveChartMetric}
-                onChange={setChartMetric}
-                ariaLabel={t`Trend metric`}
-                className="w-[140px]"
-                equalWidth
-                shape="rounded"
-                delayActiveText
-              />
+              <Tabs
+                selectedKey={effectiveChartMetric}
+                onSelectionChange={(key) => {
+                  if (key === "cost" || key === "tokens") setChartMetric(key);
+                }}
+              >
+                <Tabs.ListContainer className="form-tablist form-tablist-inline w-fit max-w-full shrink-0">
+                  <Tabs.List aria-label={t`Trend metric`}>
+                    <Tabs.Tab id="cost" className="whitespace-nowrap">
+                      {t`Cost`}
+                      <Tabs.Indicator />
+                    </Tabs.Tab>
+                    <Tabs.Tab id="tokens" className="whitespace-nowrap">
+                      {t`Tokens`}
+                      <Tabs.Indicator />
+                    </Tabs.Tab>
+                  </Tabs.List>
+                </Tabs.ListContainer>
+              </Tabs>
             ) : null}
           </div>
           <CostTrend
@@ -486,37 +500,55 @@ export function CostHistory({
         </section>
       </ContentSurface>
 
-      <section className="flex flex-col gap-3" aria-label={t`Recorded token categories`}>
-        <div className="flex items-center gap-1.5">
-          <h2 className="text-sm font-semibold">
-            <Trans>Recorded token categories</Trans>
-          </h2>
-          <InfoTooltip label={t`About recorded token categories`}>
-            <p>
-              <Trans>
-                Categories cover {totals.categorizedTokens.toLocaleString(locale)} of{" "}
-                {totals.tokens.toLocaleString(locale)} retained tokens. Missing categories, prices
-                and older history remain unknown.
-              </Trans>
-            </p>
-            <p>
-              <Trans>
-                Input, output and cache categories do not overlap. Reasoning is included in output.
-              </Trans>
-            </p>
-          </InfoTooltip>
-        </div>
-        <dl className="grid grid-cols-2 gap-3 @min-[480px]:grid-cols-3 @min-[880px]:grid-cols-6">
-          {categoryTiles.map(({ label, value, title }) => (
-            <ContentSurface key={label} className="min-w-0 px-3 py-2.5">
-              <dt className="truncate text-[11px] text-muted">{label}</dt>
-              <dd className="mt-1 break-words text-lg font-semibold tabular-nums" title={title}>
-                {value}
-              </dd>
-            </ContentSurface>
-          ))}
-        </dl>
-      </section>
+      {categoryTiles.length > 0 ? (
+        <section className="flex flex-col gap-3" aria-label={t`Recorded token categories`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm font-semibold">
+                <Trans>Recorded token categories</Trans>
+              </h2>
+              <InfoTooltip label={t`About recorded token categories`}>
+                <p>
+                  <Trans>
+                    Categories cover {totals.categorizedTokens.toLocaleString(locale)} of{" "}
+                    {totals.tokens.toLocaleString(locale)} retained tokens. Missing categories,
+                    prices and older history remain unknown.
+                  </Trans>
+                </p>
+                <p>
+                  <Trans>
+                    Input, output and cache categories do not overlap. Reasoning is included in
+                    output.
+                  </Trans>
+                </p>
+              </InfoTooltip>
+            </div>
+            {totals.categorizedTokens > 0 && totals.categorizedTokens < totals.tokens ? (
+              <p
+                className="text-xs text-muted tabular-nums"
+                title={`${totals.categorizedTokens.toLocaleString(locale)} / ${totals.tokens.toLocaleString(locale)}`}
+              >
+                {categorizedShare !== null ? `${formatPercentShare(categorizedShare)} · ` : ""}
+                {formatCompact(totals.categorizedTokens)} / {formatCompact(totals.tokens)}{" "}
+                {t`categorized`}
+              </p>
+            ) : null}
+          </div>
+          <dl className={`grid gap-3 ${categoryGridColumns(categoryTiles.length)}`}>
+            {categoryTiles.map(({ label, value, title }) => (
+              <ContentSurface key={label} className="min-w-0 px-3 py-2.5">
+                <dt className="truncate text-[11px] text-muted">{label}</dt>
+                <dd
+                  className="mt-1 whitespace-nowrap text-lg font-semibold tabular-nums"
+                  title={title}
+                >
+                  {value}
+                </dd>
+              </ContentSurface>
+            ))}
+          </dl>
+        </section>
+      ) : null}
 
       <CostTypeShareSection
         costSegments={costSegments}
@@ -538,14 +570,14 @@ export function CostHistory({
           : {})}
       />
 
-      <section className="flex min-w-0 flex-col gap-3" aria-label={t`Providers`}>
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold">
-            <Trans>Providers</Trans>
-          </h2>
-          <p className="text-xs text-muted">{basisCaption}</p>
-        </div>
-        {sortedProviders.length ? (
+      {sortedProviders.length > 0 ? (
+        <section className="flex min-w-0 flex-col gap-3" aria-label={t`Providers`}>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-sm font-semibold">
+              <Trans>Providers</Trans>
+            </h2>
+            <p className="text-xs text-muted">{basisCaption}</p>
+          </div>
           <ul className="grid gap-3 @min-[480px]:grid-cols-2 @min-[800px]:grid-cols-3">
             {sortedProviders.map((entry) => {
               const provAmount = amount(entry.totals);
@@ -578,11 +610,17 @@ export function CostHistory({
                       </span>
                     ) : null}
                   </div>
-                  <p className="mt-2 break-words font-semibold tabular-nums">
-                    {costValue(entry.totals)}
+                  <p className="mt-2 flex items-center gap-1.5 whitespace-nowrap font-semibold tabular-nums">
+                    <span>{costAmountLabel(entry.totals)}</span>
+                    {provAmount !== undefined && isPartial(entry.totals) ? (
+                      <PartialCostIcon reason={partialReasonFor(entry.totals)} />
+                    ) : null}
                   </p>
-                  <p className="mt-1 text-xs text-muted tabular-nums">
-                    {entry.totals.tokens.toLocaleString(locale)} {t`Tokens`}
+                  <p
+                    className="mt-1 text-xs text-muted tabular-nums"
+                    title={entry.totals.tokens.toLocaleString(locale)}
+                  >
+                    {formatCompact(entry.totals.tokens)} {t`tokens`}
                     {provHitRate !== null
                       ? ` · ${formatPercentShare(provHitRate)} ${t`cache`}`
                       : ""}
@@ -591,12 +629,8 @@ export function CostHistory({
               );
             })}
           </ul>
-        ) : (
-          <p className="text-xs text-muted">
-            {activeBasisIsEstimate ? t`No priced usage in this range.` : t`No data yet.`}
-          </p>
-        )}
-      </section>
+        </section>
+      ) : null}
 
       <section className="flex min-w-0 flex-col gap-3" aria-label={t`Cost breakdown`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -630,46 +664,51 @@ export function CostHistory({
           aria-label={rowHeading}
           // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard focus enables native scrolling
           tabIndex={0}
-          className="max-h-[480px] overflow-y-auto px-3 outline-none focus-visible:focus-ring"
+          className="max-h-[480px] overflow-y-auto px-2 pb-1.5 outline-none focus-visible:focus-ring"
         >
-          <table className="block w-full text-left text-xs @min-[640px]:table">
+          <table className="block w-full border-separate border-spacing-x-0 border-spacing-y-1 text-left text-xs @min-[640px]:table">
             <caption className="sr-only">
               {rowHeading} · {basisCaption}
             </caption>
             <thead className="sr-only text-muted @min-[640px]:not-sr-only @min-[640px]:table-header-group">
-              <tr className="border-b border-[var(--hairline-soft)]">
+              <tr>
                 <th
                   scope="col"
-                  className="bg-background/95 py-3 pr-5 font-medium backdrop-blur-xs @min-[640px]:sticky @min-[640px]:top-0 @min-[640px]:z-10"
+                  className="border-b border-[var(--hairline-soft)] bg-[var(--content-surface-fill)] py-3 pr-5 pl-3 font-medium @min-[640px]:sticky @min-[640px]:top-0 @min-[640px]:z-10"
                 >
                   {rowHeading}
                 </th>
                 <th
                   scope="col"
-                  className="bg-background/95 px-3 py-3 text-right font-medium backdrop-blur-xs @min-[640px]:sticky @min-[640px]:top-0 @min-[640px]:z-10"
+                  className="border-b border-[var(--hairline-soft)] bg-[var(--content-surface-fill)] px-3 py-3 text-right font-medium @min-[640px]:sticky @min-[640px]:top-0 @min-[640px]:z-10"
                 >
                   {moneyHeading}
                 </th>
                 <th
                   scope="col"
-                  className="bg-background/95 px-3 py-3 text-right font-medium backdrop-blur-xs @min-[640px]:sticky @min-[640px]:top-0 @min-[640px]:z-10"
+                  className={`border-b border-[var(--hairline-soft)] bg-[var(--content-surface-fill)] py-3 text-right font-medium @min-[640px]:sticky @min-[640px]:top-0 @min-[640px]:z-10 ${showUnpricedColumn ? "px-3" : "pr-3 pl-3"}`}
                 >
                   <Trans>Tokens</Trans>
                 </th>
-                <th
-                  scope="col"
-                  className="bg-background/95 py-3 pl-3 text-right font-medium backdrop-blur-xs @min-[640px]:sticky @min-[640px]:top-0 @min-[640px]:z-10"
-                >
-                  <Trans>Unpriced tokens</Trans>
-                </th>
+                {showUnpricedColumn ? (
+                  <th
+                    scope="col"
+                    className="border-b border-[var(--hairline-soft)] bg-[var(--content-surface-fill)] py-3 pr-3 pl-3 text-right font-medium @min-[640px]:sticky @min-[640px]:top-0 @min-[640px]:z-10"
+                  >
+                    <Trans>Unpriced tokens</Trans>
+                  </th>
+                ) : null}
               </tr>
             </thead>
             <tbody className="block @min-[640px]:table-row-group">
               {rows.map((entry) => {
                 const entryAmount = amount(entry.totals);
                 const isModelRow = breakdown === "models";
+                const modelDisplay = isModelRow
+                  ? formatProfileModelEntry(entry, agentStatuses)
+                  : null;
                 const modelProvKey = isModelRow
-                  ? providerKeyFromModelKey(entry.key)
+                  ? modelDisplay?.providerKey
                   : breakdown === "providers" || breakdown === "accounts"
                     ? entry.key
                     : undefined;
@@ -685,6 +724,9 @@ export function CostHistory({
                   totalAmount > 0
                     ? entryAmount / totalAmount
                     : null;
+                const hoverCellClass = isModelRow
+                  ? "@min-[640px]:transition-colors @min-[640px]:group-hover:bg-[var(--row-hover)] @min-[640px]:first:rounded-l-[6px] @min-[640px]:last:rounded-r-[6px]"
+                  : "";
                 return (
                   <tr
                     key={entry.key}
@@ -696,15 +738,15 @@ export function CostHistory({
                           }
                         : undefined
                     }
-                    className={`grid grid-cols-2 gap-x-4 gap-y-2 border-b border-[var(--hairline-soft)] py-3 last:border-0 @min-[640px]:table-row @min-[640px]:py-0 ${
+                    className={`group grid grid-cols-2 gap-x-4 gap-y-2 rounded-[6px] border-b border-[var(--hairline-soft)] px-2 py-3 last:border-0 @min-[640px]:table-row @min-[640px]:rounded-none @min-[640px]:border-0 @min-[640px]:p-0 ${
                       isModelRow
-                        ? "cursor-pointer transition-colors hover:bg-[var(--row-hover)]"
+                        ? "cursor-pointer transition-colors hover:bg-[var(--row-hover)] @min-[640px]:hover:bg-transparent"
                         : ""
                     }`}
                   >
                     <th
                       scope="row"
-                      className="col-span-2 min-w-0 break-words font-medium @min-[640px]:max-w-80 @min-[640px]:py-3 @min-[640px]:pr-5"
+                      className={`col-span-2 min-w-0 break-words font-medium @min-[640px]:max-w-80 @min-[640px]:py-2.5 @min-[640px]:pr-5 @min-[640px]:pl-3 ${hoverCellClass}`}
                     >
                       {isModelRow ? (
                         <button
@@ -713,28 +755,21 @@ export function CostHistory({
                             event.stopPropagation();
                             setSelectedModelKey(entry.key);
                           }}
-                          className="flex w-full items-center gap-2 text-left text-foreground outline-none focus-visible:focus-ring"
+                          className="block w-full rounded-[4px] text-left text-foreground outline-none focus-visible:focus-ring"
                         >
-                          {modelProvKey ? (
-                            <ProviderIcon
-                              kind={modelProvKey}
-                              fallbackLabel={entry.label}
-                              className="size-3.5 shrink-0"
-                            />
-                          ) : null}
-                          <span className="min-w-0 truncate">{entry.label || unknown}</span>
+                          <ProfileEntryLabel
+                            providerKey={modelProvKey}
+                            fallbackLabel={entry.label}
+                            label={modelDisplay?.modelLabel || entry.label || unknown}
+                            suffix={modelDisplay?.accountSuffix}
+                          />
                         </button>
                       ) : (
-                        <span className="flex items-center gap-2">
-                          {modelProvKey ? (
-                            <ProviderIcon
-                              kind={modelProvKey}
-                              fallbackLabel={entry.label}
-                              className="size-3.5 shrink-0"
-                            />
-                          ) : null}
-                          <span className="min-w-0 truncate">{entry.label || unknown}</span>
-                        </span>
+                        <ProfileEntryLabel
+                          providerKey={modelProvKey}
+                          fallbackLabel={entry.label}
+                          label={entry.label || unknown}
+                        />
                       )}
                       {barWidth > 0 && breakdown !== "days" ? (
                         <div
@@ -748,22 +783,29 @@ export function CostHistory({
                         </div>
                       ) : null}
                     </th>
-                    <td className="min-w-0 break-words font-mono tabular-nums @min-[640px]:px-3 @min-[640px]:py-3 @min-[640px]:text-right">
+                    <td
+                      className={`min-w-0 whitespace-nowrap font-mono tabular-nums @min-[640px]:px-3 @min-[640px]:py-2.5 @min-[640px]:text-right ${hoverCellClass}`}
+                    >
                       <span
                         aria-hidden="true"
                         className="mb-1 block font-sans text-[10px] text-muted @min-[640px]:hidden"
                       >
                         {moneyHeading}
                       </span>
-                      {costValue(entry.totals)}
-                      {share !== null ? (
-                        <span className="ml-1.5 font-sans text-[10px] text-muted">
-                          {formatPercentShare(share)}
-                        </span>
-                      ) : null}
+                      <span className="inline-flex items-center gap-1.5">
+                        {entryAmount !== undefined && isPartial(entry.totals) ? (
+                          <PartialCostIcon reason={partialReasonFor(entry.totals)} />
+                        ) : null}
+                        <span>{costAmountLabel(entry.totals)}</span>
+                        {share !== null ? (
+                          <span className="font-sans text-[10px] text-muted">
+                            {formatPercentShare(share)}
+                          </span>
+                        ) : null}
+                      </span>
                     </td>
                     <td
-                      className="min-w-0 break-words text-right tabular-nums @min-[640px]:px-3 @min-[640px]:py-3"
+                      className={`min-w-0 whitespace-nowrap text-right tabular-nums @min-[640px]:py-2.5 ${showUnpricedColumn ? "@min-[640px]:px-3" : "@min-[640px]:pr-3 @min-[640px]:pl-3"} ${hoverCellClass}`}
                       title={entry.totals.tokens.toLocaleString(locale)}
                     >
                       <span
@@ -772,22 +814,27 @@ export function CostHistory({
                       >
                         {t`Tokens`}
                       </span>
-                      {entry.totals.tokens.toLocaleString(locale)}
+                      {formatCompact(entry.totals.tokens)}
                     </td>
-                    <td
-                      className={`${entry.totals.unpricedTokens === 0 ? "sr-only @min-[640px]:not-sr-only" : "block"} col-span-2 text-muted tabular-nums @min-[640px]:table-cell @min-[640px]:py-3 @min-[640px]:pl-3 @min-[640px]:text-right`}
-                    >
-                      <span aria-hidden="true" className="mr-1 @min-[640px]:hidden">
-                        {t`Unpriced tokens`}:
-                      </span>
-                      {entry.totals.unpricedTokens.toLocaleString(locale)}
-                    </td>
+                    {showUnpricedColumn ? (
+                      <td
+                        className={`${entry.totals.unpricedTokens === 0 ? "sr-only @min-[640px]:not-sr-only" : "block"} col-span-2 whitespace-nowrap text-muted tabular-nums @min-[640px]:table-cell @min-[640px]:py-2.5 @min-[640px]:pr-3 @min-[640px]:pl-3 @min-[640px]:text-right ${hoverCellClass}`}
+                        title={entry.totals.unpricedTokens.toLocaleString(locale)}
+                      >
+                        <span aria-hidden="true" className="mr-1 @min-[640px]:hidden">
+                          {t`Unpriced tokens`}:
+                        </span>
+                        {entry.totals.unpricedTokens > 0
+                          ? formatCompact(entry.totals.unpricedTokens)
+                          : "0"}
+                      </td>
+                    ) : null}
                   </tr>
                 );
               })}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={4} className="py-6 text-center text-muted">
+                  <td colSpan={showUnpricedColumn ? 4 : 3} className="py-6 text-center text-muted">
                     {activeBasisIsEstimate ? t`No priced usage in this range.` : t`No data yet.`}
                   </td>
                 </tr>
@@ -797,68 +844,69 @@ export function CostHistory({
         </ContentSurface>
       </section>
 
-      <div className="flex items-center gap-1.5 border-t border-[var(--hairline-soft)] pt-4 text-[11px] leading-relaxed text-muted">
-        <dl className="flex flex-wrap gap-x-2 font-medium text-foreground">
-          <dt>
-            <Trans>Subscription bill</Trans>
-          </dt>
-          <dd>{unknown}</dd>
-        </dl>
-        <InfoTooltip label={t`About subscription bill`}>
-          <p>
-            <Trans>
-              Estimates and provider-reported costs are separate views of usage; do not add them
-              together. Subscription invoices are not collected.
-            </Trans>
-          </p>
-        </InfoTooltip>
-      </div>
-
-      <Disclosure className="border-t border-[var(--hairline-soft)] pt-4">
-        <Disclosure.Heading>
-          <Disclosure.Trigger className="flex w-full items-center justify-between gap-3 text-left text-sm font-semibold">
-            <Trans>Pricing provenance</Trans>
-            <Disclosure.Indicator className="shrink-0 text-muted" />
-          </Disclosure.Trigger>
-        </Disclosure.Heading>
-        <Disclosure.Content>
-          <Disclosure.Body className="flex flex-col gap-3 pt-3">
-            <p className="text-xs leading-relaxed text-muted">
-              <Trans>
-                Estimates use saved, dated USD list rates for exact model IDs at standard API speed.
-                They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes.
-                Prices are never applied to dates before their first verified snapshot.
-              </Trans>
-            </p>
-            {stats.pricing.map((price) => (
-              <div key={price.id} className="flex flex-col gap-1 text-xs">
-                <a
-                  href={price.source}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-fit text-foreground underline decoration-border underline-offset-2"
-                >
-                  {price.model} · {price.reviewedAt}
-                </a>
-                <span className="text-muted">
-                  <Trans>USD per million tokens</Trans>: {t`Input`} {price.input} · {t`Output`}{" "}
-                  {price.output} · {t`Cache read`} {price.cacheRead} · {t`Cache write`}{" "}
-                  {price.cacheWrite > 0
-                    ? `${price.cacheWrite} / ${price.cacheWrite1h} (5m / 1h)`
-                    : unknown}
-                </span>
-              </div>
-            ))}
-            <p className="text-xs leading-relaxed text-muted">
-              <Trans>
-                Imported sessions contribute only recorded usage. Deleted threads keep their ledger
-                history. Account dashboard snapshots and external log estimates are not added,
-                preventing overlapping totals across hosts or accounts.
-              </Trans>
-            </p>
-          </Disclosure.Body>
-        </Disclosure.Content>
-      </Disclosure>
+      {stats.pricing.length > 0 ? (
+        <Disclosure className="border-t border-[var(--hairline-soft)] pt-4">
+          <Disclosure.Heading>
+            <Disclosure.Trigger className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[6px] py-1 text-left text-sm font-semibold text-foreground outline-none focus-visible:focus-ring">
+              <span>
+                <Trans>Pricing provenance</Trans>
+              </span>
+              <span className="flex items-center gap-2 text-xs font-normal text-muted tabular-nums">
+                <span>{stats.pricing.length}</span>
+                <Disclosure.Indicator className="shrink-0 text-muted" />
+              </span>
+            </Disclosure.Trigger>
+          </Disclosure.Heading>
+          <Disclosure.Content>
+            <Disclosure.Body className="flex flex-col gap-3 pt-3">
+              <p className="text-xs leading-relaxed text-muted">
+                <Trans>
+                  Estimates apply saved dated USD API list rates per million tokens and exclude
+                  subscriptions, discounts, tools, and taxes.
+                </Trans>
+              </p>
+              <ContentSurface className="divide-y divide-[var(--hairline-soft)] px-3.5 py-1">
+                {stats.pricing.map((price) => {
+                  const prettyName = formatHumanModelLabel(price.model);
+                  const showRawId = prettyName.toLowerCase() !== price.model.toLowerCase();
+                  const cacheWriteRate =
+                    price.cacheWrite > 0
+                      ? price.cacheWrite1h > 0 && price.cacheWrite1h !== price.cacheWrite
+                        ? `$${price.cacheWrite} / $${price.cacheWrite1h} (5m / 1h)`
+                        : `$${price.cacheWrite}`
+                      : null;
+                  return (
+                    <div
+                      key={price.id}
+                      className="flex flex-col gap-1 py-2.5 text-xs @min-[800px]:flex-row @min-[800px]:items-baseline @min-[800px]:justify-between @min-[800px]:gap-4"
+                    >
+                      <a
+                        href={price.source}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="min-w-0 break-words text-foreground underline decoration-border underline-offset-2"
+                      >
+                        {prettyName}
+                        {showRawId ? (
+                          <span className="ml-1.5 font-mono text-[11px] text-muted">
+                            {price.model}
+                          </span>
+                        ) : null}
+                        <span className="ml-1.5 text-muted">· {price.reviewedAt}</span>
+                      </a>
+                      <span className="tabular-nums text-muted @min-[800px]:shrink-0">
+                        {t`Input`} ${price.input} · {t`Output`} ${price.output} · {t`Cache read`} $
+                        {price.cacheRead}
+                        {cacheWriteRate ? ` · ${t`Cache write`} ${cacheWriteRate}` : ""}
+                      </span>
+                    </div>
+                  );
+                })}
+              </ContentSurface>
+            </Disclosure.Body>
+          </Disclosure.Content>
+        </Disclosure>
+      ) : null}
 
       <CostModelDialog
         model={selectedModel}
@@ -870,6 +918,7 @@ export function CostHistory({
         locale={locale}
         amount={amount}
         coverage={coverage}
+        isPartial={isPartial}
         costValue={costValue}
         onClose={() => setSelectedModelKey(null)}
       />

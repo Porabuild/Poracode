@@ -204,13 +204,18 @@ impl CodexUsage {
         };
     }
 
-    pub(super) fn update_model(&mut self, params: &Value) {
-        if let Some(model) = params["threadSettings"]["model"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-        {
+    pub(super) fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    pub(super) fn set_model(&mut self, model: Option<&str>) {
+        if let Some(model) = model.map(str::trim).filter(|s| !s.is_empty()) {
             self.model = Some(model.to_owned());
         }
+    }
+
+    pub(super) fn update_model(&mut self, params: &Value) {
+        self.set_model(params["threadSettings"]["model"].as_str());
     }
 
     pub(super) fn clear_model(&mut self) {
@@ -249,10 +254,22 @@ impl CodexUsage {
         if let Some(model) = &self.model {
             usage["model"] = json!(model);
         }
+        let cached_field = native
+            .get("cachedInputTokens")
+            .filter(|value| !value.is_null())
+            .or_else(|| {
+                native
+                    .get("cached_input_tokens")
+                    .filter(|value| !value.is_null())
+            });
+        let cached = match cached_field {
+            None => Some(0),
+            Some(_) => number(native, &["cachedInputTokens", "cached_input_tokens"]),
+        };
         if let (Some(input), Some(output), Some(cached)) = (
             number(native, &["inputTokens", "input_tokens"]),
             number(native, &["outputTokens", "output_tokens"]),
-            number(native, &["cachedInputTokens", "cached_input_tokens"]),
+            cached,
         ) && cached <= input
         {
             usage["tokens"] = json!({
@@ -346,5 +363,56 @@ mod tests {
         assert_eq!(events[1]["usage"]["fresh"], true);
         assert!(events[1]["usage"].get("model").is_none());
         assert!(events[1]["usage"].get("tokens").is_none());
+    }
+
+    #[test]
+    fn seeded_model_and_absent_cached_tokens_emit_priced_categories() {
+        let mut usage = CodexUsage::new("provider", true);
+        usage.set_model(Some("gpt-6.2-sol"));
+        let events = usage.events(
+            "host",
+            &json!({
+                "tokenUsage": {
+                    "total": {"totalTokens": 100, "inputTokens": 70, "outputTokens": 30}
+                }
+            }),
+        );
+        let spent = &events
+            .iter()
+            .find(|event| event["type"] == "usage.spent")
+            .unwrap_or(&serde_json::Value::Null)["usage"];
+        assert_eq!(spent["model"], "gpt-6.2-sol");
+        assert_eq!(
+            spent["tokens"],
+            json!({"input": 70, "output": 30, "cacheRead": 0, "cacheWrite": 0})
+        );
+    }
+
+    #[test]
+    fn null_camel_case_cached_tokens_does_not_mask_snake_case_value() {
+        let mut usage = CodexUsage::new("provider", true);
+        usage.set_model(Some("gpt-6.2-sol"));
+        let events = usage.events(
+            "host",
+            &json!({
+                "tokenUsage": {
+                    "total": {
+                        "totalTokens": 120,
+                        "inputTokens": 100,
+                        "outputTokens": 20,
+                        "cachedInputTokens": null,
+                        "cached_input_tokens": 40
+                    }
+                }
+            }),
+        );
+        let spent = &events
+            .iter()
+            .find(|event| event["type"] == "usage.spent")
+            .unwrap_or(&serde_json::Value::Null)["usage"];
+        assert_eq!(
+            spent["tokens"],
+            json!({"input": 60, "output": 20, "cacheRead": 40, "cacheWrite": 0})
+        );
     }
 }

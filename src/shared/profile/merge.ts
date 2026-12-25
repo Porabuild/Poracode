@@ -22,7 +22,7 @@ import { computeStreaks, intensityFor } from "./activity";
 import { emptyCostTotals, mergeCostTotals } from "./costTotals";
 
 export interface MergedProfileCoreStats extends ProfileCoreStats {
-  incompleteDetails?: { skills: boolean; mcps: boolean; streaks: boolean };
+  incompleteDetails?: { streaks: boolean };
 }
 
 export interface MergedProfileTokenStats extends ProfileTokenStats {
@@ -436,16 +436,15 @@ export function mergeProfileCoreStats(
     )
     .map(({ key, label }) => ({ key, label }));
 
+  const exactSkills = blobs.every(
+    (b) => b.skills.reduce((n, entry) => n + entry.runCount, 0) === b.insights.totalSkillsUsed,
+  );
+  const maxSkillsExplored = blobs.reduce(
+    (max, b) => Math.max(max, b.insights.skillsExplored),
+    skillKeys.size,
+  );
   const incompleteDetails = {
-    skills: blobs.some(
-      (b) => b.skills.reduce((n, entry) => n + entry.runCount, 0) !== b.insights.totalSkillsUsed,
-    ),
-    mcps: blobs.some(
-      (b) => b.mcps.reduce((n, entry) => n + entry.runCount, 0) !== b.insights.mcpToolCalls,
-    ),
-    streaks: blobs.some(
-      (b) => b.promptHeatmap.cells.reduce((n, cell) => n + cell.count, 0) !== b.totals.totalPrompts,
-    ),
+    streaks: blobs.some((b) => b.totals.totalPrompts > 0 && b.promptHeatmap.cells.length === 0),
   };
 
   return {
@@ -472,7 +471,7 @@ export function mergeProfileCoreStats(
       ...(topReasoning ? { topReasoning } : {}),
       ...(mostActiveHour ? { mostActiveHour } : {}),
       fastModePercent: totalPrompts > 0 ? round1(fastWeightedSum / totalPrompts) : 0,
-      skillsExplored: incompleteDetails.skills ? 0 : skillKeys.size,
+      skillsExplored: exactSkills ? skillKeys.size : maxSkillsExplored,
       totalSkillsUsed,
       workflowRuns,
       subagentRuns,
@@ -482,8 +481,8 @@ export function mergeProfileCoreStats(
     accounts,
     models,
     modes,
-    skills: incompleteDetails.skills ? [] : skills,
-    mcps: incompleteDetails.mcps ? [] : mcps,
+    skills,
+    mcps,
     aiActions,
     availableAccounts,
     ...(recent ? { recent } : {}),

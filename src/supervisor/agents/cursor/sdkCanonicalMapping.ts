@@ -50,13 +50,18 @@ export function startCursorSdkTurn(
   state: CursorSdkMapperState,
   turnId: string,
   optimisticUserItemId?: string,
-  options?: { summarize?: boolean },
+  options?: { summarize?: boolean; model?: string },
 ): RuntimeEvent[] {
   const events = closeCursorSdkOpenItems(state);
   state.currentTurnId = turnId;
   state.turnKind = options?.summarize ? "summarize" : "message";
   delete state.currentRunId;
   delete state.model;
+  delete state.configuredModel;
+  const configured = options?.model?.trim();
+  if (configured && configured !== "auto" && configured !== "default") {
+    state.configuredModel = configured;
+  }
   state.userEchoSeen = false;
   state.assistantOutputSeen = false;
   if (optimisticUserItemId) {
@@ -629,6 +634,7 @@ function mapUsage(
   const runId = state.currentRunId ?? state.currentTurnId ?? state.threadId;
   const sampleId = `${runId}:turn-${state.usageSequence}`;
   const tokens = cursorSdkUsageCategories(normalized, state.inclusiveInputTokens);
+  const effectiveModel = state.model ?? state.configuredModel;
   // Cursor documents this as per-turn spend, which can aggregate several
   // model/tool-loop calls. It is not current context-window occupancy.
   return [
@@ -644,7 +650,7 @@ function mapUsage(
         sampleId,
         ...(state.currentTurnId ? { turnId: state.currentTurnId } : {}),
         occurredAt: Date.now(),
-        ...(state.model ? { model: state.model } : {}),
+        ...(effectiveModel ? { model: effectiveModel } : {}),
       },
     },
   ];
