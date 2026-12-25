@@ -10,7 +10,10 @@ import { refreshGitProject } from "@/renderer/state/gitRefresh";
 import { BranchSelector } from "@/renderer/components/common";
 import { IconButton } from "@/renderer/components/common/IconButton";
 import { PageLayout } from "@/renderer/components/layout/PageLayout";
-import { switchBranchOptimistically } from "./switchBranch";
+import {
+  switchBranchOptimistically,
+  type SwitchBranchOptions,
+} from "@/renderer/actions/switchBranch";
 import { GitReviewSidebar } from "./parts/GitReviewSidebar/GitReviewSidebar";
 import { GitDiffContent, type DiffFilter } from "./parts/GitDiffContent/GitDiffContent";
 import { addGitRemote, initGitRepository } from "./parts/initGitRepository";
@@ -142,13 +145,14 @@ export function DesktopGitReview(
     setSelectedStaged(staged);
   }
 
-  function handleSwitchBranch(branch: string, createNew: boolean) {
+  function handleSwitchBranch(branch: string, createNew: boolean, options?: SwitchBranchOptions) {
     switchBranchOptimistically({
       projectId: project.id,
       statusKey,
       projectLocation: effectiveLocation,
       branch,
       createNew,
+      ...options,
     });
   }
 

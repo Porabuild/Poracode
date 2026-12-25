@@ -2379,6 +2379,16 @@ msgstr "Otro propietario de Poracode ya ocupa la raíz de datos de esta conexió
 msgid "Another Poracode process is updating these credentials. Wait and try again."
 msgstr "Otro proceso de Poracode está actualizando estas credenciales. Espera e inténtalo de nuevo."
 
+#. placeholder {0}: getBasename(heldBranch.worktreePath)
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Another worktree, \"{0}\", is using this branch, so it will be detached and keep its files."
+msgstr "Otro worktree, «{0}», usa esta rama; se desvinculará de ella y conservará sus archivos."
+
+#. placeholder {0}: getBasename(heldBranch.worktreePath)
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Another worktree, \"{0}\", is using this branch, so its threads will continue without one."
+msgstr "Otro worktree, «{0}», usa esta rama; sus hilos continuarán sin rama."
+
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/QuestionFormActions.tsx
 msgid "Answer every question to submit"
 msgstr "Responde todas las preguntas para enviar"
@@ -20384,6 +20394,7 @@ msgstr "Cambiar de agente"
 msgid "Switch agent…"
 msgstr "Cambiar de agente…"
 
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Switch branch"
@@ -20408,6 +20419,11 @@ msgstr "Cambiar de proyecto"
 #: src/renderer/commands/registry.ts
 msgid "Switch the active Markdown file between source and preview"
 msgstr "Cambia el archivo Markdown activo entre el código fuente y la vista previa"
+
+#. placeholder {0}: heldBranch.branch
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Switch the project to {0}?"
+msgstr "¿Cambiar el proyecto a {0}?"
 
 #: src/renderer/components/providers/standardGuiSlashCommands.ts
 msgid "Switch this chat to agent mode"
@@ -23446,6 +23462,7 @@ msgid "Updated"
 msgstr "Actualizado"
 
 #. placeholder {0}: formatUpdatedAgo(lastUpdated, nowTick, t)
+#. placeholder {0}: formatUpdatedAgo(snapshot.fetchedAt, nowTick, t)
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
 msgid "Updated {0}"
 msgstr "Actualizado {0}"
@@ -23800,6 +23817,10 @@ msgstr "Usar aceleración por WebGPU"
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 msgid "Use workflow from"
 msgstr "Usar workflow de"
+
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Use worktree"
+msgstr "Usar worktree"
 
 #: src/renderer/components/providers/claude/ChromeSettings.tsx
 msgid "Use your Claude browser extension in Chrome, Brave, or other supported browsers. Applies to new or restarted chats; unavailable in WSL."

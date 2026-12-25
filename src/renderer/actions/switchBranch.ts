@@ -2,9 +2,15 @@ import { toast } from "@heroui/react";
 import type { GitStatusResult, ProjectLocation } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
+import { refreshGitRefs } from "@/renderer/state/gitRefs";
 import { useGitStore } from "@/renderer/state/gitStore";
 
-interface SwitchBranchInput {
+export interface SwitchBranchOptions {
+  /** Detach the worktree that holds the branch, so this checkout can take it. */
+  detachOtherWorktree?: boolean;
+}
+
+interface SwitchBranchInput extends SwitchBranchOptions {
   projectId: string;
   /** Set when the panel shows a worktree's status instead of the project's. */
   statusKey?: string | undefined;
@@ -32,14 +38,15 @@ function writeStatus(projectId: string, statusKey: string | undefined, status: G
 }
 
 /**
- * Checks out `branch` from the Git review surfaces. The branch label changes in
- * the store before the host answers, so a remote host's round-trip does not leave
- * the old name on screen; the host's tracking and ahead/behind then replace the
- * guess. Overlapping switches preserve the initial baseline and ignore superseded
- * replies so rapid selection never settles on a stale or failed branch.
+ * Checks out `branch` from the Git review surfaces and the draft composer. The
+ * branch label changes in the store before the host answers, so a remote host's
+ * round-trip does not leave the old name on screen; the host's tracking and
+ * ahead/behind then replace the guess. Overlapping switches preserve the initial
+ * baseline and ignore superseded replies so rapid selection never settles on a
+ * stale or failed branch.
  */
 export function switchBranchOptimistically(input: SwitchBranchInput): void {
-  const { projectId, statusKey, projectLocation, branch, createNew } = input;
+  const { projectId, statusKey, projectLocation, branch, createNew, detachOtherWorktree } = input;
   const key = statusKey ?? projectId;
   const existing = pendingSwitches.get(key);
   const current = readStatus(projectId, statusKey);
@@ -52,8 +59,14 @@ export function switchBranchOptimistically(input: SwitchBranchInput): void {
     optimistic = readStatus(projectId, statusKey);
   }
   readBridge()
-    .gitSwitchBranch({ projectLocation, branch, createNew })
+    .gitSwitchBranch({
+      projectLocation,
+      branch,
+      createNew,
+      ...(detachOtherWorktree ? { detachOtherWorktree } : {}),
+    })
     .then((result) => {
+      if (detachOtherWorktree) void refreshGitRefs(projectId, projectLocation);
       if (pendingSwitches.get(key)?.seq !== seq) return;
       pendingSwitches.delete(key);
       const status = readStatus(projectId, statusKey);

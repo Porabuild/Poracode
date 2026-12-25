@@ -660,6 +660,11 @@ export const gitSwitchBranchPayloadSchema = z.object({
   projectLocation: projectLocationSchema,
   branch: z.string().min(1),
   createNew: z.boolean().default(false),
+  /**
+   * Detach the linked worktree that has `branch` checked out, so this checkout
+   * can take it. Older hosts ignore this and answer with Git's refusal.
+   */
+  detachOtherWorktree: z.boolean().optional(),
 });
 export type GitSwitchBranchPayload = z.infer<typeof gitSwitchBranchPayloadSchema>;
 

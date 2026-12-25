@@ -600,4 +600,68 @@ describe("BranchSelector", () => {
     expect(screen.queryByText("Create branch")).not.toBeInTheDocument();
     expect(prefetchBranchPrData).not.toHaveBeenCalled();
   });
+
+  describe("a branch that another worktree holds", () => {
+    function pickHeldBranch(props: {
+      onSwitchBranch: (branch: string, createNew: boolean, options?: object) => void;
+      onSelect?: (selection: BranchSelection) => void;
+      threadsByBranch?: Map<string, unknown>;
+    }) {
+      const { threadsByBranch = new Map<string, unknown>(), ...selectorProps } = props;
+      useBranchListMock.mockReturnValue({
+        ...emptyBranchList,
+        items: localBranchItems(["feature", "master"]),
+        hasLocal: true,
+        worktreeBranches: new Set(["master"]),
+        branchWorktreePath: new Map([["master", "E:\\worktrees\\ios-ui"]]),
+        threadsByBranch,
+      });
+      render(
+        <BranchSelector
+          projectId="p1"
+          currentBranch="feature"
+          value="feature"
+          {...selectorProps}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Select branch" }));
+      fireEvent.click(screen.getByRole("option", { name: /master/ }));
+    }
+
+    it("asks before taking it in the git panel, which has no worktree to select", async () => {
+      const onSwitchBranch = vi.fn<(...args: unknown[]) => void>();
+      pickHeldBranch({ onSwitchBranch });
+
+      expect(
+        await screen.findByText(/Another worktree, "ios-ui", is using this branch/),
+      ).toBeInTheDocument();
+      expect(onSwitchBranch).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Use worktree" })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Switch branch" }));
+      expect(onSwitchBranch).toHaveBeenCalledWith("master", false, { detachOtherWorktree: true });
+    });
+
+    it("warns when threads work in that worktree", async () => {
+      pickHeldBranch({
+        onSwitchBranch: vi.fn<(...args: unknown[]) => void>(),
+        threadsByBranch: new Map([["master", [{ id: "t1" }]]]),
+      });
+      expect(await screen.findByText(/its threads will continue without one/)).toBeInTheDocument();
+    });
+
+    it("lets a draft use the worktree instead", async () => {
+      const onSwitchBranch = vi.fn<(...args: unknown[]) => void>();
+      const onSelect = vi.fn<(selection: BranchSelection) => void>();
+      pickHeldBranch({ onSwitchBranch, onSelect });
+
+      fireEvent.click(await screen.findByRole("button", { name: "Use worktree" }));
+      expect(onSwitchBranch).not.toHaveBeenCalled();
+      expect(onSelect).toHaveBeenCalledWith({
+        branch: "master",
+        baseBranch: "master",
+        isWorktree: true,
+        worktreePath: "E:\\worktrees\\ios-ui",
+      });
+    });
+  });
 });

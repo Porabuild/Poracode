@@ -240,7 +240,8 @@ describe("remote v3 native binding generator", () => {
         // Optional schedule `automation.action`/`endsAt` and the `automationOptions` capability
         // add one structural type and move the source hash.
         // Schedule change signals move both hashes and grow only the replayable-event count.
-        sourceHash: "sha256:694edb071cdc8cf08fd2984394cc6c373c7a6dda06230d5c854f1d86364f5faf",
+        // Optional `detachOtherWorktree` on a branch switch moves only the source hash.
+        sourceHash: "sha256:91edb3b12dcac632df8094abe567c465488121876268995ee89ed4f0c95a8080",
         manifestHash: "sha256:2b332def5b5762e8efa85694c92fece352c1bf44bd70dff6ff3f044aa198fdd1",
         counts: {
           routes: 136,

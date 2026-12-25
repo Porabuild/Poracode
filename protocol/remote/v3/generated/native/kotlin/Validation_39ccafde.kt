@@ -161,10 +161,6 @@ internal val schema_2e59da965e611892: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("id"), properties = mapOf("id" to schema_f355c9e66a3091a2), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
-internal val schema_2e6d7dedeb6dc9a6: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("branch", "projectLocation"), properties = mapOf("branch" to schema_36fea325bf1aca70, "createNew" to schema_f8b6dd8128e8bfe0, "projectLocation" to schema_080f9cc154af9e27), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_2ea26986b7ccb5c4: RemoteSchema by lazy {
     RemoteSchema(type = "string", maxLength = 32768, pattern = "^data:image\\/png;base64,[A-Za-z0-9+/]+={0,2}\$", unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

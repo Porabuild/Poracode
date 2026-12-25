@@ -11,7 +11,11 @@ import type {
 } from "@/shared/contracts";
 import { HOME_PROJECT_NAME, isHomeProject } from "@/shared/homeScope";
 import { defaultSharedSettings } from "@/shared/settings";
-import { isRemoteSession, readBridge } from "@/renderer/bridge";
+import {
+  switchBranchOptimistically,
+  type SwitchBranchOptions,
+} from "@/renderer/actions/switchBranch";
+import { isRemoteSession } from "@/renderer/bridge";
 import { resolveNewThreadMcpConfig } from "@/shared/contracts";
 import { useImplicitMcpServers } from "@/renderer/components/composer/implicitMcpServers";
 import { getConfigNormalizer } from "@/renderer/components/providers/providerComposer";
@@ -76,7 +80,6 @@ import {
   type SavedCrew,
   type ThreadCrewBinding,
 } from "@/shared/crew";
-import { friendlyError } from "@/shared/messages";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { PresentationModeTabs } from "./PresentationModeTabs";
 import { ProjectSwitchMenu } from "./ProjectSwitchMenu";
@@ -115,7 +118,6 @@ import {
 import { draftLayoutClasses } from "./parts/threadDraftLayout";
 import {
   agentSupportsPresentation,
-  branchSwitchStatusPatch,
   buildNonFamilyModelPickPatch,
   buildPendingProbeDraftConfig,
   draftLaunchApprovalPolicy,
@@ -574,29 +576,14 @@ export function ThreadDraftView(props: ThreadDraftViewProps) {
   persistProjectDraftConfigRef.current = persistProjectDraftConfig;
   commitDraftConfigRef.current = commitDraftConfig;
 
-  function handleSwitchBranch(branch: string, createNew: boolean) {
-    readBridge()
-      .gitSwitchBranch({
-        projectLocation: project.location,
-        branch,
-        createNew,
-      })
-      .then((result) => {
-        // Immediately patch the store so the UI updates without waiting
-        // for the file-watcher → refreshProject cascade.
-        const store = useGitStore.getState();
-        const status = store.statuses[project.id];
-        if (status) {
-          store.setStatus(project.id, {
-            ...status,
-            ...branchSwitchStatusPatch(result),
-          });
-        }
-      })
-      .catch((err: unknown) => {
-        console.error("[git] switch branch failed", err);
-        toast.danger(friendlyError(err));
-      });
+  function handleSwitchBranch(branch: string, createNew: boolean, options?: SwitchBranchOptions) {
+    switchBranchOptimistically({
+      projectId: project.id,
+      projectLocation: project.location,
+      branch,
+      createNew,
+      ...options,
+    });
   }
 
   useEffect(() => {

@@ -13,6 +13,8 @@ const { toastDangerMock, bridgeMock } = vi.hoisted(() => ({
         behind: number;
       }>
     >(),
+    gitListBranches: vi.fn<(input: unknown) => Promise<unknown>>(),
+    gitListWorktrees: vi.fn<(input: unknown) => Promise<unknown>>(),
   },
 }));
 
@@ -184,5 +186,32 @@ describe("switchBranchOptimistically", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(useGitStore.getState().statuses["p1"]?.branch).toBe("branch-c");
+  });
+
+  it("takes a branch from its worktree only when asked, then re-reads the holders", async () => {
+    const result = { branch: "main", tracking: "origin/main", ahead: 0, behind: 0 };
+    gitSwitchBranch.mockResolvedValue(result);
+    const branches = { current: "main", branches: [], defaultBranch: "main" };
+    const worktrees = [{ path: "/wt", branch: "", commit: "abc", isMain: false }];
+    bridgeMock.gitListBranches.mockResolvedValue(branches);
+    bridgeMock.gitListWorktrees.mockResolvedValue({ worktrees });
+    const input = { projectId: "p1", projectLocation, branch: "main", createNew: false };
+
+    switchBranchOptimistically(input);
+    await vi.waitFor(() => expect(gitSwitchBranch).toHaveBeenCalledTimes(1));
+    expect(gitSwitchBranch).toHaveBeenLastCalledWith({
+      projectLocation,
+      branch: "main",
+      createNew: false,
+    });
+    expect(bridgeMock.gitListWorktrees).not.toHaveBeenCalled();
+
+    switchBranchOptimistically({ ...input, detachOtherWorktree: true });
+    expect(gitSwitchBranch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ detachOtherWorktree: true }),
+    );
+    await vi.waitFor(() =>
+      expect(useGitStore.getState().worktrees["p1"]).toMatchObject([{ path: "/wt", branch: "" }]),
+    );
   });
 });

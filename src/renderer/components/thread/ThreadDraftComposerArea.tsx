@@ -76,6 +76,7 @@ import {
   BranchSelector,
   generateWorktreeBranch,
   type BranchSelection,
+  type BranchSelectorProps,
 } from "@/renderer/components/common/BranchSelector/BranchSelector";
 import { resolveModelLabel } from "@/renderer/components/providers/modelDisplay";
 import { launchExperiment } from "@/renderer/actions/experimentActions";
@@ -218,7 +219,7 @@ export function ThreadDraftComposerArea(props: {
 
   onConfigChange: (patch: Partial<ThreadConfig>) => void;
   onWorktreeModeChange: (worktreeMode: boolean) => void;
-  onSwitchBranch: (branch: string, createNew: boolean) => void;
+  onSwitchBranch: NonNullable<BranchSelectorProps["onSwitchBranch"]>;
   onRememberPresentationMode: () => void;
   onActiveInputChange?: (active: boolean) => void;
   onStart: (input: DraftStartInput) => DraftStartResult | Promise<DraftStartResult>;
@@ -1937,7 +1938,7 @@ export function ThreadDraftComposerArea(props: {
                 ? (experimentBaseBranch ?? experimentDefaultBase ?? props.gitBranch)
                 : worktreeSelected
                   ? (worktreeBase ?? props.gitBranch)
-                  : (branchSelection?.branch ?? props.gitBranch)
+                  : props.gitBranch
             }
             isWorktree={experimentMode ? true : branchSelection?.isWorktree}
             baseBranch={

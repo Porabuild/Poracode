@@ -2378,6 +2378,16 @@ msgstr "別の Poracode オーナーがこの接続のデータルートをす�
 msgid "Another Poracode process is updating these credentials. Wait and try again."
 msgstr "別の Poracode プロセスがこの認証情報を更新しています。しばらく待って再試行してください。"
 
+#. placeholder {0}: getBasename(heldBranch.worktreePath)
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Another worktree, \"{0}\", is using this branch, so it will be detached and keep its files."
+msgstr "別のワークツリー「{0}」がこのブランチを使用しているため、ブランチから切り離されます。ファイルは保持されます。"
+
+#. placeholder {0}: getBasename(heldBranch.worktreePath)
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Another worktree, \"{0}\", is using this branch, so its threads will continue without one."
+msgstr "別のワークツリー「{0}」がこのブランチを使用しているため、そのスレッドはブランチなしで続行されます。"
+
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/QuestionFormActions.tsx
 msgid "Answer every question to submit"
 msgstr "送信するにはすべての質問に回答してください"
@@ -20382,6 +20392,7 @@ msgstr "エージェントを切り替え"
 msgid "Switch agent…"
 msgstr "エージェントを切り替え…"
 
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Switch branch"
@@ -20406,6 +20417,11 @@ msgstr "プロジェクトの切り替え"
 #: src/renderer/commands/registry.ts
 msgid "Switch the active Markdown file between source and preview"
 msgstr "開いている Markdown ファイルをソースとプレビューで切り替えます"
+
+#. placeholder {0}: heldBranch.branch
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Switch the project to {0}?"
+msgstr "プロジェクトを {0} に切り替えますか?"
 
 #: src/renderer/components/providers/standardGuiSlashCommands.ts
 msgid "Switch this chat to agent mode"
@@ -23444,6 +23460,7 @@ msgid "Updated"
 msgstr "更新日時"
 
 #. placeholder {0}: formatUpdatedAgo(lastUpdated, nowTick, t)
+#. placeholder {0}: formatUpdatedAgo(snapshot.fetchedAt, nowTick, t)
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
 msgid "Updated {0}"
 msgstr "{0}を更新しました"
@@ -23798,6 +23815,10 @@ msgstr "WebGPU アクセラレーションを使用する"
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 msgid "Use workflow from"
 msgstr "ワークフローの参照元"
+
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Use worktree"
+msgstr "ワークツリーを使用"
 
 #: src/renderer/components/providers/claude/ChromeSettings.tsx
 msgid "Use your Claude browser extension in Chrome, Brave, or other supported browsers. Applies to new or restarted chats; unavailable in WSL."

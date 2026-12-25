@@ -17,7 +17,10 @@ import type { ThreadRepositories } from "@/renderer/hooks/useThreadRepositories"
 import { repositoryScopeOf } from "@/renderer/state/projectRepositories/repositoryScope";
 import { readRepositoryDetails } from "@/renderer/state/projectRepositories/repositoryStatuses";
 import { refreshGitProject, refreshSinglePr } from "@/renderer/state/gitRefresh";
-import { switchBranchOptimistically } from "../switchBranch";
+import {
+  switchBranchOptimistically,
+  type SwitchBranchOptions,
+} from "@/renderer/actions/switchBranch";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { BranchSelector } from "@/renderer/components/common";
 import {
@@ -194,13 +197,14 @@ export function RepositoryGitPanel(
     }
   }
 
-  function handleSwitchBranch(branch: string, createNew: boolean) {
+  function handleSwitchBranch(branch: string, createNew: boolean, options?: SwitchBranchOptions) {
     switchBranchOptimistically({
       projectId: project.id,
       statusKey,
       projectLocation: effectiveLocation,
       branch,
       createNew,
+      ...options,
     });
   }
 

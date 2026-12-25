@@ -2889,7 +2889,8 @@ fn handle_procedure_call(
         return resp;
     }
     if let Some(db) = ctx.db
-        && !session.is_some_and(AuthenticatedSession::is_app_window)
+        && (!session.is_some_and(AuthenticatedSession::is_app_window)
+            || crate::experiment_guard::takes_held_branch(procedure, &payload))
         && let Err(error) = crate::experiment_guard::check_procedure(db, procedure, &payload)
     {
         return V3Response::error(error.status, &error.code, &error.message);

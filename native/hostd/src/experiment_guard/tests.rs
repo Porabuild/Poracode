@@ -156,6 +156,10 @@ fn branches_and_worktrees_of_a_candidate_cannot_be_removed() {
         assert_eq!(host.check(procedure, json!({ "branch": "try/a" })), owned());
         assert_eq!(host.check(procedure, json!({ "branch": "free" })), Ok(()));
     }
+    let take = json!({
+        "projectLocation": host.at("tree-free"), "branch": "try/a", "detachOtherWorktree": true,
+    });
+    assert_eq!(host.check("gitSwitchBranch", take), owned());
     let merge = |branch: &str| json!({ "worktreeBranch": branch });
     assert_eq!(host.check("gitMergeToSource", merge("try/a")), owned());
     assert_eq!(host.check("gitMergeToSource", merge("free")), Ok(()));

@@ -2379,6 +2379,16 @@ msgstr "另一个 Poracode 所有者已占用此连接的数据根目录。请�
 msgid "Another Poracode process is updating these credentials. Wait and try again."
 msgstr "另一个 Poracode 进程正在更新这些凭据。请稍后重试。"
 
+#. placeholder {0}: getBasename(heldBranch.worktreePath)
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Another worktree, \"{0}\", is using this branch, so it will be detached and keep its files."
+msgstr "另一个工作树“{0}”正在使用此分支，它将与该分支分离并保留其文件。"
+
+#. placeholder {0}: getBasename(heldBranch.worktreePath)
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Another worktree, \"{0}\", is using this branch, so its threads will continue without one."
+msgstr "另一个工作树“{0}”正在使用此分支，其线程将在没有分支的情况下继续。"
+
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/QuestionFormActions.tsx
 msgid "Answer every question to submit"
 msgstr "回答所有问题后才能提交"
@@ -20383,6 +20393,7 @@ msgstr "切换智能体"
 msgid "Switch agent…"
 msgstr "切换智能体…"
 
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Switch branch"
@@ -20407,6 +20418,11 @@ msgstr "切换项目"
 #: src/renderer/commands/registry.ts
 msgid "Switch the active Markdown file between source and preview"
 msgstr "在源代码和预览之间切换当前 Markdown 文件"
+
+#. placeholder {0}: heldBranch.branch
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Switch the project to {0}?"
+msgstr "将项目切换到 {0}？"
 
 #: src/renderer/components/providers/standardGuiSlashCommands.ts
 msgid "Switch this chat to agent mode"
@@ -23445,6 +23461,7 @@ msgid "Updated"
 msgstr "更新时间"
 
 #. placeholder {0}: formatUpdatedAgo(lastUpdated, nowTick, t)
+#. placeholder {0}: formatUpdatedAgo(snapshot.fetchedAt, nowTick, t)
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
 msgid "Updated {0}"
 msgstr "更新了{0}"
@@ -23799,6 +23816,10 @@ msgstr "使用WebGPU加速"
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 msgid "Use workflow from"
 msgstr "使用以下来源的工作流"
+
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "Use worktree"
+msgstr "使用工作树"
 
 #: src/renderer/components/providers/claude/ChromeSettings.tsx
 msgid "Use your Claude browser extension in Chrome, Brave, or other supported browsers. Applies to new or restarted chats; unavailable in WSL."

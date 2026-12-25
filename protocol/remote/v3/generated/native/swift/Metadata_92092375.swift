@@ -8,7 +8,7 @@ public enum RemoteContractMetadata {
   public static let protocolVersion = 17
   public static let bindingFormatVersion = 2
   public static let generatorVersion = 9
-  public static let sourceHash = "sha256:694edb071cdc8cf08fd2984394cc6c373c7a6dda06230d5c854f1d86364f5faf"
+  public static let sourceHash = "sha256:91edb3b12dcac632df8094abe567c465488121876268995ee89ed4f0c95a8080"
   public static let manifestHash = "sha256:2b332def5b5762e8efa85694c92fece352c1bf44bd70dff6ff3f044aa198fdd1"
   public static let validationBoundary: RemoteValidationBoundary = .rootCodecOnly
   public static let generatedModelCodableSemantics: RemoteGeneratedSerializerSemantics = .nonValidatingRepresentationOnly
@@ -284,7 +284,7 @@ public enum RemoteContractMetadata {
     .init(name: "gitRevertAll", scope: "session:operate", owner: "projectLocation", resultKind: "omitted", requestType: "ProceduredetectSetupScriptRequest_5e3a19fb85", resultType: "RemoteUnit"),
     .init(name: "gitStage", scope: "session:operate", owner: "projectLocation", resultKind: "omitted", requestType: "ProceduregitRevertRequest_39f0b40d9d", resultType: "RemoteUnit"),
     .init(name: "gitStageAll", scope: "session:operate", owner: "projectLocation", resultKind: "omitted", requestType: "ProceduredetectSetupScriptRequest_5e3a19fb85", resultType: "RemoteUnit"),
-    .init(name: "gitSwitchBranch", scope: "session:operate", owner: "projectLocation", resultKind: "json", requestType: "ProceduregitSwitchBranchRequest_2e6d7dedeb", resultType: "ProceduregitSwitchBranchResult_4eb37bd43c"),
+    .init(name: "gitSwitchBranch", scope: "session:operate", owner: "projectLocation", resultKind: "json", requestType: "ProceduregitSwitchBranchRequest_c53af7ceab", resultType: "ProceduregitSwitchBranchResult_4eb37bd43c"),
     .init(name: "gitSync", scope: "session:operate", owner: "projectLocation", resultKind: "json", requestType: "ProceduregitSyncRebaseRequest_2a7c0f6300", resultType: "ProceduregitSyncRebaseResult_a8dfb6388d"),
     .init(name: "gitSyncRebase", scope: "session:operate", owner: "projectLocation", resultKind: "json", requestType: "ProceduregitSyncRebaseRequest_2a7c0f6300", resultType: "ProceduregitSyncRebaseResult_a8dfb6388d"),
     .init(name: "gitUnstage", scope: "session:operate", owner: "projectLocation", resultKind: "omitted", requestType: "ProceduregitRevertRequest_39f0b40d9d", resultType: "RemoteUnit"),

@@ -289,6 +289,76 @@ fn branch_switch_list_and_delete() {
 }
 
 #[test]
+fn switching_can_take_a_branch_from_another_worktree() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let head = |dir: &Path| git(dir, &["branch", "--show-current"]);
+    let tree = tmp.path().join("tree");
+    let tree_arg = tree.to_str().unwrap();
+    git(&repo, &["worktree", "add", "-b", "held", tree_arg]);
+    fs::write(tree.join("README.md"), "held\n").unwrap();
+    git(&tree, &["commit", "-am", "held"]);
+    fs::write(tree.join("draft.txt"), "unsaved\n").unwrap();
+    let (svc, _) = make_service(tmp.path());
+    let switch = |detach: bool| {
+        let mut payload = json!({ "projectLocation": posix_loc(&repo), "branch": "held" });
+        if detach {
+            payload["detachOtherWorktree"] = json!(true);
+        }
+        svc.dispatch("gitSwitchBranch", &payload)
+    };
+
+    // Without consent, and from older clients, Git's refusal stands.
+    assert!(switch(false).is_err());
+    assert_eq!(head(&tree), "held");
+
+    // A switch that fails gives the branch back.
+    fs::write(repo.join("README.md"), "local edit\n").unwrap();
+    assert!(switch(true).is_err());
+    assert_eq!(
+        (head(&repo), head(&tree)),
+        ("main".to_owned(), "held".to_owned())
+    );
+    git(&repo, &["checkout", "--", "README.md"]);
+
+    assert_eq!(switch(true).unwrap()["branch"], json!("held"));
+    assert_eq!(
+        (head(&repo), head(&tree)),
+        ("held".to_owned(), String::new())
+    );
+    assert!(tree.join("draft.txt").exists());
+
+    // A worktree in the middle of a merge cannot be detached and keeps its branch.
+    git(&repo, &["switch", "main"]);
+    git(&tree, &["switch", "held"]);
+    git(&repo, &["commit", "--allow-empty", "-m", "main moves"]);
+    git(&tree, &["merge", "--no-commit", "--no-ff", "main"]);
+    assert!(switch(true).is_err());
+    assert_eq!(
+        (head(&repo), head(&tree)),
+        ("main".to_owned(), "held".to_owned())
+    );
+    git(&tree, &["merge", "--abort"]);
+
+    // A worktree folder deleted by hand does not keep its branch.
+    fs::remove_dir_all(&tree).unwrap();
+    switch(true).unwrap();
+    assert_eq!(head(&repo), "held");
+    svc.clean_shutdown();
+}
+
+#[test]
 fn worktrees_add_list_source_batch_and_remove() {
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().join("repo");
