@@ -30,7 +30,6 @@ import {
 import { BranchFooterActions } from "./parts/BranchFooterActions";
 import { generateWorktreeBranch } from "@/shared/worktreeBranch";
 import type { BranchSelection } from "./parts/types";
-import { getBasename } from "@/shared/pathUtils";
 
 export type { BranchSelection };
 
@@ -38,12 +37,6 @@ interface PendingDelete {
   branch: GitBranchInfo;
   worktreePath?: string;
   threadIds: string[];
-}
-
-/** A branch picked for this checkout while a linked worktree holds it. */
-interface HeldBranch {
-  branch: string;
-  worktreePath: string;
 }
 
 export interface BranchSelectorProps {
@@ -122,7 +115,6 @@ export function BranchSelector(props: BranchSelectorProps) {
   const [deletingBranch, setDeletingBranch] = useState<string | null>(null);
   const [isMovingBranch, setIsMovingBranch] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
-  const [heldBranch, setHeldBranch] = useState<HeldBranch | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const createRef = useRef<HTMLInputElement>(null);
   const branchListRef = useRef<BranchListBoxHandle>(null);
@@ -173,10 +165,6 @@ export function BranchSelector(props: BranchSelectorProps) {
     }
   }, [isCreating]);
 
-  function selectExistingWorktree({ branch, worktreePath }: HeldBranch) {
-    onSelect?.({ branch, baseBranch: branch, isWorktree: true, worktreePath });
-  }
-
   function handleSelectBranch(branch: string) {
     const holderPath = branchWorktreePath.get(branch);
     if (worktreeMode) {
@@ -185,24 +173,16 @@ export function BranchSelector(props: BranchSelectorProps) {
         baseBranch: branch,
         isWorktree: true,
       });
-    } else if (holderPath && branch !== currentBranch) {
-      // Git keeps a branch in one checkout at a time, so taking it needs a yes.
-      const held = { branch, worktreePath: holderPath };
-      if (onSwitchBranch) setHeldBranch(held);
-      else selectExistingWorktree(held);
+    } else if (holderPath && branch !== currentBranch && !onSwitchBranch) {
+      onSelect?.({ branch, baseBranch: branch, isWorktree: true, worktreePath: holderPath });
     } else if (branch !== currentBranch && onSwitchBranch) {
-      onSwitchBranch(branch, false);
+      // Another worktree on this branch must not keep the project from using it.
+      onSwitchBranch(branch, false, holderPath ? { takeFromWorktree: holderPath } : undefined);
       onSelect?.({ branch, isWorktree: false });
     } else {
       onSelect?.({ branch, isWorktree: false });
     }
     setIsOpen(false);
-  }
-
-  function takeHeldBranch({ branch }: HeldBranch) {
-    setHeldBranch(null);
-    onSwitchBranch?.(branch, false, { detachOtherWorktree: true });
-    onSelect?.({ branch, isWorktree: false });
   }
 
   function handleCreateBranch() {
@@ -566,41 +546,6 @@ export function BranchSelector(props: BranchSelectorProps) {
         onConfirm={() => void confirmDelete()}
         onClose={() => setPendingDelete(null)}
       />
-      {heldBranch ? (
-        <ConfirmDialog
-          isOpen
-          title={t`Switch the project to ${heldBranch.branch}?`}
-          body={
-            threadsByBranch.has(heldBranch.branch) ? (
-              <Trans>
-                Another worktree, "{getBasename(heldBranch.worktreePath)}", is using this branch, so
-                its threads will continue without one.
-              </Trans>
-            ) : (
-              <Trans>
-                Another worktree, "{getBasename(heldBranch.worktreePath)}", is using this branch, so
-                it will be detached and keep its files.
-              </Trans>
-            )
-          }
-          status="warning"
-          confirmLabel={t`Switch branch`}
-          confirmVariant="primary"
-          secondaryAction={
-            onSelect
-              ? {
-                  label: t`Use worktree`,
-                  onPress: () => {
-                    setHeldBranch(null);
-                    selectExistingWorktree(heldBranch);
-                  },
-                }
-              : undefined
-          }
-          onConfirm={() => takeHeldBranch(heldBranch)}
-          onClose={() => setHeldBranch(null)}
-        />
-      ) : null}
       {pendingDelete?.worktreePath ? (
         <RemoveWorktreeDialog
           isOpen

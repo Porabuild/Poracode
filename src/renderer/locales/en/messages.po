@@ -2379,16 +2379,6 @@ msgstr "Another Poracode owner already holds this connection's data root. Stop i
 msgid "Another Poracode process is updating these credentials. Wait and try again."
 msgstr "Another Poracode process is updating these credentials. Wait and try again."
 
-#. placeholder {0}: getBasename(heldBranch.worktreePath)
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Another worktree, \"{0}\", is using this branch, so it will be detached and keep its files."
-msgstr "Another worktree, \"{0}\", is using this branch, so it will be detached and keep its files."
-
-#. placeholder {0}: getBasename(heldBranch.worktreePath)
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Another worktree, \"{0}\", is using this branch, so its threads will continue without one."
-msgstr "Another worktree, \"{0}\", is using this branch, so its threads will continue without one."
-
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/QuestionFormActions.tsx
 msgid "Answer every question to submit"
 msgstr "Answer every question to submit"
@@ -20394,7 +20384,6 @@ msgstr "Switch agent"
 msgid "Switch agent…"
 msgstr "Switch agent…"
 
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Switch branch"
@@ -20419,11 +20408,6 @@ msgstr "Switch project"
 #: src/renderer/commands/registry.ts
 msgid "Switch the active Markdown file between source and preview"
 msgstr "Switch the active Markdown file between source and preview"
-
-#. placeholder {0}: heldBranch.branch
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Switch the project to {0}?"
-msgstr "Switch the project to {0}?"
 
 #: src/renderer/components/providers/standardGuiSlashCommands.ts
 msgid "Switch this chat to agent mode"
@@ -21613,6 +21597,10 @@ msgstr "the Windows user"
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "the winner"
 msgstr "the winner"
+
+#: src/renderer/actions/switchBranch.ts
+msgid "The worktree \"{name}\" was using {branch}, so it was detached and kept its files."
+msgstr "The worktree \"{name}\" was using {branch}, so it was detached and kept its files."
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -23817,10 +23805,6 @@ msgstr "Use WebGPU acceleration"
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 msgid "Use workflow from"
 msgstr "Use workflow from"
-
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Use worktree"
-msgstr "Use worktree"
 
 #: src/renderer/components/providers/claude/ChromeSettings.tsx
 msgid "Use your Claude browser extension in Chrome, Brave, or other supported browsers. Applies to new or restarted chats; unavailable in WSL."

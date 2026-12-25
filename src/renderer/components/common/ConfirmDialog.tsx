@@ -12,8 +12,6 @@ export function ConfirmDialog(props: {
   cancelLabel?: string;
   confirmVariant?: ConfirmVariant;
   status?: "danger" | "warning";
-  /** Another way to go on, shown between cancel and confirm. */
-  secondaryAction?: { label: string; onPress: () => void } | undefined;
   onConfirm: () => void;
   onClose: () => void;
   isPending?: boolean;
@@ -45,11 +43,6 @@ export function ConfirmDialog(props: {
             <Button slot="close" variant="ghost" className="text-muted">
               {resolvedCancelLabel}
             </Button>
-            {props.secondaryAction ? (
-              <Button variant="secondary" onPress={props.secondaryAction.onPress}>
-                {props.secondaryAction.label}
-              </Button>
-            ) : null}
             <Button
               variant={confirmVariant}
               isPending={props.isPending ?? false}

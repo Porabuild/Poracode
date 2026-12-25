@@ -2379,16 +2379,6 @@ msgstr "Başka bir Poracode sahibi bu bağlantının veri kökünü zaten tutuyo
 msgid "Another Poracode process is updating these credentials. Wait and try again."
 msgstr "Başka bir Poracode işlemi bu kimlik bilgilerini güncelliyor. Bekleyip yeniden deneyin."
 
-#. placeholder {0}: getBasename(heldBranch.worktreePath)
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Another worktree, \"{0}\", is using this branch, so it will be detached and keep its files."
-msgstr "Başka bir çalışma ağacı, “{0}”, bu dalı kullanıyor; daldan ayrılacak ve dosyalarını koruyacak."
-
-#. placeholder {0}: getBasename(heldBranch.worktreePath)
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Another worktree, \"{0}\", is using this branch, so its threads will continue without one."
-msgstr "Başka bir çalışma ağacı, “{0}”, bu dalı kullanıyor; konuları dalsız devam edecek."
-
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/QuestionFormActions.tsx
 msgid "Answer every question to submit"
 msgstr "Göndermek için tüm soruları yanıtlayın"
@@ -20394,7 +20384,6 @@ msgstr "Temsilci değiştir"
 msgid "Switch agent…"
 msgstr "Temsilci değiştir…"
 
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Switch branch"
@@ -20419,11 +20408,6 @@ msgstr "Projeyi değiştir"
 #: src/renderer/commands/registry.ts
 msgid "Switch the active Markdown file between source and preview"
 msgstr "Etkin Markdown dosyasını kaynak ile önizleme arasında değiştirir"
-
-#. placeholder {0}: heldBranch.branch
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Switch the project to {0}?"
-msgstr "Proje {0} dalına geçirilsin mi?"
 
 #: src/renderer/components/providers/standardGuiSlashCommands.ts
 msgid "Switch this chat to agent mode"
@@ -21613,6 +21597,10 @@ msgstr "Windows kullanıcısı"
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "the winner"
 msgstr "kazanan"
+
+#: src/renderer/actions/switchBranch.ts
+msgid "The worktree \"{name}\" was using {branch}, so it was detached and kept its files."
+msgstr "“{name}” çalışma ağacı {branch} dalını kullanıyordu; daldan ayrıldı ve dosyaları korundu."
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -23817,10 +23805,6 @@ msgstr "WebGPU hızlandırmasını kullanın"
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 msgid "Use workflow from"
 msgstr "Workflow kaynağı"
-
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Use worktree"
-msgstr "Çalışma ağacını kullan"
 
 #: src/renderer/components/providers/claude/ChromeSettings.tsx
 msgid "Use your Claude browser extension in Chrome, Brave, or other supported browsers. Applies to new or restarted chats; unavailable in WSL."

@@ -319,7 +319,7 @@ fn switching_can_take_a_branch_from_another_worktree() {
         svc.dispatch("gitSwitchBranch", &payload)
     };
 
-    // Without consent, and from older clients, Git's refusal stands.
+    // Unless asked to, as by an older client, Git's refusal stands.
     assert!(switch(false).is_err());
     assert_eq!(head(&tree), "held");
 

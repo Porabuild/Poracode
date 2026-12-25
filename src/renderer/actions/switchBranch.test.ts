@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitStatusResult, ProjectLocation } from "@/shared/contracts";
 import { useGitStore } from "@/renderer/state/gitStore";
 
-const { toastDangerMock, bridgeMock } = vi.hoisted(() => ({
+const { toastDangerMock, toastInfoMock, bridgeMock } = vi.hoisted(() => ({
+  toastInfoMock: vi.fn<(message: string) => void>(),
   toastDangerMock: vi.fn<(message: string) => void>(),
   bridgeMock: {
     gitSwitchBranch: vi.fn<
@@ -29,7 +30,7 @@ vi.mock("@heroui/react", async (importOriginal) => {
     toast: Object.assign(vi.fn<() => void>(), {
       danger: toastDangerMock,
       success: vi.fn<() => void>(),
-      info: vi.fn<() => void>(),
+      info: toastInfoMock,
     }),
   };
 });
@@ -188,7 +189,7 @@ describe("switchBranchOptimistically", () => {
     expect(useGitStore.getState().statuses["p1"]?.branch).toBe("branch-c");
   });
 
-  it("takes a branch from its worktree only when asked, then re-reads the holders", async () => {
+  it("takes a branch from its worktree only when asked, then names that worktree", async () => {
     const result = { branch: "main", tracking: "origin/main", ahead: 0, behind: 0 };
     gitSwitchBranch.mockResolvedValue(result);
     const branches = { current: "main", branches: [], defaultBranch: "main" };
@@ -206,12 +207,15 @@ describe("switchBranchOptimistically", () => {
     });
     expect(bridgeMock.gitListWorktrees).not.toHaveBeenCalled();
 
-    switchBranchOptimistically({ ...input, detachOtherWorktree: true });
+    switchBranchOptimistically({ ...input, takeFromWorktree: "/wt" });
     expect(gitSwitchBranch).toHaveBeenLastCalledWith(
       expect.objectContaining({ detachOtherWorktree: true }),
     );
     await vi.waitFor(() =>
       expect(useGitStore.getState().worktrees["p1"]).toMatchObject([{ path: "/wt", branch: "" }]),
+    );
+    await vi.waitFor(() =>
+      expect(toastInfoMock).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('"wt"')),
     );
   });
 });

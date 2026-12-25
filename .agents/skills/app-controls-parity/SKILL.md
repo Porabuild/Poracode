@@ -157,7 +157,7 @@ operations as the Git panel. `merge_worktree` accepts the panel's
 stash preservation and recovery inputs for a registered checkout.
 `git_repository` and `git_branch` reuse Git initialization, remote
 registration, and branch commands. `git_branch` never detaches another
-worktree to take its branch; that needs the confirmation in the app.
+worktree to take its branch; only the app's branch picker does.
 `create_worktree` reuses the supervisor checkout and the project's host placement and copy settings.
 `git_file_content` reads the Git panel's HEAD, index, or working-tree
 comparison through the existing host procedure. Each side pages independently.

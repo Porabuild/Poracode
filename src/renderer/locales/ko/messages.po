@@ -2379,16 +2379,6 @@ msgstr "다른 Poracode 소유자가 이 연결의 데이터 루트를 이미 �
 msgid "Another Poracode process is updating these credentials. Wait and try again."
 msgstr "다른 Poracode 프로세스가 이 인증 정보를 업데이트하고 있습니다. 잠시 후 다시 시도하세요."
 
-#. placeholder {0}: getBasename(heldBranch.worktreePath)
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Another worktree, \"{0}\", is using this branch, so it will be detached and keep its files."
-msgstr "다른 작업 트리 “{0}”에서 이 브랜치를 사용 중이므로 브랜치에서 분리되며 파일은 유지됩니다."
-
-#. placeholder {0}: getBasename(heldBranch.worktreePath)
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Another worktree, \"{0}\", is using this branch, so its threads will continue without one."
-msgstr "다른 작업 트리 “{0}”에서 이 브랜치를 사용 중이므로 해당 스레드는 브랜치 없이 계속됩니다."
-
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/QuestionFormActions.tsx
 msgid "Answer every question to submit"
 msgstr "제출하려면 모든 질문에 답변하세요"
@@ -20394,7 +20384,6 @@ msgstr "에이전트 전환"
 msgid "Switch agent…"
 msgstr "에이전트 전환…"
 
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Switch branch"
@@ -20419,11 +20408,6 @@ msgstr "프로젝트 전환"
 #: src/renderer/commands/registry.ts
 msgid "Switch the active Markdown file between source and preview"
 msgstr "활성 Markdown 파일을 소스와 미리보기 간에 전환합니다"
-
-#. placeholder {0}: heldBranch.branch
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Switch the project to {0}?"
-msgstr "프로젝트를 {0}(으)로 전환하시겠습니까?"
 
 #: src/renderer/components/providers/standardGuiSlashCommands.ts
 msgid "Switch this chat to agent mode"
@@ -21613,6 +21597,10 @@ msgstr "Windows 사용자"
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "the winner"
 msgstr "우승자"
+
+#: src/renderer/actions/switchBranch.ts
+msgid "The worktree \"{name}\" was using {branch}, so it was detached and kept its files."
+msgstr "작업 트리 “{name}”에서 {branch} 브랜치를 사용 중이어서 파일을 유지한 채 분리했습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -23817,10 +23805,6 @@ msgstr "WebGPU 가속 사용"
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 msgid "Use workflow from"
 msgstr "워크플로 사용 위치"
-
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-msgid "Use worktree"
-msgstr "작업 트리 사용"
 
 #: src/renderer/components/providers/claude/ChromeSettings.tsx
 msgid "Use your Claude browser extension in Chrome, Brave, or other supported browsers. Applies to new or restarted chats; unavailable in WSL."
