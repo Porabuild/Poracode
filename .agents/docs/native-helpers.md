@@ -100,6 +100,9 @@ Never point two checkouts at one build directory: Cargo identifies workspace
 crates by relative path and file time, so it can link the other checkout's code.
 The first gated build in a new worktree copies compiled third-party crates from
 a sibling checkout (`scripts/lib/native-build-seed.mjs`), never workspace crates.
+Periodic gated runs also prune superseded workspace crate build hashes and
+incremental sessions older than 2 days while preserving the latest build wave
+and all CoW-shared registry crates (`PORACODE_NATIVE_PRUNE=0` disables pruning).
 Final binaries still follow `CARGO_TARGET_DIR`; leave it unset when several
 worktrees build at once. The same file holds the 7-day dependency cooldown.
 
@@ -131,10 +134,13 @@ to turn it off, or to an absolute path to move it.
 `bun run dev` prepares the helpers in one process (`scripts/prepare-dev-helpers.mjs`)
 while the runtime bundles build, and starts Electron when both are done. Add a
 helper that the app needs at startup to its `DEV_HELPERS` list. Local `--host-only` helper builds serialize
-through `scripts/heavy-run-gate.mjs` with capped `CARGO_BUILD_JOBS` and default
-to `[profile.ci-release]` (`lto = false`) for fast turnaround; CI, desktop/server
-packaging (`bun run dist`), and explicit `PORACODE_NATIVE_CARGO_PROFILE=release`
-retain ThinLTO `[profile.release]`. Packaging cache keys include workspace
+through `scripts/heavy-run-gate.mjs` with capped `CARGO_BUILD_JOBS`, default
+to `[profile.ci-release]` (`lto = false`, `strip = true`) for fast turnaround,
+and on macOS compile only the host architecture instead of cross-compiling both
+slices and running `lipo` (set `PORACODE_MAC_HOST_ARCH_ONLY=0` for a local
+universal build). CI and desktop/server packaging (`bun run dist`) retain
+ThinLTO `[profile.release]` and universal macOS binaries, and explicit
+`PORACODE_NATIVE_CARGO_PROFILE=release` retains ThinLTO `[profile.release]`. Packaging cache keys include workspace
 sources and root configuration, and each helper lane runs the crate-specific
 Cargo checks plus the TypeScript parity tests that need its freshly built binary.
 

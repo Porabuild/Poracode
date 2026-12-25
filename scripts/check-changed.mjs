@@ -25,7 +25,7 @@ import fs from "node:fs";
 import { basename, delimiter, dirname, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { localCargoEnv, withHeavyGate } from "./heavy-run-gate.mjs";
-import { seedNativeBuild } from "./lib/native-build-seed.mjs";
+import { pruneStaleNativeBuild, seedNativeBuild } from "./lib/native-build-seed.mjs";
 import { changeBase, collectChanges, gitRoot, runCommand, UsageError } from "./test-local.mjs";
 
 const VITEST_ENTRY = ["node_modules", "vitest", "vitest.mjs"];
@@ -942,8 +942,15 @@ export async function executePlan(root, plan, bunBin) {
       const cargoEnv = localCargoEnv({ ...process.env, ...gateEnv });
       if (plan.rust.packages.length > 0 || plan.rust.checkFallbackPackage) {
         const seeded = seedNativeBuild(nativeDir);
-        if (seeded)
+        if (seeded) {
           console.log(`Reused ${seeded.units} compiled dependencies from ${seeded.donor}`);
+        } else {
+          const pruned = pruneStaleNativeBuild(nativeDir);
+          if (pruned && (pruned.removedUnits > 0 || pruned.removedIncremental > 0))
+            console.log(
+              `Pruned ${pruned.removedUnits} stale build unit(s) and ${pruned.removedIncremental} incremental session(s)`,
+            );
+        }
       }
 
       if (plan.rust.packages.length > 0) {

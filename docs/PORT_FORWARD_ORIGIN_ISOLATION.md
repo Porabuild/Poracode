@@ -12,7 +12,7 @@ forwarding is disabled and raw TCP forwards keep working. The legacy shared
 Code: `native/hostd/src/{forward_auth,forward_http}.rs`,
 `native/hostd/src/relay_client/forward_ws.rs` and
 `native/relay-server/src/forward.rs`. Tests:
-`native/hostd/tests/forward_browser.rs` and
+`native/hostd/tests/integration/forward_browser.rs` and
 `native/relay-server/tests/relay_loopback.rs`. Gap: the two-host probe was
 deleted with the TypeScript host and has no Rust replacement. The rest of this
 document records the original failures and the rationale behind the design.
