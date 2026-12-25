@@ -1,5 +1,7 @@
 //! CLI entry point for `poracode-hostdb-writer`:
 //! `--hello`, `--migrate --database <path> [--data-dir <dir>]`,
+//! `--compact --database <path>` (prune orphan blobs, upgrade legacy
+//! `auto_vacuum = NONE` profiles to `INCREMENTAL`, reclaim freelist pages),
 //! `--serve --database <path> [--data-dir <dir>]` (NDJSON RPC over stdio),
 //! `--export-session --database <path> --thread-id <id> [--runtime-notice <json>]`
 //! (read-only session export JSON to stdout; ready/complete/error JSON lines
@@ -36,6 +38,7 @@ fn hello_json() -> Value {
 struct CliOptions {
     hello: bool,
     migrate: bool,
+    compact: bool,
     serve: bool,
     batch: bool,
     chromium_import_stdio: bool,
@@ -55,6 +58,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
     let mut options = CliOptions {
         hello: false,
         migrate: false,
+        compact: false,
         serve: false,
         batch: false,
         chromium_import_stdio: false,
@@ -74,6 +78,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
         match arg {
             "--hello" => options.hello = true,
             "--migrate" => options.migrate = true,
+            "--compact" => options.compact = true,
             "--serve" => options.serve = true,
             "--batch" => options.batch = true,
             "--chromium-import-stdio" => options.chromium_import_stdio = true,
@@ -321,6 +326,21 @@ fn main() -> ExitCode {
             }
         };
     }
+    if options.compact {
+        return match poracode_hostdb_writer::writer::compact_database(&database) {
+            Ok(mut result) => {
+                if let Some(obj) = result.as_object_mut() {
+                    obj.insert("helper".to_string(), json!(HELPER_NAME));
+                }
+                println!("{result}");
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("error[compact-failed]: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if options.batch {
         return match serve_batch(&database) {
             Ok(()) => ExitCode::SUCCESS,
@@ -340,7 +360,7 @@ fn main() -> ExitCode {
         };
     }
     eprintln!(
-        "error[bad-request]: one of --hello, --migrate, --batch, --serve, --export-session, --import-transfer, or --chromium-import-stdio is required"
+        "error[bad-request]: one of --hello, --migrate, --compact, --batch, --serve, --export-session, --import-transfer, or --chromium-import-stdio is required"
     );
     ExitCode::from(2)
 }

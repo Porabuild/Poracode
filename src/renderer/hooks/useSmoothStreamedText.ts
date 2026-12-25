@@ -15,6 +15,8 @@ import {
 const IDLE_GRACE_MS = 200;
 const FRAME_TIME_TOLERANCE_MS = 0.5;
 const STALLED_FRAME_THRESHOLD_MS = 120;
+const WAKE_LEAD_MS = 3;
+const TIMER_SLEEP_THRESHOLD_MS = 6;
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 let reducedMotionMedia: MediaQueryList | null = null;
@@ -94,6 +96,7 @@ export function useSmoothStreamedText(
   const lastChunkTimeRef = useRef(0);
   const idleSinceRef = useRef<number | null>(null);
   const frameRef = useRef<number | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFrameRef = useRef<number | null>(null);
   const lastClockRef = useRef<number>(nowMs());
   const pendingFrameQueuedAtRef = useRef<number | null>(null);
@@ -107,6 +110,19 @@ export function useSmoothStreamedText(
   useEffect(() => {
     minEmitIntervalRef.current = minEmitIntervalMs;
     nextEmitAtRef.current = null;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+      if (
+        isVisibleRef.current &&
+        frameRef.current === null &&
+        (targetRef.current.length > shownRef.current ||
+          Math.floor(shownRef.current) !== emittedRef.current)
+      ) {
+        pendingFrameQueuedAtRef.current = nowMs();
+        frameRef.current = requestAnimationFrame((frameNow) => tickRef.current(frameNow));
+      }
+    }
   }, [minEmitIntervalMs]);
 
   useEffect(() => {
@@ -194,32 +210,51 @@ export function useSmoothStreamedText(
         );
       }
 
-      if (target.length > shownRef.current) {
-        frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
-      } else if (idleSinceRef.current !== null && now - idleSinceRef.current < IDLE_GRACE_MS) {
-        // Keep tick loop warm for a short window so next chunk arrival doesn't stutter
-        frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
-      } else if (nextCount !== emittedRef.current) {
-        // A cadence-limited stream still has unseen text even when its reveal
-        // position has caught up; keep the frame loop alive until it is emitted.
-        frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
+      if (target.length > shownRef.current || nextCount !== emittedRef.current) {
+        const scheduledEmitAt = nextEmitAtRef.current;
+        const remainingMs =
+          interval > 0 && scheduledEmitAt !== null
+            ? scheduledEmitAt - now
+            : Number.NEGATIVE_INFINITY;
+        if (remainingMs > TIMER_SLEEP_THRESHOLD_MS) {
+          timerRef.current = setTimeout(
+            () => {
+              timerRef.current = null;
+              if (!isVisibleRef.current) return;
+              pendingFrameQueuedAtRef.current = nowMs();
+              frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
+            },
+            Math.max(0, Math.floor(remainingMs - WAKE_LEAD_MS)),
+          );
+        } else {
+          frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
+        }
       } else {
+        // Caught up and emitted — stop immediately instead of spinning empty rAF frames.
         lastFrameRef.current = null;
-        idleSinceRef.current = null;
+        idleSinceRef.current = wallNow;
       }
     };
   }, []);
 
   useEffect(() => {
+    const cancelPendingTick = () => {
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
+      }
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+
     const now = nowMs();
     const previousTarget = targetRef.current;
     const isAppendOnly = text.startsWith(previousTarget);
 
     if (!animate || !isAppendOnly) {
-      if (frameRef.current !== null) {
-        cancelAnimationFrame(frameRef.current);
-        frameRef.current = null;
-      }
+      cancelPendingTick();
       shownRef.current = text.length;
       emittedRef.current = text.length;
       velocityRef.current = 0;
@@ -265,10 +300,7 @@ export function useSmoothStreamedText(
     };
 
     if (!isVisible) {
-      if (frameRef.current !== null) {
-        cancelAnimationFrame(frameRef.current);
-        frameRef.current = null;
-      }
+      cancelPendingTick();
       lastFrameRef.current = null;
       pendingFrameQueuedAtRef.current = null;
       const justHid = hiddenAtRef.current === null;
@@ -343,7 +375,11 @@ export function useSmoothStreamedText(
         emittedRef.current = nextCount;
         setRevealed(nextCount >= text.length ? text : text.slice(0, nextCount));
       }
-      if (text.length > shownRef.current && frameRef.current === null) {
+      if (
+        text.length > shownRef.current &&
+        frameRef.current === null &&
+        timerRef.current === null
+      ) {
         pendingFrameQueuedAtRef.current = now;
         frameRef.current = requestAnimationFrame((frameNow) => tickRef.current(frameNow));
       }
@@ -352,6 +388,7 @@ export function useSmoothStreamedText(
 
     if (text.length > previousTarget.length) {
       if (
+        timerRef.current === null &&
         now - lastClockRef.current > STALLED_FRAME_THRESHOLD_MS &&
         shownRef.current < previousTarget.length
       ) {
@@ -373,7 +410,11 @@ export function useSmoothStreamedText(
 
     targetRef.current = text;
 
-    if (text.length > shownRef.current && frameRef.current === null) {
+    if (text.length > shownRef.current && frameRef.current === null && timerRef.current === null) {
+      if (idleSinceRef.current !== null && now - idleSinceRef.current >= IDLE_GRACE_MS) {
+        velocityRef.current = 0;
+      }
+      idleSinceRef.current = null;
       lastClockRef.current = now;
       pendingFrameQueuedAtRef.current = now;
       frameRef.current = requestAnimationFrame((frameNow) => tickRef.current(frameNow));
@@ -383,7 +424,9 @@ export function useSmoothStreamedText(
   useEffect(
     () => () => {
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
       frameRef.current = null;
+      timerRef.current = null;
       lastFrameRef.current = null;
       pendingFrameQueuedAtRef.current = null;
       const now = nowMs();

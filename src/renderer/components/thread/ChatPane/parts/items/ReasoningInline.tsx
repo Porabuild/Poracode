@@ -29,7 +29,7 @@ export const ReasoningInline = memo(function ReasoningInline({ item }: Reasoning
   const [isExpanded, setIsExpanded] = useState(false);
   useToolCallRowOpenSignal(isExpanded);
   const rawText = item.streams.reasoning_text ?? "";
-  const smoothedText = useSmoothStreamedText(rawText, isStreaming && !isExpanded);
+  const smoothedText = useSmoothStreamedText(rawText, isStreaming && !isExpanded, 16);
   const hasText = rawText.trim().length > 0;
   const preview = isExpanded
     ? ""

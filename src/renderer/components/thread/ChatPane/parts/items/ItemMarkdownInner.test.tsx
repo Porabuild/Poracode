@@ -15,6 +15,7 @@ import {
 import { rewriteMarkdownLocalImageUrls } from "@/shared/markdownLocalImages";
 import { isOrdinaryPlainProse, MAX_ORDINARY_PLAIN_PROSE_LENGTH } from "./ordinaryPlainProse";
 import { pathRefUrl } from "./markdownPathRefs";
+import { installFakeFrameClock } from "@/renderer/testUtils/fakeFrameClock";
 
 const { codeBlockSpy, streamdownSpy, parseBlocksSpy } = vi.hoisted(() => ({
   codeBlockSpy:
@@ -469,20 +470,12 @@ describe("ItemMarkdownInner", () => {
   ])(
     "reveals text at the ~18 Hz cadence on a $refreshRate Hz display: $initial",
     async ({ refreshRate, initial }) => {
-      const frames = new Map<number, FrameRequestCallback>();
-      let nextFrame = 0;
-      const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((frame) => {
-        frames.set(++nextFrame, frame);
-        return nextFrame;
-      });
-      const cancelFrame = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
-        frames.delete(id);
-      });
       const { container, rerender, unmount } = render(
         <SmoothItemMarkdown text={initial} isStreaming />,
       );
       try {
         await waitFor(() => expect(container.querySelector("p")?.textContent).toBe("Hello"));
+        const frameClock = installFakeFrameClock();
         const target = `${initial}${" streamed words".repeat(60)}`;
         const visibleTarget = target.replaceAll("**", "");
         rerender(<SmoothItemMarkdown text={target} isStreaming />);
@@ -494,11 +487,7 @@ describe("ItemMarkdownInner", () => {
         const frameCount = Math.round((refreshRate * 200) / 1_000);
         for (let frame = 0; frame < frameCount; frame += 1) {
           const before = previousLength;
-          act(() => {
-            const pending = [...frames.values()];
-            frames.clear();
-            for (const callback of pending) callback(1_000 + (frame * 1_000) / refreshRate);
-          });
+          frameClock.flushFrame(1_000 + (frame * 1_000) / refreshRate);
           const displayed = container.querySelector("p")?.textContent ?? "";
           if (displayed.length > before) revealFrames.push(frame);
           expect(displayed.length).toBeGreaterThanOrEqual(before);
@@ -512,11 +501,10 @@ describe("ItemMarkdownInner", () => {
         ).toBeGreaterThanOrEqual(3 * 55);
         rerender(<SmoothItemMarkdown text={target} isStreaming={false} />);
         expect(container.querySelector("p")?.textContent).toBe(visibleTarget);
-        expect(frames.size).toBe(0);
+        expect(frameClock.hasPending()).toBe(false);
       } finally {
         unmount();
-        requestFrame.mockRestore();
-        cancelFrame.mockRestore();
+        vi.unstubAllGlobals();
       }
     },
   );
@@ -524,29 +512,17 @@ describe("ItemMarkdownInner", () => {
   it.each(["", " **done**"])(
     "preserves smoothing and flushes completed display text %j",
     async (tail) => {
-      const frames = new Map<number, FrameRequestCallback>();
-      let nextFrame = 0;
-      const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((frame) => {
-        frames.set(++nextFrame, frame);
-        return nextFrame;
-      });
-      const cancelFrame = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
-        frames.delete(id);
-      });
       const { container, rerender, unmount } = render(
         <SmoothItemMarkdown text="Hello" isStreaming />,
       );
       try {
         await waitFor(() => expect(container.querySelector("p")?.textContent).toBe("Hello"));
+        const frameClock = installFakeFrameClock();
         const target = `Hello${" new words".repeat(20)}${tail}`;
         rerender(<SmoothItemMarkdown text={target} isStreaming />);
         expect(container.querySelector("p")?.textContent).toBe("Hello");
         expect(parseBlocksSpy).not.toHaveBeenCalled();
-        act(() => {
-          const pending = [...frames.values()];
-          frames.clear();
-          for (const frame of pending) frame(1_000);
-        });
+        frameClock.flushFrame(1_000);
         const partial = container.querySelector("p")?.textContent ?? "";
         expect(partial.length).toBeGreaterThan(5);
         expect(partial.length).toBeLessThan(target.length);
@@ -554,11 +530,10 @@ describe("ItemMarkdownInner", () => {
         rerender(<SmoothItemMarkdown text={target} isStreaming={false} />);
         expect(container.querySelector("p")?.textContent).toBe(target.replaceAll("**", ""));
         expect(container.querySelectorAll('[data-streamdown="strong"]')).toHaveLength(tail ? 1 : 0);
-        expect(frames.size).toBe(0);
+        expect(frameClock.hasPending()).toBe(false);
       } finally {
         unmount();
-        requestFrame.mockRestore();
-        cancelFrame.mockRestore();
+        vi.unstubAllGlobals();
       }
     },
   );
@@ -566,21 +541,13 @@ describe("ItemMarkdownInner", () => {
   it.each([" newword  ", " 🌍 𐐀 👍🏽 🚀  "])(
     "keeps paragraph and text nodes through smoothed word and surrogate boundaries: %j",
     async (chunk) => {
-      const frames = new Map<number, FrameRequestCallback>();
-      let nextFrame = 0;
-      const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((frame) => {
-        frames.set(++nextFrame, frame);
-        return nextFrame;
-      });
-      const cancelFrame = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
-        frames.delete(id);
-      });
       const { container, rerender, unmount } = render(
         <SmoothItemMarkdown text="Hello" isStreaming />,
       );
       const observer = new MutationObserver(() => {});
       try {
         await waitFor(() => expect(container.querySelector("p")?.textContent).toBe("Hello"));
+        const frameClock = installFakeFrameClock();
         const paragraph = container.querySelector("p")!;
         const textNode = paragraph.firstChild;
         const wrapper = paragraph.parentElement;
@@ -589,12 +556,8 @@ describe("ItemMarkdownInner", () => {
         rerender(<SmoothItemMarkdown text={target} isStreaming />);
         let sawTrailingSpace = false;
         let sawSurrogateHalf = false;
-        for (let frame = 1; frames.size > 0 && frame <= 500; frame += 1) {
-          act(() => {
-            const pending = [...frames.values()];
-            frames.clear();
-            for (const callback of pending) callback(frame * 16);
-          });
+        for (let frame = 1; frameClock.hasPending() && frame <= 500; frame += 1) {
+          frameClock.flushFrame(frame * 16);
           const snapshot = vi.mocked(isOrdinaryPlainProse).mock.calls.at(-1)![0];
           sawTrailingSpace ||= snapshot.endsWith(" ");
           sawSurrogateHalf ||= !snapshot.isWellFormed();
@@ -612,13 +575,12 @@ describe("ItemMarkdownInner", () => {
         expect(observer.takeRecords().every((record) => record.type === "characterData")).toBe(
           true,
         );
-        expect(frames.size).toBe(0);
+        expect(frameClock.hasPending()).toBe(false);
         expect(parseBlocksSpy).not.toHaveBeenCalled();
       } finally {
         observer.disconnect();
         unmount();
-        requestFrame.mockRestore();
-        cancelFrame.mockRestore();
+        vi.unstubAllGlobals();
       }
     },
   );
