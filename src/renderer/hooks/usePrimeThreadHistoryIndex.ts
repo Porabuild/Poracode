@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { useReadableRuntimeHistory } from "@/renderer/state/runtimeHistoryPaging";
 import { ensureThreadHistoryIndexLoaded } from "@/renderer/state/threadHistoryIndex";
 import { useFocusedThreadId } from "./uiSelectors";
@@ -19,8 +19,11 @@ import { useFocusedThreadId } from "./uiSelectors";
 export function usePrimeThreadHistoryIndex(): void {
   const threadId = useFocusedThreadId();
   const readableHistory = useReadableRuntimeHistory(threadId);
+  // The history is only the signal to prime again; the loader reads it itself.
+  const prime = useEffectEvent((id: string | null, _readableHistory: object | null) => {
+    if (id !== null) ensureThreadHistoryIndexLoaded(id);
+  });
   useEffect(() => {
-    if (threadId !== null) ensureThreadHistoryIndexLoaded(threadId);
-    // eslint-disable-next-line react/exhaustive-effect-dependencies -- a changed history is the signal to load again; the loader reads it itself
+    prime(threadId, readableHistory);
   }, [threadId, readableHistory]);
 }
