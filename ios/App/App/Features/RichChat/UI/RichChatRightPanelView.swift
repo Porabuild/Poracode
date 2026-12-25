@@ -54,9 +54,104 @@ struct RichChatThreadInspector: View {
         savedCrews: pageState.inspectorSavedCrews,
         openCrew: pageState.canConfigureComposer && pageState.canOperate ? { pageState.openCrewRoster() } : nil,
         workflowActivity: session.workflowActivity,
-        openProjectFile: openProjectFile
+        openProjectFile: openProjectFile,
+        onPullRequestAction: pageState.canOperate ? { link, action in
+          await runPullRequestAction(link, action: action)
+        } : nil,
+        onUnlinkPullRequest: pageState.canOperate ? { link in
+          await unlinkPullRequest(link)
+        } : nil
       )
     }
+  }
+
+  @MainActor
+  private func runPullRequestAction(
+    _ link: RemoteThreadPullRequestLink,
+    action: RichChatPullRequestAction
+  ) async -> GitHubOperationsFailure? {
+    guard let connectionId = session.selectedConnectionId,
+      let project = pageState.project,
+      link.projectId == project.id
+    else { return .notReady }
+    let identity = ProjectIdentity(connectionId: connectionId, projectId: project.id)
+    let source = ProjectWorkspaceSelectionSource(
+      session: session,
+      identity: identity,
+      location: project.location
+    )
+    guard let context = source.gitHubOperationsContext else { return .notReady }
+    let transport = GitHubOperationsExactHostTransportSource(
+      credentials: session.deps.hostCatalog,
+      contextProvider: { @MainActor in source.gitHubOperationsContext }
+    )
+    let gateway = SelectedGitHubOperationsGateway { lease in
+      try await transport.selection(for: lease)
+    }
+    let number = Int64(link.number)
+    let location = context.lease.location
+    var useRebase = false
+    if let encodedLocation = try? JSONDecoder().decode(
+      GitHubJSONValue.self,
+      from: JSONEncoder().encode(location)
+    ),
+      let repoDoc = try? await gateway.callForge(
+        .forgeGetRepository,
+        payload: GitHubDocument(value: .object(["projectLocation": encodedLocation])),
+        lease: context.lease
+      ),
+      let repo = repoDoc["repository"]?.objectValue
+    {
+      if let expectedRepo = repo["repository"]?.stringValue,
+        !expectedRepo.isEmpty,
+        !link.repository.isEmpty,
+        expectedRepo.lowercased() != link.repository.lowercased()
+      {
+        return .invalidResponse
+      }
+      if let caps = repo["capabilities"]?.objectValue {
+        useRebase = caps["updateBranch"]?.boolValue == false && caps["rebaseBranch"]?.boolValue == true
+      }
+    }
+    let request: GitHubOperationRequest = switch action {
+    case .markReady:
+      .ghMarkPrReady(.init(projectLocation: location, prNumber: number))
+    case .updateBranch:
+      .ghUpdatePrBranch(.init(projectLocation: location, prNumber: number, rebase: useRebase))
+    case .close:
+      .ghClosePr(.init(projectLocation: location, prNumber: number))
+    case .reopen:
+      .ghReopenPr(.init(projectLocation: location, prNumber: number))
+    }
+    var mutationFailure: GitHubOperationsFailure?
+    do {
+      _ = try await gateway.call(request, lease: context.lease)
+    } catch is CancellationError {
+      return nil
+    } catch {
+      let mapped = GitHubFailureMapper.map(error)
+      if mapped != .ambiguousOutcome {
+        return mapped
+      }
+      mutationFailure = mapped
+    }
+    _ = try? await gateway.call(
+      .ghGetPrDetails(.init(projectLocation: location, prNumber: number)),
+      lease: context.lease
+    )
+    return mutationFailure
+  }
+
+  @MainActor
+  private func unlinkPullRequest(_ link: RemoteThreadPullRequestLink) async {
+    guard let target = session.threadLifecycleTarget(threadID: threadID) else { return }
+    let controller = session.makeThreadLifecycleController()
+    await controller.unlinkPullRequest(
+      projectID: link.projectId,
+      repository: link.repository,
+      prNumber: link.number,
+      target: target
+    )
   }
 }
 

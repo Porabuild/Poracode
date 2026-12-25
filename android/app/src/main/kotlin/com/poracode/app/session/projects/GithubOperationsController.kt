@@ -166,6 +166,40 @@ class GithubOperationsController(
         }
     }
 
+    suspend fun refreshPullRequestDetails(
+        target: ProjectWorkspaceTarget,
+        number: Long,
+    ) {
+        val (lease, failure) = session.currentLease(ProjectCapability.Read)
+        if (lease == null || failure != null) return
+        val result = try {
+            gateway.read(
+                lease,
+                target,
+                GithubRequests.create(
+                    GithubProcedure.GetPrDetails,
+                    target.location,
+                    mapOf("prNumber" to json(number)),
+                ),
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            return
+        }
+        if (!session.isCurrent(lease)) return
+        update(target.identity) { entry ->
+            val currentNumber = (entry.prDetails as? kotlinx.serialization.json.JsonObject)
+                ?.let { details ->
+                    ((details["pr"] as? kotlinx.serialization.json.JsonObject)?.get("number")
+                        ?: details["number"]) as? kotlinx.serialization.json.JsonPrimitive
+                }
+                ?.content
+                ?.toLongOrNull()
+            if (currentNumber == number) entry.copy(prDetails = result) else entry
+        }
+    }
+
     suspend fun selectWorkflow(
         target: ProjectWorkspaceTarget,
         workflowId: Long,

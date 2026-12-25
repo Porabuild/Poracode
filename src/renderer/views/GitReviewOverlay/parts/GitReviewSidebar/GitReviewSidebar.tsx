@@ -38,8 +38,16 @@ import {
   useSourceBranch,
 } from "@/renderer/state/gitSelectors";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { useHostSetting } from "@/renderer/state/pairedHostSettings";
 import { linkThreadPullRequest, unlinkThreadPullRequest } from "@/renderer/actions/threadPrActions";
-import { reviewClient } from "@/renderer/utils/forgeReviews";
+import {
+  executeThreadPrAction,
+  repositoriesMatch,
+  resolveMatchingForgeSource,
+  resolveThreadPrCapabilities,
+  useProjectForgeRepository,
+  type ThreadPrControlAction,
+} from "@/renderer/actions/threadPrControlActions";
 import { PixelLoader } from "@/renderer/components/common";
 import { useLinkablePullRequests } from "@/renderer/hooks/useLinkablePullRequests";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
@@ -206,9 +214,23 @@ export function GitReviewSidebar(props: {
     }
     return undefined;
   });
+  const mainProjectLocation =
+    useAppStore((s) => s.projects.find((p) => p.id === project.id)?.location) ?? project.location;
   const activePrSource = useGitStore((s) =>
     effectivePrKey ? s.prData[effectivePrKey]?.source : undefined,
   );
+  const preferredMergeMethod = useHostSetting(mainProjectLocation.remoteServerId, "prMergeMethod");
+  const projectForgeSource = useProjectForgeRepository(
+    mainProjectLocation,
+    Boolean(supportsReviews && (activeThread?.pullRequests?.length ?? 0) > 0 && !activePrSource),
+  );
+  const linkedPrForgeSource = activePrSource ?? projectForgeSource;
+  const linkedPrRepository =
+    linkedPrForgeSource?.repository ??
+    (gitStatus?.remoteInfo?.owner && gitStatus?.remoteInfo?.repo
+      ? `${gitStatus.remoteInfo.owner}/${gitStatus.remoteInfo.repo}`
+      : undefined);
+  const linkedPrCapabilities = resolveThreadPrCapabilities(linkedPrForgeSource);
   const [linkPrModalOpen, setLinkPrModalOpen] = useState(false);
   const linkable = useLinkablePullRequests(
     project,
@@ -491,6 +513,33 @@ export function GitReviewSidebar(props: {
     if (await handleSyncAction("push")) setCreatePrModalOpen(true);
   }
 
+  function runLinkedPrAction(link: ThreadPullRequestLink, action: ThreadPrControlAction) {
+    const cachedSource =
+      useGitStore.getState().prDetails[`${link.projectId}#${link.number}`]?.source;
+    const source = resolveMatchingForgeSource(
+      link.repository,
+      cachedSource,
+      activePrSource,
+      projectForgeSource,
+    );
+    const headSha =
+      link.number === prNumber && repositoriesMatch(link.repository, activePrSource?.repository)
+        ? prHeadSha
+        : undefined;
+    return executeThreadPrAction({
+      projectId: project.id,
+      projectLocation: mainProjectLocation,
+      prNumber: link.number,
+      repository: link.repository,
+      ...(linkedPrRepository ? { projectRepository: linkedPrRepository } : {}),
+      ...(effectivePrKey ? { prKey: effectivePrKey } : {}),
+      ...(headSha ? { headSha } : {}),
+      ...(source ? { source } : {}),
+      action,
+      onAfterAction: () => onRefresh(),
+    });
+  }
+
   const footerShowsSync = isSyncing && (step === "sync" || step === "push" || step === "push-pr");
   const branchRowControls: GitBranchRowControls = {
     sync: (
@@ -709,16 +758,19 @@ export function GitReviewSidebar(props: {
           {showLinkedPrList && activeThread ? (
             <ThreadPrListSection
               projectId={project.id}
+              currentRepository={linkedPrRepository}
               worktreePath={worktreePath}
               pullRequests={linkedPullRequests}
               activePrNumber={showActivePr ? prNumber : undefined}
               onLinkPr={canLinkPr ? () => setLinkPrModalOpen(true) : undefined}
               supportsMergeQueue={
-                activePrSource?.capabilities.mergeQueue ??
+                linkedPrCapabilities.supportsMergeQueue ||
                 linkedPullRequests.some(
                   (item) => item.isInMergeQueue || item.mergeQueue !== undefined,
                 )
               }
+              mergeMethods={linkedPrCapabilities.mergeMethods}
+              preferredMergeMethod={preferredMergeMethod}
               onUnlink={async (link: ThreadPullRequestLink) => {
                 await unlinkThreadPullRequest({
                   threadId: activeThread.id,
@@ -727,20 +779,38 @@ export function GitReviewSidebar(props: {
                   prNumber: link.number,
                 });
               }}
-              onEnqueue={async (link: ThreadPullRequestLink) => {
-                await reviewClient(activePrSource).enqueue({
-                  projectLocation: project.location,
-                  prNumber: link.number,
-                });
-                onRefresh();
-              }}
-              onDequeue={async (link: ThreadPullRequestLink) => {
-                await reviewClient(activePrSource).dequeue({
-                  projectLocation: project.location,
-                  prNumber: link.number,
-                });
-                onRefresh();
-              }}
+              onMarkReady={
+                linkedPrCapabilities.canMarkReady
+                  ? (link) => runLinkedPrAction(link, { kind: "ready" })
+                  : undefined
+              }
+              onConvertToDraft={
+                linkedPrCapabilities.canConvertToDraft
+                  ? (link) => runLinkedPrAction(link, { kind: "draft" })
+                  : undefined
+              }
+              onClose={(link) => runLinkedPrAction(link, { kind: "close" })}
+              onReopen={
+                linkedPrCapabilities.canReopen
+                  ? (link) => runLinkedPrAction(link, { kind: "reopen" })
+                  : undefined
+              }
+              onUpdateBranch={
+                linkedPrCapabilities.canUpdateBranch
+                  ? (link) =>
+                      runLinkedPrAction(link, {
+                        kind: "update-branch",
+                        rebase: linkedPrCapabilities.updateBranchWithRebase,
+                      })
+                  : undefined
+              }
+              onMerge={
+                linkedPrCapabilities.mergeMethods.length > 0
+                  ? (link, method) => runLinkedPrAction(link, { kind: "merge", method })
+                  : undefined
+              }
+              onEnqueue={(link) => runLinkedPrAction(link, { kind: "enqueue" })}
+              onDequeue={(link) => runLinkedPrAction(link, { kind: "dequeue" })}
             />
           ) : null}
 

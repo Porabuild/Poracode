@@ -26,6 +26,7 @@ import com.poracode.app.model.AgentStatusEntry
 import com.poracode.app.model.ClientConnectionId
 import com.poracode.app.model.HOME_PROJECT_ID
 import com.poracode.app.model.ProjectLocation
+import com.poracode.app.model.ProjectWorkspaceTarget
 import com.poracode.app.model.RemoteGitSummary
 import com.poracode.app.model.RemoteJson
 import com.poracode.app.model.RemoteProject
@@ -35,6 +36,7 @@ import com.poracode.app.model.threads.ThreadCommandId
 import com.poracode.app.model.threads.ThreadLifecycleCommand
 import com.poracode.app.model.threads.ThreadPresentationMode
 import com.poracode.app.protocol.BackgroundTask
+import com.poracode.app.session.projects.ProjectSessionRuntime
 import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.session.threads.ThreadLifecycleController
 import com.poracode.app.session.threads.ThreadOperationResult
@@ -106,6 +108,8 @@ internal fun RichChatThreadParityOverlays(
     onDismissPhoneThreadInfo: () -> Unit,
     onDismissPhoneSideChat: () -> Unit,
     onDismissAgentVision: () -> Unit,
+    projectRuntime: ProjectSessionRuntime? = null,
+    workspaceTarget: ProjectWorkspaceTarget? = null,
 ) {
     if (showPhoneThreadInfo) {
         RichChatPhoneThreadInfoSheet(
@@ -113,6 +117,7 @@ internal fun RichChatThreadParityOverlays(
             projectLocation = projectLocation, gitSummary = gitSummary, agentStatus = agentStatus,
             canOperate = canOperate, runtime = runtime, fallbackConfig = fallbackConfig,
             threadLifecycleController = threadLifecycleController,
+            projectRuntime = projectRuntime, workspaceTarget = workspaceTarget,
             onOpenAgentSettings = onOpenAgentSettings, onOpenBackgroundTask = onOpenBackgroundTask,
             onDismiss = onDismissPhoneThreadInfo,
         )
@@ -149,6 +154,8 @@ internal fun RichChatPhoneThreadInfoSheet(
     onOpenBackgroundTask: (BackgroundTask) -> Unit,
     onDismiss: () -> Unit,
     threadLifecycleController: ThreadLifecycleController? = null,
+    projectRuntime: ProjectSessionRuntime? = null,
+    workspaceTarget: ProjectWorkspaceTarget? = null,
 ) {
     val scope = rememberCoroutineScope()
     val chatState by runtime.chat.state.collectAsStateWithLifecycle()
@@ -203,6 +210,14 @@ internal fun RichChatPhoneThreadInfoSheet(
                 thread = thread,
                 projectName = projectName ?: project?.name,
                 gitSummary = gitSummary,
+                projectId = project?.id ?: thread?.projectId ?: workspaceTarget?.identity?.projectId,
+                onPullRequestAction = if (canOperate && projectRuntime != null && workspaceTarget != null) {
+                    { link, action ->
+                        executeRichChatPullRequestAction(projectRuntime, workspaceTarget, link, action)
+                    }
+                } else {
+                    null
+                },
                 onUnlinkPullRequest = if (canOperate && threadLifecycleController != null) {
                     { link ->
                         scope.launch {
