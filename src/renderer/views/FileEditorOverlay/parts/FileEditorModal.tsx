@@ -2,7 +2,7 @@ import { toast } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { Maximize2 } from "lucide-react";
 import { isHomeProjectId } from "@/shared/homeScope";
-import { Button } from "@/renderer/components/common";
+import { Button } from "@/renderer/components/common/Button";
 import { Modal } from "@/renderer/components/common/Modal";
 import { overlaySidebarColumnClass } from "@/renderer/components/layout/sidebarChrome";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";

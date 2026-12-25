@@ -1,5 +1,5 @@
 import { Trans } from "@lingui/react/macro";
-import { Button } from "@/renderer/components/common";
+import { Button } from "@/renderer/components/common/Button";
 import { Modal } from "@/renderer/components/common/Modal";
 import { SearchMatch } from "@/renderer/commands/SearchMatch";
 import { createSearchQuery } from "@/shared/searchMatching";
