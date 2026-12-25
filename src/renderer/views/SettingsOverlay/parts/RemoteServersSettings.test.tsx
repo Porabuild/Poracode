@@ -1,10 +1,12 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { pushEscapeHandler } from "@/renderer/components/layout/overlayEscapeStack";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Project } from "@/shared/contracts";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import type { RemoteServerRecord } from "@/renderer/state/remoteServers/types";
-import { RemoteServersSettings } from "./RemoteServersSettings";
+import { RemoteServersSettings as ControlledSettings } from "./RemoteServersSettings";
 
 // Regression for React #185 on the remote-servers settings page: the row's
 // dependents selector allocated a new array per snapshot, so every mounted row
@@ -61,9 +63,22 @@ function runtimeOf(connectionKey: string, status: "online" | "offline") {
   return { [connectionKey]: { status, projects: [], threads: [] } };
 }
 
+/** Holds the open connection the way SettingsOverlay does. */
+function RemoteServersSettings() {
+  const [openServerKey, setOpenServerKey] = useState<string | null>(null);
+  return <ControlledSettings openServerKey={openServerKey} onOpenServer={setOpenServerKey} />;
+}
+
+function openPage(name: string) {
+  fireEvent.click(screen.getByRole("button", { name }));
+  expect(screen.getByRole("heading", { level: 1, name })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+}
+
 describe("RemoteServersSettings", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    session.removeServer.mockReset();
     session.reconnectServer.mockReset().mockResolvedValue(undefined);
     useRemoteServersStore.setState({ servers: [], runtime: {}, openThread: null });
   });
@@ -80,19 +95,18 @@ describe("RemoteServersSettings", () => {
       runtime: runtimeOf("conn-parent", "offline"),
     });
     render(<RemoteServersSettings />);
-    fireEvent.click(screen.getByRole("button", { name: "Workstation" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("https://host.example/prefix/")).toBeInTheDocument();
-    expect(dialog).not.toHaveTextContent("password");
-    expect(dialog).not.toHaveTextContent("secret");
-    expect(dialog).not.toHaveTextContent("token-parent");
-    expect(within(dialog).getByText("desk-parent")).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByText(/^Granted permissions/));
-    expect(within(dialog).getByText("Operate sessions")).toBeVisible();
-    expect(within(dialog).queryByText("Manage projects")).not.toBeInTheDocument();
-    expect(dialog).not.toHaveTextContent("View-only");
-    expect(within(dialog).getByText("This connection can't manage projects.")).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Reconnect" }));
+    openPage("Workstation");
+    const page = document.body;
+    expect(screen.getByText("https://host.example/prefix/")).toBeInTheDocument();
+    expect(page).not.toHaveTextContent("password");
+    expect(page).not.toHaveTextContent("secret");
+    expect(page).not.toHaveTextContent("token-parent");
+    expect(screen.getByText("desk-parent")).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/^Granted permissions/));
+    expect(screen.getByText("Operate sessions")).toBeVisible();
+    expect(screen.queryByText("Manage projects")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add project" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
     await waitFor(() => expect(session.reconnectServer).toHaveBeenCalledWith("conn-parent"));
   });
 
@@ -109,15 +123,12 @@ describe("RemoteServersSettings", () => {
       runtime: runtimeOf("conn-parent", "offline"),
     });
     render(<RemoteServersSettings />);
-    fireEvent.click(screen.getByRole("button", { name: "Workstation" }));
-    const dialog = await screen.findByRole("dialog");
-    const reconnect = within(dialog).getByRole("button", { name: "Reconnect" });
+    openPage("Workstation");
+    const reconnect = screen.getByRole("button", { name: "Reconnect" });
     fireEvent.click(reconnect);
     expect(reconnect).toBeDisabled();
     await act(async () => rejectReconnect(new Error("Reconnect failed")));
-    expect(
-      within(within(dialog).getByRole("region", { name: "Connection details" })).getByRole("alert"),
-    ).toHaveTextContent("Reconnect failed");
+    expect(screen.getByRole("alert")).toHaveTextContent("Reconnect failed");
     expect(reconnect).toBeEnabled();
     await act(async () => {
       useRemoteServersStore.setState({
@@ -134,12 +145,12 @@ describe("RemoteServersSettings", () => {
       runtime: runtimeOf("conn-environment", "offline"),
     });
     render(<RemoteServersSettings />);
-    fireEvent.click(screen.getByRole("button", { name: "Build box" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("child-desktop")).toBeInTheDocument();
-    expect(dialog).not.toHaveTextContent("127.0.0.1:49154");
-    expect(within(dialog).queryByText("Saved endpoint")).not.toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Reconnect" }));
+    openPage("Build box");
+    const page = document.body;
+    expect(screen.getByText("child-desktop")).toBeInTheDocument();
+    expect(page).not.toHaveTextContent("127.0.0.1:49154");
+    expect(screen.queryByText("Saved endpoint")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
     await waitFor(() => expect(session.reconnectServer).toHaveBeenCalledWith("conn-environment"));
   });
 
@@ -161,11 +172,10 @@ describe("RemoteServersSettings", () => {
       runtime: runtimeOf("conn-parent", "offline"),
     });
     render(<RemoteServersSettings />);
-    fireEvent.click(screen.getByRole("button", { name: "Workstation" }));
-    const details = await screen.findByRole("region", { name: "Connection details" });
-    fireEvent.click(within(details).getByRole("button", { name: "Reconnect" }));
-    expect(await within(details).findByRole("alert")).toHaveTextContent("Host is unreachable");
-    expect(within(details).getByRole("button", { name: "Reconnect" })).toBeEnabled();
+    openPage("Workstation");
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Host is unreachable");
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeEnabled();
   });
 
   it.each([
@@ -206,26 +216,24 @@ describe("RemoteServersSettings", () => {
         servers: [{ ...parentServer, endpoint, transport, scopes: [] }],
       });
       render(<RemoteServersSettings />);
-      fireEvent.click(screen.getByRole("button", { name: "Workstation" }));
-      const dialog = await screen.findByRole("dialog");
-      const details = within(dialog).getByRole("region", { name: "Connection details" });
+      openPage("Workstation");
+      const details = screen.getByRole("region", { name: "Connection details" });
       expect(within(details).getByText(expected)).toBeInTheDocument();
       expect(document.body).not.toHaveTextContent("password=secret");
-      fireEvent.click(within(dialog).getByText(/^Granted permissions/));
-      expect(within(dialog).getByText("No permissions granted.")).toBeVisible();
+      fireEvent.click(screen.getByText(/^Granted permissions/));
+      expect(screen.getByText("No permissions granted.")).toBeVisible();
     },
   );
 
-  it("hands off from details to dependent-removal confirmation without leaving two dialogs open", async () => {
+  it("confirms on the page before removing a connection that owns environments", async () => {
     useRemoteServersStore.setState({
       servers: [parentServer, environmentDependent("conn-parent")],
     });
     render(<RemoteServersSettings />);
-    fireEvent.click(screen.getByRole("button", { name: "Workstation" }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Remove connection" }));
+    openPage("Workstation");
+    fireEvent.click(screen.getByRole("button", { name: "Remove connection" }));
     expect(await screen.findByText("Remove this connection?")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+    expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
     expect(session.removeServer).not.toHaveBeenCalled();
   });
 
@@ -273,7 +281,7 @@ describe("RemoteServersSettings", () => {
     });
   });
 
-  it("removes a paired row without dependents immediately", async () => {
+  it("confirms before removing a paired row without dependents", async () => {
     useRemoteServersStore.setState({
       servers: [parentServer],
       runtime: runtimeOf("conn-parent", "online"),
@@ -284,7 +292,171 @@ describe("RemoteServersSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Actions" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Remove" }));
 
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Removes this device's saved connection and credentials.");
+    expect(session.removeServer).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove connection" }));
     expect(session.removeServer).toHaveBeenCalledWith("conn-parent");
-    expect(screen.queryByText("Remove this connection?")).not.toBeInTheDocument();
+  });
+
+  it("returns to the list from the page and after its connection is removed", async () => {
+    session.removeServer.mockImplementation(() =>
+      useRemoteServersStore.setState({ servers: [], runtime: {} }),
+    );
+    useRemoteServersStore.setState({
+      servers: [parentServer],
+      runtime: runtimeOf("conn-parent", "online"),
+    });
+    render(<RemoteServersSettings />);
+
+    openPage("Workstation");
+    fireEvent.click(screen.getByRole("button", { name: "Remote Environments" }));
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Remote Environments");
+
+    openPage("Workstation");
+    fireEvent.click(screen.getByRole("button", { name: "Remove connection" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Remove connection",
+      }),
+    );
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Remote Environments");
+    expect(screen.getByText("No remote environments connected yet.")).toBeInTheDocument();
+  });
+
+  it("leaves out sections that would be empty while the host is offline", () => {
+    useRemoteServersStore.setState({
+      servers: [{ ...parentServer, scopes: [...parentServer.scopes, "ports:forward"] }],
+      runtime: runtimeOf("conn-parent", "online"),
+    });
+    render(<RemoteServersSettings />);
+    openPage("Workstation");
+    expect(screen.getByRole("heading", { name: "Host-owned environments" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Projects" })).toBeInTheDocument();
+
+    act(() => {
+      useRemoteServersStore.setState({ runtime: runtimeOf("conn-parent", "offline") });
+    });
+    expect(
+      screen.queryByRole("heading", { name: "Host-owned environments" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Projects" })).not.toBeInTheDocument();
+  });
+
+  it("shows when an offline host was last connected and copies its identifiers", async () => {
+    const writeText = vi.fn<(value: string) => Promise<void>>(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    useRemoteServersStore.setState({
+      servers: [{ ...parentServer, lastConnectedAt: new Date(2020, 0, 2, 12).getTime() }],
+      runtime: runtimeOf("conn-parent", "offline"),
+    });
+    render(<RemoteServersSettings />);
+    openPage("Workstation");
+    expect(screen.getByText(/Last connected 1\/2\/20/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy Host ID" }));
+    expect(writeText).toHaveBeenCalledWith("desk-parent");
+    act(() => {
+      useRemoteServersStore.setState({ runtime: runtimeOf("conn-parent", "online") });
+    });
+    expect(screen.queryByText(/Last connected/)).not.toBeInTheDocument();
+  });
+
+  it("returns to the list on Escape, and lets an open field cancel itself first", () => {
+    useRemoteServersStore.setState({
+      servers: [parentServer],
+      runtime: runtimeOf("conn-parent", "online"),
+    });
+    const closeSettings = vi.fn<() => void>();
+    const popOverlay = pushEscapeHandler(closeSettings);
+    render(<RemoteServersSettings />);
+    openPage("Workstation");
+
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Name" }), { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Workstation");
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Remote Environments");
+    expect(closeSettings).not.toHaveBeenCalled();
+    popOverlay();
+  });
+
+  it("keeps an open form through a brief reconnect", async () => {
+    useRemoteServersStore.setState({
+      servers: [parentServer],
+      runtime: runtimeOf("conn-parent", "online"),
+    });
+    render(<RemoteServersSettings />);
+    openPage("Workstation");
+    fireEvent.click(screen.getByRole("button", { name: "Add project" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Clone repo" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Repository URL" }), {
+      target: { value: "https://example.com/a.git" },
+    });
+    act(() => {
+      useRemoteServersStore.setState({
+        runtime: { "conn-parent": { status: "connecting", projects: [], threads: [] } },
+      });
+    });
+    expect(screen.getByRole("textbox", { name: "Repository URL" })).toHaveValue(
+      "https://example.com/a.git",
+    );
+  });
+
+  it("switches between connections from the breadcrumb", async () => {
+    useRemoteServersStore.setState({
+      servers: [parentServer, environmentDependent("conn-parent")],
+    });
+    render(<RemoteServersSettings />);
+    openPage("Workstation");
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch connection" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "Build box" }));
+
+    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Build box");
+  });
+
+  it("does not repeat host settings that have their own Settings page", () => {
+    useRemoteServersStore.setState({
+      servers: [parentServer],
+      runtime: runtimeOf("conn-parent", "online"),
+    });
+    render(<RemoteServersSettings />);
+    openPage("Workstation");
+
+    expect(screen.queryByText("Title Generation")).not.toBeInTheDocument();
+    expect(screen.queryByText("AI Helpers")).not.toBeInTheDocument();
+  });
+
+  it("toggles which host projects this device shows", () => {
+    useRemoteServersStore.setState({
+      servers: [parentServer],
+      excludedProjectIds: {},
+      runtime: {
+        "conn-parent": {
+          status: "online",
+          projects: [
+            {
+              id: "project-1",
+              name: "Website",
+              location: { kind: "posix", path: "/srv/website" },
+            } as Project,
+          ],
+          threads: [],
+        },
+      },
+    });
+    render(<RemoteServersSettings />);
+    openPage("Workstation");
+
+    const toggle = screen.getByRole("switch", { name: "Show Website in sidebar" });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(useRemoteServersStore.getState().excludedProjectIds).toEqual({
+      "conn-parent": ["project-1"],
+    });
+    expect(screen.getByRole("switch", { name: "Show Website in sidebar" })).not.toBeChecked();
   });
 });

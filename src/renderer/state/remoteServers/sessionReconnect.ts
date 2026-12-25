@@ -89,6 +89,7 @@ import {
   type TerminalConnectionCapabilities,
 } from "./terminalCapabilities";
 import { forgetCertPin, normalizeEndpoint } from "./pairing";
+import { withHostUpdate } from "./hostUpdateChecks";
 import { deleteRefreshTokenFromVault } from "./refreshTokens";
 import {
   disposeEnvironmentParentSession,
@@ -808,6 +809,7 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
         set((state) => {
           const { [key]: _removed, ...runtime } = state.runtime;
           const { [key]: _removedUpdate, ...hostUpdates } = state.hostUpdates;
+          const { [key]: _removedCheck, ...hostUpdateChecks } = state.hostUpdateChecks;
           const { [key]: _removedRestart, ...hostUpdateRestarts } = state.hostUpdateRestarts;
           // The connection identity is gone: its client-owned Home thread pins
           // (including cascaded environment children) must not attach to a
@@ -823,6 +825,7 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
             servers: state.servers.filter((candidate) => remoteConnectionKey(candidate) !== key),
             runtime,
             hostUpdates,
+            hostUpdateChecks,
             hostUpdateRestarts,
             lastKnownProjects: removeCachedProjects(state.lastKnownProjects, key),
             ...(Object.keys(homeThreadWorkspaceIds).length ===
@@ -858,16 +861,28 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
       setRemoteHostUpdateRequestSeq(connectionKey, requestSeq);
       const update = await withClient(connectionKey, (client) => client.hostUpdateState());
       if (remoteHostUpdateRequestSeq(connectionKey) !== requestSeq) return update;
-      set((state) => ({ hostUpdates: { ...state.hostUpdates, [connectionKey]: update } }));
+      set((state) => withHostUpdate(state, connectionKey, update));
       return update;
     },
 
     checkHostUpdate: async (connectionKey: string) => {
       const requestSeq = nextRemoteHostUpdateSequence();
       setRemoteHostUpdateRequestSeq(connectionKey, requestSeq);
-      const update = await withClient(connectionKey, (client) => client.checkHostUpdate());
+      set((state) => ({
+        hostUpdateChecks: { ...state.hostUpdateChecks, [connectionKey]: "pending" },
+      }));
+      const update = await withClient(connectionKey, (client) => client.checkHostUpdate()).catch(
+        (error: unknown) => {
+          // The caller reports this failure; nothing is left to wait for.
+          set((state) => {
+            const { [connectionKey]: _failed, ...hostUpdateChecks } = state.hostUpdateChecks;
+            return { hostUpdateChecks };
+          });
+          throw error;
+        },
+      );
       if (remoteHostUpdateRequestSeq(connectionKey) !== requestSeq) return update;
-      set((state) => ({ hostUpdates: { ...state.hostUpdates, [connectionKey]: update } }));
+      set((state) => withHostUpdate(state, connectionKey, update));
       return update;
     },
 

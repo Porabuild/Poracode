@@ -1,6 +1,6 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { NativeMcpSettings } from "./parts/NativeMcpSettings";
-import { useEffect, useEffectEvent, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { AlertTriangle, LogIn, LogOut, RefreshCw, Save } from "lucide-react";
@@ -23,7 +23,6 @@ import { usePairedHostSettings } from "@/renderer/state/pairedHostSettings";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { findProjectForMachine } from "@/renderer/utils/acpRegistryAuth";
 import { Input, PixelLoader } from "@/renderer/components/common";
-import { pushEscapeHandler } from "@/renderer/components/layout/overlayEscapeStack";
 import {
   loadAcpRegistryListing,
   useCombinedProviderRuntimeUpdates,
@@ -55,6 +54,7 @@ import {
   useAgentAuthController,
   useAgentRowActions,
 } from "./parts/AgentEnvironmentSection";
+import { useSettingsEscapeBack } from "../useSettingsEscapeBack";
 import { ModelVisibilityDropdown } from "./parts/ModelVisibilityDropdown";
 import { HookPluginSettings } from "./parts/HookPluginSettings";
 
@@ -213,30 +213,7 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
   const acpInstanceId = agent ? extractAcpGenericInstanceId(agent.kind) : undefined;
   const agentLabel = agent?.label ?? props.agentKind;
   const handleOpenProfile = props.onOpenProfile ?? props.onSelectAgent;
-  const { onBackToAgents } = props;
-  const handleEscapeBack = useEffectEvent(() => {
-    const active = document.activeElement;
-    if (
-      active instanceof Element &&
-      active.closest(
-        'input, textarea, select, [contenteditable="true"], [role="listbox"], [role="menu"]',
-      )
-    ) {
-      const isEmptySidebarSearch =
-        Boolean(active.closest('[data-poracode-find-scope="settings"]')) &&
-        active instanceof HTMLInputElement &&
-        active.value === "";
-      if (!isEmptySidebarSearch) return false;
-    }
-    onBackToAgents?.();
-    return true;
-  });
-  const hasBackToAgents = onBackToAgents !== undefined;
-
-  useEffect(() => {
-    if (!hasBackToAgents) return;
-    return pushEscapeHandler(() => handleEscapeBack());
-  }, [hasBackToAgents]);
+  useSettingsEscapeBack(props.onBackToAgents);
   // The model profile editor additionally needs a host location to prepare an
   // Ollama context alias, so give its settings host the home-only fallback.
   const modelSettingsProject =

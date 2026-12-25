@@ -3,7 +3,7 @@ import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { FolderOpen, Loader2, Network, X } from "lucide-react";
 import { readBridge } from "@/renderer/bridge";
-import { Input } from "@/renderer/components/common";
+import { InfoTooltip, Input } from "@/renderer/components/common";
 import { useAsyncOperation } from "@/renderer/hooks/useAsyncOperation";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 
@@ -143,12 +143,6 @@ export function SshConnectionForm({
         </div>
       ) : null}
 
-      <p className="text-xs leading-5 text-muted">
-        <Trans>
-          Poracode and your agents run on the remote machine. SSH is used only to start the remote
-          environment and secure its local tunnel.
-        </Trans>
-      </p>
       <div className="flex items-center gap-2">
         <Button variant="primary" size="sm" isDisabled={!canConnect} onPress={connect}>
           {busy ? <Loader2 className="size-4 animate-spin" /> : <Network className="size-4" />}
@@ -158,6 +152,12 @@ export function SshConnectionForm({
           <X className="size-4" />
           <Trans>Cancel</Trans>
         </Button>
+        <InfoTooltip label={t`About SSH connections`}>
+          <Trans>
+            Poracode and your agents run on the remote machine. SSH is used only to start the remote
+            environment and secure its local tunnel.
+          </Trans>
+        </InfoTooltip>
       </div>
       {error ? (
         <p role="alert" className="text-xs whitespace-pre-wrap text-danger">

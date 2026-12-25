@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, Disclosure, ToggleButton, ToggleButtonGroup, toast } from "@heroui/react";
+import { Button, Disclosure, ToggleButton, ToggleButtonGroup } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Copy, ExternalLink, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { toDataURL } from "qrcode";
@@ -12,19 +12,7 @@ import {
   parsePairingUrlParts,
   retargetPairingUrl,
 } from "@/shared/remote/pairingUrl";
-
-/** Clipboard copy with a localized success toast; `failureMessage` on failure. */
-export function useCopyValue() {
-  const { t } = useLingui();
-  return async (value: string, label: string, failureMessage: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      toast.success(t`${label} copied.`);
-    } catch {
-      toast.danger(failureMessage);
-    }
-  };
-}
+import { useCopyValue } from "./useCopyValue";
 
 function formatSessionTime(value: string): string {
   const date = new Date(value);
