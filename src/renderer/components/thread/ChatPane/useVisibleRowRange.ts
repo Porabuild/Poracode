@@ -9,10 +9,47 @@ import {
 const EDGE_TOLERANCE_PX = 2;
 
 interface VisibleRowIds {
-  firstId: string;
-  lastId: string;
+  firstPrimaryId: string;
+  firstSecondaryId: string | null;
+  lastPrimaryId: string;
+  lastSecondaryId: string | null;
   first: number;
   last: number;
+}
+
+function entryAnchorIds(entry: ChatTimelineEntry): { primary: string; secondary: string | null } {
+  if (entry.kind === "item") return { primary: entry.id, secondary: null };
+  const primary = entry.itemIds[0] ?? entry.id;
+  const tail = entry.itemIds.at(-1);
+  return { primary, secondary: tail && tail !== primary ? tail : null };
+}
+
+function entryMatchesAnchor(
+  entry: ChatTimelineEntry | undefined,
+  primaryId: string,
+  secondaryId: string | null,
+): boolean {
+  if (!entry) return false;
+  if (entry.kind === "item") {
+    return entry.id === primaryId || (secondaryId !== null && entry.id === secondaryId);
+  }
+  return (
+    entry.id === primaryId ||
+    entry.itemIds.includes(primaryId) ||
+    (secondaryId !== null && entry.itemIds.includes(secondaryId))
+  );
+}
+
+function resolveVisibleIndex(
+  entries: readonly ChatTimelineEntry[],
+  cachedIndex: number,
+  primaryId: string,
+  secondaryId: string | null,
+): number {
+  if (entryMatchesAnchor(entries[cachedIndex], primaryId, secondaryId)) {
+    return cachedIndex;
+  }
+  return entries.findIndex((entry) => entryMatchesAnchor(entry, primaryId, secondaryId));
 }
 
 /**
@@ -55,18 +92,26 @@ export function useVisibleRowRange(
       viewport.top + EDGE_TOLERANCE_PX,
       viewport.bottom - EDGE_TOLERANCE_PX,
     );
+    const firstEntry = range ? currentEntries[range.first] : undefined;
+    const lastEntry = range ? currentEntries[range.last] : undefined;
+    const firstAnchor = firstEntry ? entryAnchorIds(firstEntry) : null;
+    const lastAnchor = lastEntry ? entryAnchorIds(lastEntry) : null;
     const next =
-      range && currentEntries[range.first] && currentEntries[range.last]
+      range && firstAnchor && lastAnchor
         ? {
-            firstId: currentEntries[range.first]!.id,
-            lastId: currentEntries[range.last]!.id,
+            firstPrimaryId: firstAnchor.primary,
+            firstSecondaryId: firstAnchor.secondary,
+            lastPrimaryId: lastAnchor.primary,
+            lastSecondaryId: lastAnchor.secondary,
             first: range.first,
             last: range.last,
           }
         : null;
     setVisibleIds((previous) =>
-      previous?.firstId === next?.firstId &&
-      previous?.lastId === next?.lastId &&
+      previous?.firstPrimaryId === next?.firstPrimaryId &&
+      previous?.firstSecondaryId === next?.firstSecondaryId &&
+      previous?.lastPrimaryId === next?.lastPrimaryId &&
+      previous?.lastSecondaryId === next?.lastSecondaryId &&
       previous?.first === next?.first &&
       previous?.last === next?.last
         ? previous
@@ -93,13 +138,18 @@ export function useVisibleRowRange(
   }, [scrollElement, entries, isEnabled]);
 
   if (!isEnabled || visibleIds === null) return null;
-  const first =
-    entries[visibleIds.first]?.id === visibleIds.firstId
-      ? visibleIds.first
-      : entries.findIndex((entry) => entry.id === visibleIds.firstId);
-  const last =
-    entries[visibleIds.last]?.id === visibleIds.lastId
-      ? visibleIds.last
-      : entries.findIndex((entry) => entry.id === visibleIds.lastId);
-  return first >= 0 && last >= 0 ? { first, last } : null;
+  const first = resolveVisibleIndex(
+    entries,
+    visibleIds.first,
+    visibleIds.firstPrimaryId,
+    visibleIds.firstSecondaryId,
+  );
+  if (first < 0) return null;
+  const last = resolveVisibleIndex(
+    entries,
+    visibleIds.last,
+    visibleIds.lastPrimaryId,
+    visibleIds.lastSecondaryId,
+  );
+  return last >= first ? { first, last } : null;
 }

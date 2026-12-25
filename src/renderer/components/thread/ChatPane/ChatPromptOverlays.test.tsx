@@ -567,4 +567,64 @@ describe("ChatPromptOverlays", () => {
     await settle();
     expect(result.current).toEqual({ first: 1503, last: 1504 });
   });
+
+  it("keeps the visible range across item-to-group and group-to-item transitions without dropping to null", async () => {
+    const { scroller, scrollTo, setEntries } = createScroller();
+    const initial: ChatTimelineEntry[] = [
+      { kind: "item", id: "prompt-1" },
+      { kind: "item", id: "reply-1" },
+      { kind: "item", id: "prompt-2" },
+      { kind: "item", id: "cmd-1" },
+    ];
+    setEntries(initial);
+    const { result, rerender } = renderHook(
+      ({ entries: currentEntries }: { entries: readonly ChatTimelineEntry[] }) =>
+        useVisibleRowRange(scroller, currentEntries),
+      { initialProps: { entries: initial } },
+    );
+    await settle();
+    scrollTo(2 * ROW_HEIGHT);
+    expect(result.current).toEqual({ first: 2, last: 3 });
+
+    // A second tool call groups cmd-1 into a tool_call_group at the same slot.
+    const grouped: ChatTimelineEntry[] = [
+      { kind: "item", id: "prompt-1" },
+      { kind: "item", id: "reply-1" },
+      { kind: "item", id: "prompt-2" },
+      { kind: "tool_call_group", id: "tool-call-group:cmd-1", itemIds: ["cmd-1", "cmd-2"] },
+    ];
+    setEntries(grouped);
+    rerender({ entries: grouped });
+    expect(result.current).toEqual({ first: 2, last: 3 });
+    await settle();
+    expect(result.current).toEqual({ first: 2, last: 3 });
+
+    // Ungrouping back to a single item also preserves the range synchronously.
+    setEntries(initial);
+    rerender({ entries: initial });
+    expect(result.current).toEqual({ first: 2, last: 3 });
+
+    // Dropping the leading item of a group (e.g. empty reasoning folded ahead of a tool)
+    // still resolves the remaining item in place.
+    const leadingReasoningGroup: ChatTimelineEntry[] = [
+      { kind: "item", id: "prompt-1" },
+      { kind: "item", id: "reply-1" },
+      { kind: "item", id: "prompt-2" },
+      { kind: "tool_call_group", id: "tool-call-group:r1", itemIds: ["r1", "cmd-2"] },
+    ];
+    setEntries(leadingReasoningGroup);
+    rerender({ entries: leadingReasoningGroup });
+    await settle();
+    expect(result.current).toEqual({ first: 2, last: 3 });
+
+    const afterLeadingDrop: ChatTimelineEntry[] = [
+      { kind: "item", id: "prompt-1" },
+      { kind: "item", id: "reply-1" },
+      { kind: "item", id: "prompt-2" },
+      { kind: "item", id: "cmd-2" },
+    ];
+    setEntries(afterLeadingDrop);
+    rerender({ entries: afterLeadingDrop });
+    expect(result.current).toEqual({ first: 2, last: 3 });
+  });
 });
