@@ -1319,6 +1319,11 @@ fn worded_refusals_and_conflicts_keep_their_message() {
             "host_resource_busy",
             "host_resource_busy: one agent is running",
         ),
+        (
+            502,
+            "supervisor_bridge_error",
+            "Git is not installed or not on PATH.",
+        ),
     ] {
         let response = public_errors::withhold_internal_detail(
             "test",

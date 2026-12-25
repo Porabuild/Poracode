@@ -488,6 +488,7 @@ mod wsl_commands;
 
 use super::wsl::{location_unc_path, wsl_drvf_to_windows_path};
 use distro_paths::{ContainedRoot, DistroHost, ResolveError, SystemDistroHost};
+pub(crate) use exec::GIT_MISSING;
 pub(super) use exec::exec_git_untrusted;
 use exec::*;
 pub(crate) use files::*;

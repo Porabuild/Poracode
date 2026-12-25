@@ -15,6 +15,7 @@ use super::V3Response;
 use crate::native_supervisor::git_admission::{
     DEFAULT_ADMISSION_WAIT_TIMEOUT_MS, DEFAULT_CHECKOUT_WAIT_TIMEOUT_MS,
 };
+use crate::native_supervisor::git_workspace::GIT_MISSING;
 
 /// The fixed sentence for a code whose message carries internal detail.
 fn public_message(status: u16, code: &str) -> Option<&'static str> {
@@ -178,8 +179,8 @@ pub(crate) fn withhold_internal_detail(route: &str, mut response: V3Response) ->
             with_message(response, body, &shown)
         };
     };
-    let refused =
-        matches!(code, "supervisor_bridge_error" | "supervisor_error") && is_file_refusal(detail);
+    let refused = matches!(code, "supervisor_bridge_error" | "supervisor_error")
+        && (detail == GIT_MISSING || is_file_refusal(detail));
     if detail == public || refused {
         return response;
     }

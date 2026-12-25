@@ -641,7 +641,7 @@ impl ForgeService {
         self.runtime
             .run(place, &invocation)
             .map_err(|error| match error {
-                RunError::Missing => "Git is not installed or not on PATH.".to_owned(),
+                RunError::Missing => super::git_workspace::GIT_MISSING.to_owned(),
                 RunError::Failed(message) => message,
             })
     }

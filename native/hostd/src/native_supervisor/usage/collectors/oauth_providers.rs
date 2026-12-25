@@ -787,18 +787,19 @@ pub fn collect_codex(ctx: &CollectorContext) -> Value {
 
 const COPILOT_USER_ENDPOINT: &str = "https://api.github.com/copilot_internal/user";
 
-/// Where the Copilot CLI keeps the token of its last signed-in user. The CLI
-/// heads its config with `//` comment lines.
-fn copilot_credential_target(config: &str) -> Option<String> {
+/// Where the Copilot CLI keeps the token of its last signed-in user: the name
+/// its native runtime writes, then the one older releases wrote. The CLI heads
+/// its config with `//` comment lines.
+fn copilot_credential_targets(config: &str) -> Option<[String; 2]> {
     let config: Value =
         serde_json::from_str(&crate::native_supervisor::mcp::strip_jsonc(config)).ok()?;
     let user = &config["lastLoggedInUser"];
     let field = |name: &str| user[name].as_str().map(str::trim).filter(|s| !s.is_empty());
-    Some(format!(
-        "copilot-cli/{}:{}",
-        field("host")?,
-        field("login")?
-    ))
+    let account = format!("{}:{}", field("host")?, field("login")?);
+    Some([
+        format!("{account}.copilot-cli"),
+        format!("copilot-cli/{account}"),
+    ])
 }
 
 #[test]
@@ -808,12 +809,15 @@ fn copilot_config_with_comments_names_its_stored_credential() {
         format!("// User settings belong in settings.json.\n// Managed automatically.\n{user}");
     for config in [user, commented.as_str()] {
         assert_eq!(
-            copilot_credential_target(config).as_deref(),
-            Some("copilot-cli/https://github.com:qa")
+            copilot_credential_targets(config),
+            Some([
+                "https://github.com:qa.copilot-cli".to_owned(),
+                "copilot-cli/https://github.com:qa".to_owned(),
+            ])
         );
     }
-    assert_eq!(copilot_credential_target("// signed out\n{}"), None);
-    assert_eq!(copilot_credential_target("{"), None);
+    assert_eq!(copilot_credential_targets("// signed out\n{}"), None);
+    assert_eq!(copilot_credential_targets("{"), None);
 }
 
 fn resolve_copilot_token(ctx: &CollectorContext) -> Option<String> {
@@ -833,8 +837,10 @@ fn resolve_copilot_token(ctx: &CollectorContext) -> Option<String> {
         return None;
     };
     if let Ok(raw) = fs::read_to_string(cfg_path)
-        && let Some(target) = copilot_credential_target(&raw)
-        && let Some(tok) = ctx.windows_credential(&target)
+        && let Some(tok) = copilot_credential_targets(&raw)
+            .into_iter()
+            .flatten()
+            .find_map(|target| ctx.windows_credential(&target))
     {
         return Some(tok);
     }
