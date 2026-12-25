@@ -11,7 +11,8 @@ const toastMock = vi.hoisted(() => ({
 }));
 
 vi.mock("@heroui/react", async (importOriginal) => {
-  const { Modal, ComboBox, ListBox, Tabs } = await importOriginal<typeof import("@heroui/react")>();
+  const { Modal, ComboBox, Input, Label, ListBox, Tabs } =
+    await importOriginal<typeof import("@heroui/react")>();
   return {
     Button: (props: {
       children?: ReactNode;
@@ -29,6 +30,8 @@ vi.mock("@heroui/react", async (importOriginal) => {
       </button>
     ),
     ComboBox,
+    Input,
+    Label,
     ListBox,
     Modal,
     Tabs,

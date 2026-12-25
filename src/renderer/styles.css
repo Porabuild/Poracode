@@ -3891,7 +3891,7 @@ html[data-compact-layout]
 }
 
 html[data-compact-layout]
-  :is([data-slot="button"], .input[data-control-size]:not(.poracode-borderless-field)) {
+  :is([data-slot="button"], .input[data-control-size]):where(:not(.poracode-borderless-field)) {
   min-height: var(--m-tap-min);
 }
 
