@@ -3,7 +3,7 @@
 //! Collects real provider quota snapshots across built-in providers and
 //! `settings.agentInstances` profiles behind a declarative collector table,
 //! unseals `lc-safe:v1:` secrets from `provider-secrets.json`, reads native
-//! OS credential vaults, persists `usage-cache.json` (v23), computes
+//! OS credential vaults, persists `usage-cache.json` (v24), computes
 //! `ringLayouts`, and emits `provider-usage` / `provider-usage-all` events.
 
 mod claude_cost;
@@ -35,9 +35,9 @@ use collectors::{
 use ring_layouts::compute_ring_layouts;
 use secrets::UsageSecretStore;
 
-// Version 23 drops cached Antigravity passive-quota error snapshots so the
-// collector runs automatically on startup and initial Usage panel open.
-pub const USAGE_CACHE_VERSION: u32 = 23;
+// Version 24 drops cached v23 empty-window Muse snapshots from
+// `server_sent_no_usage` so Muse refreshes immediately with 0% bars and plan.
+pub const USAGE_CACHE_VERSION: u32 = 24;
 const DEFAULT_REFRESH_INTERVAL_MS: u64 = 5 * 60_000;
 const MIN_REFRESH_INTERVAL_MS: u64 = 2 * 60_000;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS: u64 = 5 * 60_000;
@@ -993,7 +993,22 @@ impl UsageInner {
                             force && !background,
                             prev_snap.as_ref().and_then(|s| s.get("localActivity")),
                         );
+                        let prev_plan = target
+                            .spec
+                            .retain_plan_when_omitted
+                            .then(|| {
+                                prev_snap
+                                    .as_ref()
+                                    .and_then(|s| collectors::non_empty_str(&s["plan"]))
+                                    .map(str::to_owned)
+                            })
+                            .flatten();
                         let mut final_snap = retain_on_transient_failure(prev_snap, snap);
+                        retain_plan_on_omitted_tier(
+                            prev_plan.as_deref(),
+                            &mut final_snap,
+                            target.spec.retain_plan_when_omitted,
+                        );
                         if let Some(obj) = final_snap.as_object_mut() {
                             obj.remove("localActivity");
                             if let Some(activity) = activity {
@@ -1115,6 +1130,24 @@ impl UsageInner {
             compute_ring_layouts(&collected, &selected_ring_groups_from_settings(&current));
         _cleanup.completed_ids = Some(completed_ids);
         Ok(build_usage_response(collected, false, ring_layouts))
+    }
+}
+
+fn retain_plan_on_omitted_tier(prev_plan: Option<&str>, snap: &mut Value, retain: bool) {
+    if !retain || snap["status"].as_str() != Some("ok") {
+        return;
+    }
+    let has_windows = snap["windows"].as_array().is_some_and(|w| !w.is_empty());
+    let has_plan = snap
+        .get("plan")
+        .and_then(collectors::non_empty_str)
+        .is_some();
+    if has_windows
+        && !has_plan
+        && let Some(plan) = prev_plan.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(obj) = snap.as_object_mut()
+    {
+        obj.insert("plan".into(), json!(plan));
     }
 }
 
@@ -2273,21 +2306,10 @@ mod tests {
         svc.clean_shutdown();
     }
 
-    #[test]
-    fn readings_from_version_22_with_old_antigravity_error_are_dropped() {
+    fn assert_old_cache_dropped(old: Value) {
         let (dir, svc) = test_usage_service();
         let cache_path = dir.path().join("cache/usage-cache.json");
         fs::create_dir_all(cache_path.parent().expect("folder")).expect("folder");
-        let old = json!({
-            "version": 22,
-            "snapshots": [{
-                "providerId": "antigravity",
-                "status": "error",
-                "error": "Antigravity usage is unavailable without a supported passive quota source.",
-                "windows": [],
-                "fetchedAt": epoch_ms_now()
-            }]
-        });
         fs::write(&cache_path, old.to_string()).expect("cache");
         let reloaded = UsageService::new(
             dir.path().to_path_buf(),
@@ -2305,6 +2327,99 @@ mod tests {
         );
         reloaded.clean_shutdown();
         svc.clean_shutdown();
+    }
+
+    #[test]
+    fn readings_from_version_22_with_old_antigravity_error_are_dropped() {
+        assert_old_cache_dropped(json!({
+            "version": 22,
+            "snapshots": [{
+                "providerId": "antigravity",
+                "status": "error",
+                "error": "Antigravity usage is unavailable without a supported passive quota source.",
+                "windows": [],
+                "fetchedAt": epoch_ms_now()
+            }]
+        }));
+    }
+
+    #[test]
+    fn readings_from_version_23_with_empty_muse_snapshot_are_dropped() {
+        assert_old_cache_dropped(json!({
+            "version": 23,
+            "snapshots": [{
+                "providerId": "muse",
+                "status": "ok",
+                "windows": [],
+                "fetchedAt": epoch_ms_now()
+            }]
+        }));
+    }
+
+    #[test]
+    fn retain_plan_on_omitted_tier_preserves_plan_only_for_active_windows() {
+        let mut zero_windows = json!({
+            "providerId": "muse",
+            "status": "ok",
+            "windows": [
+                { "id": "session-5h", "label": "Session (5h)", "usedPercent": 0.0 },
+                { "id": "weekly", "label": "Weekly", "usedPercent": 0.0 }
+            ],
+            "fetchedAt": 100
+        });
+        retain_plan_on_omitted_tier(Some("Muse Code Power Usage"), &mut zero_windows, true);
+        assert_eq!(zero_windows["plan"], "Muse Code Power Usage");
+
+        let mut blank_plan = json!({
+            "providerId": "muse",
+            "status": "ok",
+            "plan": "   ",
+            "windows": [{ "id": "session-5h", "label": "Session (5h)", "usedPercent": 0.0 }],
+            "fetchedAt": 100
+        });
+        retain_plan_on_omitted_tier(Some("Muse Code Power Usage"), &mut blank_plan, true);
+        assert_eq!(blank_plan["plan"], "Muse Code Power Usage");
+
+        let mut fresh_plan = json!({
+            "providerId": "muse",
+            "status": "ok",
+            "plan": "Muse Code Everyday Usage",
+            "windows": [{ "id": "session-5h", "label": "Session (5h)", "usedPercent": 5.0 }],
+            "fetchedAt": 100
+        });
+        retain_plan_on_omitted_tier(Some("Muse Code Power Usage"), &mut fresh_plan, true);
+        assert_eq!(fresh_plan["plan"], "Muse Code Everyday Usage");
+
+        let mut no_subscription = json!({
+            "providerId": "muse",
+            "status": "ok",
+            "windows": [],
+            "fetchedAt": 100
+        });
+        retain_plan_on_omitted_tier(Some("Muse Code Power Usage"), &mut no_subscription, true);
+        assert!(no_subscription.get("plan").is_none());
+
+        let mut failed_with_windows = json!({
+            "providerId": "muse",
+            "status": "error",
+            "windows": [{ "id": "session-5h", "label": "Session (5h)", "usedPercent": 0.0 }],
+            "fetchedAt": 100
+        });
+        retain_plan_on_omitted_tier(
+            Some("Muse Code Power Usage"),
+            &mut failed_with_windows,
+            true,
+        );
+        assert!(failed_with_windows.get("plan").is_none());
+
+        let mut disabled = json!({
+            "providerId": "other",
+            "status": "ok",
+            "windows": [{ "id": "session-5h", "label": "Session (5h)", "usedPercent": 0.0 }],
+            "fetchedAt": 100
+        });
+        retain_plan_on_omitted_tier(Some("Pro"), &mut disabled, false);
+        assert!(disabled.get("plan").is_none());
     }
 
     #[test]
