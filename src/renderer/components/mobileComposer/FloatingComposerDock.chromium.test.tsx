@@ -554,3 +554,37 @@ it("keeps stopPending disabled stop button visible and keeps toolbar visible whi
     else html.setAttribute("data-theme", previousTheme);
   }
 });
+
+it("caps a phone composer to one line only while it is a thread's collapsed pill", () => {
+  const html = document.documentElement;
+  const hadCompact = html.hasAttribute("data-compact-layout");
+  html.setAttribute("data-compact-layout", "");
+  const input = (testId: string) => (
+    <div className="poracode-composer-shell">
+      <div data-composer-input-anchor="" data-testid={testId}>
+        <div style={{ height: 100 }} />
+      </div>
+    </div>
+  );
+  try {
+    const { getByTestId } = render(
+      <>
+        {input("page")}
+        <div className="m-compose-dock" data-expanded="">
+          <div className="m-compose-bubble">{input("home")}</div>
+        </div>
+        <div className="m-thread-compose-dock" data-expanded="">
+          {input("thread")}
+        </div>
+        <div className="m-thread-compose-dock">{input("pill")}</div>
+      </>,
+    );
+    const height = (testId: string) => getByTestId(testId).getBoundingClientRect().height;
+    expect(height("page")).toBe(100);
+    expect(height("home")).toBe(100);
+    expect(height("thread")).toBe(100);
+    expect(height("pill")).toBeLessThan(50);
+  } finally {
+    if (!hadCompact) html.removeAttribute("data-compact-layout");
+  }
+});

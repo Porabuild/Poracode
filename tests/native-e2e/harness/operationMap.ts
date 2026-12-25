@@ -29,11 +29,11 @@ const EXPECTED_COUNTS = {
   procedure: 201,
   "ws-client": 13,
   "ws-server": 14,
-  replay: 19,
+  replay: 22,
   runtime: 16,
 } as const;
 
-export const EXPECTED_OPERATION_KEY_COUNT = 399;
+export const EXPECTED_OPERATION_KEY_COUNT = 402;
 
 interface ProtocolInventoryHeader {
   readonly sourceHash: string;
