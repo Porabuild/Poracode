@@ -15,7 +15,8 @@ describe("isAgentStatusCacheEntryCompatible", () => {
     expect(isAgentStatusCacheEntryCompatible("antigravity", 93)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("antigravity", 94)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("antigravity", 98)).toBe(false);
-    expect(isAgentStatusCacheEntryCompatible("antigravity", 99)).toBe(true);
+    expect(isAgentStatusCacheEntryCompatible("antigravity", 99)).toBe(false);
+    expect(isAgentStatusCacheEntryCompatible("antigravity", 100)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("gemini", 92)).toBe(false);
     expect(isAgentStatusCacheEntryCompatible("gemini", 93)).toBe(true);
     expect(isAgentStatusCacheEntryCompatible("gemini:work", 93)).toBe(true);
