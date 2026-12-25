@@ -77,6 +77,12 @@ fn insert_cache(key: (Journal, PathBuf), fingerprint: Vec<FileStamp>, value: Opt
     }
 }
 
+fn invalidate_cache(key: &(Journal, PathBuf)) {
+    if let Ok(mut cache) = ACTIVITY_CACHE.lock() {
+        cache.remove(key);
+    }
+}
+
 /// Read local activity using a stat-only metadata fingerprint so periodic
 /// background refreshes pick up newly written journal records without opening
 /// or re-parsing unchanged files.
@@ -103,8 +109,10 @@ pub(in crate::native_supervisor::usage) fn read_cached(
     }
     let scanned = source.scan_stamps(&fingerprint);
     // Keep previous activity if a background scan hit a transient mid-write
-    // torn line, and leave the cache entry un-updated so the next tick retries.
+    // torn line, and drop the stale cache entry so a subsequent equal-length
+    // write within the same filesystem timestamp tick still triggers a re-scan.
     if scanned.is_none() && !force && prev.is_some() {
+        invalidate_cache(&key);
         return prev.cloned();
     }
     insert_cache(key, fingerprint, scanned.clone());

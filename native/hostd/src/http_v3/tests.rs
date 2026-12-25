@@ -1570,7 +1570,7 @@ fn a_burst_of_local_images_releases_every_finished_read() {
             crate::REMOTE_PROTOCOL_VERSION.to_string(),
         ),
     ];
-    let png = std::fs::canonicalize(dir.path()).unwrap().join("shot.png");
+    let png = dir.path().join("shot.png");
     std::fs::write(&png, b"image bytes").unwrap();
     // More reads than the store keeps open at once, well inside its idle expiry.
     for read in 1..=40 {

@@ -33,7 +33,12 @@ impl Host {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join(PROJECT);
         repository(&project);
-        for (name, path) in [("api", "api"), ("the \"web\" app", "libs/web-app")] {
+        let web_name = if cfg!(windows) {
+            "the 'web' app"
+        } else {
+            "the \"web\" app"
+        };
+        for (name, path) in [("api", "api"), (web_name, "libs/web-app")] {
             let source = dir.path().join("remotes").join(path);
             repository(&source);
             let mut args = vec!["-c", "protocol.file.allow=always", "submodule", "add"];

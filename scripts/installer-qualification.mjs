@@ -176,7 +176,16 @@ export async function waitForPrefixRemoval(parent, timeoutMs) {
       watcher.on("error", reject);
       timer = setTimeout(() => {
         check();
-        reject(new Error("timed out waiting for the prefix removal"));
+        let remaining = "";
+        try {
+          const entries = readdirSync(parent).filter(
+            (name) => name === "prefix" || name.startsWith(".poracode-uninstall-"),
+          );
+          if (entries.length > 0) remaining = ` (${entries.join(", ")})`;
+        } catch {
+          // ignore
+        }
+        reject(new Error(`timed out waiting for the prefix removal${remaining}`));
       }, timeoutMs);
       check();
     });
