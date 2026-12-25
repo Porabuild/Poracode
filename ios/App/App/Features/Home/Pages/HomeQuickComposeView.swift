@@ -107,6 +107,48 @@ struct HomeQuickComposeView: View {
   }
 
   private var composer: some View {
+    composerWithLifecycle
+      .fileImporter(
+        isPresented: $draft.showingImporter,
+        allowedContentTypes: [.data],
+        allowsMultipleSelection: false
+      ) { result in
+        if case .success(let urls) = result, let url = urls.first {
+          Task { await upload(url) }
+        }
+      }
+      .fullScreenCover(isPresented: $draft.showingCamera) {
+        HomeComposerCameraPicker(isPresented: $draft.showingCamera) { data in
+          Task { await uploadCapturedPhoto(data) }
+        }
+        .ignoresSafeArea()
+      }
+      .sheet(item: $draft.selector, onDismiss: {
+        if let pending = pendingAttachmentPicker {
+          pendingAttachmentPicker = nil
+          switch pending {
+          case .files: draft.showingImporter = true
+          case .camera: draft.showingCamera = true
+          }
+          return
+        }
+        guard restorePromptAfterSelector else { return }
+        restorePromptAfterSelector = false
+        if isCurrentPresentation && ownsCurrentConnection && isExpanded && session.canOperate {
+          draft.promptFocused = true
+        }
+      }) { destination in
+        selectorSheet(destination)
+          .tint(Color.primary)
+          .nativeCommands(identity: "home-composer-selector:\(destination)", blocksParentActions: true)
+          .poracodeFormSheetSizing()
+          .presentationDetents(destination.detents)
+          .presentationDragIndicator(.visible)
+      }
+      .id(ObjectIdentifier(draft))
+  }
+
+  private var composerWithTasks: some View {
     composerSurface
       .modifier(NativeComposerCommands(ownerID: presentationID, configuration: composerControlsBinding, catalog: composerControlsCatalog,
         enabled: ownsCurrentConnection && isCurrentPresentation && session.canOperate && selectedAgent != nil
@@ -141,6 +183,10 @@ struct HomeQuickComposeView: View {
         normalizePresentationMode()
         normalizeProject()
       }
+  }
+
+  private var composerWithLifecycle: some View {
+    composerWithTasks
       .onChange(of: isExpanded, initial: true) { _, expanded in
         if expanded {
           DispatchQueue.main.async {
@@ -190,44 +236,6 @@ struct HomeQuickComposeView: View {
         }
       }
       .onDisappear { draft.endPresentation(presentationID) }
-      .fileImporter(
-        isPresented: $draft.showingImporter,
-        allowedContentTypes: [.data],
-        allowsMultipleSelection: false
-      ) { result in
-        if case .success(let urls) = result, let url = urls.first {
-          Task { await upload(url) }
-        }
-      }
-      .fullScreenCover(isPresented: $draft.showingCamera) {
-        HomeComposerCameraPicker(isPresented: $draft.showingCamera) { data in
-          Task { await uploadCapturedPhoto(data) }
-        }
-        .ignoresSafeArea()
-      }
-      .sheet(item: $draft.selector, onDismiss: {
-        if let pending = pendingAttachmentPicker {
-          pendingAttachmentPicker = nil
-          switch pending {
-          case .files: draft.showingImporter = true
-          case .camera: draft.showingCamera = true
-          }
-          return
-        }
-        guard restorePromptAfterSelector else { return }
-        restorePromptAfterSelector = false
-        if isCurrentPresentation && ownsCurrentConnection && isExpanded && session.canOperate {
-          draft.promptFocused = true
-        }
-      }) { destination in
-        selectorSheet(destination)
-          .tint(Color.primary)
-          .nativeCommands(identity: "home-composer-selector:\(destination)", blocksParentActions: true)
-          .poracodeFormSheetSizing()
-          .presentationDetents(destination.detents)
-          .presentationDragIndicator(.visible)
-      }
-      .id(ObjectIdentifier(draft))
   }
 
   private func reconcileProjectPreferences() {

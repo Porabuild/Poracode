@@ -1485,6 +1485,8 @@ fn remove_prefix_tree(prefix: &Path) -> Result<&'static str, String> {
     let retired = prefix.with_file_name(format!(".poracode-uninstall-{}", uuid::Uuid::new_v4()));
     fs::rename(prefix, &retired)
         .map_err(|error| format!("could not retire {}: {error}", prefix.display()))?;
+    #[cfg(windows)]
+    remove_retired_junctions(&retired);
     match fs::remove_dir_all(&retired) {
         Ok(()) => Ok("removed"),
         #[cfg(windows)]
@@ -1494,17 +1496,60 @@ fn remove_prefix_tree(prefix: &Path) -> Result<&'static str, String> {
     }
 }
 
+/// Remove top-level directory reparse points (such as `current`, which dangles
+/// after renaming `prefix`) without following targets. Rust 1.101's LIFO
+/// `remove_dir_all` can fail on the running binary in `releases/` before
+/// visiting `current`, and Windows PowerShell's .NET Framework
+/// `Directory.Delete(..., true)` fails on a dangling junction.
+#[cfg(windows)]
+fn remove_retired_junctions(retired: &Path) {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    let Ok(entries) = fs::read_dir(retired) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let attrs = meta.file_attributes();
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            let _ = fs::remove_dir(&path);
+        }
+    }
+}
+
 #[cfg(windows)]
 fn schedule_retired_removal(retired: &Path) -> Result<&'static str, String> {
     use std::os::windows::process::CommandExt;
 
     // Windows keeps the running CLI image open. Wait for this process to exit
-    // and pass the unique retirement path as data, outside the script.
+    // and pass the unique retirement path as data, outside the script. Strip
+    // any remaining directory junctions non-recursively and retry briefly while
+    // Windows releases the retired executable mapping.
     let _stdio_guard = windows_stdio::StdioInheritGuard::disable_inheritance();
     let powershell = std::env::var_os("SystemRoot").ok_or("Missing Windows system root")?;
+    let script = concat!(
+        "$owner = Get-Process -Id $env:PORACODE_RETIRING_PID -ErrorAction SilentlyContinue; ",
+        "try { if ($owner -and !$owner.WaitForExit(30000)) { exit 1 } } catch {}; ",
+        "$target = $env:PORACODE_RETIRED_INSTALL; ",
+        "$deadline = [DateTime]::UtcNow.AddSeconds(30); ",
+        "while ([IO.Directory]::Exists($target) -and [DateTime]::UtcNow -lt $deadline) { ",
+        "try { ",
+        "foreach ($dir in [IO.Directory]::EnumerateDirectories($target)) { ",
+        "if (([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { [IO.Directory]::Delete($dir) } ",
+        "}; ",
+        "[IO.Directory]::Delete($target, $true); ",
+        "break ",
+        "} catch { Start-Sleep -Milliseconds 100 } ",
+        "}; ",
+        "if ([IO.Directory]::Exists($target)) { exit 1 }"
+    );
     Command::new(Path::new(&powershell).join("System32/WindowsPowerShell/v1.0/powershell.exe"))
-        .args(["-NoProfile", "-NonInteractive", "-Command",
-            "$owner = Get-Process -Id $env:PORACODE_RETIRING_PID -ErrorAction SilentlyContinue; if ($owner -and !$owner.WaitForExit(30000)) { exit 1 }; [IO.Directory]::Delete($env:PORACODE_RETIRED_INSTALL, $true)"])
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("PORACODE_RETIRING_PID", std::process::id().to_string())
         .env("PORACODE_RETIRED_INSTALL", retired)
         .current_dir(retired.parent().ok_or("Missing install parent")?)
@@ -1513,7 +1558,12 @@ fn schedule_retired_removal(retired: &Path) -> Result<&'static str, String> {
         .stderr(Stdio::null())
         .creation_flags(0x0800_0000)
         .spawn()
-        .map_err(|error| format!("could not schedule removal of {}: {error}", retired.display()))?;
+        .map_err(|error| {
+            format!(
+                "could not schedule removal of {}: {error}",
+                retired.display()
+            )
+        })?;
     Ok("scheduled")
 }
 
@@ -4688,5 +4738,30 @@ mod tests {
         .expect("write v7");
         let err = read_settings_object(&path).expect_err("v7 settings must fail");
         assert!(err.contains("unsupported settings version"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remove_retired_junctions_clears_dangling_current_junction_without_touching_releases() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let prefix = dir.path().join("prefix");
+        let release = prefix.join("releases").join("1.0.0");
+        fs::create_dir_all(&release).expect("release dir");
+        fs::write(release.join("marker"), "ok").expect("marker");
+        let current = prefix.join("current");
+        create_junction(&current, &release).expect("create current junction");
+
+        // Renaming the prefix leaves `retired/current` dangling at the old path.
+        let retired = dir.path().join(".poracode-uninstall-test");
+        fs::rename(&prefix, &retired).expect("retire prefix");
+        assert!(fs::symlink_metadata(retired.join("current")).is_ok());
+
+        remove_retired_junctions(&retired);
+        assert!(fs::symlink_metadata(retired.join("current")).is_err());
+        assert_eq!(
+            fs::read_to_string(retired.join("releases").join("1.0.0").join("marker"))
+                .expect("marker kept"),
+            "ok"
+        );
     }
 }

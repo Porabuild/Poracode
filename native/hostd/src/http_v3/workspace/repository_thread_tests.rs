@@ -389,7 +389,7 @@ fn an_experiment_in_several_repositories_is_refused() {
 fn every_repository_runs_its_own_setup_script() {
     let host = folder_with_a_thread();
     let script = if cfg!(windows) {
-        "Set-Content -NoNewline ran.txt $env:PORACODE_PROJECT_ROOT"
+        "[IO.File]::WriteAllText((Join-Path $PWD 'ran.tmp'), $env:PORACODE_PROJECT_ROOT)\nMove-Item -Force ran.tmp ran.txt"
     } else {
         "printf %s \"$PORACODE_PROJECT_ROOT\" > ran.tmp; mv ran.tmp ran.txt"
     };
