@@ -134,8 +134,8 @@ fn op_upsert_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
         "INSERT INTO scheduled_tasks (\
            id, name, prompt, agent_kind, config, recurrence, enabled, project_id, \
            next_run_at, last_run_at, last_completed_at, last_status, \
-           last_result, last_error, created_at, updated_at, automation, iteration_count) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+           last_result, last_error, created_at, updated_at, automation, iteration_count, repositories) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET \
            name = excluded.name, \
            prompt = excluded.prompt, \
@@ -152,7 +152,8 @@ fn op_upsert_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
            last_error = excluded.last_error, \
            updated_at = excluded.updated_at, \
            automation = excluded.automation, \
-           iteration_count = excluded.iteration_count",
+           iteration_count = excluded.iteration_count, \
+           repositories = excluded.repositories",
         params![
             text_field(task, "id"),
             text_field(task, "name"),
@@ -178,6 +179,9 @@ fn op_upsert_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
             task.get("iterationCount")
                 .and_then(Value::as_i64)
                 .unwrap_or(0),
+            task.get("repositories")
+                .filter(|chosen| chosen.is_array())
+                .map(json_string),
         ],
     )
     .map_err(sql_failed)?;

@@ -21,7 +21,11 @@ struct ProjectWorkspaceView: View {
   let closeFromKeyboard: (() -> Void)?
   let linkedFile: ProjectWorkspaceFileTarget?
   let linkedSocketOnline: Bool?
+  /// Set for a thread or project with several repositories.
+  let repositoryReview: RepositoryReviewModel?
+  let restoreRepositoryBranch: @MainActor (String) async throws -> Void
 
+  @State var repositoryGitUnit: RepositoryReviewUnit?
   @State var mode: ProjectWorkspaceMode
   @State var selectedFile: ProjectWorkspaceEntry?
   @State var selectedLine: Int?
@@ -61,7 +65,9 @@ struct ProjectWorkspaceView: View {
     linkedSocketOnline: Bool? = nil,
     showsModePicker: Bool = true,
     externalMode: Binding<ProjectWorkspaceMode>? = nil,
-    closeFromKeyboard: (() -> Void)? = nil
+    closeFromKeyboard: (() -> Void)? = nil,
+    repositoryReview: RepositoryReviewModel? = nil,
+    restoreRepositoryBranch: @escaping @MainActor (String) async throws -> Void = { _ in }
   ) {
     self.context = context
     self.fileController = fileController
@@ -76,6 +82,8 @@ struct ProjectWorkspaceView: View {
     self.showsModePicker = showsModePicker
     self.externalMode = externalMode
     self.closeFromKeyboard = closeFromKeyboard
+    self.repositoryReview = repositoryReview
+    self.restoreRepositoryBranch = restoreRepositoryBranch
     linkedFile = initialFile
     self.linkedSocketOnline = linkedSocketOnline
     _mode = State(initialValue: externalMode?.wrappedValue ?? initialMode)
@@ -163,6 +171,7 @@ struct ProjectWorkspaceView: View {
       } message: {
         Text(GitOperationsStrings.destructiveMessage)
       }
+      .modifier(RepositoryReviewPresentation(review: repositoryReview, gitOperationsUnit: $repositoryGitUnit))
       .nativeCommands(identity: "workspace:\(mode)", actions: keyboardCloseActions)
   }
 
@@ -280,6 +289,17 @@ struct ProjectWorkspaceView: View {
           onRefresh: { await fileController.listTree(directoryPath: currentDirectory) },
           onEntryMutated: entryMutated
         )
+      case .git where activeReview != nil:
+        if let review = activeReview, let location = context?.lease.location {
+          RepositoryReviewSidebar(
+            review: review,
+            workspaceLocation: location,
+            openChange: { preferredCompactColumn = .detail },
+            openInEditor: { request(.openEditor($0)) },
+            openGitOperations: { repositoryGitUnit = $0 },
+            restoreBranch: restoreRepositoryBranch
+          )
+        }
       case .git:
         ProjectGitSidebarView(
           controller: gitController,
@@ -320,6 +340,11 @@ struct ProjectWorkspaceView: View {
           onSave: { Task { await saveSelectedFile() } },
           onReload: { Task { await retrySelectedRead() } }
         )
+      case .git where activeReview != nil:
+        if let review = activeReview, let location = context?.lease.location {
+          RepositoryReviewDetail(
+            review: review, workspaceLocation: location, enqueueReviewComment: enqueueReviewComment)
+        }
       case .git:
         ProjectGitDetailView(
           controller: gitController,
@@ -333,6 +358,10 @@ struct ProjectWorkspaceView: View {
     } else {
       ProjectWorkspaceAccessView(state: access)
     }
+  }
+
+  private var activeReview: RepositoryReviewModel? {
+    repositoryReview?.isActive == true ? repositoryReview : nil
   }
 
   private var gitConfirmationPresented: Binding<Bool> {

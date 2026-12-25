@@ -6,7 +6,8 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
 import { archiveThreads } from "@/renderer/actions/threadActions";
-import { deleteWorktreeGroup, linkedWorktreeThreadIds } from "@/renderer/actions/worktreeActions";
+import { linkedWorktreeThreadIds } from "@/renderer/actions/worktreeActions";
+import { requestWorktreeGroupRemoval } from "@/renderer/actions/worktreeRemovalActions";
 import { DeferredGitReviewPanel } from "@/renderer/deferredFeatures";
 
 export function GitReviewPanelContent(props: {
@@ -86,7 +87,7 @@ export function GitReviewPanelContent(props: {
                     [],
                     project.location.kind === "windows",
                   );
-                  deleteWorktreeGroup(project.id, wtPath, siblingIds);
+                  void requestWorktreeGroupRemoval(project.id, wtPath, siblingIds);
                 }
               },
               onRemove: () => {
@@ -107,7 +108,7 @@ export function GitReviewPanelContent(props: {
                   const siblingIdSet = new Set(siblingIds);
                   archiveThreads(allThreads.filter((thread) => siblingIdSet.has(thread.id)));
                 } else {
-                  deleteWorktreeGroup(projectId, wtPath, siblingIds);
+                  void requestWorktreeGroupRemoval(projectId, wtPath, siblingIds);
                 }
               },
             }

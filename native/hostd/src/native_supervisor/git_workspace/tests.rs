@@ -2283,6 +2283,54 @@ fn clone_sources_are_never_read_as_options() {
     assert!(refused.contains("not valid"), "{refused}");
 }
 
+/// The project must be ready to work in after the clone, with no command to run.
+#[test]
+fn a_clone_downloads_its_submodules_and_survives_one_it_cannot_read() {
+    let tmp = TempDir::new().unwrap();
+    let (api, outer) = (tmp.path().join("api"), tmp.path().join("outer"));
+    for repo in [&api, &outer] {
+        fs::create_dir_all(repo).unwrap();
+        init_git_repo(repo);
+    }
+    let run = |args: &[&str]| {
+        let status = Command::new("git").args(args).current_dir(&outer).status();
+        assert!(status.unwrap().success(), "git {args:?}");
+    };
+    let source = api.to_string_lossy();
+    run(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &source,
+        "api",
+    ]);
+    run(&["commit", "-qm", "add api"]);
+
+    // Git refuses a submodule from a local folder, as it would an unreachable one.
+    let (svc, _) = make_service(tmp.path());
+    let payload = json!({
+        "parentLocation": posix_loc(tmp.path()),
+        "name": "copy",
+        "source": { "kind": "url", "url": outer.to_string_lossy() },
+    });
+    svc.dispatch("cloneRepo", &payload).unwrap();
+    let copy = tmp.path().join("copy");
+    assert!(copy.join("README.md").is_file());
+    assert!(!copy.join("api/README.md").exists());
+    let asked = fs::read_to_string(copy.join(".git/config")).unwrap();
+    assert!(asked.contains("[submodule \"api\"]"), "{asked}");
+
+    let checkout = cloned_location(
+        &serde_json::from_value(posix_loc(tmp.path())).unwrap(),
+        "copy",
+    );
+    assert!(has_submodules(&checkout));
+    download_submodules(&checkout, &[("GIT_ALLOW_PROTOCOL", "file")]).unwrap();
+    assert!(copy.join("api/README.md").is_file());
+}
+
 #[test]
 fn built_in_worktrees_live_in_the_users_folder_not_the_data_root() {
     let tmp = TempDir::new().unwrap();

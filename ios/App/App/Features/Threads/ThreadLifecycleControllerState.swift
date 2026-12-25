@@ -66,12 +66,13 @@ enum ThreadLifecycleDestructiveIntent: Equatable, Sendable {
     target: ThreadLifecycleTarget,
     projectID: String,
     worktreePath: String,
-    threadIDs: [String]
+    threadIDs: [String],
+    findings: WorktreeRemovalFindings?
   )
 
   var target: ThreadLifecycleTarget {
     switch self {
-    case .archive(let target), .delete(let target), .deleteWorktreeGroup(let target, _, _, _):
+    case .archive(let target), .delete(let target), .deleteWorktreeGroup(let target, _, _, _, _):
       return target
     }
   }

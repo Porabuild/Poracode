@@ -321,6 +321,13 @@ impl ThreadSessionService {
                 session.handoff_note = Some(note);
             }
         }
+        if self
+            .inner
+            .takes_host_text(thread_id, &handle, turn_id, prompt)
+            && let Some(note) = self.inner.take_repository_note(thread_id)
+        {
+            input.append(&note);
+        }
         if let Err(err) = self.inner.start_structured_turn(
             &handle,
             thread_id,

@@ -23,10 +23,10 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::base_schema::{BASE_SCHEMA_DDL, BASE_SCHEMA_DDL_SHA256};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 85;
+pub const LATEST_SCHEMA_VERSION: i64 = 86;
 pub const REGISTRY_FORMAT_VERSION: i64 = 1;
 pub const PINNED_REGISTRY_DIGEST: &str =
-    "46744a590a56db03444360c2fd0f415b8f90b01caab81203e529d3bc2ff3f516";
+    "39742151f53bff3e637e772b7a54e9704952a31702f92b02959430c5699eed1f";
 const REGISTRY_MAGIC: &str = "poracode-database-registry/v1";
 
 /// `(version, name, rollback)` in `DATABASE_MIGRATIONS` order.
@@ -197,6 +197,7 @@ pub const REGISTRY_MIGRATIONS: &[(i64, &str, &str)] = &[
         "rollback-compatible",
     ),
     (85, "thread pull request links", "rollback-compatible"),
+    (86, "multi-repository projects", "rollback-compatible"),
 ];
 
 /// Canonical registry text (format 1), byte-for-byte matching
@@ -443,6 +444,9 @@ pub fn repair_safe_schema_drift(conn: &Connection) -> Result<(), String> {
             "generation_boundaries",
             "TEXT",
         )?;
+    }
+    if schema >= 86 {
+        repair_column("scheduled_tasks", "repositories", "TEXT")?;
     }
     conn.execute_batch(
         "UPDATE threads SET archived_at = updated_at WHERE archived = 1 AND archived_at IS NULL",
@@ -705,23 +709,23 @@ mod tests {
 
     #[test]
     fn registry_digest_matches_pinned_value() {
-        assert_eq!(REGISTRY_MIGRATIONS.len(), 82);
+        assert_eq!(REGISTRY_MIGRATIONS.len(), 83);
         assert_eq!(registry_digest(), PINNED_REGISTRY_DIGEST);
         assert_eq!(
             PINNED_REGISTRY_DIGEST,
-            "46744a590a56db03444360c2fd0f415b8f90b01caab81203e529d3bc2ff3f516"
+            "39742151f53bff3e637e772b7a54e9704952a31702f92b02959430c5699eed1f"
         );
         let text = registry_text();
         assert!(text.starts_with("poracode-database-registry/v1\nformatVersion\t1\n"));
         assert!(text.ends_with('\n'));
-        assert_eq!(text.lines().count(), 5 + 82);
+        assert_eq!(text.lines().count(), 5 + 83);
     }
 
     #[test]
-    fn fresh_migration_reaches_schema_85() -> Result<(), String> {
+    fn fresh_migration_reaches_schema_86() -> Result<(), String> {
         let conn = fresh_db()?;
         run_database_migrations(&conn, 0)?;
-        assert_eq!(read_stored_schema_version(&conn), 85);
+        assert_eq!(read_stored_schema_version(&conn), 86);
         // Spot-check objects from across the registry.
         for table in [
             "thread_runtime_gap_notices",
@@ -736,6 +740,11 @@ mod tests {
             "thread_cross_host_read_grants",
             "thread_terminal_stream_ledger",
             "thread_pull_requests",
+            "project_repositories",
+            "project_repository_selections",
+            "worktree_repositories",
+            "checkpoint_repositories",
+            "checkpoint_ref_cleanup",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -863,6 +872,70 @@ mod tests {
         Ok(())
     }
 
+    /// Everything an app at schema 85 stored for worktree threads is still
+    /// there, byte for byte, and the new tables start empty.
+    #[test]
+    fn schema_85_database_with_worktree_threads_opens_unchanged()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite");
+        let db = database_at(&path, 85)?;
+        db.execute_batch(
+            "INSERT INTO projects(id,name,location_kind,location_path,created_at)
+               VALUES ('p','acme-workspace','posix','/work/acme-workspace','t');
+             INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,
+                 worktree_path,worktree_branch,created_at,updated_at)
+               VALUES ('t1','p','one','claude','{}','idle','none','/trees/fix-login','fix-login','t','t'),
+                      ('t2','p','two','claude','{}','idle','none',NULL,NULL,'t','t');
+             INSERT INTO thread_pull_requests(thread_id,project_id,repository,pr_number,url,source,linked_at,updated_at)
+               VALUES ('t1','p','acme/api',7,'https://example.com/7','manual','t','t');
+             INSERT INTO checkpoint_revert_operations(operation_key,thread_id,checkpoint_item_id,num_turns,
+                 provider_phase,files_phase,truncate_phase,outcome,created_at,updated_at)
+               VALUES ('k','t1','i',1,'pending','pending','pending','running',1,1);",
+        )?;
+        let dump = |db: &Connection| -> rusqlite::Result<Vec<String>> {
+            let mut out = Vec::new();
+            for table in [
+                "projects",
+                "threads",
+                "thread_pull_requests",
+                "checkpoint_revert_operations",
+            ] {
+                let mut stmt = db.prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))?;
+                let width = stmt.column_count();
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    for column in 0..width {
+                        out.push(format!(
+                            "{table}.{column}={:?}",
+                            row.get::<_, rusqlite::types::Value>(column)?
+                        ));
+                    }
+                }
+            }
+            Ok(out)
+        };
+        let before = dump(&db)?;
+        drop(db);
+
+        let opened = open_and_migrate(&path)?;
+        assert_eq!(read_stored_schema_version(&opened), 86);
+        assert_eq!(dump(&opened)?, before);
+        for table in [
+            "project_repositories",
+            "project_repository_selections",
+            "worktree_repositories",
+            "checkpoint_repositories",
+            "checkpoint_ref_cleanup",
+        ] {
+            let rows: i64 =
+                opened.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+            assert_eq!(rows, 0, "{table}");
+        }
+        super::validate_managed_profile(&opened)?;
+        Ok(())
+    }
+
     #[test]
     fn catalog_date_indexes_support_seek_on_new_and_reopened_databases()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -891,8 +964,8 @@ mod tests {
     fn migration_is_idempotent_at_latest_version() -> Result<(), String> {
         let conn = fresh_db()?;
         run_database_migrations(&conn, 0)?;
-        run_database_migrations(&conn, 85)?;
-        assert_eq!(read_stored_schema_version(&conn), 85);
+        run_database_migrations(&conn, 86)?;
+        assert_eq!(read_stored_schema_version(&conn), 86);
         Ok(())
     }
 

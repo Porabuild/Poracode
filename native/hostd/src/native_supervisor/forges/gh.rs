@@ -93,14 +93,34 @@ impl ForgeService {
         name_with_owner: &str,
         name: &str,
     ) -> Result<(), String> {
-        let field = |name: &str| {
-            account[name]
-                .as_str()
-                .ok_or_else(|| format!("source.account.{name} is required"))
-        };
         let place = Place::from_location(parent)?;
         let mut invocation = Invocation::new("gh", &["repo", "clone", name_with_owner, name]);
-        invocation.env = self.gh_account_env(&place, field("host")?, field("login")?)?;
+        let (host, login) = clone_account(account)?;
+        invocation.env = self.gh_account_env(&place, host, login)?;
+        invocation.timeout = Duration::from_secs(600);
+        self.run_tool(&place, &invocation).map(drop)
+    }
+
+    /// Fill the submodules of a clone, with the account that made it.
+    pub(in crate::native_supervisor) fn download_github_submodules(
+        &self,
+        checkout: &Value,
+        account: &Value,
+    ) -> Result<(), String> {
+        let place = Place::from_location(checkout)?;
+        let (host, login) = clone_account(account)?;
+        let env = self.gh_account_env(&place, host, login)?;
+        let host = gh_host(host)?;
+        // As gh does for the clone: only this host gets the account's token.
+        let key = format!("credential.https://{host}.helper=");
+        let helper = format!("{key}!gh auth git-credential");
+        let mut args = vec!["-c", &key, "-c", &helper];
+        args.extend(crate::native_supervisor::git_workspace::DOWNLOAD_SUBMODULES);
+        let mut invocation = Invocation::new("git", &args);
+        invocation.env = env;
+        invocation
+            .env
+            .push(("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()));
         invocation.timeout = Duration::from_secs(600);
         self.run_tool(&place, &invocation).map(drop)
     }
@@ -233,4 +253,13 @@ fn request_place(params: &Value) -> Result<Place, String> {
         Some(location) if !location.is_null() => Place::from_location(location),
         _ => Ok(Place::home()),
     }
+}
+
+fn clone_account(account: &Value) -> Result<(&str, &str), String> {
+    let field = |name: &str| {
+        account[name]
+            .as_str()
+            .ok_or_else(|| format!("source.account.{name} is required"))
+    };
+    Ok((field("host")?, field("login")?))
 }

@@ -8,20 +8,20 @@ use super::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct FileCheckpointChangedFile {
-    pub(super) path: String,
+pub(crate) struct FileCheckpointChangedFile {
+    pub(crate) path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) old_path: Option<String>,
-    pub(super) status: String,
+    pub(crate) old_path: Option<String>,
+    pub(crate) status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct FileCheckpointMetadata {
+pub(crate) struct FileCheckpointMetadata {
     pub(super) thread_id: String,
     pub(super) checkpoint_item_id: String,
-    pub(super) ref_name: String,
-    pub(super) commit: String,
+    pub(crate) ref_name: String,
+    pub(crate) commit: String,
     pub(super) captured_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) base_checkpoint_item_id: Option<String>,
@@ -63,6 +63,19 @@ impl FileCheckpointMetadata {
         obj.insert("changedFiles".to_owned(), json!(changed));
         Some(Value::Object(obj))
     }
+}
+
+/// The ref of a checkpoint, in every repository that has a snapshot for it.
+pub(crate) fn checkpoint_ref_name(thread_id: &str, item_id: &str) -> String {
+    checkpoint_ref(thread_id, item_id, CHECKPOINT_REF_ROOT)
+}
+
+/// Holds what a rewind of `thread_id` would undo, until the rewind is done.
+fn rewind_ref_name(thread_id: &str, part: &str) -> String {
+    format!(
+        "{REWIND_REF_ROOT}/{}/{part}",
+        checkpoint_ref_segment(thread_id)
+    )
 }
 
 pub(super) fn checkpoint_ref_segment(value: &str) -> String {
@@ -167,8 +180,54 @@ impl GitWorkspaceService {
             meta_obj.insert("changedFiles".to_owned(), json!(cf));
         }
         let message = format!("Poracode checkpoint\n\n{}\n", Value::Object(meta_obj));
+        let commit = self.write_snapshot(location, &ref_name, &message, &[])?;
+        Ok(FileCheckpointMetadata {
+            thread_id: thread_id.to_owned(),
+            checkpoint_item_id: checkpoint_item_id.to_owned(),
+            ref_name,
+            commit,
+            captured_at,
+            base_checkpoint_item_id: base_checkpoint_item_id.map(str::to_owned),
+            base_ref: base_ref.map(str::to_owned),
+            changed_files: changed_files.map(<[FileCheckpointChangedFile]>::to_vec),
+        })
+    }
 
-        if !location.is_wsl()
+    /// The snapshot of one repository of a checkpoint that spans several. What
+    /// its turn changed is in the database, because a repository without a
+    /// snapshot can have changed too.
+    pub(crate) fn write_repository_snapshot(
+        &self,
+        location: &ProjectLocation,
+        ref_name: &str,
+        thread_id: &str,
+        checkpoint_item_id: &str,
+        captured_at: &str,
+        exclude: &[String],
+    ) -> Result<String, String> {
+        let meta = json!({
+            "threadId": thread_id,
+            "checkpointItemId": checkpoint_item_id,
+            "capturedAt": captured_at,
+            "ref": ref_name,
+        });
+        let message = format!("Poracode checkpoint\n\n{meta}\n");
+        self.write_snapshot(location, ref_name, &message, exclude)
+    }
+
+    /// Commits the files of `location` to `ref_name` without touching the
+    /// index or HEAD. `exclude` lists folders inside it, with forward slashes,
+    /// that hold repositories of their own: `git add` would record those as
+    /// commits, and fails for one that has no commit yet.
+    pub(crate) fn write_snapshot(
+        &self,
+        location: &ProjectLocation,
+        ref_name: &str,
+        message: &str,
+        exclude: &[String],
+    ) -> Result<String, String> {
+        if exclude.is_empty()
+            && !location.is_wsl()
             && let Some(resp) = self.helper.query(
                 &self.base_dir,
                 json!({
@@ -181,16 +240,7 @@ impl GitWorkspaceService {
             )
             && let Some(commit) = resp.get("commit").and_then(Value::as_str)
         {
-            return Ok(FileCheckpointMetadata {
-                thread_id: thread_id.to_owned(),
-                checkpoint_item_id: checkpoint_item_id.to_owned(),
-                ref_name,
-                commit: commit.to_owned(),
-                captured_at,
-                base_checkpoint_item_id: base_checkpoint_item_id.map(str::to_owned),
-                base_ref: base_ref.map(str::to_owned),
-                changed_files: changed_files.map(<[FileCheckpointChangedFile]>::to_vec),
-            });
+            return Ok(commit.to_owned());
         }
 
         exec_git(location, &["rev-parse", "--is-inside-work-tree"])?;
@@ -219,7 +269,11 @@ impl GitWorkspaceService {
                     .unwrap_or_else(|_| EMPTY_TREE_OID.to_owned());
                 exec_git_opts(location, &["read-tree", &base_tree], &idx_opts)?;
             }
-            exec_git_opts(location, &["add", "-A", "--", "."], &idx_opts)?;
+            if exclude.is_empty() {
+                exec_git_opts(location, &["add", "-A", "--", "."], &idx_opts)?;
+            } else {
+                stage_without(location, exclude, &idx_opts)?;
+            }
             let tree = exec_git_opts(location, &["write-tree"], &idx_opts)?
                 .trim()
                 .to_owned();
@@ -234,7 +288,7 @@ impl GitWorkspaceService {
             let commit_opts = GitExecOptions {
                 timeout: Duration::from_millis(CHECKPOINT_TIMEOUT_MS),
                 env: &check_env,
-                stdin_input: Some(&message),
+                stdin_input: Some(message),
                 ..GitExecOptions::default()
             };
             let commit = match exec_git_detailed(location, &commit_args, &commit_opts) {
@@ -251,7 +305,7 @@ impl GitWorkspaceService {
                     let fb_opts = GitExecOptions {
                         timeout: Duration::from_millis(CHECKPOINT_TIMEOUT_MS),
                         env: &check_env,
-                        stdin_input: Some(&message),
+                        stdin_input: Some(message),
                         ..GitExecOptions::default()
                     };
                     exec_git_opts(location, &commit_args, &fb_opts)?
@@ -259,22 +313,23 @@ impl GitWorkspaceService {
                         .to_owned()
                 }
             };
-            exec_git(location, &["update-ref", &ref_name, &commit])?;
+            exec_git(location, &["update-ref", ref_name, &commit])?;
             Ok(commit)
         })();
 
         let _ = fs::remove_file(location.host_path(&temp_index));
-        let commit = write_res?;
-        Ok(FileCheckpointMetadata {
-            thread_id: thread_id.to_owned(),
-            checkpoint_item_id: checkpoint_item_id.to_owned(),
-            ref_name,
-            commit,
-            captured_at,
-            base_checkpoint_item_id: base_checkpoint_item_id.map(str::to_owned),
-            base_ref: base_ref.map(str::to_owned),
-            changed_files: changed_files.map(<[FileCheckpointChangedFile]>::to_vec),
-        })
+        write_res
+    }
+
+    /// The files that differ between two revisions.
+    pub(crate) fn changed_files_between(
+        &self,
+        location: &ProjectLocation,
+        base: &str,
+        current: &str,
+    ) -> Result<Vec<FileCheckpointChangedFile>, String> {
+        let diff = exec_git(location, &["diff", "--name-status", "-M", base, current])?;
+        Ok(diff.lines().filter_map(parse_name_status_line).collect())
     }
 
     pub(super) fn read_checkpoint_metadata(
@@ -294,7 +349,7 @@ impl GitWorkspaceService {
         parse_checkpoint_metadata(&body, ref_name, &commit)
     }
 
-    pub(super) fn read_checkpoint_for_item(
+    pub(crate) fn read_checkpoint_for_item(
         &self,
         location: &ProjectLocation,
         thread_id: &str,
@@ -339,20 +394,8 @@ impl GitWorkspaceService {
             Some(&base.ref_name),
             Some(&[]),
         )?;
-        let diff_out = exec_git(
-            &location,
-            &[
-                "diff",
-                "--name-status",
-                "-M",
-                &base.ref_name,
-                &initial.ref_name,
-            ],
-        )?;
-        let changed_files: Vec<FileCheckpointChangedFile> = diff_out
-            .lines()
-            .filter_map(parse_name_status_line)
-            .collect();
+        let changed_files =
+            self.changed_files_between(&location, &base.ref_name, &initial.ref_name)?;
         let finalized = self.write_checkpoint_snapshot(
             &location,
             thread_id,
@@ -451,45 +494,253 @@ impl GitWorkspaceService {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
 
         let meta = self.read_checkpoint_for_item(&location, thread_id, checkpoint_item_id)?;
+        self.restore_files(&location, &meta.ref_name)?;
+        Ok(Value::Null)
+    }
+
+    /// Puts the files of `source`, a commit or a snapshot ref, back. HEAD stays
+    /// where it is and nothing is left staged. Repositories inside this one are
+    /// not touched: `clean` skips them unless it is forced twice, and a
+    /// `submodule.recurse` setting must not make the other steps enter them.
+    pub(crate) fn restore_files(
+        &self,
+        location: &ProjectLocation,
+        source: &str,
+    ) -> Result<(), String> {
         // A checkpoint of a project inside a larger repository covers only the
         // project folder, so nothing outside it may be put back.
-        let prefix = exec_git(&location, &["rev-parse", "--show-prefix"])?;
+        let prefix = exec_git(location, &["rev-parse", "--show-prefix"])?;
         let subfolder = !prefix.trim().is_empty();
         // `restore` refuses a conflicted path that the checkpoint lacks.
         if subfolder
-            && !exec_git(&location, &["ls-files", "--unmerged", "--", "."])?
+            && !exec_git(location, &["ls-files", "--unmerged", "--", "."])?
                 .trim()
                 .is_empty()
         {
-            exec_git(&location, &["reset", "--quiet", "--", "."])?;
+            exec_git(location, &["reset", "--quiet", "--", "."])?;
         }
-        exec_git(&location, &["clean", "-fd"])?;
+        exec_git(location, &["clean", "-fd"])?;
         if subfolder {
-            let saved = exec_git(
-                &location,
-                &["ls-tree", "--name-only", &meta.ref_name, "--", "."],
-            )?;
+            let saved = exec_git(location, &["ls-tree", "--name-only", source, "--", "."])?;
             if saved.trim().is_empty() {
                 exec_git(
-                    &location,
+                    location,
                     &["rm", "-r", "-f", "--quiet", "--ignore-unmatch", "--", "."],
                 )?;
             } else {
-                let source = format!("--source={}", meta.ref_name);
+                let source = format!("--source={source}");
                 exec_git(
-                    &location,
+                    location,
                     &["restore", &source, "--staged", "--worktree", "--", "."],
                 )?;
             }
-            if self.resolve_commit_oid(&location, "HEAD").is_some() {
-                exec_git(&location, &["reset", "--quiet", "HEAD", "--", "."])?;
+            if self.resolve_commit_oid(location, "HEAD").is_some() {
+                exec_git(location, &["reset", "--quiet", "HEAD", "--", "."])?;
             }
-            return Ok(Value::Null);
+            return Ok(());
         }
-        exec_git(&location, &["read-tree", "--reset", "-u", &meta.ref_name])?;
-        if self.resolve_commit_oid(&location, "HEAD").is_some() {
-            exec_git(&location, &["reset", "--mixed", "--quiet", "HEAD"])?;
+        exec_git(
+            location,
+            &[
+                "read-tree",
+                "--reset",
+                "-u",
+                "--no-recurse-submodules",
+                source,
+            ],
+        )?;
+        if self.resolve_commit_oid(location, "HEAD").is_some() {
+            exec_git(
+                location,
+                &[
+                    "reset",
+                    "--mixed",
+                    "--quiet",
+                    "--no-recurse-submodules",
+                    "HEAD",
+                ],
+            )?;
         }
-        Ok(Value::Null)
+        Ok(())
     }
+
+    /// Saves the files and the index so that [`Self::undo_restore`] can bring
+    /// both back. Returns the ref of the files.
+    pub(crate) fn save_before_restore(
+        &self,
+        location: &ProjectLocation,
+        thread_id: &str,
+        exclude: &[String],
+    ) -> Result<String, String> {
+        let files = rewind_ref_name(thread_id, "files");
+        let staged = exec_git(location, &["write-tree"])?;
+        let index = rewind_ref_name(thread_id, "index");
+        exec_git(location, &["update-ref", &index, staged.trim()])?;
+        self.write_snapshot(location, &files, "Poracode rewind\n", exclude)?;
+        Ok(files)
+    }
+
+    /// Saves the current files under their own ref if any of them is neither what
+    /// the restore started from (`saved`) nor what it wrote (`target`).
+    pub(crate) fn keep_later_edits(
+        &self,
+        location: &ProjectLocation,
+        thread_id: &str,
+        saved: &str,
+        target: &str,
+        exclude: &[String],
+    ) -> Result<Option<String>, String> {
+        let kept = format!(
+            "{KEPT_REF_ROOT}/{}/{}",
+            checkpoint_ref_segment(thread_id),
+            Uuid::new_v4()
+        );
+        self.write_snapshot(location, &kept, "Poracode kept files\n", exclude)?;
+        let differs = |from: &str| -> Result<HashSet<String>, String> {
+            let paths = exec_git(
+                location,
+                &["diff", "--name-only", "--no-renames", "-z", from, &kept],
+            )?;
+            Ok(paths.split_terminator('\0').map(str::to_owned).collect())
+        };
+        if !differs(saved)?.is_disjoint(&differs(target)?) {
+            return Ok(Some(kept));
+        }
+        let _ = exec_git(location, &["update-ref", "-d", &kept]);
+        Ok(None)
+    }
+
+    /// Reverses a restore, finished or not. `saved` is the ref returned by
+    /// [`Self::save_before_restore`], or the commit of a repository that had no
+    /// changes to save.
+    pub(crate) fn undo_restore(
+        &self,
+        location: &ProjectLocation,
+        thread_id: &str,
+        saved: &str,
+        exclude: &[String],
+    ) -> Result<(), String> {
+        let index = if saved.starts_with("refs/") {
+            rewind_ref_name(thread_id, "index")
+        } else {
+            saved.to_owned()
+        };
+        // The files come back before anything is removed, so the user's own
+        // untracked files are never missing in between.
+        let subfolder = !exec_git(location, &["rev-parse", "--show-prefix"])?
+            .trim()
+            .is_empty();
+        let restored = if subfolder {
+            self.restore_files(location, saved)
+        } else {
+            exec_git(
+                location,
+                &[
+                    "read-tree",
+                    "--reset",
+                    "-u",
+                    "--no-recurse-submodules",
+                    saved,
+                ],
+            )
+            .and_then(|_| exec_git(location, &["clean", "-fd"]))
+            .map(drop)
+        };
+        if let Err(error) = restored {
+            // The step that failed may have failed before it changed anything.
+            let check = rewind_ref_name(thread_id, "check");
+            let same = self
+                .write_snapshot(location, &check, "Poracode rewind check\n", exclude)
+                .and_then(|_| exec_git(location, &["diff", "--name-only", saved, &check]))
+                .is_ok_and(|changed| changed.trim().is_empty());
+            let _ = exec_git(location, &["update-ref", "-d", &check]);
+            if !same {
+                return Err(error);
+            }
+        }
+        exec_git(location, &["read-tree", "--reset", &index])
+            .map(drop)
+            .or_else(|error| {
+                // Another program can hold the index. It may be right already.
+                let diff = ["diff", "--cached", "--quiet", "--ignore-submodules=none"];
+                exec_git(location, &[&diff[..], &[&index]].concat())
+                    .map(drop)
+                    .map_err(|_| error)
+            })
+    }
+
+    pub(crate) fn drop_saved_restore(&self, location: &ProjectLocation, thread_id: &str) {
+        for part in ["files", "index"] {
+            let _ = exec_git(
+                location,
+                &["update-ref", "-d", &rewind_ref_name(thread_id, part)],
+            );
+        }
+    }
+}
+
+/// `git add -A` without the folders in `exclude`. Named in a pathspec, a folder
+/// that the ignore rules cover makes `git add` fail, so the changed files are
+/// listed first and then staged by name. A repository that nobody listed is
+/// left out too: it shows as a folder, because Git does not look inside.
+fn stage_without(
+    location: &ProjectLocation,
+    exclude: &[String],
+    options: &GitExecOptions<'_>,
+) -> Result<(), String> {
+    let listed = exec_git_opts(
+        location,
+        &[
+            "ls-files",
+            "-z",
+            "--modified",
+            "--deleted",
+            "--others",
+            "--exclude-standard",
+        ],
+        options,
+    )?;
+    // A name that is not UTF-8 arrives changed and would be left out silently.
+    if listed.contains(char::REPLACEMENT_CHARACTER) {
+        return Err("A changed file has a name that is not valid UTF-8.".to_owned());
+    }
+    let left_out = |path: &str| {
+        path.ends_with('/')
+            || exclude.iter().any(|folder| {
+                path.strip_prefix(folder.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+    };
+    let mut paths = String::with_capacity(listed.len());
+    for path in listed.split_terminator('\0').filter(|path| !left_out(path)) {
+        paths.push_str(path);
+        paths.push('\0');
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
+    // Through standard input, because Windows limits an argument list.
+    let options = GitExecOptions {
+        stdin_input: Some(&paths),
+        ..options.clone()
+    };
+    exec_git_opts(
+        location,
+        &[
+            "update-index",
+            "--add",
+            "--remove",
+            "--replace",
+            "-z",
+            "--stdin",
+        ],
+        &options,
+    )
+    .map(drop)
+}
+
+/// Leaves one folder out of a Git command that names `.`. Not for `git add`,
+/// see [`stage_without`].
+pub(crate) fn exclude_pathspec(path: &str) -> String {
+    format!(":(exclude,literal){path}")
 }

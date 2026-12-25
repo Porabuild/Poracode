@@ -21,7 +21,12 @@ export function SingleFileDiff(props: {
   diffMode: number;
   refreshKey: number;
   containerRef: RefObject<HTMLDivElement | null>;
-  annotationTarget?: { projectId: string; worktreePath: string | undefined };
+  annotationTarget?: {
+    projectId: string;
+    /** The file as the project's threads address it. */
+    filePath: string;
+    worktreePath: string | undefined;
+  };
 }) {
   const { project, filePath, staged, diffMode, refreshKey, containerRef, annotationTarget } = props;
   const theme = useDiffTheme();
@@ -107,7 +112,7 @@ export function SingleFileDiff(props: {
             {annotationTarget ? (
               <DiffAnnotationView
                 diffFile={diffFile}
-                filePath={filePath}
+                filePath={annotationTarget.filePath}
                 projectId={annotationTarget.projectId}
                 staged={staged}
                 worktreePath={annotationTarget.worktreePath}

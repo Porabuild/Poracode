@@ -10,6 +10,7 @@ import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { useLinkablePullRequests } from "@/renderer/hooks/useLinkablePullRequests";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
+import { useProjectRepositoriesStore } from "@/renderer/state/projectRepositories/projectRepositoriesStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { refreshPrAfterForgeActivity } from "@/renderer/state/gitRefresh";
 import { useProject, useThread } from "@/renderer/state/useThread";
@@ -19,6 +20,7 @@ import { isPrVisible, getPrStatusTone } from "@/renderer/utils/prStatus";
 import { LinkPrModal } from "@/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal";
 import { useThreadPullRequests, type ThreadWorkspacePullRequestItem } from "./ThreadDetailsDocks";
 import { ThreadPrRow } from "./ThreadPrRow";
+import { useThreadChanges } from "./useThreadChanges";
 import {
   ThreadDockBody,
   ThreadDockCollapseButton,
@@ -29,29 +31,12 @@ import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
 const COLLAPSED_PR_LIMIT = 4;
 
-function useThreadChangesTotals(
-  projectId: string | undefined,
-  worktreePath: string | undefined,
-): { insertions: number; deletions: number } {
-  const insertions = useGitStore((state) => {
-    if (!projectId) return 0;
-    const status = worktreePath ? state.worktreeStatuses[worktreePath] : state.statuses[projectId];
-    return status?.totalInsertions ?? 0;
-  });
-  const deletions = useGitStore((state) => {
-    if (!projectId) return 0;
-    const status = worktreePath ? state.worktreeStatuses[worktreePath] : state.statuses[projectId];
-    return status?.totalDeletions ?? 0;
-  });
-  return { insertions, deletions };
-}
-
 export function useHasThreadChangesDock(threadId: string): boolean {
   const thread = useThread(threadId);
   const project = useProject(thread?.projectId);
   const projectId = thread?.projectId;
   const worktreePath = thread?.worktreePath;
-  const { insertions, deletions } = useThreadChangesTotals(projectId, worktreePath);
+  const { insertions, deletions } = useThreadChanges(projectId, worktreePath);
   const livePrState = useGitStore((state) =>
     projectId ? state.prData[resolvePrKey(projectId, worktreePath)]?.state : undefined,
   );
@@ -76,7 +61,7 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
 
   const { thread, project, projectId, worktreePath, livePr, pullRequests } =
     useThreadPullRequests(threadId);
-  const { insertions, deletions } = useThreadChangesTotals(projectId, worktreePath);
+  const { insertions, deletions, repositories } = useThreadChanges(projectId, worktreePath);
   const ghAvailable = useGitStore((state) =>
     projectId ? (state.ghAvailable[projectId] ?? false) : false,
   );
@@ -245,6 +230,32 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
               </Button>
             )}
           </div>
+
+          {repositories.length > 0 ? (
+            <ul aria-label={t`Repositories`} className="mt-0.5 flex flex-col gap-0.5">
+              {repositories.map((entry) => (
+                <li key={entry.repository.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      useProjectRepositoriesStore
+                        .getState()
+                        .setFilter(projectId, entry.repository.id);
+                      openGitPanel();
+                    }}
+                    className="flex w-full min-w-0 items-center gap-1.5 rounded-3xl py-1 pr-2 pl-7 text-left text-xs text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground focus-visible:bg-[var(--row-hover)] focus-visible:outline-none"
+                  >
+                    <span className="min-w-0 truncate">{entry.repository.name}</span>
+                    <DiffStat
+                      className="ml-auto flex shrink-0 items-center gap-1 text-[11px] font-medium tabular-nums"
+                      insertions={entry.status?.totalInsertions ?? 0}
+                      deletions={entry.status?.totalDeletions ?? 0}
+                    />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
 
           {pullRequests.length > 0 ? (
             <div className="mt-1.5">

@@ -11,6 +11,7 @@ use super::{OpResult, failed, json_string, opt_str_value, req_str, req_value, sq
 pub fn execute(conn: &Connection, op: &str, params: &Value) -> Option<OpResult<Value>> {
     match op {
         "begin_checkpoint_revert" => Some(super::checkpoint::claim(conn, params, true)),
+        "read_checkpoint_revert" => Some(super::checkpoint::read(conn, params)),
         "claim_checkpoint_revert_operation" => Some(super::checkpoint::claim(conn, params, false)),
         "update_checkpoint_revert_phases" => Some(super::checkpoint::update(conn, params)),
         "advance_checkpoint_revert" => Some(super::checkpoint::advance(conn, params)),

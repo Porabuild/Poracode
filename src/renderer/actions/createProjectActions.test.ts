@@ -4,6 +4,8 @@ const ACTIVE_WORKSPACE_ID = "ws-active";
 
 const mocks = vi.hoisted(() => ({
   managed: false,
+  createProjectFromFolders: vi.fn<(payload: unknown, connectionKey?: string) => Promise<unknown>>(),
+  applyRows: vi.fn<(rows: unknown) => void>(),
   register: vi.fn<(input: unknown) => Promise<unknown>>(),
   createProjectDirectory: vi.fn<(p: unknown) => Promise<{ path: string }>>(),
   cloneRepo: vi.fn<(p: unknown) => Promise<{ path: string }>>(),
@@ -48,6 +50,12 @@ vi.mock("@/renderer/state/managedRootCatalog/rootCatalogCommands", () => ({
   isManagedRootDesktopRuntime: () => mocks.managed,
   isApplyingHostOriginatedManagedRootMutation: () => false,
   sendManagedRootProjectCommand: mocks.register,
+}));
+vi.mock("@/renderer/state/managedRootCatalog/rootCatalogRows", () => ({
+  applyRootCatalogProjectRows: mocks.applyRows,
+}));
+vi.mock("@/renderer/state/projectRepositories/repositoryWorktreeBridge", () => ({
+  createProjectFromFolders: mocks.createProjectFromFolders,
 }));
 vi.mock("@/renderer/actions/projectActions", () => ({
   loadHomeScopeLocation: mocks.loadHomeScopeLocation,
@@ -96,6 +104,7 @@ import {
   addRemoteExistingProject,
   commitCloneProject,
   commitCreateProject,
+  commitProjectFromFolders,
   commitRemoteCloneProject,
   commitRemoteCreateProject,
   machinePathLocation,
@@ -196,6 +205,54 @@ describe("commitCreateProject", () => {
 
     expect(addProjectWithResult).not.toHaveBeenCalled();
     expect(setLastUsedProjectDir).not.toHaveBeenCalled();
+  });
+});
+
+describe("commitProjectFromFolders", () => {
+  const choice = { kind: "native" } as const;
+  const location = { kind: "posix", path: "/data/projects/libraries" };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.managed = false;
+    mocks.projects = [];
+  });
+
+  test("several folders become one project the host creates", async () => {
+    mocks.createProjectFromFolders.mockResolvedValue({ id: "p2", name: "Libraries", location });
+    const paths = ["/work/api", "/work/web-app"];
+    await commitProjectFromFolders({ choice, name: " Libraries ", paths });
+    expect(mocks.createProjectFromFolders).toHaveBeenCalledWith({
+      name: "Libraries",
+      paths,
+      workspaceId: ACTIVE_WORKSPACE_ID,
+    });
+    expect(mocks.applyRows).toHaveBeenCalledWith([expect.objectContaining({ id: "p2" })]);
+    expect(openDraft).toHaveBeenCalledWith("p2");
+  });
+
+  test("one folder is added as any other folder", async () => {
+    await commitProjectFromFolders({ choice, name: "", paths: ["/work/api"] });
+    expect(mocks.createProjectFromFolders).not.toHaveBeenCalled();
+    expect(addProjectWithResult).toHaveBeenCalledWith(
+      { kind: "posix", path: "/work/api" },
+      undefined,
+      ACTIVE_WORKSPACE_ID,
+    );
+  });
+
+  test("a paired machine makes the project itself", async () => {
+    mocks.createProjectFromFolders.mockResolvedValue({ id: "p3", name: "Libraries", location });
+    mocks.projects = [{ id: "remote:mac:project:p3" }];
+    const paths = ["/work/api", "/work/web-app"];
+    await commitProjectFromFolders({ connectionKey: "mac", choice, name: "Libraries", paths });
+    expect(mocks.createProjectFromFolders).toHaveBeenCalledWith(
+      { name: "Libraries", paths },
+      "mac",
+    );
+    expect(mocks.setRemoteProjectSynced).toHaveBeenCalledWith("mac", "p3", true);
+    expect(openDraft).toHaveBeenCalledWith("remote:mac:project:p3");
+    expect(mocks.applyRows).not.toHaveBeenCalled();
   });
 });
 

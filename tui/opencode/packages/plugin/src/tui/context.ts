@@ -291,6 +291,8 @@ export interface SlotMap {
     readonly width: number
     readonly jump: (messageID: string) => void
   }
+  /** poracode: rows of the status dialog, for the open session if there is one. */
+  readonly "dialog.status": { readonly sessionID?: string }
   readonly "sidebar.content": { readonly sessionID: string }
   readonly "sidebar.footer": { readonly sessionID: string }
 }

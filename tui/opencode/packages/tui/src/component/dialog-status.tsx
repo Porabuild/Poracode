@@ -3,9 +3,12 @@ import { DialogHeader, DialogLayout } from "../ui/dialog"
 import { useData } from "../context/data"
 import { For, Match, Switch, Show, createMemo } from "solid-js"
 import { BRAND } from "../brand"
+import { useRoute } from "../context/route"
+import { Slot } from "../plugin/render"
 
 export function DialogStatus() {
   const data = useData()
+  const route = useRoute()
   const theme = useTheme().surface("dialog")
 
   const mcp = createMemo(() => data.location.mcp.server.list() ?? [])
@@ -46,6 +49,8 @@ export function DialogStatus() {
           </For>
         </box>
       </Show>
+      {/* poracode: */}
+      <Slot path="dialog.status" input={route.data.type === "session" ? { sessionID: route.data.sessionID } : {}} />
     </DialogLayout>
   )
 }

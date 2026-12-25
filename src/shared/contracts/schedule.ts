@@ -3,6 +3,7 @@ import { z } from "zod";
 import { modelSelectionSchema } from "../selectionBinding.schemas.ts";
 import { agentKindSchema, projectLocationSchema } from "./common";
 import { threadConfigSchema } from "./config";
+import { launchRepositoriesSchema } from "./repositories";
 
 const localTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/u);
 const NUMERIC_CRON_FIELD = /^[\d*,/-]+$/u;
@@ -260,6 +261,11 @@ export const scheduledTaskInputSchema = z.object({
    * existing project row at run time or the run fails.
    */
   projectId: z.string().nullable().optional(),
+  /**
+   * Repositories of each run's own folder. `null` clears them and an update
+   * without the field keeps them, so an older client cannot drop a choice.
+   */
+  repositories: launchRepositoriesSchema.nullable().optional(),
 });
 export type ScheduledTaskInput = z.infer<typeof scheduledTaskInputSchema>;
 

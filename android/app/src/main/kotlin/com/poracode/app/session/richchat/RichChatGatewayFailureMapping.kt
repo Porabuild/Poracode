@@ -47,7 +47,13 @@ internal fun invalidResponse(mutation: Boolean = false): Nothing = throw RichCha
 
 internal fun Exception.sanitized(mutation: Boolean): RichChatGatewayException = when (this) {
     is RichChatAuthorizationException -> RichChatGatewayException(status, "forbidden", false, this)
-    is RichChatRemoteRejectedException -> RichChatGatewayException(status, "remote_error", false, this)
+    is RichChatRemoteRejectedException -> RichChatGatewayException(
+        status,
+        repositoryProblem?.code ?: "remote_error",
+        false,
+        this,
+        hostMessage = repositoryProblem?.message?.ifBlank { null },
+    )
     is RichChatRevertFailedException ->
         RichChatGatewayException(null, "checkpoint_revert_failed", false, this)
     is RichChatMutationOutcomeUnknownException ->

@@ -9,6 +9,7 @@ import { registerServerUi } from "./servers";
 import { SlotText } from "./slotText";
 import { registerRepaint } from "./repaint";
 import { registerTranscriptUi } from "./transcript";
+import { RepositoriesStatus } from "./repositories";
 import { WorkingForStatus } from "./workingFor";
 
 /**
@@ -54,6 +55,18 @@ export function createPoracodePlugin(input: { adapter: Adapter }) {
                   goalTick();
                   return adapter.goalLine(slotInput.sessionID!) ?? null;
                 },
+              })
+            : null,
+      });
+      // The thread's repositories in /status; hidden when there is only one.
+      context.ui.slot({
+        append: "dialog.status",
+        render: (slotInput) =>
+          slotInput.sessionID
+            ? createComponent(RepositoriesStatus, {
+                context,
+                adapter,
+                sessionID: slotInput.sessionID,
               })
             : null,
       });

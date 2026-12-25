@@ -168,6 +168,14 @@ extension ThreadDetailActionMenu {
     }
   }
 
+  func requestMoveToWorktree(_ mode: ThreadWorktreeMoveMode) {
+    if RepositorySelectionRules.controlKind(session.repositories.list(project.id)) == .none {
+      worktreeMoveIntent = mode
+    } else {
+      repositoryMoveIntent = mode
+    }
+  }
+
   func confirmMoveToWorktree(_ mode: ThreadWorktreeMoveMode) {
     worktreeMoveIntent = nil
     guard canMoveToWorktree else { return }
@@ -178,6 +186,7 @@ extension ThreadDetailActionMenu {
         project: project,
         mode: mode
       )
+      if worktreeMover.needsRepositoryChoice { repositoryMoveIntent = mode }
     }
   }
 

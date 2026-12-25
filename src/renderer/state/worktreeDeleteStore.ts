@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { WorktreeAtRisk } from "./projectRepositories/worktreeRemoval";
 
 export type WorktreeDeleteDialogState =
   | {
@@ -11,6 +12,24 @@ export type WorktreeDeleteDialogState =
       worktreeBranch?: string;
       anchorPosition: { x: number; y: number };
       returnFocusElement?: HTMLElement;
+    }
+  | {
+      /** A worktree with several repositories, whose unpushed work is listed first. */
+      kind: "worktree";
+      projectId: string;
+      worktreePath: string;
+      worktreeBranch: string;
+      threadIds: string[];
+      /** The host refused because of such work, whatever this client knows. */
+      hasWorkAtRisk?: true;
+    }
+  | {
+      /** Several threads whose worktrees hold work that would be lost. */
+      kind: "threads";
+      threadIds: string[];
+      worktrees: readonly WorktreeAtRisk[];
+      /** All of their folders stay, also those of worktrees that are not listed. */
+      keepsAll?: true;
     }
   | {
       kind: "branch-unmerged";

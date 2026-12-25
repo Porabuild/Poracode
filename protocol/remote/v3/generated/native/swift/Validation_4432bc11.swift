@@ -145,6 +145,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_442cf661156db9dc = RemoteSchema(type: "string", literals: [.string("ready"), .string("missing"), .string("not_downloaded")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_442f4438e0362260 = RemoteSchema(type: "string", literals: [.string("replace")], unknownPolicy: .strip)
 }
 

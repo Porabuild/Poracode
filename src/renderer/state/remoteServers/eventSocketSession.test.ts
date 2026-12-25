@@ -16,6 +16,7 @@ import {
   type CrossHostReadRelayRegistration,
   type CrossHostReadRelayRequest,
 } from "@/shared/contracts/appCrossHostThreadRead";
+import { subscribePairedProjectsChanged } from "@/renderer/state/projectRepositories/projectsChanged";
 import type { CrossHostThreadSource } from "@/renderer/actions/crossHostThreadRead";
 
 class TestCrossHostReadRelay {
@@ -1021,6 +1022,19 @@ describe("remote event socket session (V5 2.1)", () => {
     expect(remoteServerSnapshotSeq(DESKTOP_ID)).toBe(1);
     expect(socket.closed).toBe(false);
     expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("reports possible project changes when events were missed", async () => {
+    const onChange = vi.fn<(connectionKey: string) => void>();
+    const stop = subscribePairedProjectsChanged(onChange);
+    const { deps } = makeHarness();
+    await startRemoteServerEventStream(deps);
+    await deliver(
+      FakeSocket.instances[0]!,
+      JSON.stringify({ type: "resync-required", seq: 0, reason: "Output shedding" }),
+    );
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(DESKTOP_ID);
+    stop();
   });
 
   it("accepts a server resync-required restart without a false gap", async () => {

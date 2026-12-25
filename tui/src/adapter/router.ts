@@ -7,6 +7,7 @@ import { createRouterState } from "./router/state";
 import { createRevert, handleRevertRoutes } from "./router/revert";
 import { createInbox, handleInboxRoutes } from "./router/inbox";
 import { createGoals } from "./router/goals";
+import { createRepositories, type LaunchRepositoryChoice } from "./router/repositories";
 import { createCheckpoints } from "./router/checkpoints";
 import { createShells, handleShellRoutes } from "./router/shells";
 import { createSubagents } from "./router/subagents";
@@ -49,6 +50,7 @@ export function createRouter(input: {
   resetThread: (threadId: string) => void;
   hasActiveRun: (sessionID: string) => boolean;
   registerThreadContext: (threadId: string, context: ThreadEventContext) => void;
+  launchRepositories?: LaunchRepositoryChoice;
 }) {
   const ctx = createRouterState(input) as RouterContext;
   // Sequential assigns: prompt.ts destructures ctx at factory-eval time, so
@@ -65,6 +67,7 @@ export function createRouter(input: {
   // below capture the scoped version.
   Object.assign(ctx, createProjects(ctx));
   Object.assign(ctx, createThreads(ctx));
+  Object.assign(ctx, createRepositories(ctx));
   Object.assign(ctx, createCrews(ctx));
   Object.assign(ctx, createRequests(ctx));
   Object.assign(ctx, createPrompt(ctx));
@@ -86,6 +89,7 @@ export function createRouter(input: {
     gitChanges,
     exportSession,
     startSideChat,
+    threadRepositories,
     crewState,
     updateCrew,
     startNewCrew,
@@ -195,6 +199,7 @@ export function createRouter(input: {
       ctx.runInSessionScope(args[0], () => composerState(...args)),
     gitChanges: (...args: Parameters<typeof gitChanges>) =>
       ctx.runInSessionScope(args[0], () => gitChanges(...args)),
+    threadRepositories,
     exportSession: (...args: Parameters<typeof exportSession>) =>
       ctx.runInSessionScope(args[0], () => exportSession(...args)),
     goalState,

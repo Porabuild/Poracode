@@ -133,6 +133,8 @@ struct ProjectGitDetailView: View {
   @Bindable var operationsController: GitOperationsController
 
   let selectedChange: ProjectGitFileChange?
+  /// How a review comment names the file, when `path` alone is not enough.
+  var annotationPath: String?
   let enqueueReviewComment: ((RichPromptSegment) -> Void)?
   let onReload: () -> Void
 
@@ -204,7 +206,7 @@ struct ProjectGitDetailView: View {
         filePath: change.path,
         annotationContext: enqueueReviewComment.map { enqueue in
           NativeDiffAnnotationContext(
-            path: change.path,
+            path: annotationPath ?? change.path,
             staged: change.staged,
             enqueue: enqueue
           )

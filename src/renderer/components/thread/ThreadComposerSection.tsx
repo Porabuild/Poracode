@@ -150,6 +150,7 @@ import {
 import { useDelayedPendingSteer } from "./useDelayedPendingSteer";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { ComposerCompactSummary } from "@/renderer/components/mobileComposer/ComposerCompactSummary";
+import { WorktreeRepositoryControl } from "@/renderer/components/repositories/WorktreeRepositoryControl";
 import { AdaptiveThreadComposerDock } from "./AdaptiveThreadComposerDock";
 import { revertedPromptToDraft, useRevertedPromptStore } from "./revertedPrompt";
 import { sideChatAvailable } from "./SideChat/sideChatActions";
@@ -1736,6 +1737,18 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                       }, canSubmit)
                     }
                   />
+                  {project &&
+                  thread.worktreePath &&
+                  !awaitingWorktree &&
+                  !(compactLayout && isComposerCollapsed) ? (
+                    <div className="mt-1.5 flex min-w-0 px-1 empty:hidden">
+                      <WorktreeRepositoryControl
+                        project={project}
+                        worktreePath={thread.worktreePath}
+                        branch={branchName}
+                      />
+                    </div>
+                  ) : null}
                 </div>
               </div>
             </div>

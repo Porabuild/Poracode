@@ -51,6 +51,27 @@ class GitOperationsGatewayTest {
     }
 
     @Test
+    fun repositoryErrorIsDefiniteAndKeepsTheHostMessage() = runTest {
+        val active = lease(connectionA, generation = 3)
+        val gateway = GeneratedGitOperationsGateway(
+            MutableStateFlow<ProjectHostLease?>(active),
+            ProjectWorkspaceRemoteGatewayProvider {
+                GitRemoteFake { _, _ ->
+                    throw RemoteClientException("api has unpushed commits", 500, "repository_work_at_risk")
+                }
+            },
+        )
+        val target = target("project-a")
+        val error = runCatching {
+            gateway.mutate(active, target, GitRequests.create(GitProcedure.Init, target.location))
+        }.exceptionOrNull() as ProjectGatewayException
+
+        assertEquals("repository_work_at_risk", error.code)
+        assertEquals("api has unpushed commits", error.hostMessage)
+        assertEquals(false, error.requestMayHaveCommitted)
+    }
+
+    @Test
     fun exactHostScopeOwnerAndWslLocationAreCheckedBeforeAndAfterSuspension() = runTest {
         val active = lease(connectionA, generation = 9)
         val state = MutableStateFlow<ProjectHostLease?>(active)

@@ -6,11 +6,22 @@ use serde_json::{Value, json};
 use super::super::host::arg;
 use super::super::*;
 use super::LaunchCheckout;
+use crate::db::HOME_PROJECT_ID;
+use crate::native_supervisor::thread_folders::FolderRequest;
+use crate::repositories::worktree_set::Parent;
 
 /// Refuses option combinations that name no single checkout.
 pub(super) fn check_checkout_mode(args: &Value) -> Result<(), String> {
     let existing = args.get("existingWorktreePath").is_some();
-    let new_checkout = args.get("worktreeBranch").is_some() || args["worktreeIsNewBranch"] == true;
+    let several = args.get("repositories").is_some();
+    let new_checkout =
+        args.get("worktreeBranch").is_some() || args["worktreeIsNewBranch"] == true || several;
+    if several && existing {
+        return Err(
+            "repositories applies to a new worktree. Use add_repository in the existing one."
+                .to_owned(),
+        );
+    }
     let options = [
         "worktreeBaseBranch",
         "worktreeIsNewBranch",
@@ -42,6 +53,7 @@ impl AppControlsMcpServer {
         project: &Value,
         settings: &Value,
         args: &Value,
+        parent: Option<&str>,
     ) -> Result<LaunchCheckout, String> {
         let location = &project["location"];
         let branch = arg(args, "worktreeBranch").trim();
@@ -66,6 +78,13 @@ impl AppControlsMcpServer {
                     .map(str::to_owned),
                 ..LaunchCheckout::default()
             });
+        }
+        let id = arg(project, "id");
+        if id != HOME_PROJECT_ID && self.has_several_repositories(id)? {
+            return self.prepare_thread_folder(project, args, parent);
+        }
+        if args.get("repositories").is_some() {
+            return Err("This project has one repository. Leave out repositories.".to_owned());
         }
         if args.get("worktreeBranch").is_none() && args["worktreeIsNewBranch"] != true {
             return Ok(LaunchCheckout::default());
@@ -103,6 +122,65 @@ impl AppControlsMcpServer {
             branch: Some(branch),
             created: Some(create_branch),
             changes_transferred: added["changesTransferred"].as_bool(),
+            folder: None,
+        })
+    }
+
+    /// The same for a project with several repositories. Without worktree
+    /// options the thread works in the main checkouts, if there is a folder
+    /// that holds them.
+    fn prepare_thread_folder(
+        &self,
+        project: &Value,
+        args: &Value,
+        parent: Option<&str>,
+    ) -> Result<LaunchCheckout, String> {
+        let id = arg(project, "id");
+        let requested = args.get("repositories");
+        let branch = args["worktreeBranch"].as_str().map(str::trim);
+        let new_branch = args["worktreeIsNewBranch"] == true || requested.is_some();
+        if branch.is_some() && !new_branch {
+            return Err(
+                "Several repositories can only be checked out on a new branch. Pass worktreeIsNewBranch: true."
+                    .to_owned(),
+            );
+        }
+        if args.get("worktreeBaseBranch").is_some() {
+            return Err(
+                "In a project with several repositories, name the base in repositories[].baseBranch."
+                    .to_owned(),
+            );
+        }
+        if !new_branch {
+            if self.repository_layout(id)? == "separate" {
+                return Err(
+                    "The repositories of this project have no common folder. Pass worktreeIsNewBranch: true."
+                        .to_owned(),
+                );
+            }
+            return Ok(LaunchCheckout::default());
+        }
+        let native = self
+            .native_supervisor
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .ok_or("Supervisor is not available.")?;
+        let folder = native
+            .make_thread_folder(&FolderRequest {
+                project_id: id,
+                repositories: requested,
+                parent: parent.map_or(Parent::None, Parent::Worktree),
+                branch: branch.filter(|branch| !branch.is_empty()),
+                key: &uuid::Uuid::new_v4().to_string(),
+                with_changes: args["worktreeTransferUncommitted"] == true,
+            })
+            .map_err(|error| error.message)?;
+        Ok(LaunchCheckout {
+            path: Some(folder.path.clone()),
+            branch: Some(folder.branch.clone()),
+            created: Some(true),
+            changes_transferred: folder.changes_transferred,
+            folder: Some(folder),
         })
     }
 
@@ -151,6 +229,18 @@ impl AppControlsMcpServer {
         implicit_base(project["worktreeBaseBranch"].as_str(), &snapshot)
     }
 
+    pub(super) fn run_checkout_setup(
+        &self,
+        project: &Value,
+        checkout: &LaunchCheckout,
+    ) -> Result<(), String> {
+        let native = self.native_supervisor.as_ref().and_then(Weak::upgrade);
+        match (&checkout.folder, native) {
+            (Some(folder), Some(native)) => native.start_repository_setups(project, &folder.path),
+            _ => self.run_worktree_setup(project, checkout.path.as_deref()),
+        }
+    }
+
     pub(in super::super) fn run_worktree_setup(
         &self,
         project: &Value,
@@ -181,6 +271,12 @@ impl AppControlsMcpServer {
         let (Some(delete_branch), Some(path)) = (checkout.created, &checkout.path) else {
             return error;
         };
+        if let Some(folder) = &checkout.folder {
+            return match self.native_supervisor.as_ref().and_then(Weak::upgrade) {
+                Some(native) => native.remove_thread_folder_of(folder, error),
+                None => format!("{error} The new worktree {path} remains."),
+            };
+        }
         let removed = self.call_supervisor(
             "gitRemoveWorktree",
             json!({
@@ -199,7 +295,7 @@ impl AppControlsMcpServer {
     }
 }
 
-fn implicit_base(pinned: Option<&str>, snapshot: &Value) -> Option<String> {
+pub(crate) fn implicit_base(pinned: Option<&str>, snapshot: &Value) -> Option<String> {
     let branches = snapshot["branches"]["branches"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
@@ -272,7 +368,7 @@ fn local_name(name: &str, branches: &[Value]) -> String {
 }
 
 /// `poracode/<adjective>-<noun>-<8 hex>`, the scheme of `worktreeBranch.ts`.
-pub(in super::super) fn generate_worktree_branch() -> String {
+pub(crate) fn generate_worktree_branch() -> String {
     const ADJECTIVES: [&str; 12] = [
         "brave", "calm", "eager", "gentle", "keen", "lively", "noble", "quiet", "swift", "vivid",
         "bright", "steady",

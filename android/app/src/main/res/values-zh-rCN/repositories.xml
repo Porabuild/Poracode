@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repositories_add_names">添加 %s</string>
+    <string name="repositories_add_to_thread">将 %s 添加到此线程？</string>
+    <string name="repositories_all_repos">所有仓库</string>
+    <string name="repositories_base_branch">基准分支</string>
+    <string name="repositories_branch_not_found">未找到 %s</string>
+    <string name="repositories_branch_of_named">%1$s 的分支：%2$s</string>
+    <string name="repositories_change_repos">更改仓库</string>
+    <plurals name="repositories_changed_files">
+        <item quantity="other">%d 个已更改文件</item>
+    </plurals>
+    <string name="repositories_changes_move">这些更改将随线程一起移动。</string>
+    <string name="repositories_changes_unreadable">%s：无法读取更改</string>
+    <string name="repositories_choose_branch">选择分支</string>
+    <string name="repositories_choose_repositories">选择仓库</string>
+    <string name="repositories_choose_to_commit">选择要提交的仓库</string>
+    <string name="repositories_commit">提交</string>
+    <plurals name="repositories_commits">
+        <item quantity="other">%d 个提交</item>
+    </plurals>
+    <string name="repositories_could_not_read_branches">无法读取分支</string>
+    <string name="repositories_could_not_read_changes">无法读取 %s 中的更改。</string>
+    <string name="repositories_default_branch">仓库默认分支</string>
+    <string name="repositories_delete_worktree">删除工作树</string>
+    <string name="repositories_detached_instead">当前处于分离的 HEAD，而不是 %s。</string>
+    <string name="repositories_folder_not_found">未找到文件夹</string>
+    <string name="repositories_folder_stays">文件夹会保留</string>
+    <string name="repositories_hidden">已隐藏</string>
+    <string name="repositories_hide_from_git">在 Git 中隐藏</string>
+    <plurals name="repositories_in_repositories">
+        <item quantity="other">%2$d 个仓库中的 %1$d 个</item>
+    </plurals>
+    <string name="repositories_in_use">使用中</string>
+    <string name="repositories_local">本地</string>
+    <string name="repositories_move_thread">移动线程</string>
+    <string name="repositories_move_title">移至工作树？</string>
+    <string name="repositories_names_from">%1$s（基于 %2$s）</string>
+    <string name="repositories_names_from_count">%1$s（基于 %2$s 个分支）</string>
+    <string name="repositories_needs_branch">%s 需要分支</string>
+    <string name="repositories_no_changes">所有仓库均无更改</string>
+    <string name="repositories_none_found">未找到仓库</string>
+    <string name="repositories_none_to_show">没有可显示的仓库</string>
+    <string name="repositories_not_downloaded">未下载</string>
+    <string name="repositories_not_downloaded_hint">尚未下载。请在项目文件夹中运行 git submodule update。</string>
+    <string name="repositories_not_now">暂不</string>
+    <string name="repositories_not_pushed">这些工作尚未推送。</string>
+    <string name="repositories_on_instead">当前在 %1$s，而不是 %2$s。</string>
+    <string name="repositories_problem_choose">%s：请选择分支</string>
+    <string name="repositories_problem_not_found">%1$s：未找到 %2$s</string>
+    <string name="repositories_problem_unreadable">%s：无法读取分支</string>
+    <string name="repositories_remote">远程</string>
+    <string name="repositories_removal_refused">未删除任何内容。有工作尚未推送。</string>
+    <plurals name="repositories_repos_on_branch">
+        <item quantity="other">%1$d 个仓库位于 %2$s</item>
+    </plurals>
+    <string name="repositories_repos_on_branches">%1$s 个仓库，%2$s 个分支</string>
+    <string name="repositories_repositories">仓库</string>
+    <string name="repositories_repository_description">描述</string>
+    <string name="repositories_restore_branch">恢复分支</string>
+    <string name="repositories_rewind_summary">这些仓库中的文件将恢复。提交会保留。</string>
+    <string name="repositories_rewind_untouched">之后添加并保持不变的仓库：%1$s</string>
+    <string name="repositories_search_branches">搜索分支</string>
+    <string name="repositories_search_count">搜索 %s 个仓库</string>
+    <string name="repositories_search_failed">无法在此文件夹中查找仓库。</string>
+    <string name="repositories_search_repos">搜索仓库</string>
+    <string name="repositories_truncated">此文件夹过大，无法完整搜索。请自行添加缺少的仓库。</string>
+    <string name="repositories_try_again">重试</string>
+    <string name="repositories_uncertain">主机未确认此操作。请重试以完成。</string>
+    <string name="repositories_unchecked">无法检查是否有未推送的工作。</string>
+    <string name="repositories_unchecked_named">无法检查 %s 中是否有未推送的工作。</string>
+    <string name="repositories_use_one_branch">使用同一分支</string>
+    <string name="repositories_changes_kept">更改也会保留在 %s 的主文件夹中。</string>
+    <string name="repositories_setup_failed">线程已移动，但其设置脚本未启动。</string>
+    <string name="repositories_mode_branch">分支</string>
+    <string name="repositories_mode_worktree">Worktree</string>
+    <string name="repositories_mode_worktree_with_changes">Worktree + 更改</string>
+</resources>

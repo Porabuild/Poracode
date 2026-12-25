@@ -2,7 +2,8 @@ import {
   findCheckpointBeforeUserMessage,
   mintCheckpointOperationKey,
 } from "@/shared/checkpointRevert";
-import { json, record } from "./helpers";
+import { RemoteClientError } from "@/shared/remote/client";
+import { failure, json, record } from "./helpers";
 import { itemId, parseSubSessionId, threadId } from "../ids";
 import { openCodeEvent } from "../events";
 import { logAdapterDebug } from "../diagnostics";
@@ -30,11 +31,19 @@ export function createRevert(ctx: RouterContext) {
   const commitPendingRevert = async (sessionID: string) => {
     const pendingRevert = ctx.pendingReverts.get(sessionID);
     if (!pendingRevert) return undefined;
-    const result = await ctx.input.client.checkpointRevert({
-      threadId: threadId(sessionID),
-      checkpointItemId: pendingRevert.checkpointItemId,
-      operationKey: mintCheckpointOperationKey(),
-    });
+    let result: Awaited<ReturnType<typeof ctx.input.client.checkpointRevert>>;
+    try {
+      result = await ctx.input.client.checkpointRevert({
+        threadId: threadId(sessionID),
+        checkpointItemId: pendingRevert.checkpointItemId,
+        operationKey: mintCheckpointOperationKey(),
+      });
+    } catch (error) {
+      // The host's text names the repository that blocks the rewind.
+      if (error instanceof RemoteClientError)
+        return { status: 409, error: { code: error.code ?? "conflict", message: error.message } };
+      throw error;
+    }
     if (ctx.debug)
       void logAdapterDebug(ctx.input.bootstrap.home, {
         source: "revert.commit",
@@ -134,8 +143,8 @@ export async function handleRevertRoutes({
   if (revertEndMatch && method === "POST") {
     const revertSession = decodeURIComponent(revertEndMatch[1]!);
     if (revertEndMatch[2] === "commit" && pendingReverts.has(revertSession)) {
-      const failure = await commitPendingRevert(revertSession);
-      if (failure) return json({ error: failure.error }, failure.status);
+      const failed = await commitPendingRevert(revertSession);
+      if (failed) return failure(failed.error, failed.status);
       return new Response(null, { status: 204 });
     }
     pendingReverts.delete(revertSession);

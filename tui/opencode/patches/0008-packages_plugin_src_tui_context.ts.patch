@@ -1,5 +1,5 @@
 diff --git a/packages/plugin/src/tui/context.ts b/packages/plugin/src/tui/context.ts
-index fe641b3..15f8e57 100644
+index fe641b3..b7b7d91 100644
 --- a/packages/plugin/src/tui/context.ts
 +++ b/packages/plugin/src/tui/context.ts
 @@ -24,7 +24,14 @@ import type {
@@ -90,7 +90,7 @@ index fe641b3..15f8e57 100644
  /**
   * The host UI's slot tree. Every path is one slot: a named boundary a plugin
   * may render around, inside, or take over. Paths are absolute and
-@@ -192,11 +255,42 @@ export interface SlotMap {
+@@ -192,11 +255,44 @@ export interface SlotMap {
    readonly app: Readonly<Record<string, never>>
    readonly "home.footer": Readonly<Record<string, never>>
    readonly "home.footer.status": Readonly<Record<string, never>>
@@ -130,10 +130,12 @@ index fe641b3..15f8e57 100644
 +    readonly width: number
 +    readonly jump: (messageID: string) => void
 +  }
++  /** poracode: rows of the status dialog, for the open session if there is one. */
++  readonly "dialog.status": { readonly sessionID?: string }
    readonly "sidebar.content": { readonly sessionID: string }
    readonly "sidebar.footer": { readonly sessionID: string }
  }
-@@ -488,6 +582,7 @@ export interface Keymap {
+@@ -488,6 +584,7 @@ export interface Keymap {
  }
  
  export interface UI {
@@ -141,7 +143,7 @@ index fe641b3..15f8e57 100644
    readonly dialog: Dialog
    readonly toast: Toast
    readonly format: {
-@@ -530,6 +625,8 @@ export interface UI {
+@@ -530,6 +627,8 @@ export interface UI {
    readonly model: {
      /** The prompt's selected model; variant is undefined for the model default. Reactive when read in a Solid computation. */
      current(): { readonly providerID: string; readonly modelID: string; readonly variant?: string } | undefined
@@ -150,7 +152,7 @@ index fe641b3..15f8e57 100644
      readonly variant: {
        /** Variant IDs of the selected model. Reactive when read in a Solid computation. */
        list(): readonly string[]
-@@ -551,6 +648,8 @@ export interface Context {
+@@ -551,6 +650,8 @@ export interface Context {
    readonly attention: Attention
    readonly theme: ResolvedTheme
    readonly themeMode: "dark" | "light"

@@ -338,7 +338,8 @@ struct HomeSplitDetailEmptyView: View {
         agentLabel: agentLabel(item),
         hasDraft: hasDraft(item),
         showsRelativeTime: true,
-        hasBackgroundActivity: hasBackgroundActivity(item)
+        hasBackgroundActivity: hasBackgroundActivity(item),
+        connectionID: item.connectionID
       )
       .padding(.horizontal, 12)
       .padding(.vertical, 4)

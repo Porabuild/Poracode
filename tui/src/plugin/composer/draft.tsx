@@ -41,6 +41,10 @@ export function registerDraftUi(context: Plugin.Context, adapter: Adapter) {
         },
         (id) => adapter.draftBranches(id).catch(() => undefined),
       );
+      const launchNames = () => {
+        const chosen = adapter.launchRepositories;
+        return chosen && chosen.projectId === project()?.id ? chosen.names.join(", ") : undefined;
+      };
       const startPoint = () => {
         revision();
         const item = project();
@@ -104,7 +108,17 @@ export function registerDraftUi(context: Plugin.Context, adapter: Adapter) {
             queueMicrotask(() => setAvailableWidth(width));
           }}
         >
-          <Show when={branches()?.current || branches()?.defaultBranch}>
+          <Show when={launchNames()}>
+            {(names) => (
+              <text wrapMode="none">
+                <span style={{ fg: context.theme.text.brand }}>● </span>
+                <span style={{ fg: context.theme.text.base }}>
+                  {endTruncate(`Worktree: ${names()}`, Math.max(12, availableWidth()))}
+                </span>
+              </text>
+            )}
+          </Show>
+          <Show when={!launchNames() && (branches()?.current || branches()?.defaultBranch)}>
             <DraftChip
               context={context}
               prefix={startPoint() ? "● " : "○ "}

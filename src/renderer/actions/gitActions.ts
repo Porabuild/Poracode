@@ -16,7 +16,8 @@ import {
   showGitActionError,
   showGitOperationFailure,
 } from "./gitCommandRunner";
-import { deleteWorktreeGroup, linkedWorktreeThreadIds } from "./worktreeActions";
+import { linkedWorktreeThreadIds } from "./worktreeActions";
+import { requestWorktreeGroupRemoval } from "./worktreeRemovalActions";
 import { runGitActionWithFeedback } from "./gitActionFeedback";
 
 function captureGitActionError(error: unknown): void {
@@ -225,7 +226,7 @@ export function gitMergeAndRemove(projectId: string, worktreePath: string): void
           [],
           project.location.kind === "windows",
         );
-        deleteWorktreeGroup(projectId, worktreePath, siblingIds);
+        await requestWorktreeGroupRemoval(projectId, worktreePath, siblingIds);
       } catch (error) {
         captureGitActionError(error);
         // ignored — user can open git review for details
