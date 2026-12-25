@@ -37,8 +37,22 @@ import Observation
   private var registrationOrder: [UUID: UInt64] = [:]
   private var nextRegistration: UInt64 = 0
   var focus = NativeCommandFocus()
+  /// Set by the window's focus probe, which can reach UIKit.
+  @ObservationIgnored var refreshSystemShortcuts: (@MainActor () -> Void)?
+  @ObservationIgnored private var refreshIsPending = false
 
   init(bindings: NativeKeybindingStore) { self.bindings = bindings }
+
+  /// Call while SwiftUI evaluates the commands. The refresh waits until SwiftUI
+  /// has handed the new commands to the system menu.
+  func commandsWillPublish() {
+    guard !refreshIsPending else { return }
+    refreshIsPending = true
+    Task { @MainActor in
+      refreshIsPending = false
+      refreshSystemShortcuts?()
+    }
+  }
 
   func install(_ scope: Scope, owner: UUID) {
     if registrationOrder[owner] == nil {

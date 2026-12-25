@@ -1501,23 +1501,30 @@ describe("BackendHostClient", () => {
     },
   );
 
-  it("passes the staged Windows x64 Hub and Electron ABI only when present", () => {
+  it.each([
+    ["win32", "x64"],
+    ["darwin", "arm64"],
+  ])("passes the staged %s %s Hub and Electron ABI only when present", (os, cpu) => {
     const root = mkdtempSync(join(tmpdir(), "poracode-hub-args-"));
     const platform = Object.getOwnPropertyDescriptor(process, "platform");
     const arch = Object.getOwnPropertyDescriptor(process, "arch");
     const electron = Object.getOwnPropertyDescriptor(process.versions, "electron");
     try {
-      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-      Object.defineProperty(process, "arch", { value: "x64", configurable: true });
+      Object.defineProperty(process, "platform", { value: os, configurable: true });
+      Object.defineProperty(process, "arch", { value: cpu, configurable: true });
       Object.defineProperty(process.versions, "electron", { value: "test", configurable: true });
       forkMock.mockReturnValue(makeFakeChild());
       const { client } = createClient(undefined, { bundledPluginsDir: join(root, "plugins") });
       const argsFor = () => (client as unknown as { buildHostdArgs(): string[] }).buildHostdArgs();
       expect(argsFor()).not.toContain("--device-hub-root");
-      const hub = join(root, "device-hub", "win32-x64");
+      const hub = join(root, "device-hub", `${os}-${cpu}`);
       mkdirSync(hub, { recursive: true });
       writeFileSync(join(hub, "manifest.json"), "{}");
       const args = argsFor();
+      Object.defineProperty(process, "arch", { value: "ia32", configurable: true });
+      mkdirSync(join(root, "device-hub", `${os}-ia32`));
+      writeFileSync(join(root, "device-hub", `${os}-ia32`, "manifest.json"), "{}");
+      expect(argsFor()).not.toContain("--device-hub-root");
       expect(args[args.indexOf("--device-hub-root") + 1]).toBe(hub);
       expect(args[args.indexOf("--device-hub-abi") + 1]).toBe(process.versions.modules);
       expect(args).toContain("--electron-run-as-node");

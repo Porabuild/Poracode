@@ -33,6 +33,8 @@ export class PreloadIpcTransport implements HostTransport {
     (event: SupervisorEvent, seq?: number, space?: EventSequenceSpace) => void
   >();
   private loopbackActive = false;
+  /** Set by the loopback leg: the host process, or its supervisor, restarted. */
+  onHostReset: (() => void) | null = null;
 
   constructor(
     private readonly host: ElectronHostBridge,
@@ -42,6 +44,7 @@ export class PreloadIpcTransport implements HostTransport {
       this.lastBySpace.ipc = 0;
       this.lastBySpace.loopback = 0;
       this.dispatchRebuildForInterests();
+      this.onHostReset?.();
     });
   }
 

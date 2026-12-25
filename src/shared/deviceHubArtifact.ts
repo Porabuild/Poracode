@@ -60,6 +60,7 @@ export const DEVICE_HUB_QUALIFIED_TARGETS: readonly {
   // serve-sim from the pinned hub is verified on Apple-silicon macOS against
   // CoreSimulator, including the foldable hinge channel.
   { platform: "darwin", arch: "arm64", runtimeAbi: "149", platforms: ["ios"] },
+  { platform: "darwin", arch: "arm64", runtimeAbi: "150", platforms: ["ios"] },
 ];
 
 const relativeFile = z

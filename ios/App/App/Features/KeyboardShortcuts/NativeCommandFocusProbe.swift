@@ -20,7 +20,10 @@ struct NativeCommandFocusProbe: UIViewRepresentable {
   let registry: NativeCommandRegistry
 
   func makeUIView(context: Context) -> ProbeView { ProbeView(registry: registry) }
-  func updateUIView(_ view: ProbeView, context: Context) { view.registry = registry }
+  func updateUIView(_ view: ProbeView, context: Context) {
+    view.registry = registry
+    view.connectShortcutRefresh()
+  }
 
   final class ProbeView: UIView {
     weak var registry: NativeCommandRegistry?
@@ -46,7 +49,15 @@ struct NativeCommandFocusProbe: UIViewRepresentable {
           Task { @MainActor [weak self] in self?.refresh() }
         }.store(in: &observers)
       }
+      connectShortcutRefresh()
       refresh()
+    }
+
+    func connectShortcutRefresh() {
+      registry?.refreshSystemShortcuts = { [weak self] in
+        guard let root = self?.window?.rootViewController else { return }
+        NativeSystemShortcuts.refresh(in: root)
+      }
     }
 
     private func refresh() {
@@ -75,6 +86,22 @@ struct NativeCommandFocusProbe: UIViewRepresentable {
       return nil
     }
 
+  }
+}
+
+/// iOS sends a hardware shortcut to the app only if the app has registered it;
+/// otherwise the system interface can take Command-F, Command-G or
+/// Command-Shift-G. UIKit registers shortcuts when the responder chain changes,
+/// not when SwiftUI changes the menu, so a command that appears later is missing
+/// until the next key event. Adding and removing an empty child controller is
+/// the public change that makes UIKit register the current menu.
+@MainActor enum NativeSystemShortcuts {
+  static func refresh(in root: UIViewController) {
+    let child = UIViewController()
+    root.addChild(child)
+    child.didMove(toParent: root)
+    child.willMove(toParent: nil)
+    child.removeFromParent()
   }
 }
 

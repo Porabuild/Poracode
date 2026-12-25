@@ -287,3 +287,65 @@ pub(super) fn publish_terminal_output_chunk(
     }
     events.publish(Value::Object(thread_out));
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// Startup screens captured from the CLIs and shortened, without colours and
+    /// logos. Only `KIMI_COMPOSER` is made up, from the hint `ready` looks for.
+    const GROK_TRUST: &str = "\x1b[21;1H Do you trust the contents of this directory?\x1b[22;1H /work/project\x1b[24;1H Grok Build may run or modify contents in this directory,\x1b[25;1H posing security risks.\x1b[27;1H Yes, proceed  y\x1b[28;1H No, quit  n\x1b[53;1H Grok Build  1.0.116 [stable]\x1b[?2026l\x1b]7501;state=blocked:kind=permission:app=grok\x1b\\";
+    const GROK_COMPOSER: &str = "\x1b[42;4H\u{280b} Starting session\u{2026} 0.0s\x1b[50;5H\u{276f}\x1b[53;3HShift+Tab\x1b[m:mode";
+    const MUSE_TRUST: &str = "Muse Code updated 1.4.25 -> 1.5.5\r\n\x1b[2;1HDo you trust this workspace?\x1b[3;1HWorkspace: /work/project\x1b[6;1H\u{27e9} 1 Trust and continue\x1b[7;1H  2 Quit\x1b[9;1HUse Up/Down or 1/2, then Enter. Esc quits.";
+    const MUSE_COMPOSER: &str =
+        "\x1b[1;1HMuse Code 1.5.5\x1b[40;1HVoice input (\u{2325} + v to start)";
+    const KIMI_TRUST: &str = "\x1b[2;1HTrust this project?\x1b[4;1H/work/kimi-project\x1b[8;1H\u{276f} Trust and continue\x1b[9;1H  Exit";
+    const KIMI_COMPOSER: &str = "\x1b[2J\x1b[1;1HKimi Code\x1b[40;1H? for shortcuts";
+
+    fn launch(provider: &str) -> PendingTerminalSubmission {
+        let composer = &super::super::super::providers::terminal_provider(provider)
+            .expect("terminal provider")
+            .composer;
+        PendingTerminalSubmission {
+            composer,
+            output: String::new(),
+            prompt: TerminalPrompt {
+                composer,
+                setup: None,
+                text: "Reply with yes".to_owned(),
+                attachments: 0,
+            },
+            ready: false,
+        }
+    }
+
+    #[test]
+    fn the_first_prompt_waits_until_the_user_answers_the_trust_dialog() {
+        for (provider, dialog, composer) in [
+            ("grok", GROK_TRUST, GROK_COMPOSER),
+            ("muse", MUSE_TRUST, MUSE_COMPOSER),
+            ("kimi", KIMI_TRUST, KIMI_COMPOSER),
+        ] {
+            let mut pending = launch(provider);
+            pending.observe(dialog);
+            assert!(!pending.ready, "{provider} typed into its trust dialog");
+            pending.observe(composer);
+            assert!(pending.ready, "{provider} never got its prompt");
+        }
+    }
+
+    #[test]
+    fn a_trust_dialog_that_arrives_in_pieces_still_holds_the_prompt() {
+        for (provider, dialog) in [("grok", GROK_TRUST), ("muse", MUSE_TRUST)] {
+            for size in [1, 7, 40, 150] {
+                let mut pending = launch(provider);
+                let chars: Vec<char> = dialog.chars().collect();
+                for piece in chars.chunks(size) {
+                    pending.observe(&piece.iter().collect::<String>());
+                }
+                assert!(!pending.ready, "{provider} in pieces of {size}");
+            }
+        }
+    }
+}

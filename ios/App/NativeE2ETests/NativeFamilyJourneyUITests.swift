@@ -220,11 +220,11 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     let ready = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     ready.name = "host-navigation-connected-transcript"; ready.lifetime = .keepAlways; add(ready)
 
-    app.typeKey(.tab, modifierFlags: .control)
+    try await typeNativeE2EKey(XCUIKeyboardKey.tab.rawValue, modifiers: .control)
     try await poll { title.label.contains("Native E2E Collision Host B") && !connecting.exists }
     XCTAssertTrue(title.label.contains("Fixture thread"), title.label)
     XCTAssertTrue(app.staticTexts["Fixture response"].waitForExistence(timeout: 15))
-    app.typeKey(.tab, modifierFlags: [.control, .shift])
+    try await typeNativeE2EKey(XCUIKeyboardKey.tab.rawValue, modifiers: [.control, .shift])
     try await poll { title.label.contains("Navigation Host A") && !connecting.exists }
     XCTAssertTrue(title.label.contains("Fixture thread"), title.label)
     XCTAssertTrue(app.staticTexts["Fixture response"].waitForExistence(timeout: 15))
@@ -1120,17 +1120,17 @@ final class NativeFamilyJourneyUITests: XCTestCase {
   /// NATIVE_E2E_IOS_HID=1 the mock harness owns the simulator's HID channel, so
   /// synthetic XCTest key events (which the simulator can bypass) are replaced
   /// by an authenticated control request carrying the exact key and its shift
-  /// state. Command is required and shift is the only optional modifier; any
+  /// state. Exactly one of command and control is required and shift is optional; any
   /// other combination is a caller bug and fails loudly. Without the opt-in the
   /// existing app.typeKey behavior is preserved.
   func typeNativeE2EKey(_ key: String, modifiers: XCUIElement.KeyModifierFlags) async throws {
     if ProcessInfo.processInfo.environment["NATIVE_E2E_IOS_HID"] == "1" {
-      let supported: XCUIElement.KeyModifierFlags = [.command, .shift]
-      guard modifiers.contains(.command), modifiers.intersection(supported) == modifiers else {
+      let supported: XCUIElement.KeyModifierFlags = [.command, .control, .shift]
+      guard modifiers.contains(.command) != modifiers.contains(.control), modifiers.intersection(supported) == modifiers else {
         throw FamilyJourneyError.unsupportedKeyModifiers
       }
       _ = try await control(path: "/v1/simulator/key", method: "POST",
-        body: ["key": key, "shift": modifiers.contains(.shift)])
+        body: ["key": key, "shift": modifiers.contains(.shift), "control": modifiers.contains(.control)])
     } else {
       app.typeKey(XCUIKeyboardKey(rawValue: key), modifierFlags: modifiers)
     }

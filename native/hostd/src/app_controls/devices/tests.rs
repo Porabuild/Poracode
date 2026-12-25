@@ -72,7 +72,8 @@ fn an_agent_attaches_sees_and_drives_a_device() {
     assert_eq!(error, "Capture a fresh frame.");
     for bad in [
         json!({ "kind": "tap", "frameId": frame["id"], "x": 2, "y": 0 }),
-        json!({ "kind": "fold", "angle": 90 }),
+        json!({ "kind": "fold", "angle": 181 }),
+        json!({ "kind": "fold" }),
         json!({ "kind": "text", "text": "" }),
     ] {
         assert!(
@@ -80,6 +81,14 @@ fn an_agent_attaches_sees_and_drives_a_device() {
             "{bad}"
         );
     }
+
+    // A valid fold reaches the device, which has no hinge.
+    let fold = json!({ "kind": "fold", "angle": 90 });
+    let error = run(&mcp, "t", "control_device", fold).unwrap_err();
+    assert_eq!(
+        error,
+        "Refresh and attach to a host that supports this control."
+    );
 
     let error = run(&mcp, "t", "inspect_device", json!({})).unwrap_err();
     assert_eq!(error, "Device inspection is unavailable.");

@@ -213,15 +213,15 @@ export class BackendHostClient {
     }
     if (process.versions.electron) {
       args.push("--electron-run-as-node");
+      const hubTarget = `${process.platform}-${process.arch}`;
       if (
-        process.platform === "win32" &&
-        process.arch === "x64" &&
+        (hubTarget === "win32-x64" || hubTarget === "darwin-arm64") &&
         init.supervisor.bundledPluginsDir
       ) {
         const hubRoot = resolvePath(
           dirname(init.supervisor.bundledPluginsDir),
           "device-hub",
-          "win32-x64",
+          hubTarget,
         );
         if (existsSync(resolvePath(hubRoot, "manifest.json"))) {
           args.push("--device-hub-root", hubRoot, "--device-hub-abi", process.versions.modules);

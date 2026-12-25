@@ -207,7 +207,7 @@ describe("opt-in iOS simulator keyboard control route", () => {
   let harness: KeyboardHarness | undefined;
 
   async function startKeyboardHarness(
-    press?: (key: string, shift: boolean) => Promise<void>,
+    press?: (key: string, shift: boolean, control: boolean) => Promise<void>,
   ): Promise<KeyboardHarness> {
     const capability = randomCapability();
     const started = await startMockHarness({
@@ -227,9 +227,9 @@ describe("opt-in iOS simulator keyboard control route", () => {
   });
 
   it("authenticates before forwarding any key press", async () => {
-    const calls: Array<[string, boolean]> = [];
-    harness = await startKeyboardHarness(async (key, shift) => {
-      calls.push([key, shift]);
+    const calls: Array<[string, boolean, boolean]> = [];
+    harness = await startKeyboardHarness(async (key, shift, control) => {
+      calls.push([key, shift, control]);
     });
     const denied = await fetch(new URL("/v1/simulator/key", harness.controlUrl), {
       method: "POST",
@@ -253,16 +253,19 @@ describe("opt-in iOS simulator keyboard control route", () => {
   });
 
   it("rejects malformed bodies and non-POST requests with 400/404", async () => {
-    const calls: Array<[string, boolean]> = [];
-    harness = await startKeyboardHarness(async (key, shift) => {
-      calls.push([key, shift]);
+    const calls: Array<[string, boolean, boolean]> = [];
+    harness = await startKeyboardHarness(async (key, shift, control) => {
+      calls.push([key, shift, control]);
     });
     const invalidBodies: unknown[] = [
       { key: "A", shift: false },
       { key: "ab", shift: false },
       { key: "1", shift: false },
+      { key: "\t\t", shift: false },
       { key: ";rm -rf", shift: false },
       { key: "a", shift: "false" },
+      { key: "a", shift: false, control: "true" },
+      { key: "a", shift: false, control: null },
       { key: "a" },
       { shift: false },
       {},
@@ -284,9 +287,9 @@ describe("opt-in iOS simulator keyboard control route", () => {
   });
 
   it("rejects an extra command:false field and forwards nothing", async () => {
-    const calls: Array<[string, boolean]> = [];
-    harness = await startKeyboardHarness(async (key, shift) => {
-      calls.push([key, shift]);
+    const calls: Array<[string, boolean, boolean]> = [];
+    harness = await startKeyboardHarness(async (key, shift, control) => {
+      calls.push([key, shift, control]);
     });
     const response = await controlRequest(harness, "/v1/simulator/key", {
       method: "POST",
@@ -299,9 +302,9 @@ describe("opt-in iOS simulator keyboard control route", () => {
   });
 
   it("accepts a bounded key press and forwards only the validated fields", async () => {
-    const calls: Array<[string, boolean]> = [];
-    harness = await startKeyboardHarness(async (key, shift) => {
-      calls.push([key, shift]);
+    const calls: Array<[string, boolean, boolean]> = [];
+    harness = await startKeyboardHarness(async (key, shift, control) => {
+      calls.push([key, shift, control]);
     });
     const letter = await controlRequest(harness, "/v1/simulator/key", {
       method: "POST",
@@ -317,9 +320,16 @@ describe("opt-in iOS simulator keyboard control route", () => {
     });
     expect(comma.status).toBe(200);
     expect(await comma.json()).toEqual({ ok: true });
+    const control = await controlRequest(harness, "/v1/simulator/key", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key: "v", shift: true, control: true }),
+    });
+    expect(control.status).toBe(200);
     expect(calls).toEqual([
-      ["z", true],
-      [",", false],
+      ["z", true, false],
+      [",", false, false],
+      ["v", true, true],
     ]);
   });
 

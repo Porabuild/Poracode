@@ -530,6 +530,12 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     std::fs::create_dir_all(&media_dir).expect("mkdir media-proj");
     let wav_bytes: Vec<u8> = (0u8..64).collect();
     std::fs::write(media_dir.join("tone.wav"), &wav_bytes).expect("write wav");
+    let modified_at = std::time::Duration::new(1_700_000_000, 123_456_700);
+    std::fs::File::options()
+        .write(true)
+        .open(media_dir.join("tone.wav"))
+        .and_then(|file| file.set_modified(std::time::UNIX_EPOCH + modified_at))
+        .expect("set wav time");
     db.upsert_project(
         &json!({
             "id": "p-media",
@@ -624,7 +630,12 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     assert_eq!(ticket_json["sizeBytes"], 64);
     assert_eq!(ticket_json["contentType"], "audio/wav");
     assert!(ticket_json["expiresAt"].is_string());
-    assert!(ticket_json["modifiedAtMs"].is_number());
+    // The editor compares this with the time its own file read reported. Whole
+    // milliseconds would look older, and the preview would load a second time.
+    assert_eq!(
+        ticket_json["modifiedAtMs"].as_f64(),
+        Some(modified_at.as_secs_f64() * 1000.0)
+    );
 
     // 2. GET /api/files/media?ticket=... WITHOUT Authorization header -> 200 full body
     let query = vec![("ticket".to_owned(), ticket.clone())];

@@ -43,7 +43,10 @@ fn ready(output: &str) -> bool {
 /// The folder-trust and expired-cache dialogs.
 fn dialog(output: &str) -> bool {
     static DIALOG: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(r"(?i)Trust this folder\?|Cache expired|This session has been idle for").ok()
+        Regex::new(
+            r"(?i)Trust this (?:folder|project)\?|Cache expired|This session has been idle for",
+        )
+        .ok()
     });
     DIALOG.as_ref().is_some_and(|re| re.is_match(output))
 }

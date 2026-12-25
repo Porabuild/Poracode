@@ -29,13 +29,13 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "list_devices",
-            "Discover this thread host's iOS Simulators and Android Emulators and prerequisites. iOS requires macOS/Xcode; simulator input and accessibility also require Meta idb and idb_companion. Android requires Android SDK Emulator/platform-tools and an AVD. Does not attach or grant access; use open_device to attach. Physical phones and desktop OS automation are not this device workspace.",
+            "Discover this thread host's iOS Simulators and Android Emulators and prerequisites. iOS requires macOS/Xcode; simulator input and accessibility also require Meta idb and idb_companion. Android requires Android SDK Emulator/platform-tools and an AVD. Devices flagged foldable are iPhone Duo simulators; the iOS platform entry reports foldableRuntimeAvailable/foldableDeviceExists plus a diagnostic when no Duo-capable runtime is installed. Does not attach or grant access; use open_device to attach. Physical phones and desktop OS automation are not this device workspace.",
             true,
             none(),
         ),
         spec(
             "open_device",
-            "Attach a device from list_devices to this thread in Poracode's device workspace, starting it first when it is stopped and access is control (the default). Call list_devices first and pass one of its device ids. The attached device opens in the Poracode panel; screenshot_device, inspect_device, and control_device then act on it. An Android emulator takes a while to boot; if a later call says it is not running yet, wait and retry. Never launch the standalone Simulator app or a separate emulator window.",
+            "Attach a device from list_devices to this thread in Poracode's device workspace, starting it first when it is stopped and access is control (the default). Call list_devices first and pass one of its device ids. The attached device opens in the Poracode panel; screenshot_device, inspect_device, and control_device then act on it. iPhone Duo requires Xcode 27.1+ and its own iOS runtime; if no Duo exists, the user can create one from the device panel when a Duo-capable runtime is installed. An Android emulator takes a while to boot; if a later call says it is not running yet, wait and retry. Never launch the standalone Simulator app or a separate emulator window.",
             false,
             json!({
                 "type": "object",
@@ -61,7 +61,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "control_device",
-            "Start or send tap/swipe/text/hardware-key input to this thread's attached control-mode device while the Devices plugin is enabled. No separate agent-consent prompt, host-desktop input, shell commands, device shutdown, arbitrary targets, or permission elevation. For coordinates capture a fresh screenshot first; on a stale-frame error capture again. ADB text accepts printable ASCII; iOS has no Back key.",
+            "Start or send tap/swipe/text/hardware-key input to this thread's attached control-mode device while the Devices plugin is enabled. No separate agent-consent prompt, host-desktop input, shell commands, device shutdown, arbitrary targets, or permission elevation. For coordinates capture a fresh screenshot first; on a stale-frame error capture again. ADB text accepts printable ASCII; iOS has no Back key. On a foldable iPhone Duo, kind \"fold\" sets the hinge angle: 0 is closed (outer display), 90 is half-open, 180 is open (inner display). A fold takes seconds to settle and returns controls.hingeAngle/controls.activeDisplay; afterwards call screenshot_device again because earlier frameIds are stale. iOS accessibility frames may keep the outer display's coordinate space while unfolded, so prefer fresh screenshots after folding.",
             false,
             action_schema(),
         ),
@@ -97,6 +97,9 @@ fn action_schema() -> Value {
             "key": { "type": "string", "enum": ["home", "back", "enter", "backspace"] },
         })),
         variant("start", json!({})),
+        variant("fold", json!({
+            "angle": { "type": "integer", "minimum": 0, "maximum": 180 },
+        })),
     ] })
 }
 

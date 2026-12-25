@@ -304,10 +304,12 @@ mod tests {
         let (handler, calls) = counting_handler();
         let server = SocketServer::start(dir.path(), uid(), PLUG_IN_UID, handler).unwrap();
         let mut stream = UnixStream::connect(dir.path().join(SOCKET_NAME)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        // The server rejects the peer before reading, so it may close before our write.
+        // The server rejects the peer before reading, so it may close at any point
+        // from here on. macOS answers EINVAL for options on a closed connection;
+        // the read below then returns at once and needs no timeout.
+        if let Err(error) = stream.set_read_timeout(Some(Duration::from_secs(2))) {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+        }
         if let Err(error) = stream.write_all(b"CONSUME 1\n") {
             assert!(
                 matches!(

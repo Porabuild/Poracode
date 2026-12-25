@@ -55,7 +55,13 @@ fn post(destination: Destination, event: &CGEvent) {
     }
 }
 
-fn stamp_target(event: &CGEvent, window: &WindowInfo, click_count: Option<u32>) {
+fn stamp_target(
+    destination: Destination,
+    event: &CGEvent,
+    window: &WindowInfo,
+    point: (i32, i32),
+    click_count: Option<u32>,
+) {
     if let Some(click_count) = click_count {
         CGEvent::set_integer_value_field(
             Some(event),
@@ -68,6 +74,35 @@ fn stamp_target(event: &CGEvent, window: &WindowInfo, click_count: Option<u32>) 
     }
     CGEvent::set_integer_value_field(Some(event), CGEventField(91), window.id);
     CGEvent::set_integer_value_field(Some(event), CGEventField(92), window.id);
+    // The HID tap finds the window from the pointer; a process has to be told.
+    // Naming the window makes AppKit read the point inside it instead of the
+    // screen point, so one without the other lands in the wrong place.
+    if matches!(destination, Destination::Process(_))
+        && let Some(set_window_location) = window_location_setter()
+    {
+        CGEvent::set_integer_value_field(Some(event), CGEventField(51), window.id);
+        let inside = CGPoint::new(f64::from(point.0 - window.x), f64::from(point.1 - window.y));
+        // SAFETY: the event is live for the call and the signature is the one
+        // the setter was resolved with.
+        unsafe { set_window_location(event, inside) };
+    }
+}
+
+type SetWindowLocation = unsafe extern "C" fn(&CGEvent, CGPoint);
+
+/// CoreGraphics exports this without a header, so it is looked up rather than
+/// linked: a system without it keeps the plain screen point.
+fn window_location_setter() -> Option<SetWindowLocation> {
+    static FUNCTION: OnceLock<Option<SetWindowLocation>> = OnceLock::new();
+    *FUNCTION.get_or_init(|| {
+        // SAFETY: CoreGraphics is linked and stays loaded; the name is a C string.
+        let symbol =
+            unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CGEventSetWindowLocation".as_ptr()) };
+        (!symbol.is_null()).then(|| {
+            // SAFETY: the function takes an event and a point and returns nothing.
+            unsafe { std::mem::transmute::<*mut c_void, SetWindowLocation>(symbol) }
+        })
+    })
 }
 
 fn mouse_types(button: MouseButton, drag: bool) -> (CGMouseButton, CGEventType, CGEventType) {
@@ -130,7 +165,7 @@ fn post_mouse(
     click_count: Option<u32>,
 ) -> Result<()> {
     let event = mouse_event(source, event_type, point, button)?;
-    stamp_target(&event, window, click_count);
+    stamp_target(destination, &event, window, point, click_count);
     post(destination, &event);
     Ok(())
 }
@@ -391,9 +426,10 @@ pub fn pointer(
                 Some(&event),
                 CGPoint::new(f64::from(point.0), f64::from(point.1)),
             );
-            stamp_target(&event, window, None);
+            let destination = destination(window, options.mode)?;
+            stamp_target(destination, &event, window, point, None);
             let baseline = effect_baseline(window, options, (x, y));
-            post(destination(window, options.mode)?, &event);
+            post(destination, &event);
             Ok(verified_effect(
                 window,
                 baseline,
@@ -983,6 +1019,46 @@ mod tests {
 
     use super::*;
     use crate::protocol::keys::parse_chord;
+
+    /// macOS 27 leaves `NSEvent.window` empty for a process-targeted event that
+    /// names no window, and AppKit then drops it.
+    #[test]
+    fn a_background_pointer_event_names_its_window_and_the_point_inside_it() {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGEventGetWindowLocation(event: &CGEvent) -> CGPoint;
+        }
+        let window = WindowInfo {
+            app: "demo".into(),
+            id: 4321,
+            title: "Demo".into(),
+            x: 80,
+            y: 685,
+            width: 420,
+            height: 352,
+            pid: Some(1),
+            display_name: None,
+            minimized: None,
+            source: None,
+        };
+        let point = frame_to_screen(&window, 80.0, 66.0);
+        let source = source().expect("source");
+        let event = mouse_event(
+            &source,
+            CGEventType::LeftMouseDown,
+            point,
+            CGMouseButton::Left,
+        )
+        .expect("event");
+        stamp_target(Destination::Process(1), &event, &window, point, Some(1));
+        assert_eq!(
+            CGEvent::integer_value_field(Some(&event), CGEventField(51)),
+            4321
+        );
+        // SAFETY: the event is live and the function only reads it.
+        let inside = unsafe { CGEventGetWindowLocation(&event) };
+        assert_eq!((inside.x, inside.y), (80.0, 66.0));
+    }
 
     /// Regression guard: the layout lookup used to create `NSEvent`s off the
     /// main thread, which blocked until the dispatcher timeout (3-20s). The

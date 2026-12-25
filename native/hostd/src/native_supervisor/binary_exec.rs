@@ -945,6 +945,14 @@ pub fn run_command_with_timeout(cmd: Command, timeout: Duration) -> Result<Outpu
     run_command_with_input(cmd, timeout, &[], &tokio::sync::Notify::new())
 }
 
+/// [`run_command_with_timeout`] for a question an agent or a shell answers about
+/// itself: it changes nothing, so it is stopped at once when the host exits.
+/// An install or update is not, because stopping one halfway breaks it.
+pub fn run_probe_command(cmd: Command, timeout: Duration) -> Result<Output, String> {
+    let cancel = tokio::sync::Notify::new();
+    run_command_bounded(cmd, timeout, &[], &cancel, 1024 * 1024, true)
+}
+
 /// Run a command with an explicit per-stream output limit.
 pub fn run_command_with_output_limit(
     cmd: Command,
@@ -957,6 +965,7 @@ pub fn run_command_with_output_limit(
         &[],
         &tokio::sync::Notify::new(),
         max_output_bytes,
+        false,
     )
 }
 
@@ -967,7 +976,7 @@ pub fn run_command_with_input(
     input: &[u8],
     cancel: &tokio::sync::Notify,
 ) -> Result<Output, String> {
-    run_command_bounded(cmd, timeout, input, cancel, 1024 * 1024)
+    run_command_bounded(cmd, timeout, input, cancel, 1024 * 1024, false)
 }
 
 /// [`run_command_with_input`] for replies that can be large, such as diffs.
@@ -978,7 +987,19 @@ pub fn run_command_with_io(
     max_output_bytes: usize,
 ) -> Result<Output, String> {
     let cancel = tokio::sync::Notify::new();
-    run_command_bounded(cmd, timeout, input, &cancel, max_output_bytes)
+    run_command_bounded(cmd, timeout, input, &cancel, max_output_bytes, false)
+}
+
+#[cfg(unix)]
+fn kill_group(child: &tokio::process::Child) {
+    if let Some(pid) = child.id()
+        && let Ok(pgid) = libc::pid_t::try_from(pid)
+    {
+        // SAFETY: the command leads its own group and is not reaped yet.
+        unsafe {
+            libc::killpg(pgid, libc::SIGKILL);
+        }
+    }
 }
 
 fn run_command_bounded(
@@ -987,13 +1008,21 @@ fn run_command_bounded(
     input: &[u8],
     cancel: &tokio::sync::Notify,
     max_output_bytes: usize,
+    ends_with_host: bool,
 ) -> Result<Output, String> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return std::thread::scope(|scope| {
             let worker = std::thread::Builder::new()
                 .name("poracode-probe".to_owned())
                 .spawn_scoped(scope, move || {
-                    run_command_bounded(cmd, timeout, input, cancel, max_output_bytes)
+                    run_command_bounded(
+                        cmd,
+                        timeout,
+                        input,
+                        cancel,
+                        max_output_bytes,
+                        ends_with_host,
+                    )
                 })
                 .map_err(|error| format!("Failed starting probe worker: {error}"))?;
             worker
@@ -1034,6 +1063,22 @@ fn run_command_bounded(
             .map_err(|e| format!("Failed to spawn process: {e}"))?;
         #[cfg(windows)]
         let mut child = job.spawn(cmd)?;
+        // Windows needs no list: closing the job stops the command.
+        #[cfg(windows)]
+        let _ = ends_with_host;
+        #[cfg(unix)]
+        let lease = match child.id().filter(|_| ends_with_host) {
+            None => None,
+            Some(pid) => {
+                let lease = super::detection::live_probes::lease(pid);
+                if lease.is_none() {
+                    kill_group(&child);
+                    let _ = child.kill().await;
+                    return Err("The host is exiting".to_owned());
+                }
+                lease
+            }
+        };
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("Missing stdout pipe")?;
         let stderr = child.stderr.take().ok_or("Missing stderr pipe")?;
@@ -1082,6 +1127,9 @@ fn run_command_bounded(
                     Ok::<(), String>(())
                 }
             )?;
+            // The wait below reaps the command, and its ID may be reused then.
+            #[cfg(unix)]
+            drop(lease);
             #[cfg(not(windows))]
             let status = child.wait().await;
             #[cfg(windows)]
@@ -1109,14 +1157,7 @@ fn run_command_bounded(
             Ok(Ok(output)) => Ok(output),
             result => {
                 #[cfg(unix)]
-                if let Some(pid) = child.id()
-                    && let Ok(pgid) = libc::pid_t::try_from(pid)
-                {
-                    // SAFETY: the probe owns the unreaped process group.
-                    unsafe {
-                        libc::killpg(pgid, libc::SIGKILL);
-                    }
-                }
+                kill_group(&child);
                 #[cfg(windows)]
                 job.terminate();
                 #[cfg(not(windows))]

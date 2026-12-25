@@ -13,6 +13,7 @@ struct NativeAppCommands: Commands {
 
   @ViewBuilder private func buttons(in group: Group) -> some View {
     if let registry {
+      let _ = registry.commandsWillPublish()
       ForEach(registry.activeBindings(focus: NativeCommandFocus.resolve(probed: registry.focus, declared: declaredFocus)).filter { binding in
         switch group {
         case .newItem: ["thread.new", "thread.new.panel"].contains(binding.command)

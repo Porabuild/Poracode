@@ -99,9 +99,11 @@ export function FileGroup(props: {
               />
             ) : (
               <>
+                {/* Faded out, the counts still paint over the buttons in the same
+                    grid cell, so they must not take the pointer. */}
                 <DiffStat
                   animated
-                  className="mr-1 flex items-center gap-0.5 text-[10px] leading-4 font-medium tabular-nums group-hover/header:opacity-0 group-focus-within/header:opacity-0 [@media(hover:none)]:opacity-100!"
+                  className="pointer-events-none mr-1 flex items-center gap-0.5 text-[10px] leading-4 font-medium tabular-nums group-hover/header:opacity-0 group-focus-within/header:opacity-0 [@media(hover:none)]:opacity-100!"
                   insertions={totalInsertions}
                   deletions={totalDeletions}
                 />

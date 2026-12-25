@@ -1145,6 +1145,14 @@ impl NativeSupervisor {
         self.sessions_service.reset_sessions();
     }
 
+    /// The host is exiting: stop looking for agents and end the ones being asked
+    /// about themselves. `clean_shutdown` follows once running requests end.
+    pub fn begin_shutdown(&self) {
+        self.detection_usage.begin_shutdown();
+        #[cfg(unix)]
+        detection::live_probes::stop_live_probes();
+    }
+
     /// Cleanly shut down all native supervisor subsystems, shells, sessions,
     /// generation requests, providers, sidecar, watchers, LSP servers, MCP OAuth
     /// listeners, and execd custody connections. Idempotent.
