@@ -135,6 +135,7 @@ internal fun buildSessionControllerGraph(
         state = state,
         updateState = updateState,
         deliverServerMessage = { events.handleServerMessage(it) },
+        deliverServerEventApplied = { events.handleServerMessageApplied(it) },
         requestResync = ::requestResync,
         interestEpoch = interestEpoch,
         onAuthoritativeBaseline = { resync.clearAuthoritativeRefreshRequired() },

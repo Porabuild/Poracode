@@ -1,6 +1,7 @@
 package com.poracode.app.ui.changelog
 
 import com.poracode.app.model.RemoteJson
+import com.poracode.app.transport.RemoteHttpClients
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -39,16 +40,26 @@ class ChangelogStore(
     private val feedUrl: String = PUBLIC_CHANGELOG_URL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val fetcher: suspend (String) -> String = ::defaultFetch,
+    deferCacheLoad: Boolean = false,
 ) {
     private val mutableState = MutableStateFlow(ChangelogUiState())
     val state: StateFlow<ChangelogUiState> = mutableState.asStateFlow()
-    private var futureCacheDetected = false
+    @Volatile private var futureCacheDetected = false
+    @Volatile private var cacheLoaded = false
 
     init {
-        loadCache()
+        if (!deferCacheLoad) {
+            loadCache()
+        }
+    }
+
+    suspend fun loadCacheIfNeeded() {
+        if (cacheLoaded) return
+        withContext(ioDispatcher) { loadCache() }
     }
 
     suspend fun refresh() {
+        loadCacheIfNeeded()
         mutableState.value = mutableState.value.copy(loading = true, error = null)
         val result = withContext(ioDispatcher) {
             runCatching {
@@ -71,6 +82,7 @@ class ChangelogStore(
     }
 
     private fun loadCache() {
+        cacheLoaded = true
         if (!cacheFile.isFile) return
         val raw = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull() ?: return
         val version = runCatching {
@@ -103,7 +115,7 @@ class ChangelogStore(
         const val CACHE_FILE_NAME = "changelog-v1.json"
 
         private val publicHttpClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            RemoteHttpClients.sharedBaseClient.newBuilder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
                 .callTimeout(20, TimeUnit.SECONDS)

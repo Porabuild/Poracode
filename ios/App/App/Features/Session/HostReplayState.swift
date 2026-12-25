@@ -57,9 +57,20 @@ struct HostReplayState: Sendable, Equatable {
   var agentStatusRevisionByIdentity: [String: UInt64] = [:]
   var windowsStatusesRevision: UInt64 = 0
   var wslStatusesRevision: UInt64 = 0
+  private struct GitTargetLookupKey: Hashable, Sendable {
+    let projectId: String
+    let worktreePath: String?
+  }
+
   /// Full replacement per `remote-git-summaries` event.
   var gitSummariesByThread: [String: GitThreadSummary] = [:]
-  var gitState: GitStateSnapshot = .empty
+  var gitState: GitStateSnapshot = .empty {
+    didSet {
+      guard gitState.targets != oldValue.targets else { return }
+      gitSummaryByTarget = Self.buildTargetSummaries(from: gitState)
+    }
+  }
+  private var gitSummaryByTarget: [GitTargetLookupKey: GitThreadSummary] = [:]
   var threads: [String: ReplayThreadState] = [:]
 
   var isEmpty: Bool { self == HostReplayState() }
@@ -69,22 +80,34 @@ struct HostReplayState: Sendable, Equatable {
   }
 
   /// Per-thread Git summary for a known thread row: the published
-  /// `gitSummariesByThread` entry first, then the served `gitState` target for the
-  /// thread's project + worktree. Standalone hosts have no renderer publisher, so
-  /// the map is often empty while `gitState` is populated — the same fallback the
-  /// thread surface uses.
+  /// `gitSummariesByThread` entry first, then the pre-decoded `gitState` target
+  /// index for O(1) lookups with zero JSON round-trips on MainActor.
   func gitSummary(forThread threadId: String, thread: RemoteThread?) -> GitThreadSummary? {
     if let summary = gitSummariesByThread[threadId] { return summary }
     guard let thread else { return nil }
     let worktreePath = thread.worktreePath.flatMap { $0.isEmpty ? nil : $0 }
-    guard let statusValue = gitState.targets.values.first(where: {
-      $0.ref.projectId == thread.projectId
-        && ($0.ref.worktreePath.flatMap { $0.isEmpty ? nil : $0 }) == worktreePath
-    })?.status,
-      let data = try? JSONEncoder().encode(statusValue),
-      let status = try? JSONDecoder().decode(ProjectGitStatus.self, from: data)
-    else { return nil }
-    return GitThreadSummary(status: status)
+    return gitSummaryByTarget[GitTargetLookupKey(projectId: thread.projectId, worktreePath: worktreePath)]
+  }
+
+  private static func buildTargetSummaries(
+    from gitState: GitStateSnapshot
+  ) -> [GitTargetLookupKey: GitThreadSummary] {
+    guard !gitState.targets.isEmpty else { return [:] }
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+    var result: [GitTargetLookupKey: GitThreadSummary] = [:]
+    result.reserveCapacity(gitState.targets.count)
+    for target in gitState.targets.values {
+      guard let statusValue = target.status else { continue }
+      let worktreePath = target.ref.worktreePath.flatMap { $0.isEmpty ? nil : $0 }
+      let key = GitTargetLookupKey(projectId: target.ref.projectId, worktreePath: worktreePath)
+      if result[key] != nil { continue }
+      guard let data = try? encoder.encode(statusValue),
+        let status = try? decoder.decode(ProjectGitStatus.self, from: data)
+      else { continue }
+      result[key] = GitThreadSummary(status: status)
+    }
+    return result
   }
 
   /// Cached target state for a thread's worktree, when the host published one.

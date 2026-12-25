@@ -11,6 +11,8 @@ enum PoracodeActionTone {
 /// like a native bar button; the localized title doubles as the accessibility
 /// label while only the symbol renders.
 struct PoracodeToolbarIconButton: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.isEnabled) private var isEnabled
   let title: String
   let systemImage: String
   var color: Color = .secondary
@@ -18,11 +20,29 @@ struct PoracodeToolbarIconButton: View {
   let action: () -> Void
 
   var body: some View {
-    Button(title, systemImage: systemImage, action: action)
-      .labelStyle(.iconOnly)
-      .buttonBorderShape(sharesBackground ? .automatic : .circle)
-      .foregroundStyle(color)
-      .tint(color)
+    Button(action: action) {
+      Label {
+        Text(title)
+      } icon: {
+        #if canImport(UIKit)
+          if color == .primary || color == .secondary {
+            Image.poracodeToolbarSymbol(
+              systemImage,
+              colorScheme: colorScheme,
+              isEnabled: isEnabled && color == .primary
+            )
+          } else {
+            Image(systemName: systemImage)
+          }
+        #else
+          Image(systemName: systemImage)
+        #endif
+      }
+    }
+    .labelStyle(.iconOnly)
+    .buttonBorderShape(sharesBackground ? .automatic : .circle)
+    .foregroundStyle(color)
+    .tint(color)
   }
 }
 

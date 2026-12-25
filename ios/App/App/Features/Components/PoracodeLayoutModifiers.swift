@@ -39,6 +39,7 @@ extension View {
       if #available(iOS 18.0, *) { presentationSizing(.form) }
       else { self }
     }
+    .tint(Color.primary)
     .environment(\.composerVoiceHost, nil)
   }
 
@@ -50,6 +51,7 @@ extension View {
       if #available(iOS 18.0, *) { presentationSizing(.page) }
       else { self }
     }
+    .tint(Color.primary)
     .environment(\.composerVoiceHost, nil)
   }
 

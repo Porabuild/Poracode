@@ -107,6 +107,7 @@ struct RichChatResponsiveLayout<
   @State private var composerFocused = false
   @State private var keyboardUnobstructedSize: CGSize = .zero
   @State private var hasVerticalBar = false
+  @State private var hasMountedInspector = false
 
   init(
     breakpoint: CGFloat = 960,
@@ -156,7 +157,11 @@ struct RichChatResponsiveLayout<
         value: capability
       )
       .onAppear {
+        if showsInspector { hasMountedInspector = true }
         onCapabilityChange?(capability)
+      }
+      .onChange(of: showsInspector) { _, visible in
+        if visible { hasMountedInspector = true }
       }
       .onChange(of: capability) { _, updated in
         onCapabilityChange?(updated)
@@ -238,19 +243,22 @@ struct RichChatResponsiveLayout<
         compactOverlayHeight = max(0, $0)
       }
 
-      // Keep the panel mounted while collapsed or temporarily too narrow.
-      // Its file editor can contain unsaved work that must survive either.
-      sidebar
-        .environment(\.richChatInspectorVisible, showsInspector)
-        .environment(\.richChatInspectorWidth, inspectorWidth)
-        .frame(width: inspectorWidth)
-        .frame(maxHeight: .infinity)
-        .poracodeInspectorOverlaySurface(enabled: showsInspector && !docksInspector)
-        .opacity(showsInspector ? 1 : 0)
-        .allowsHitTesting(showsInspector)
-        .accessibilityHidden(!showsInspector)
-        .frame(width: showsInspector && docksInspector ? inspectorWidth : 0, alignment: .trailing)
-        .zIndex(1)
+      // Lazily mount the inspector only after it has been opened at least once so
+      // phones and closed-inspector tablets do not pay the hidden workspace/editor
+      // tree cost on launch, while preserving unsaved edits once opened.
+      if showsInspector || hasMountedInspector {
+        sidebar
+          .environment(\.richChatInspectorVisible, showsInspector)
+          .environment(\.richChatInspectorWidth, inspectorWidth)
+          .frame(width: inspectorWidth)
+          .frame(maxHeight: .infinity)
+          .poracodeInspectorOverlaySurface(enabled: showsInspector && !docksInspector)
+          .opacity(showsInspector ? 1 : 0)
+          .allowsHitTesting(showsInspector)
+          .accessibilityHidden(!showsInspector)
+          .frame(width: showsInspector && docksInspector ? inspectorWidth : 0, alignment: .trailing)
+          .zIndex(1)
+      }
     }
     .overlay(alignment: .trailing) {
       if showsInspector && range.upperBound > range.lowerBound {

@@ -89,8 +89,22 @@ actor RichChatURLSessionTerminalConnection: RichChatTerminalWebSocketConnection 
 
   func receive() async throws -> Data {
     guard !cancelled else { throw CancellationError() }
+    let socketTask = task
+    let message: URLSessionWebSocketTask.Message
+    do {
+      message = try await withTaskCancellationHandler {
+        try await socketTask.receive()
+      } onCancel: {
+        socketTask.cancel(with: .goingAway, reason: nil)
+      }
+    } catch {
+      if Task.isCancelled || cancelled {
+        throw CancellationError()
+      }
+      throw error
+    }
     let data: Data
-    switch try await task.receive() {
+    switch message {
     case .data(let value):
       data = value
     case .string(let value):
@@ -159,6 +173,7 @@ actor RichChatTerminalWebSocketTransport: RichChatTerminalSocketSending {
   private var failedAttempts = 0
   private var receiveTask: Task<Void, Never>?
   private var reconnectTask: Task<Void, Never>?
+  private var dropRecoveryPending = false
   private var continuation: AsyncStream<RichChatTerminalTransportEvent>.Continuation?
   private var consumerID: UUID?
 
@@ -272,6 +287,7 @@ actor RichChatTerminalWebSocketTransport: RichChatTerminalSocketSending {
   private func establish(owner expectedOwner: RichChatThreadTarget) async throws {
     connectionGeneration &+= 1
     let generation = connectionGeneration
+    dropRecoveryPending = false
     ready = false
     emit(.connection(failedAttempts == 0 ? .connecting : .reconnecting))
     if !negotiated {
@@ -305,8 +321,16 @@ actor RichChatTerminalWebSocketTransport: RichChatTerminalSocketSending {
     connection = newConnection
 
     while true {
-      let data = try await Self.withReadyTimeout { try await newConnection.receive() }
+      let data: Data
+      do {
+        data = try await Self.withReadyTimeout { try await newConnection.receive() }
+      } catch is CancellationError {
+        if owns(expectedOwner, generation: generation) { connection = nil }
+        await newConnection.cancel()
+        throw CancellationError()
+      }
       guard owns(expectedOwner, generation: generation), connection != nil else {
+        await newConnection.cancel()
         throw CancellationError()
       }
       switch try Self.serverMessageType(data) {
@@ -518,16 +542,30 @@ actor RichChatTerminalWebSocketTransport: RichChatTerminalSocketSending {
   private func baselineDeadlineFired(generation: UInt64) {
     guard connectionGeneration == generation, activeWatch != nil else { return }
     baselineDeadlineTask = nil
-    Task { await self.connectionFailed(error: nil) }
+    Task { [weak self] in
+      await self?.connectionFailed(error: nil, expectedGeneration: generation)
+    }
   }
 
   private func yieldFrame(_ event: RichChatTerminalTransportEvent) {
     if case .dropped = continuation?.yield(event) {
-      Task { [weak self] in await self?.connectionFailed(error: nil) }
+      guard !dropRecoveryPending else { return }
+      dropRecoveryPending = true
+      let generation = connectionGeneration
+      Task { [weak self] in
+        await self?.connectionFailed(error: nil, expectedGeneration: generation)
+      }
     }
   }
 
-  private func connectionFailed(error: (any Error)?) async {
+  private func connectionFailed(
+    error: (any Error)?,
+    expectedGeneration: UInt64? = nil
+  ) async {
+    if let expectedGeneration, connectionGeneration != expectedGeneration {
+      return
+    }
+    dropRecoveryPending = false
     guard activeWatch != nil, owner != nil else {
       await stopCurrent(finishEvents: false)
       return
@@ -579,6 +617,7 @@ actor RichChatTerminalWebSocketTransport: RichChatTerminalSocketSending {
 
   private func stopCurrent(finishEvents: Bool) async {
     connectionGeneration &+= 1
+    dropRecoveryPending = false
     reconnectTask?.cancel()
     reconnectTask = nil
     receiveTask?.cancel()

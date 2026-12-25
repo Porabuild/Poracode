@@ -72,9 +72,6 @@ internal fun RichChatComposerPrimaryAction(
                 modifier = Modifier
                     .testTag("rich_chat_send_message")
                     .minimumInteractiveComponentSize()
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(if (canSend) colors.foreground else colors.default.copy(alpha = 0.6f))
                     .combinedClickable(
                         enabled = canSend,
                         onClick = onSend,
@@ -82,15 +79,23 @@ internal fun RichChatComposerPrimaryAction(
                         onLongClickLabel = queueLabel,
                     ),
             ) {
-                Icon(
-                    PoracodeIcons.Send,
-                    tint = if (canSend) colors.background else colors.muted.copy(alpha = 0.6f),
-                    contentDescription = stringResource(
-                        if (isTurnActive) R.string.rich_chat_send_steer
-                        else R.string.rich_chat_send_message,
-                    ),
-                    modifier = Modifier.size(18.dp),
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (canSend) colors.foreground else colors.default.copy(alpha = 0.6f)),
+                ) {
+                    Icon(
+                        PoracodeIcons.Send,
+                        tint = if (canSend) colors.background else colors.muted.copy(alpha = 0.6f),
+                        contentDescription = stringResource(
+                            if (isTurnActive) R.string.rich_chat_send_steer
+                            else R.string.rich_chat_send_message,
+                        ),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }

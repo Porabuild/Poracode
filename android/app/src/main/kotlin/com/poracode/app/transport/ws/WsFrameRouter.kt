@@ -78,9 +78,9 @@ class WsFrameRouter(
                     return
                 }
                 if (toDeliver != null && state.generationGate.isCurrent(gen)) {
-                    state.listenerRef.get()?.onMessage(toDeliver)
+                    val applied = state.listenerRef.get()?.onEvent(toDeliver) ?: false
                     synchronized(state.cursorLock) {
-                        if (state.generationGate.isCurrent(gen) && !state.cursor.resyncPending) {
+                        if (applied && state.generationGate.isCurrent(gen) && !state.cursor.resyncPending) {
                             state.cursor.markEventApplied(toDeliver.seq)
                         }
                     }

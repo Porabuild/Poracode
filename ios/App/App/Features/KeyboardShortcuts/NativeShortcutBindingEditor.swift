@@ -48,7 +48,11 @@ struct NativeShortcutBindingEditor: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(NativeShortcutStrings.cancel, systemImage: "xmark") { dismiss() }
+          PoracodeToolbarIconButton(
+            title: NativeShortcutStrings.cancel,
+            systemImage: "xmark",
+            color: .primary
+          ) { dismiss() }
         }
         if recording {
           ToolbarItem(placement: .bottomBar) {
@@ -64,6 +68,7 @@ struct NativeShortcutBindingEditor: View {
       }
       .poracodeUseKeyboardLayoutGuide()
     }
+    .tint(Color.primary)
     .nativeCommands(identity: target.id.uuidString, blocksParentActions: true)
   }
 

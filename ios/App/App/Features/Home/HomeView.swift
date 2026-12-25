@@ -192,7 +192,7 @@ struct HomeView: View {
         }
       }
       .padding(.horizontal, 12)
-      .safeAreaPadding(.top, 8)
+      .safeAreaPadding(.top, 52)
       .zIndex(100)
     }
     .animation(.snappy(duration: 0.25), value: remoteNotifications.banner?.id)

@@ -54,6 +54,26 @@ struct RichChatTimelineView: View {
     let activityTailID = projection?.activityTailID
     let actions = timelineActions(for: projection)
     let displayedTurns = controller.state.displayedCompletedTurns(in: projection)
+    let rawAnchorByDisplayedAnchor: [String: String] = {
+      guard !isBusy, !isRefreshing, requestFork != nil, !displayedTurns.isEmpty else {
+        return [:]
+      }
+      let rawAnchorByStart = Dictionary(
+        controller.state.completedTurns.compactMap { turn in
+          turn.anchorItemID.map { (turn.startedAtMilliseconds, $0) }
+        },
+        uniquingKeysWith: { first, _ in first }
+      )
+      return Dictionary(
+        displayedTurns.compactMap { displayTurn in
+          guard let displayAnchor = displayTurn.anchorItemID,
+            let rawAnchor = rawAnchorByStart[displayTurn.startedAtMilliseconds]
+          else { return nil }
+          return (displayAnchor, rawAnchor)
+        },
+        uniquingKeysWith: { first, _ in first }
+      )
+    }()
     let boundaryIndex = controller.state.completedTurns.firstIndex { $0.anchorItemID == forkBoundaryItemID }
     let displayedBoundary = boundaryIndex.flatMap { displayedTurns.indices.contains($0) ? displayedTurns[$0].anchorItemID : nil } ?? forkBoundaryItemID
     ScrollViewReader { proxy in
@@ -84,16 +104,13 @@ struct RichChatTimelineView: View {
               // completed reply; keep this per-entry button only for entries
               // that have no forkable assistant message (e.g. tool-only turns).
               if !isBusy, !isRefreshing, !actions.entryOffersInlineFork(entry), let requestFork,
-                let displayTurn = controller.state.displayedCompletedTurns(in: projection)
-                  .first(where: { entry.rootItemIDs.contains($0.anchorItemID ?? "") }),
-                let rawAnchor = controller.state.completedTurns
-                  .first(where: { $0.startedAtMilliseconds == displayTurn.startedAtMilliseconds })?.anchorItemID
+                let rawAnchor = entry.rootItemIDs.lazy.compactMap({ rawAnchorByDisplayedAnchor[$0] }).first
               {
                 Button {
                   requestFork(rawAnchor)
                 } label: {
                   Label { Text(RichChatMessageActionStrings.forkAction) } icon: { RichChatIcon(.fork) }
-                    .frame(minWidth: 32, minHeight: 28)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)

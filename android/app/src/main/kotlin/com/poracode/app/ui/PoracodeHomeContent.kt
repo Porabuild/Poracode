@@ -63,14 +63,31 @@ internal fun HomeDestinationScreenContent(
     androidx.compose.runtime.LaunchedEffect(state.hostCatalog.selectedConnectionId, state.openThreadId) {
         onRefreshModelVisibility()
     }
+    val visibleThreads = androidx.compose.runtime.remember(
+        state.hostCatalog.hosts,
+        state.hostCatalog.selectedConnectionId,
+        state.snapshot,
+        state.hostSnapshots,
+        excludedProjectIds,
+    ) {
+        session.unifiedThreads().filter { item ->
+            item.project.id !in excludedProjectIds[item.connectionId.value].orEmpty()
+        }
+    }
+    val visibleShortcuts = androidx.compose.runtime.remember(
+        deviceSettingsState.homeShortcutOrder,
+        deviceSettingsState.hiddenHomeShortcuts,
+    ) {
+        deviceSettingsState.homeShortcutOrder.filterNot {
+            it in deviceSettingsState.hiddenHomeShortcuts
+        }
+    }
     HomeScreen(
         providerUsageControl = providerUsageControl,
         userHiddenModels = userHiddenModels,
         onRefreshModelVisibility = onRefreshModelVisibility,
         state = state,
-        threads = session.unifiedThreads().filter { item ->
-            item.project.id !in excludedProjectIds[item.connectionId.value].orEmpty()
-        },
+        threads = visibleThreads,
         onRefresh = session::refreshSnapshot,
         onAckGlobalError = session::clearGlobalError,
         onReconnect = session::reconnectSelectedHost,
@@ -164,9 +181,7 @@ internal fun HomeDestinationScreenContent(
         ),
         pushState = pushState,
         onPushAction = onPushAction,
-        visibleShortcuts = deviceSettingsState.homeShortcutOrder.filterNot {
-            it in deviceSettingsState.hiddenHomeShortcuts
-        },
+        visibleShortcuts = visibleShortcuts,
         pinnedSettingsShortcuts = deviceSettingsState.pinnedSettingsShortcuts,
         terminalTextSizeSp = deviceSettingsState.agentTerminalTextSizeSp,
         notificationBanner = notificationBanner,

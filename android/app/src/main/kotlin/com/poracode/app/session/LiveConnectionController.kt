@@ -33,6 +33,7 @@ class LiveConnectionController(
     private val state: () -> AppSession.UiState,
     private val updateState: ((AppSession.UiState) -> AppSession.UiState) -> Unit,
     private val deliverServerMessage: (RemoteWebSocketServerMessage) -> Unit,
+    private val deliverServerEventApplied: ((RemoteWebSocketServerMessage.Event) -> Boolean)? = null,
     private val requestResync: (String) -> Unit,
     private val interestEpoch: InterestEpochGate,
     private val onAuthoritativeBaseline: () -> Unit = {}, private val onLiveSocketInstalled: () -> Unit = {},
@@ -396,6 +397,15 @@ class LiveConnectionController(
                 if (!isCurrentLiveSocket(webSocket, socket, owner, bindSessionGen, sockId)) return
                 if (!lifecycleGate.isForeground) return
                 deliverServerMessage(message)
+            }
+
+            override fun onEvent(event: RemoteWebSocketServerMessage.Event): Boolean {
+                if (!isCurrentLiveSocket(webSocket, socket, owner, bindSessionGen, sockId)) return false
+                if (!lifecycleGate.isForeground) return false
+                return deliverServerEventApplied?.invoke(event) ?: run {
+                    deliverServerMessage(event)
+                    true
+                }
             }
 
             override fun onResyncRequired(reason: String) {

@@ -9,13 +9,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
@@ -23,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -43,7 +45,8 @@ internal fun HomeQuickComposeSheetShell(
     val backModifier = rememberPredictiveBackModifier(onBack = onDismiss)
     val scrimInteraction = remember { MutableInteractionSource() }
     val colors = PoracodeTheme.colors
-    Box(Modifier.fillMaxSize().then(backModifier)) {
+    val dismissLabel = stringResource(R.string.thread_lifecycle_close)
+    Box(Modifier.fillMaxSize()) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -51,6 +54,7 @@ internal fun HomeQuickComposeSheetShell(
                 .clickable(
                     interactionSource = scrimInteraction,
                     indication = null,
+                    onClickLabel = dismissLabel,
                     onClick = onDismiss,
                 ),
         )
@@ -63,6 +67,7 @@ internal fun HomeQuickComposeSheetShell(
         val surfaceModifier = if (centeredModal) {
             Modifier
                 .align(Alignment.Center)
+                .then(backModifier)
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
@@ -72,6 +77,7 @@ internal fun HomeQuickComposeSheetShell(
         } else {
             Modifier
                 .align(Alignment.BottomCenter)
+                .then(backModifier)
                 .statusBarsPadding()
                 .fillMaxWidth()
         }
@@ -97,9 +103,16 @@ internal fun HomeQuickComposeSheetShell(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .height(1.dp)
-                            .background(colors.hairline),
-                    )
+                            .padding(top = 10.dp, bottom = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(CircleShape)
+                                .background(colors.hairline),
+                        )
+                    }
                 }
                 Column(
                     modifier = Modifier.padding(

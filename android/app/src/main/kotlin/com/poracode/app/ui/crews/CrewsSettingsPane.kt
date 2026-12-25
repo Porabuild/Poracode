@@ -320,7 +320,7 @@ private fun SavedCrewCard(
                 icon = PoracodeIcons.Star,
                 contentDescription = stringResource(R.string.crews_favorite),
                 enabled = canWrite,
-                tint = if (crew.favorite) colors.accent else colors.muted,
+                tint = if (crew.favorite) colors.warning else colors.muted,
                 onClick = onToggleFavorite,
             )
             PoracodeIconButton(
@@ -392,7 +392,7 @@ internal fun SavedCrewPickerSheet(
                                 Text(
                                     crew.name,
                                     style = PoracodeTextStyles.sheetTitle,
-                                    color = if (selected) colors.accent else colors.foreground,
+                                    color = colors.foreground,
                                 )
                                 Text(
                                     "${crewMemberDisplaySummary(crew.lead.agentKind, crew.lead.model, agents)} · ${stringResource(R.string.rich_chat_crew_helpers_count, crew.helperCount)}",

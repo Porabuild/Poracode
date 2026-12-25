@@ -20,6 +20,19 @@ struct ProjectFileDetailView: View {
   @State private var showsFindReplace = false
   @State private var findQuery = ""
   @State private var replaceQuery = ""
+  @State private var decodedBinaryMedia: DecodedBinaryMedia?
+  @State private var decodedBinaryKey: BinaryMediaKey?
+
+  private struct BinaryMediaKey: Equatable, Sendable {
+    let path: String
+    let base64: String?
+  }
+
+  private enum DecodedBinaryMedia: @unchecked Sendable {
+    case pdf(PDFDocument)
+    case image(UIImage)
+    case none
+  }
 
   var body: some View {
     Group {
@@ -70,7 +83,43 @@ struct ProjectFileDetailView: View {
       showsFindReplace = false
       findQuery = ""
       replaceQuery = ""
+      decodedBinaryMedia = nil
+      decodedBinaryKey = nil
     }
+    .task(id: binaryPreviewKey) {
+      guard let key = binaryPreviewKey, let encoded = key.base64, !encoded.isEmpty else {
+        decodedBinaryMedia = nil
+        decodedBinaryKey = nil
+        return
+      }
+      if decodedBinaryKey == key { return }
+      let path = key.path
+      let decoded: DecodedBinaryMedia = await Task.detached(priority: .userInitiated) {
+        guard let data = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
+          !data.isEmpty
+        else { return .none }
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        if ext == "pdf", let document = PDFDocument(data: data) {
+          return .pdf(document)
+        }
+        if let image = UIImage(data: data) {
+          return .image(image)
+        }
+        return .none
+      }.value
+      guard !Task.isCancelled else { return }
+      decodedBinaryKey = key
+      decodedBinaryMedia = decoded
+    }
+  }
+
+  private var binaryPreviewKey: BinaryMediaKey? {
+    guard let entry = selectedEntry,
+      let result = controller.fileRead.value,
+      result.path == entry.path,
+      result.status == .binary
+    else { return nil }
+    return BinaryMediaKey(path: result.path, base64: result.contentBase64)
   }
 
   @ViewBuilder
@@ -103,8 +152,25 @@ struct ProjectFileDetailView: View {
         readOnlyContent(result.content ?? "")
       }
     case .binary:
-      if let media = binaryMediaContent(for: result) {
-        media
+      if decodedBinaryKey == BinaryMediaKey(path: result.path, base64: result.contentBase64),
+        let media = decodedBinaryMedia
+      {
+        switch media {
+        case .pdf(let document):
+          ProjectPDFPreviewView(document: document)
+            .accessibilityIdentifier("native-e2e.project-file.pdf-preview")
+        case .image(let image):
+          ProjectImagePreviewView(image: image, title: selectedEntry?.name ?? result.path)
+            .accessibilityIdentifier("native-e2e.project-file.image-preview")
+        case .none:
+          unavailableFile(
+            ProjectWorkspaceStrings.binaryFile,
+            description: ProjectWorkspaceStrings.binaryFileDescription,
+            systemImage: "doc.zipper"
+          )
+        }
+      } else if result.contentBase64?.isEmpty == false {
+        ProjectWorkspaceLoadingView()
       } else {
         unavailableFile(
           ProjectWorkspaceStrings.binaryFile,
@@ -172,34 +238,6 @@ struct ProjectFileDetailView: View {
       Text(description)
     }
   }
-
-  private func binaryMediaContent(for result: ProjectFileReadResult) -> AnyView? {
-    guard let encoded = result.contentBase64, !encoded.isEmpty,
-      let data = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
-      !data.isEmpty
-    else { return nil }
-
-    let ext = URL(fileURLWithPath: result.path).pathExtension.lowercased()
-    if ext == "pdf", let document = PDFDocument(data: data) {
-      return AnyView(
-        ProjectPDFPreviewView(document: document)
-          .accessibilityIdentifier("native-e2e.project-file.pdf-preview")
-      )
-    }
-    if Self.imageExtensions.contains(ext) || UIImage(data: data) != nil,
-      let image = UIImage(data: data)
-    {
-      return AnyView(
-        ProjectImagePreviewView(image: image, title: selectedEntry?.name ?? result.path)
-          .accessibilityIdentifier("native-e2e.project-file.image-preview")
-      )
-    }
-    return nil
-  }
-
-  private static let imageExtensions: Set<String> = [
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic", "heif", "tif", "tiff",
-  ]
 
   @ToolbarContentBuilder
   private var editorToolbar: some ToolbarContent {

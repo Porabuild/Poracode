@@ -2,6 +2,7 @@ package com.poracode.app.ui.hosts
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -28,7 +29,6 @@ import com.poracode.app.model.ClientConnectionId
 import com.poracode.app.session.AppSession
 import com.poracode.app.session.HostUiCatalog
 import com.poracode.app.transport.RemoteWebSocketClient
-import com.poracode.app.ui.components.PoracodeHazeHost
 import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodePaneHeader
 import com.poracode.app.ui.components.PoracodeTopAppBar
@@ -155,48 +155,46 @@ fun HostSwitcherScreen(
                     )
                 },
             ) { padding ->
-                PoracodeHazeHost { backdrop ->
-                    Box(Modifier.fillMaxSize().padding(padding)) {
-                        if (showAdd) {
-                            AddHostPanel(
-                                onPair = { input ->
-                                    savedSecondaryNotice = false
-                                    onPair(input)
-                                },
-                                onScan = { showScanner = true },
-                                pairingBusy = pairingBusy,
-                                pairingError = pairingError,
-                                onDismissError = onDismissPairingError,
-                                savedNotice = if (savedSecondaryNotice) {
-                                    stringResource(R.string.hosts_saved_secondary_notice)
+                Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                    if (showAdd) {
+                        AddHostPanel(
+                            onPair = { input ->
+                                savedSecondaryNotice = false
+                                onPair(input)
+                            },
+                            onScan = { showScanner = true },
+                            pairingBusy = pairingBusy,
+                            pairingError = pairingError,
+                            onDismissError = onDismissPairingError,
+                            savedNotice = if (savedSecondaryNotice) {
+                                stringResource(R.string.hosts_saved_secondary_notice)
+                            } else {
+                                null
+                            },
+                            onDismissSavedNotice = {
+                                savedSecondaryNotice = false
+                                showAdd = false
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        HostList(
+                            catalog = catalog,
+                            selectedDetail = selectedDetail,
+                            inSplitSidebar = false,
+                            selectedConnectionState = selectedConnectionState,
+                            onTapHost = { host ->
+                                if (host.connectionId != catalog.selectedConnectionId) {
+                                    selectHost(host.connectionId)
                                 } else {
-                                    null
-                                },
-                                onDismissSavedNotice = {
-                                    savedSecondaryNotice = false
-                                    showAdd = false
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            HostList(
-                                catalog = catalog,
-                                selectedDetail = selectedDetail,
-                                inSplitSidebar = false,
-                                selectedConnectionState = selectedConnectionState,
-                                onTapHost = { host ->
-                                    if (host.connectionId != catalog.selectedConnectionId) {
-                                        selectHost(host.connectionId)
-                                    } else {
-                                        actionSheetHostId = host.connectionId.value
-                                    }
-                                },
-                                onLongPressHost = { host ->
                                     actionSheetHostId = host.connectionId.value
-                                },
-                                modifier = Modifier.fillMaxSize().then(backdrop),
-                            )
-                        }
+                                }
+                            },
+                            onLongPressHost = { host ->
+                                actionSheetHostId = host.connectionId.value
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
             }

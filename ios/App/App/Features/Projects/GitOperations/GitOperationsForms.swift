@@ -56,7 +56,11 @@ struct GitOperationsFormView: View {
       .navigationTitle(title)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(GitOperationsStrings.cancel, systemImage: "xmark") { dismiss() }
+          PoracodeToolbarIconButton(
+            title: GitOperationsStrings.cancel,
+            systemImage: "xmark",
+            color: .primary
+          ) { dismiss() }
         }
         ToolbarItem(placement: .confirmationAction) {
           Button(GitOperationsStrings.add, systemImage: "plus") {
@@ -68,6 +72,7 @@ struct GitOperationsFormView: View {
         }
       }
     }
+    .tint(Color.primary)
   }
 
   private var title: String {

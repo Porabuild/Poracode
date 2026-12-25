@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -35,8 +36,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -205,23 +207,29 @@ internal fun RichChatFindBar(
         val caseChipShape = RoundedCornerShape(6.dp)
         Box(
             modifier = Modifier
-                .clip(caseChipShape)
-                .background(if (matchCase) colors.foreground else Color.Transparent)
-                .border(1.dp, if (matchCase) colors.foreground else colors.hairlineSoft, caseChipShape)
+                .minimumInteractiveComponentSize()
                 .clickable(role = Role.Switch, onClick = onToggleMatchCase)
                 .semantics {
                     contentDescription = matchCaseDesc
-                    selected = matchCase
-                }
-                .padding(horizontal = 6.dp, vertical = 3.dp),
+                    toggleableState = ToggleableState(matchCase)
+                },
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = "Aa",
-                style = PoracodeTextStyles.monoMeta.copy(fontWeight = FontWeight.SemiBold),
-                color = if (matchCase) colors.background else colors.muted,
-                maxLines = 1,
-            )
+            Box(
+                modifier = Modifier
+                    .clip(caseChipShape)
+                    .background(if (matchCase) colors.foreground else Color.Transparent)
+                    .border(1.dp, if (matchCase) colors.foreground else colors.hairlineSoft, caseChipShape)
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Aa",
+                    style = PoracodeTextStyles.monoMeta.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (matchCase) colors.background else colors.muted,
+                    maxLines = 1,
+                )
+            }
         }
         if (query.isNotBlank()) {
             Text(

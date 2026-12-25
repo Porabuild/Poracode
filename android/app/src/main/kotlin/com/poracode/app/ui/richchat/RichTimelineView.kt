@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -100,22 +101,30 @@ fun RichTimelineView(
         RichTimeline.resolveCompletedTurnAnchors(transcript.completedTurns, projection)
     }
     val timeFormatter = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
-    val lastVisibleItemId = entries.lastOrNull()?.let { entry ->
-        when (entry) {
-            is RichTimelineEntry.Item -> entry.node.item.id
-            is RichTimelineEntry.Group -> entry.members.lastOrNull()?.item?.id
+    val lastVisibleItemId = remember(entries) {
+        entries.lastOrNull()?.let { entry ->
+            when (entry) {
+                is RichTimelineEntry.Item -> entry.node.item.id
+                is RichTimelineEntry.Group -> entry.members.lastOrNull()?.item?.id
+            }
         }
     }
-    val canTruncateItem: (String) -> Boolean = { itemId ->
-        RichChatUiLogic.canTruncate(itemId, lastVisibleItemId)
+    val canTruncateItem: (String) -> Boolean = remember(lastVisibleItemId) {
+        { itemId -> RichChatUiLogic.canTruncate(itemId, lastVisibleItemId) }
     }
     val colors = PoracodeTheme.colors
-    val boundaryTurnIndex = transcript.completedTurns.indexOfFirst { it.anchorItemId == forkBoundaryItemId }
-    val displayedBoundary = displayedTurns.getOrNull(boundaryTurnIndex)?.anchorItemId ?: forkBoundaryItemId
-    val boundaryIndex = transcript.itemsInOrder.indexOfFirst { it.id == forkBoundaryItemId }
-    val inheritedIds = if (forkBoundaryItemId == null) emptySet() else {
-        transcript.itemsInOrder.take(if (boundaryIndex < 0) transcript.itemsInOrder.size else boundaryIndex + 1)
-            .map { it.id }.toSet()
+    val displayedBoundary = remember(transcript.completedTurns, displayedTurns, forkBoundaryItemId) {
+        val boundaryTurnIndex = transcript.completedTurns.indexOfFirst { it.anchorItemId == forkBoundaryItemId }
+        displayedTurns.getOrNull(boundaryTurnIndex)?.anchorItemId ?: forkBoundaryItemId
+    }
+    val inheritedIds = remember(transcript.itemsInOrder, forkBoundaryItemId) {
+        if (forkBoundaryItemId == null) {
+            emptySet()
+        } else {
+            val boundaryIndex = transcript.itemsInOrder.indexOfFirst { it.id == forkBoundaryItemId }
+            transcript.itemsInOrder.take(if (boundaryIndex < 0) transcript.itemsInOrder.size else boundaryIndex + 1)
+                .map { it.id }.toSet()
+        }
     }
     val listState = rememberSaveable(threadKey, saver = LazyListState.Saver) { LazyListState() }
     val timelineDescription = stringResource(R.string.rich_chat_timeline_description)
@@ -226,9 +235,23 @@ fun RichTimelineView(
                             }
                         }
                     }
-                    entries.forEach { entry ->
+                    items(
+                        items = entries,
+                        key = { entry ->
+                            when (entry) {
+                                is RichTimelineEntry.Item -> entry.node.item.id
+                                is RichTimelineEntry.Group -> entry.stableId
+                            }
+                        },
+                        contentType = { entry ->
+                            when (entry) {
+                                is RichTimelineEntry.Item -> "item:${entry.node.item.type}"
+                                is RichTimelineEntry.Group -> "group"
+                            }
+                        },
+                    ) { entry ->
                         when (entry) {
-                            is RichTimelineEntry.Item -> item(key = entry.node.item.id) {
+                            is RichTimelineEntry.Item -> {
                                 val turnTimestamp = completedTurnTimestamp(entry, displayedTurns, timeFormatter)
                                 Column {
                                     RichTimelineAdvisoryChrome(
@@ -262,7 +285,7 @@ fun RichTimelineView(
                                     }
                                 }
                             }
-                            is RichTimelineEntry.Group -> item(key = entry.stableId) {
+                            is RichTimelineEntry.Group -> {
                                 Column {
                                     RichTimelineGroup(
                                         group = entry,

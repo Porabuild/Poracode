@@ -20,6 +20,7 @@ const STATEFUL_PROCEDURES = new Set<RemoteProcedureName>([
   "gitStage",
   "readProjectFile",
   "listFileCheckpoints",
+  "listProjectRepositories",
   "listProjectTree",
   "getGitStatus",
   "gitProjectSnapshot",

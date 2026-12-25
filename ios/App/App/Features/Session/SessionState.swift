@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Canonical session phase surface observed by screens.
 enum SessionPhase: Equatable, Sendable {
@@ -104,7 +105,8 @@ struct BrowserForwardRefreshPending: Equatable, Sendable {
 
 /// Mutable session domain state owned by `AppSession` and mutated by focused controllers.
 @MainActor
-struct SessionRuntimeState {
+@Observable
+final class SessionRuntimeState {
     struct HostSelectionAttempt: Sendable, Equatable {
         let connectionID: ClientConnectionID
         let ownerEpoch: Int
@@ -161,7 +163,7 @@ struct SessionRuntimeState {
     /// Pending deep-link pairing (host only in UI; credential memory-only).
     var pendingPairing: RemotePairingPending?
     /// QR `#fp=` for the pending candidate; not part of the generated pending struct.
-    var pendingCertFingerprint: String?
+    @ObservationIgnored var pendingCertFingerprint: String?
 
     var api: (any SessionRemoteAPI)?
     var webSocket: (any SessionLiveSocket)?
@@ -169,23 +171,23 @@ struct SessionRuntimeState {
     var lastSeenSeq: Int = 0
     /// Event-stream epoch the selected socket's cursor is bound to (`eventEpoch=v1`),
     /// so a replacement socket resumes with it; nil while unbound.
-    var lastSeenEpoch: String?
+    @ObservationIgnored var lastSeenEpoch: String?
     /// Sequence advertised by the latest socket `ready` frame. Events at or
     /// below this boundary are replay, so transient user alerts are not shown.
-    var socketReplayCeiling: Int = 0
+    @ObservationIgnored var socketReplayCeiling: Int = 0
 
-    var isBootstrapping = false
+    @ObservationIgnored var isBootstrapping = false
     /// Once-per-process: SwiftUI `.task` reentry must not re-bootstrap after completion.
-    var bootstrapCompleted = false
+    @ObservationIgnored var bootstrapCompleted = false
     var isResyncing = false
     /// Background mid-resync left an authoritative refresh requirement for next foreground.
     var needsAuthoritativeRefresh = false
 
     var operationOwner = SessionOperationOwner()
-    var interestCoordinator = InterestUpdateCoordinator()
+    @ObservationIgnored var interestCoordinator = InterestUpdateCoordinator()
     var liveLifecycle = LiveSessionLifecycle()
-    var pairingTracker = RemotePairingCandidateTracker()
-    var resyncCoordinator = ResyncCoordinator()
+    @ObservationIgnored var pairingTracker = RemotePairingCandidateTracker()
+    @ObservationIgnored var resyncCoordinator = ResyncCoordinator()
     /// B4 bounded catalog state: negotiation, paints, inventory passes, pins,
     /// per-row applied-seq guard and walk ownership. In-memory only; scoped to
     /// the selected host and reset on host switch/unpair.
@@ -193,14 +195,14 @@ struct SessionRuntimeState {
     /// Replayed Git/agent/lifecycle state for the *selected* host only.
     var replay = HostReplayState()
     /// Boundary buffer for sequenced events arriving during a snapshot/resync install.
-    var replayInstallBuffer = ReplayInstallBuffer()
+    @ObservationIgnored var replayInstallBuffer = ReplayInstallBuffer()
     /// Monotonic install identity; a stale install can never commit or take the buffer.
-    var replayInstallGeneration: UInt64 = 0
-    var gitInterestCoordinator = GitStateInterestCoordinator()
+    @ObservationIgnored var replayInstallGeneration: UInt64 = 0
+    @ObservationIgnored var gitInterestCoordinator = GitStateInterestCoordinator()
     /// Explicit Git-state interests requested by a UI surface (PR detail, PR list).
-    var explicitGitInterests: [GitStateInterest] = []
+    @ObservationIgnored var explicitGitInterests: [GitStateInterest] = []
     /// In-flight resync attempt identity (separate from retry scheduling task).
-    var resyncAttemptId: UInt64 = 0
+    @ObservationIgnored var resyncAttemptId: UInt64 = 0
 
     var workGeneration: Int { operationOwner.workGeneration }
 
@@ -223,7 +225,7 @@ struct SessionRuntimeState {
     /// stamped with the current online epoch (so a result can never outlive
     /// the online session it was fetched in). A nil connection or descriptor
     /// clears the slot.
-    mutating func noteBrowserForwardEntry(
+    func noteBrowserForwardEntry(
         _ descriptor: RemoteEnvironmentDescriptor?, connectionID: ClientConnectionID?
     ) {
         guard let connectionID else {
@@ -258,19 +260,19 @@ struct SessionRuntimeState {
     /// failure, stop): retained handshake authority is dropped immediately so
     /// browser entry reads closed for the remainder of this connection
     /// attempt. Raw list/start/stop never consult this.
-    mutating func invalidateBrowserForwardAuthority() {
+    func invalidateBrowserForwardAuthority() {
         browserForwardEntry = nil
     }
 
     /// The selected host's socket reached `.online` again: open a new epoch
     /// and drop everything captured before it. The caller then refetches the
     /// environment exactly once for this epoch (the reconnect funnel).
-    mutating func beginBrowserForwardOnlineEpoch() {
+    func beginBrowserForwardOnlineEpoch() {
         browserForwardOnlineEpoch &+= 1
         browserForwardEntry = nil
     }
 
-    mutating func resetForUnpair() {
+    func resetForUnpair() {
         api = nil
         accessToken = nil
         profile = nil

@@ -1,5 +1,7 @@
 package com.poracode.app.ui.terminal
 
+import kotlinx.coroutines.flow.conflate
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
@@ -86,8 +88,23 @@ fun RichTerminalPane(
     var document by remember(buffer) {
         mutableStateOf(TerminalRenderedDocument(emptyList(), emptyList(), 0L))
     }
-    LaunchedEffect(transcript, transcriptFromCursor, columnChanges, generationBoundaries, generationBanner, buffer) {
-        document = buffer.update(transcript, transcriptFromCursor, columnChanges, generationBoundaries, generationBanner)
+    val latestProjectionInputs = androidx.compose.runtime.rememberUpdatedState(
+        TerminalProjectionInputs(transcript, transcriptFromCursor, columnChanges, generationBoundaries, generationBanner),
+    )
+    LaunchedEffect(buffer) {
+        androidx.compose.runtime.snapshotFlow { latestProjectionInputs.value }
+            .conflate()
+            .collect { inputs ->
+                document = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    buffer.update(
+                        inputs.transcript,
+                        inputs.fromCursor,
+                        inputs.columnChanges,
+                        inputs.boundaries,
+                        inputs.banner,
+                    )
+                }
+            }
     }
     LaunchedEffect(runtime.terminal) {
         runtime.terminal.queryReplies.collect { reply ->
@@ -255,15 +272,23 @@ fun RichTerminalPane(
                     .semantics { contentDescription = outputDescription }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
-                itemsIndexed(document.styledLines, key = { index, _ -> index }) { index, runs ->
-                    Text(
-                        text = terminalLineAnnotatedString(
+                itemsIndexed(
+                    items = document.styledLines,
+                    key = { index, _ -> index },
+                    contentType = { _, _ -> "terminal-line" },
+                ) { index, runs ->
+                    val plainLine = document.lines.getOrElse(index) { "" }
+                    val styledText = remember(runs, plainLine, terminalForeground, terminalBackground, colors.isDark) {
+                        terminalLineAnnotatedString(
                             runs = runs,
-                            plainLine = document.lines.getOrElse(index) { "" },
+                            plainLine = plainLine,
                             defaultForeground = terminalForeground,
                             defaultBackground = terminalBackground,
                             isDark = colors.isDark,
-                        ),
+                        )
+                    }
+                    Text(
+                        text = styledText,
                         fontFamily = terminalFontFamily,
                         fontSize = textSizeSp.sp,
                         lineHeight = (textSizeSp + 5).sp,
@@ -327,3 +352,11 @@ internal fun canStartProjectTerminal(
     hasTerminalLease: Boolean,
     hasProjectLocation: Boolean,
 ): Boolean = canOperate && !busy && !hasTerminalLease && hasProjectLocation
+
+private data class TerminalProjectionInputs(
+    val transcript: String,
+    val fromCursor: Long,
+    val columnChanges: List<com.poracode.remote.v3.generated.TerminalCursorColumnChange>,
+    val boundaries: List<com.poracode.remote.v3.generated.TerminalCursorGenerationBoundary>,
+    val banner: String,
+)

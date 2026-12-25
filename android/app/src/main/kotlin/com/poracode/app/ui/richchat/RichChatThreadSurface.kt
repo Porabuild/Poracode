@@ -44,7 +44,6 @@ import com.poracode.app.chat.RichContextUsage
 import com.poracode.app.model.RemoteGitSummary
 import com.poracode.app.ui.components.ModalOverlaySide
 import com.poracode.app.ui.components.PanelResizeSide
-import com.poracode.app.ui.components.PoracodeHazeHost
 import com.poracode.app.ui.components.PoracodeModalSideOverlay
 import com.poracode.app.ui.components.PoracodePaneContainer
 import com.poracode.app.ui.components.PoracodePanelResizeHandle
@@ -124,8 +123,9 @@ internal fun RichChatThreadSurface(
         var footerHeight by remember { mutableStateOf(0.dp) }
 
         val chatPaneBody: @Composable () -> Unit = {
-            PoracodeHazeHost { backdrop ->
-                if (isTabletopSplit) {
+            // Standard chat renders composer and chips in an opaque footer below the transcript,
+            // so Haze backdrop capture would incur continuous blur overdraw with no translucent overlap.
+            if (isTabletopSplit) {
                     Column(Modifier.fillMaxSize().background(containerColor)) {
                         Column(
                             modifier = Modifier
@@ -147,7 +147,7 @@ internal fun RichChatThreadSurface(
                                         PaddingValues(0.dp),
                                         RichChatThreadLayout(
                                             compact = compact,
-                                            backdrop = backdrop,
+                                            backdrop = Modifier,
                                             composerClearance = 12.dp,
                                             inspectorOpen = false,
                                         ),
@@ -215,7 +215,7 @@ internal fun RichChatThreadSurface(
                                         PaddingValues(0.dp),
                                         RichChatThreadLayout(
                                             compact = compact,
-                                            backdrop = backdrop,
+                                            backdrop = Modifier,
                                             composerClearance = 0.dp,
                                             inspectorOpen = showsInspector,
                                         ),
@@ -265,7 +265,6 @@ internal fun RichChatThreadSurface(
                             }
                         }
                     }
-                }
             }
         }
 

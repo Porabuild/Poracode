@@ -259,6 +259,7 @@ struct RichChatComposerView: View {
     let sentConfiguration = configuration
     let input = RichChatSendInput(prompt: text, config: sentConfiguration.richChatObject,
       segments: outgoingSegments, userMessageItemID: "user-\(UUID().uuidString.lowercased())")
+    let submittedDraft = draft
     let resume = resumeContext
     Task {
       guard await declinePendingApproval() else {
@@ -275,7 +276,9 @@ struct RichChatComposerView: View {
         if !succeeded { succeeded = await resume.relaunchRefused(input, sentConfiguration) }
       }
       if succeeded {
-        draft = ""
+        if draft == submittedDraft {
+          draft = ""
+        }
         attachments = []
         skills = []
         mcps = []

@@ -135,7 +135,7 @@ private struct SettingsSearchExclusionsEditor: View {
           } label: {
             Label(SettingsUIStrings.searchAddPattern, systemImage: "plus")
               .labelStyle(.iconOnly)
-              .frame(minWidth: 32, minHeight: 28)
+              .frame(minWidth: 44, minHeight: 44)
               .contentShape(Rectangle())
           }
           .buttonStyle(.borderless)

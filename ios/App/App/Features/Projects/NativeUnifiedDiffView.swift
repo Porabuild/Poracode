@@ -23,6 +23,7 @@ struct NativeUnifiedDiffView: View {
   var annotationContext: NativeDiffAnnotationContext? = nil
 
   @State private var annotationTarget: NativeDiffAnnotationTarget?
+  @ScaledMetric(relativeTo: .caption) private var lineNumberWidth: CGFloat = 32
 
   private let files: [NativeUnifiedDiffFile]
 
@@ -113,10 +114,10 @@ struct NativeUnifiedDiffView: View {
       HStack(spacing: 4) {
         Text(oldLineNumber(line))
           .foregroundStyle(.tertiary)
-          .frame(width: 32, alignment: .trailing)
+          .frame(width: lineNumberWidth, alignment: .trailing)
         Text(newLineNumber(line))
           .foregroundStyle(.tertiary)
-          .frame(width: 32, alignment: .trailing)
+          .frame(width: lineNumberWidth, alignment: .trailing)
       }
       .monospacedDigit()
       highlightedText(line, language: language)

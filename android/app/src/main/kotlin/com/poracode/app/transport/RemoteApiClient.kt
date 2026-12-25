@@ -72,7 +72,12 @@ class RemoteApiClient(
     // The pin is resolved per request so a pin published after construction (pair/catalog)
     // still binds, and an unpair that drops the pin is honored on the next call; TlsCertPin
     // caches the built client per (host, port, fingerprint), so pooled connections survive.
-    private val baseClient: OkHttpClient = client.newBuilder().retryOnConnectionFailure(false).build()
+    private val baseClient: OkHttpClient =
+        if (!client.retryOnConnectionFailure) {
+            client
+        } else {
+            client.newBuilder().retryOnConnectionFailure(false).build()
+        }
 
     private fun clientForRequest(): OkHttpClient = TlsCertPin.clientForEndpoint(endpoint, baseClient)
 

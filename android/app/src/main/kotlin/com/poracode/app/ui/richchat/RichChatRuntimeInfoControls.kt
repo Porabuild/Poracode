@@ -56,14 +56,14 @@ internal fun RichDelegatedAgentsCard(
                 CircularProgressIndicator(
                     Modifier.size(18.dp),
                     strokeWidth = 2.dp,
-                    color = colors.accent,
+                    color = colors.muted,
                 )
                 Column(Modifier.weight(1f)) {
                     Text(agent.title, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
                     Text(
                         delegatedAgentLabel(agent.kind),
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.accent,
+                        color = colors.muted,
                     )
                     if (agent.activityCount > 0) {
                         Text(
@@ -172,7 +172,7 @@ internal fun RichPlanCard(
                     RichPlanStepStatus.InProgress -> CircularProgressIndicator(
                         Modifier.size(18.dp),
                         strokeWidth = 2.dp,
-                        color = colors.accent,
+                        color = colors.muted,
                     )
                     RichPlanStepStatus.Pending -> Icon(
                         PoracodeIcons.RadioButtonUnchecked,

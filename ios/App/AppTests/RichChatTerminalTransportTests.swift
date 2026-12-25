@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 
 @testable import App
@@ -314,6 +315,38 @@ final class RichChatTerminalTransportTests: XCTestCase {
     try await Task.sleep(for: .milliseconds(25))
     let calls = await connector.connectCount()
     XCTAssertEqual(calls, 1)
+  }
+
+  func testBackpressureDropBurstTriggersSingleReconnectAttempt() async throws {
+    let first = TerminalScriptedConnection(messages: [Self.ready])
+    let second = TerminalScriptedConnection(messages: [Self.ready])
+    let connector = TerminalScriptedConnector(connections: [first, second])
+    let attempts = OSAllocatedUnfairLock(initialState: [Int]())
+    let transport = RichChatTerminalWebSocketTransport(
+      connector: connector,
+      reconnectDelay: { attempt in
+        attempts.withLock { $0.append(attempt) }
+        return .zero
+      }
+    )
+    let owner = Self.owner()
+    // Keep stream alive without reading so its 128-item buffer fills and drops frames.
+    let events = await transport.richChatTerminalEvents(owner: owner)
+    let watch = try GeneratedRemoteV3Contract.richTerminalWatchMessage(
+      terminalID: "thread-1", watchID: "watch-burst"
+    )
+    try await transport.sendRichChatTerminalMessage(watch, owner: owner)
+    await first.push(Self.baseline(watchID: "watch-burst"))
+    for i in 0..<200 {
+      await first.push(
+        Data(
+          #"{"type":"terminal-output","id":"thread-1","data":"line-\#(i)\n"}"#.utf8
+        )
+      )
+    }
+    try await Self.eventually { await connector.requestedOwners().count == 2 }
+    XCTAssertEqual(attempts.withLock { $0 }, [1], "A single backpressure burst must trigger one reconnect with attempt=1")
+    withExtendedLifetime(events) {}
   }
 
   private static let ready = Data(#"{"type":"ready","seq":0}"#.utf8)

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 struct RichCompletedTurn: Sendable, Equatable {
   let startedAtMilliseconds: Int64
@@ -400,13 +401,21 @@ enum RichTimeline {
       && RichChatVideoPresentation.videos(for: node.item).isEmpty
   }
 
+  private static let isoLock = OSAllocatedUnfairLock()
+  private nonisolated(unsafe) static let isoFractional: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return f
+  }()
+  private nonisolated(unsafe) static let isoStandard: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime]
+    return f
+  }()
+
   static func epochMilliseconds(_ text: String) -> Int64? {
-    let parser = ISO8601DateFormatter()
-    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    var date = parser.date(from: text)
-    if date == nil {
-      parser.formatOptions = [.withInternetDateTime]
-      date = parser.date(from: text)
+    let date: Date? = isoLock.withLock {
+      isoFractional.date(from: text) ?? isoStandard.date(from: text)
     }
     guard let date else { return nil }
     return Int64((date.timeIntervalSince1970 * 1_000).rounded())

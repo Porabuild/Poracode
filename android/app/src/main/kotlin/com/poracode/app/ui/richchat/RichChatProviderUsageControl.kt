@@ -100,28 +100,34 @@ internal fun RichChatProviderUsageControl(
     val initial = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
     Box(
         Modifier
-            .size(32.dp)
-            .poracodeFloatingSurface(shape = CircleShape)
+            .minimumInteractiveComponentSize()
             .clickable(role = Role.Button, onClick = { expanded = true })
             .semantics { contentDescription = "$label $usageTitle" },
         contentAlignment = Alignment.Center,
     ) {
-        ProviderUsageRings(rings, usageDisplayMode)
-        Text(
-            text = initial,
-            style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
-                lineHeight = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-            ),
-            color = colors.foreground.copy(alpha = 0.82f),
-            maxLines = 1,
-        )
+        Box(
+            Modifier
+                .size(32.dp)
+                .poracodeFloatingSurface(shape = CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            ProviderUsageRings(rings, usageDisplayMode)
+            Text(
+                text = initial,
+                style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    lineHeight = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = colors.foreground.copy(alpha = 0.82f),
+                maxLines = 1,
+            )
+        }
     }
     if (expanded) {
         PoracodeSheet(onDismissRequest = { expanded = false }, title = label) {
             Column(
-                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (SettingsInformationSlot.ProviderUsage in entry?.loading.orEmpty()) {

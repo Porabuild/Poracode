@@ -41,7 +41,7 @@ internal fun RichChatSessionListingSheet(
         ) {
             when (state) {
                 RichChatListingState.Idle, RichChatListingState.Loading ->
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.accent)
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.muted)
                 RichChatListingState.Failed ->
                     PoracodeStatusBanner(
                         message = stringResource(R.string.rich_chat_session_listing_failed),

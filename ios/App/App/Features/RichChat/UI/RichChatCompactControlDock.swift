@@ -308,6 +308,8 @@ struct RichChatCompactControlDock: View {
         }
       } label: {
         Image(systemName: "pencil")
+          .frame(minWidth: 40, minHeight: 36)
+          .contentShape(Rectangle())
       }
       .poracodeSurfaceButtonStyle()
       .controlSize(.small)
@@ -317,6 +319,8 @@ struct RichChatCompactControlDock: View {
         Task { await suite.conversation.clearPendingSteer() }
       } label: {
         Image(systemName: "xmark")
+          .frame(minWidth: 40, minHeight: 36)
+          .contentShape(Rectangle())
       }
       .poracodeSurfaceButtonStyle(tint: .red)
       .controlSize(.small)

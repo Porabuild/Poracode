@@ -46,6 +46,7 @@ struct RichChatSourceFilePresentation: ViewModifier {
             closeFromKeyboard: { destination = nil }
           )
         }
+        .tint(Color.primary)
         .modifier(PoracodeRetainNavigationWhilePresented())
       }
       .modifier(PoracodeRetainNavigationWhilePresented(isPresented: destination != nil))
@@ -70,6 +71,7 @@ struct RichChatPullRequestPresentation: ViewModifier {
             }
           }
         }
+        .tint(Color.primary)
         .modifier(PoracodeRetainNavigationWhilePresented())
       }
       .modifier(PoracodeRetainNavigationWhilePresented(isPresented: destination != nil))

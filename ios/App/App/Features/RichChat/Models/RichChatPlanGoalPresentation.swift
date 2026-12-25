@@ -68,6 +68,17 @@ struct RichDelegatedAgentPresentation: Equatable, Sendable, Identifiable {
 }
 
 extension RichChatPresentation {
+  private static let abortedErrorRegex = try! NSRegularExpression(
+    pattern: #"^(?:error:\s*)?(?:aborterror:\s*)?aborted\.?$"#,
+    options: [.caseInsensitive]
+  )
+  private static let planStepLineRegex = try! NSRegularExpression(
+    pattern: #"^(?:(?:[-*+]|\d+[.)])\s+(?:\[([ xX~>])\]\s+)?|\[([ xX~>])\]\s+)(.+?)\s*$"#
+  )
+  private static let notLoggedInRegex = try! NSRegularExpression(
+    pattern: #"\bnot logged in\b"#
+  )
+
   static func latestGoal(in items: [RichRuntimeItem]) -> RichGoalPresentation? {
     guard
       let item = items.reversed().first(where: { $0.type == RichItemType.goal || $0.type == "provider_handoff" }),
@@ -116,9 +127,9 @@ extension RichChatPresentation {
         let message = item.payload?.objectValue?["message"]?.stringValue?
           .trimmingCharacters(in: .whitespacesAndNewlines),
         !message.isEmpty,
-        message.range(
-          of: #"^(?:error:\s*)?(?:aborterror:\s*)?aborted\.?$"#,
-          options: [.regularExpression, .caseInsensitive]
+        abortedErrorRegex.firstMatch(
+          in: message,
+          range: NSRange(message.startIndex..., in: message)
         ) == nil
       else { continue }
       result.append(RichRuntimeErrorPresentation(id: item.id, message: message))
@@ -244,10 +255,7 @@ extension RichChatPresentation {
       index, rawLine -> RichPlanStepPresentation? in
       let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
       guard !line.isEmpty else { return nil }
-      let pattern =
-        #"^(?:(?:[-*+]|\d+[.)])\s+(?:\[([ xX~>])\]\s+)?|\[([ xX~>])\]\s+)(.+?)\s*$"#
-      guard let expression = try? NSRegularExpression(pattern: pattern),
-        let match = expression.firstMatch(
+      guard let match = planStepLineRegex.firstMatch(
           in: line,
           range: NSRange(line.startIndex..., in: line)
         ),
@@ -275,7 +283,10 @@ extension RichChatPresentation {
       || normalized.contains("session expired")
       || normalized.contains("authentication_failed")
       || normalized.contains("oauth_org_not_allowed")
-      || normalized.range(of: #"\bnot logged in\b"#, options: .regularExpression) != nil
+      || notLoggedInRegex.firstMatch(
+        in: normalized,
+        range: NSRange(normalized.startIndex..., in: normalized)
+      ) != nil
   }
 
   private static func delegatedAgentKind(

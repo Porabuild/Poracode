@@ -283,12 +283,22 @@ private struct RichChatMarkdownTable: View {
   var body: some View {
     let columns = columnCount
     let width = max(minimumColumnWidth, viewportWidth / CGFloat(max(1, columns)))
+    let rowOffsets: [Int] = {
+      var offsets: [Int] = []
+      offsets.reserveCapacity(rows.count)
+      var running = headers.count
+      for row in rows {
+        offsets.append(running)
+        running += row.count
+      }
+      return offsets
+    }()
     ScrollViewReader { proxy in
       ScrollView(.horizontal) {
         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
           tableRow(headers, startsAt: 0, isHeader: true, columns: columns, width: width)
           ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-            tableRow(row, startsAt: headers.count + rows.prefix(index).reduce(0) { $0 + $1.count },
+            tableRow(row, startsAt: rowOffsets[index],
               isHeader: false, columns: columns, width: width)
           }
         }

@@ -84,8 +84,8 @@ internal fun SideChatPanel(
     val session = remember(threadId) { SideChatSessionStore.sessionFor(threadId) }
     val errorFallback = stringResource(R.string.side_chat_error)
     val copyLabel = stringResource(R.string.rich_chat_copy_message)
-    var resolvedApi by remember { mutableStateOf<RemoteApiClient?>(null) }
-    LaunchedEffect(Unit) { resolvedApi = hostApiProvider?.invoke() }
+    var resolvedApi by remember(hostApiProvider, threadId) { mutableStateOf<RemoteApiClient?>(null) }
+    LaunchedEffect(hostApiProvider, threadId) { resolvedApi = hostApiProvider?.invoke() }
 
     var draft by rememberSaveable(threadId) { mutableStateOf(session.pendingDraft.value) }
     LaunchedEffect(session.pendingDraft.value) {
@@ -103,9 +103,11 @@ internal fun SideChatPanel(
     LaunchedEffect(childId, resolvedApi, isRunning) {
         val api = resolvedApi ?: hostApiProvider?.invoke()?.also { resolvedApi = it } ?: return@LaunchedEffect
         if (childId == null) return@LaunchedEffect
-        while (true) {
+        if (isRunning) delay(350L)
+        SideChatSessionStore.refreshHistory(session, api)
+        while (session.running.value) {
+            delay(1_200L)
             SideChatSessionStore.refreshHistory(session, api)
-            delay(if (session.running.value) 1_200L else 4_000L)
         }
     }
 
@@ -130,7 +132,7 @@ internal fun SideChatPanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (isRunning) {
-                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.8.dp, color = colors.accent)
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.8.dp, color = colors.muted)
                 }
                 Spacer(Modifier.weight(1f))
                 if (onOpenThread != null) {
@@ -217,7 +219,6 @@ internal fun SideChatPanel(
                                         tint = colors.muted,
                                         iconSize = 14.dp,
                                         onClick = { copyToClipboard(context, copyLabel, msg.text) },
-                                        modifier = Modifier.size(32.dp),
                                     )
                                     PoracodeIconButton(
                                         icon = PoracodeIcons.NorthEast,
@@ -225,7 +226,6 @@ internal fun SideChatPanel(
                                         tint = colors.muted,
                                         iconSize = 14.dp,
                                         onClick = { onTransferToComposer(msg.text) },
-                                        modifier = Modifier.size(32.dp),
                                     )
                                 }
                             }
@@ -238,7 +238,7 @@ internal fun SideChatPanel(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.8.dp, color = colors.accent)
+                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.8.dp, color = colors.muted)
                             Text(
                                 stringResource(R.string.side_chat_starting),
                                 style = PoracodeTextStyles.rowMeta,
@@ -306,9 +306,6 @@ internal fun SideChatPanel(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(if (canSend) colors.foreground else colors.default.copy(alpha = 0.6f))
                         .clickable(enabled = canSend, role = Role.Button, onClickLabel = sendLabel) {
                             val text = draft.trim()
                             if (text.isNotEmpty()) {
@@ -327,12 +324,20 @@ internal fun SideChatPanel(
                             }
                         },
                 ) {
-                    Icon(
-                        imageVector = PoracodeIcons.Send,
-                        contentDescription = sendLabel,
-                        tint = if (canSend) colors.background else colors.muted.copy(alpha = 0.6f),
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) colors.foreground else colors.default.copy(alpha = 0.6f)),
+                    ) {
+                        Icon(
+                            imageVector = PoracodeIcons.Send,
+                            contentDescription = sendLabel,
+                            tint = if (canSend) colors.background else colors.muted.copy(alpha = 0.6f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }

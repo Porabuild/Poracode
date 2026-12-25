@@ -9,11 +9,11 @@ import android.webkit.WebMessagePort
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +39,17 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 import java.util.TimeZone
+
+@Volatile
+private var cachedMcpAppHostScript: String? = null
+
+private fun loadMcpAppHostScript(context: Context): String {
+    cachedMcpAppHostScript?.let { return it }
+    val loaded = context.assets.open("mcp-app-host.js").bufferedReader().use { it.readText() }
+        .replace("</script", "<\\/script", ignoreCase = true)
+    cachedMcpAppHostScript = loaded
+    return loaded
+}
 
 /**
  * Credential-free web view running the bundled sandbox host (`mcp-app-host.js`)
@@ -67,7 +78,7 @@ internal fun createSandboxWebView(context: Context, onHostReady: (WebView) -> Un
                 onHostReady(view)
             }
         }
-        val script = context.assets.open("mcp-app-host.js").bufferedReader().use { it.readText() }.replace("</script", "<\\/script", ignoreCase = true)
+        val script = loadMcpAppHostScript(context)
         loadDataWithBaseURL("http://localhost/", "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head><body><script>$script</script></body></html>", "text/html", "utf-8", null)
     }
 
@@ -91,17 +102,25 @@ fun RichMcpAppView(app: McpAppPresentation, runtime: RichChatSessionRuntime, fal
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
     val locale = LocalLocale.current.toLanguageTag()
-    val theme = if (isSystemInDarkTheme()) "dark" else "light"
+    val theme = if (com.poracode.app.ui.theme.PoracodeTheme.colors.isDark) "dark" else "light"
     key(selection, app.reference) {
         val owner = selection
         var height by remember { mutableStateOf(240f) }
         var unavailable by remember { mutableStateOf(false) }
         val jobs = remember { mutableMapOf<String, Job>() }
         var port by remember { mutableStateOf<WebMessagePort?>(null) }
-        val context = buildJsonObject {
-            put("theme", theme); put("platform", "mobile"); put("locale", locale)
-            put("timeZone", TimeZone.getDefault().id); put("displayMode", "inline")
-            put("availableDisplayModes", buildJsonArray { add(JsonPrimitive("inline")) })
+        val context = remember(theme, locale) {
+            buildJsonObject {
+                put("theme", theme); put("platform", "mobile"); put("locale", locale)
+                put("timeZone", TimeZone.getDefault().id); put("displayMode", "inline")
+                put("availableDisplayModes", buildJsonArray { add(JsonPrimitive("inline")) })
+            }
+        }
+        LaunchedEffect(port, context) {
+            val activePort = port ?: return@LaunchedEffect
+            runCatching {
+                activePort.postMessage(WebMessage(buildJsonObject { put("operation", "context"); put("context", context) }.toString()))
+            }
         }
         if (unavailable || owner == null) {
             Text(fallback)
@@ -155,7 +174,7 @@ fun RichMcpAppView(app: McpAppPresentation, runtime: RichChatSessionRuntime, fal
                         }
                     }
                 },
-                update = { port?.postMessage(WebMessage(buildJsonObject { put("operation", "context"); put("context", context) }.toString())) },
+                update = { },
                 onRelease = { view ->
                     runCatching { port?.postMessage(WebMessage("{\"operation\":\"close\"}")) }
                     jobs.values.toList().forEach { it.cancel() }

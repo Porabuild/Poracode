@@ -3,6 +3,7 @@ package com.poracode.app.push
 import com.poracode.app.model.EnvironmentEndpoints
 import com.poracode.app.protocol.CleartextPolicy
 import com.poracode.app.protocol.GeneratedRemoteV3Contract
+import com.poracode.app.transport.RemoteHttpClients
 import com.poracode.app.transport.TlsCertPin
 import com.poracode.app.transport.environments.EnvironmentProtocol
 import java.io.IOException
@@ -191,14 +192,16 @@ class PushHostClient(
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private const val MAX_RESPONSE_BYTES = 64L * 1024L
-        internal val DEFAULT_CLIENT = OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
-            .callTimeout(12, TimeUnit.SECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
+        internal val DEFAULT_CLIENT: OkHttpClient by lazy {
+            RemoteHttpClients.sharedBaseClient.newBuilder()
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .writeTimeout(12, TimeUnit.SECONDS)
+                .callTimeout(12, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        }
     }
 
     private fun clientForRequest(): OkHttpClient = TlsCertPin.clientForEndpoint(endpoint, client)

@@ -48,9 +48,46 @@ import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeRadius
 import com.poracode.app.ui.theme.PoracodeTheme
 
+internal object RichMarkdownMemoCache {
+    private class BoundedLruCache<K, V>(private val maxEntries: Int) {
+        private val lock = Any()
+        private val entries = object : LinkedHashMap<K, V>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+                size > maxEntries
+        }
+
+        fun getOrPut(key: K, build: () -> V): V {
+            synchronized(lock) { entries[key]?.let { return it } }
+            val value = build()
+            synchronized(lock) { entries[key] = value }
+            return value
+        }
+
+        fun clear() {
+            synchronized(lock) { entries.clear() }
+        }
+    }
+
+    private val parsed = BoundedLruCache<String, List<RichMarkdownBlock>>(128)
+    private val highlighted = BoundedLruCache<Triple<String, String?, Boolean>, androidx.compose.ui.text.AnnotatedString>(128)
+
+    fun parse(source: String): List<RichMarkdownBlock> =
+        parsed.getOrPut(source) { RichMarkdownParser.parse(source) }
+
+    fun highlight(source: String, language: String?, isDark: Boolean): androidx.compose.ui.text.AnnotatedString =
+        highlighted.getOrPut(Triple(source, language, isDark)) {
+            RichMarkdownCodeHighlighter.highlight(source, language, isDark)
+        }
+
+    fun clear() {
+        parsed.clear()
+        highlighted.clear()
+    }
+}
+
 @Composable
 internal fun RichMarkdownView(source: String, modifier: Modifier = Modifier) {
-    val blocks = remember(source) { RichMarkdownParser.parse(source) }
+    val blocks = remember(source) { RichMarkdownMemoCache.parse(source) }
     SelectionContainer {
         Column(
             modifier = modifier.fillMaxWidth(),
@@ -66,20 +103,25 @@ private fun RichMarkdownBlockView(block: RichMarkdownBlock) {
     val size = LocalChatTextSizeSp.current
     val colors = PoracodeTheme.colors
     when (block) {
-        is RichMarkdownBlock.Heading -> RichMarkdownText(
-            text = richInlineMarkdown(block.text, linkColor = colors.accent),
-            style = when (block.level) {
-                1 -> MaterialTheme.typography.headlineSmall
-                2 -> MaterialTheme.typography.titleLarge
-                else -> MaterialTheme.typography.titleMedium
-            },
-            fontSize = when (block.level) {
-                1 -> (size + 7).sp
-                2 -> (size + 4).sp
-                else -> (size + 2).sp
-            },
-            fontWeight = FontWeight.SemiBold,
-        )
+        is RichMarkdownBlock.Heading -> {
+            val formatted = remember(block.text, colors.accent) {
+                richInlineMarkdown(block.text, linkColor = colors.accent)
+            }
+            RichMarkdownText(
+                text = formatted,
+                style = when (block.level) {
+                    1 -> MaterialTheme.typography.headlineSmall
+                    2 -> MaterialTheme.typography.titleLarge
+                    else -> MaterialTheme.typography.titleMedium
+                },
+                fontSize = when (block.level) {
+                    1 -> (size + 7).sp
+                    2 -> (size + 4).sp
+                    else -> (size + 2).sp
+                },
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
         is RichMarkdownBlock.Paragraph -> MarkdownBodyText(block.text)
         is RichMarkdownBlock.FileCard -> RichChatFileCard(block.ref)
         is RichMarkdownBlock.FileCardList -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -89,25 +131,30 @@ private fun RichMarkdownBlockView(block: RichMarkdownBlock) {
         is RichMarkdownBlock.UnorderedList -> MarkdownList(block.items, ordered = false)
         is RichMarkdownBlock.Code -> MarkdownCodeBlock(block)
         is RichMarkdownBlock.Table -> MarkdownTable(block)
-        is RichMarkdownBlock.Quote -> Row(
-            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                Modifier
-                    .width(3.dp)
-                    .fillMaxHeight()
-                    .background(colors.separator, RoundedCornerShape(2.dp)),
-            )
-            RichMarkdownText(
-                text = richInlineMarkdown(block.text, linkColor = colors.accent),
-                style = MaterialTheme.typography.bodyMedium,
-                fontSize = size.sp,
-                lineHeight = (size + 6).sp,
-                fontStyle = FontStyle.Italic,
-                color = colors.muted,
-                modifier = Modifier.weight(1f).padding(vertical = 2.dp),
-            )
+        is RichMarkdownBlock.Quote -> {
+            val formatted = remember(block.text, colors.accent) {
+                richInlineMarkdown(block.text, linkColor = colors.accent)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(colors.separator, RoundedCornerShape(2.dp)),
+                )
+                RichMarkdownText(
+                    text = formatted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = size.sp,
+                    lineHeight = (size + 6).sp,
+                    fontStyle = FontStyle.Italic,
+                    color = colors.muted,
+                    modifier = Modifier.weight(1f).padding(vertical = 2.dp),
+                )
+            }
         }
     }
 }
@@ -115,15 +162,19 @@ private fun RichMarkdownBlockView(block: RichMarkdownBlock) {
 @Composable
 private fun MarkdownBodyText(text: String) {
     val size = LocalChatTextSizeSp.current
+    val accent = PoracodeTheme.colors.accent
     val citations = remember(text) { RichSourceCitationParser.extract(text) }
     val display = remember(text, citations) {
         val stripped = if (citations.isEmpty()) text else RichSourceCitationParser.stripTags(text)
         RichMathAndTaskHelper.expandInlineMath(stripped)
     }
+    val formatted = remember(display, accent) {
+        if (display.isNotBlank()) richInlineMarkdown(display, linkColor = accent) else null
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (display.isNotBlank()) {
+        if (formatted != null) {
             RichMarkdownText(
-                text = richInlineMarkdown(display, linkColor = PoracodeTheme.colors.accent),
+                text = formatted,
                 style = MaterialTheme.typography.bodyMedium,
                 fontSize = size.sp,
                 lineHeight = (size + 6).sp,
@@ -228,7 +279,7 @@ internal fun MarkdownCodeBlock(block: RichMarkdownBlock.Code, showsCopyAction: B
             }
         }
         val highlighted = remember(block.source, block.language, colors.isDark) {
-            RichMarkdownCodeHighlighter.highlight(block.source, block.language, colors.isDark)
+            RichMarkdownMemoCache.highlight(block.source, block.language, colors.isDark)
         }
         val scrollState = rememberScrollState()
         Text(
@@ -250,6 +301,16 @@ internal fun MarkdownCodeBlock(block: RichMarkdownBlock.Code, showsCopyAction: B
 private fun MarkdownTable(table: RichMarkdownBlock.Table) {
     val colors = PoracodeTheme.colors
     val columns = maxOf(table.headers.size, table.rows.maxOfOrNull(List<String>::size) ?: 0)
+    // Shared per-column widths keep headers and body cells vertically aligned.
+    val columnWidths = remember(table) {
+        List(columns) { col ->
+            val maxChars = maxOf(
+                table.headers.getOrElse(col) { "" }.length,
+                table.rows.maxOfOrNull { it.getOrElse(col) { "" }.length } ?: 0,
+            )
+            (maxChars * 7 + 28).coerceIn(112, 220).dp
+        }
+    }
     val tableShape = RoundedCornerShape(PoracodeRadius.chip)
     Column(
         modifier = Modifier
@@ -259,29 +320,37 @@ private fun MarkdownTable(table: RichMarkdownBlock.Table) {
             .border(1.dp, colors.hairlineSoft, tableShape)
             .horizontalScroll(rememberScrollState()),
     ) {
-        MarkdownTableRow(table.headers, columns, header = true)
+        MarkdownTableRow(table.headers, columnWidths, header = true)
         table.rows.forEach { row ->
             HorizontalDivider(color = colors.hairlineSoft)
-            MarkdownTableRow(row, columns, header = false)
+            MarkdownTableRow(row, columnWidths, header = false)
         }
     }
 }
 
 @Composable
-private fun MarkdownTableRow(cells: List<String>, columns: Int, header: Boolean) {
+private fun MarkdownTableRow(
+    cells: List<String>,
+    columnWidths: List<androidx.compose.ui.unit.Dp>,
+    header: Boolean,
+) {
     val colors = PoracodeTheme.colors
     Row(
         modifier = Modifier
             .background(if (header) colors.surfaceSecondary else Color.Transparent)
             .padding(horizontal = 4.dp),
     ) {
-        repeat(columns) { index ->
+        columnWidths.forEachIndexed { index, colWidth ->
+            val cellText = cells.getOrElse(index) { "" }
+            val formatted = remember(cellText, colors.accent) {
+                richInlineMarkdown(cellText, linkColor = colors.accent)
+            }
             RichMarkdownText(
-                text = richInlineMarkdown(cells.getOrElse(index) { "" }, linkColor = colors.accent),
+                text = formatted,
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier
-                    .widthIn(min = 112.dp, max = 220.dp)
+                    .width(colWidth)
                     .padding(horizontal = 8.dp, vertical = 7.dp),
             )
         }

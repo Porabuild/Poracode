@@ -50,6 +50,7 @@ export class LabLifecycleState {
   private pendingSteer: Record<string, unknown> | null = null;
   private goal: Record<string, unknown> | null = null;
   threadHistoryChangesEnabled = false;
+  historyChangesSnapshotFallback = false;
   /** Authoritative live roster; the snapshot carries it so reconnect never
    * resurrects a drained list from a stale event. */
   private backgroundTasks: readonly BackgroundTaskFixtureTask[] = [];
@@ -72,6 +73,7 @@ export class LabLifecycleState {
     this.providerHandoffEnabled = false;
     this.toolPresentationEnabled = false;
     this.threadHistoryChangesEnabled = false;
+    this.historyChangesSnapshotFallback = false;
     const shell = readFixture("shell-snapshot.json");
     const history = readFixture("thread-history.json");
     this.projects = structuredClone(shell.projects as Array<Record<string, unknown>>);
@@ -140,6 +142,10 @@ export class LabLifecycleState {
     this.thread = { ...this.thread, presentationMode: "terminal" };
   }
 
+  prepareGuiThread(): void {
+    this.thread = { ...this.thread, presentationMode: "gui" };
+  }
+
   prepareProjectActions(): void {
     applyProjectActionsFixture(this.projects);
   }
@@ -196,6 +202,7 @@ export class LabLifecycleState {
   }
   prepareThreadHistoryChanges(): void {
     this.threadHistoryChangesEnabled = true;
+    this.historyChangesSnapshotFallback = false;
   }
   prepareTranscriptWideTable(): void {
     this.setFinishedItems(transcriptFixtures.transcriptWideTableItems());

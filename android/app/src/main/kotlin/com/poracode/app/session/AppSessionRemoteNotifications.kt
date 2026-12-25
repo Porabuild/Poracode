@@ -7,6 +7,7 @@ import com.poracode.app.transport.ForegroundNetworkGate
 import com.poracode.app.transport.RemoteApiClient
 import com.poracode.app.transport.RemoteApiGatewayFactory
 import com.poracode.app.transport.RemoteEventSocketFactory
+import com.poracode.app.transport.RemoteHttpClients
 import com.poracode.app.transport.RemoteWebSocketClient
 
 internal fun defaultRemoteApiFactory() = RemoteApiGatewayFactory { endpoint, token ->
@@ -16,8 +17,8 @@ internal fun defaultRemoteApiFactory() = RemoteApiGatewayFactory { endpoint, tok
 internal fun defaultRemoteEventSocketFactory() = RemoteEventSocketFactory { api ->
     val remote = api as? RemoteApiClient
     // The socket loop re-resolves the pin per connect attempt, so hand it the unpinned
-    // base client plus the endpoint — not a client snapshot pre-resolved at factory time.
-    val http = remote?.baseOkHttpClient
+    // WebSocket base client plus the endpoint — sharing the pool with zero read/call timeouts.
+    val http = remote?.baseOkHttpClient?.let(RemoteHttpClients::webSocketClientFrom)
         ?: RemoteWebSocketClient.defaultWsClient(remote?.httpEndpoint)
     RemoteWebSocketClient(
         api = api,

@@ -287,4 +287,6 @@
     <string name="rich_chat_scroll_to_bottom">Nach unten scrollen</string>
     <string name="rich_chat_copy_link">Link kopieren</string>
     <string name="rich_chat_open_in_browser">Im Browser öffnen</string>
+    <string name="rich_chat_html_hide">Ausblenden</string>
+    <string name="rich_chat_downloading_file">%1$s wird heruntergeladen</string>
 </resources>

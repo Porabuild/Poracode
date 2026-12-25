@@ -132,6 +132,7 @@ fun PoracodeTheme(
     val preset = customThemes.firstOrNull { it.id == themeId }?.toThemePreset()
         ?: poracodeThemePreset(themeId)
     val colors = if (darkTheme) preset.dark else preset.light
+    val colorScheme = androidx.compose.runtime.remember(colors) { colors.toColorScheme() }
     CompositionLocalProvider(
         LocalChatTextSizeSp provides chatTextSizeSp,
         LocalTerminalFontFamily provides terminalFontFamily,
@@ -140,7 +141,7 @@ fun PoracodeTheme(
         LocalPoracodeColors provides colors,
     ) {
         MaterialTheme(
-            colorScheme = colors.toColorScheme(),
+            colorScheme = colorScheme,
             typography = PoracodeTypography,
             shapes = PoracodeShapes,
             content = content,

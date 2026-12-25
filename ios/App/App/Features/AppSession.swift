@@ -92,7 +92,7 @@ final class AppSession {
 
     // MARK: - Runtime
 
-    var state = SessionRuntimeState()
+    @ObservationIgnored let state = SessionRuntimeState()
     let deps: SessionDependencies
     let projectSyncPreferences: ProjectSyncPreferences
     let remoteNotificationPresentations: RemoteUserNotificationPresentationCenter
@@ -353,6 +353,7 @@ final class AppSession {
         take(&resyncTask, excluded: excluding.resync)
         take(&resyncRetryTask, excluded: excluding.resyncRetry)
         take(&unauthorizedRetryTask, excluded: excluding.unauthorizedRetry)
+        take(&parkedUpgradeRetryTask, excluded: nil)
         take(&interestFlushTask, excluded: excluding.interestFlush)
         take(&gitInterestFlushTask, excluded: excluding.gitInterestFlush)
         take(&pairTask, excluded: excluding.pair)
@@ -736,9 +737,7 @@ extension AppSession: RemoteWebSocketClientDelegate {
             return self.state.workGeneration
         }
         guard let gen else { return }
-        let message = reason.isEmpty
-            ? "Session expired. Pair again."
-            : "\(reason). Pair again."
+        let message = OnboardingStrings.sessionExpiredMessage(reason: reason)
         await self.handleSessionExpired(message: message, generation: gen)
     }
 }

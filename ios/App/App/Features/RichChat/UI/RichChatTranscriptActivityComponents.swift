@@ -6,7 +6,7 @@ private struct RichChatActivityHeaderLayout: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? 44 : (sizeClass == .regular ? 28 : 32))
+      .frame(minHeight: dynamicTypeSize.isAccessibilitySize || sizeClass == .compact ? 44 : 32)
       .contentShape(Rectangle())
   }
 }

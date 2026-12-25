@@ -353,6 +353,28 @@ export class LabProcedureWorkspace {
           totalIndexed: this.transcriptFiles.size,
         };
       }
+      case "listProjectRepositories": {
+        const projectId =
+          typeof body.projectId === "string" && body.projectId.length > 0
+            ? body.projectId
+            : FIXTURE_PROJECT_ID;
+        return {
+          projectId,
+          layout: "single" as const,
+          repositories: [
+            {
+              id: "",
+              name: "Fixture Project",
+              location: { kind: "posix" as const, path: "/Users/fixture/project" },
+              source: "root" as const,
+              submodule: false,
+              state: "ready" as const,
+              currentBranch: "main",
+              hidden: false,
+            },
+          ],
+        };
+      }
       case "listProjectTree":
         return {
           ...REMOTE_PROCEDURE_RESULT_FIXTURES.listProjectTree,

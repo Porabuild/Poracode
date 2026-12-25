@@ -15,6 +15,7 @@ class TerminalGenerationTextBuffer {
     private val buffers = mutableMapOf<Long, TerminalTextBuffer>()
     private var revision = 0L
 
+    @Synchronized
     fun update(
         transcript: String,
         fromCursor: Long,

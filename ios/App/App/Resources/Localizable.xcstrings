@@ -16115,6 +16115,42 @@
         }
       }
     },
+    "onboarding.error.sessionExpired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Session expired. Pair again." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sitzung abgelaufen. Erneut koppeln." } },
+        "es": { "stringUnit": { "state": "translated", "value": "La sesión expiró. Vuelve a emparejar." } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Session expirée. Réassociez l'appareil." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "セッションの有効期限が切れました。再ペアリングしてください。" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "세션이 만료되었습니다. 다시 페어링하세요." } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Sesja wygasła. Sparuj ponownie." } },
+        "pt-BR": { "stringUnit": { "state": "translated", "value": "Sessão expirada. Emparelhe novamente." } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Сеанс истёк. Выполните сопряжение снова." } },
+        "tr": { "stringUnit": { "state": "translated", "value": "Oturum süresi doldu. Yeniden eşleyin." } },
+        "uk": { "stringUnit": { "state": "translated", "value": "Сеанс завершився. Виконайте спарювання знову." } },
+        "vi": { "stringUnit": { "state": "translated", "value": "Phiên đã hết hạn. Hãy ghép đôi lại." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "会话已过期。请重新配对。" } }
+      }
+    },
+    "onboarding.error.sessionExpiredWithReason": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@. Pair again." } },
+        "de": { "stringUnit": { "state": "translated", "value": "%@. Erneut koppeln." } },
+        "es": { "stringUnit": { "state": "translated", "value": "%@. Vuelve a emparejar." } },
+        "fr": { "stringUnit": { "state": "translated", "value": "%@. Réassociez l'appareil." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "%@。再ペアリングしてください。" } },
+        "ko": { "stringUnit": { "state": "translated", "value": "%@. 다시 페어링하세요." } },
+        "pl": { "stringUnit": { "state": "translated", "value": "%@. Sparuj ponownie." } },
+        "pt-BR": { "stringUnit": { "state": "translated", "value": "%@. Emparelhe novamente." } },
+        "ru": { "stringUnit": { "state": "translated", "value": "%@. Выполните сопряжение снова." } },
+        "tr": { "stringUnit": { "state": "translated", "value": "%@. Yeniden eşleyin." } },
+        "uk": { "stringUnit": { "state": "translated", "value": "%@. Виконайте спарювання знову." } },
+        "vi": { "stringUnit": { "state": "translated", "value": "%@. Hãy ghép đôi lại." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@。请重新配对。" } }
+      }
+    },
     "onboarding.banner.sessionExpired": {
       "extractionState": "manual",
       "localizations": {

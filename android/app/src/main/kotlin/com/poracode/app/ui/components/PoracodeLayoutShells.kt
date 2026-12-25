@@ -180,7 +180,7 @@ fun PoracodeModalSideOverlay(
             bottomStart = PoracodeRadius.sheet,
         )
     }
-    Box(modifier.fillMaxSize().then(backModifier)) {
+    Box(modifier.fillMaxSize()) {
         AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut()) {
             Box(
                 Modifier
@@ -190,6 +190,7 @@ fun PoracodeModalSideOverlay(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = androidx.compose.ui.semantics.Role.Button,
+                        onClickLabel = androidx.compose.ui.res.stringResource(com.poracode.app.R.string.thread_lifecycle_close),
                         onClick = onDismiss,
                     ),
             )
@@ -203,7 +204,7 @@ fun PoracodeModalSideOverlay(
             exit = slideOutHorizontally { if (side == ModalOverlaySide.Leading) -it else it },
         ) {
             Surface(
-                modifier = Modifier.width(widthDp).fillMaxHeight(),
+                modifier = Modifier.width(widthDp).fillMaxHeight().then(backModifier),
                 shape = shape,
                 shadowElevation = 16.dp,
                 color = colors.paneSurface,

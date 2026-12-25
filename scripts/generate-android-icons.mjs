@@ -124,6 +124,8 @@ const ICONS = {
   PauseCircle: ["circle-pause"],
   Person: ["circle-user-round"],
   PhotoCamera: ["camera"],
+  Pin: ["pin"],
+  PinOff: ["pin-off"],
   PlayArrow: ["play"],
   PlayCircleOutline: ["circle-play"],
   PowerSettingsNew: ["power"],

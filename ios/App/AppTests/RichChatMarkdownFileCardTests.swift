@@ -96,4 +96,53 @@ final class RichChatMarkdownFileCardTests: XCTestCase {
       .paragraph("Done"),
     ])
   }
+
+  func testSyntaxHighlightingAndMarkdownCachesPreserveSchemeIsolation() {
+    let sample = "let count = 42\n// comment"
+    let light = RichChatSyntaxHighlighter.attributed(source: sample, language: "swift", colorScheme: .light)
+    let dark = RichChatSyntaxHighlighter.attributed(source: sample, language: "swift", colorScheme: .dark)
+    XCTAssertEqual(String(light.characters), sample)
+    XCTAssertEqual(String(dark.characters), sample)
+    XCTAssertNotEqual(light, dark)
+    XCTAssertEqual(
+      light,
+      RichChatSyntaxHighlighter.attributed(source: sample, language: "swift", colorScheme: .light)
+    )
+
+    let mdTokens = RichChatSyntaxHighlighter.tokens(source: "# Title\n**bold** `code`", language: "md")
+    XCTAssertTrue(mdTokens.contains { $0.kind == .markup })
+
+    // Verify filename-annotated fences cannot collide with plain language keys.
+    let annotatedA = RichChatSyntaxHighlighter.attributed(
+      source: "main.swift:foo()", language: "swift", colorScheme: .light)
+    let annotatedB = RichChatSyntaxHighlighter.attributed(
+      source: "foo()", language: "swift:main.swift", colorScheme: .light)
+    XCTAssertEqual(String(annotatedA.characters), "main.swift:foo()")
+    XCTAssertEqual(String(annotatedB.characters), "foo()")
+    XCTAssertNotEqual(annotatedA, annotatedB)
+  }
+
+  @MainActor
+  func testTerminalInputDraftCachePreservesDraftAcrossHydrationAndBackgrounding() {
+    let cache = RichTerminalInputDraftCache()
+    cache.set("git status", for: "term-1", generation: nil)
+    XCTAssertFalse(cache.handleGenerationChange(for: "term-1", previous: nil, current: "gen-1"))
+    XCTAssertEqual(cache.draft(for: "term-1"), "git status")
+
+    // Backgrounding (gen-1 -> nil) and foregrounding (nil -> gen-1) retain the draft.
+    XCTAssertFalse(cache.handleGenerationChange(for: "term-1", previous: "gen-1", current: nil))
+    XCTAssertFalse(cache.handleGenerationChange(for: "term-1", previous: nil, current: "gen-1"))
+    XCTAssertEqual(cache.draft(for: "term-1"), "git status")
+
+    // Replacing PTY generation (gen-1 -> gen-2) clears the draft.
+    XCTAssertTrue(cache.handleGenerationChange(for: "term-1", previous: "gen-1", current: "gen-2"))
+    XCTAssertEqual(cache.draft(for: "term-1"), "")
+
+    // LRU cap (>64) never evicts the most recently written terminal draft.
+    for i in 0..<70 {
+      cache.set("cmd-\(i)", for: "term-\(i)", generation: "gen")
+    }
+    XCTAssertEqual(cache.draft(for: "term-69"), "cmd-69")
+    XCTAssertEqual(cache.draft(for: "term-0"), "")
+  }
 }

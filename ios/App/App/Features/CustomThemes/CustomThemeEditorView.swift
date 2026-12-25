@@ -74,9 +74,11 @@ struct CustomThemeEditorView: View {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button { dismiss() } label: {
-            Label { CustomThemeStrings.text("Cancel") } icon: { Image(systemName: "xmark") }
-          }
+          PoracodeToolbarIconButton(
+            title: String(localized: "Cancel", table: "CustomThemes"),
+            systemImage: "xmark",
+            color: .primary
+          ) { dismiss() }
           .accessibilityIdentifier("native-e2e.theme.cancel")
         }
         ToolbarItem(placement: .bottomBar) {

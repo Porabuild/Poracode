@@ -7,6 +7,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.protocol.LocalNetworkAccess
@@ -36,6 +37,8 @@ import com.poracode.app.ui.settingsintegrations.SettingsIntegrationsComposition
 import com.poracode.app.ui.theme.CustomThemeStore
 import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.booleanOrNull
 
 @Composable
@@ -66,7 +69,18 @@ fun PoracodeApp(
     openExternalUrl: (String) -> Unit,
     onThemeDarkChanged: (Boolean) -> Unit,
 ) {
-    val state by session.state.collectAsStateWithLifecycle()
+    // Project shell-only session state so high-frequency streaming deltas into
+    // `threadItems`/`threadDomain` (rendered by RichChatController, never by UI
+    // shell composables) do not trigger root-level recompositions on every token.
+    val shellStateFlow = remember(session) {
+        session.state
+            .map(AppSession.UiState::withoutThreadStreamingState)
+            .distinctUntilChanged()
+    }
+    val initialShellState = remember(session) {
+        session.state.value.withoutThreadStreamingState()
+    }
+    val state by shellStateFlow.collectAsStateWithLifecycle(initialValue = initialShellState)
     val richChatHostLease by richChat.hostLease.collectAsStateWithLifecycle()
     val permissionUi by localNetworkPermissionUi.collectAsStateWithLifecycle()
     val pushState by pushUiState.collectAsStateWithLifecycle()
@@ -257,24 +271,56 @@ fun PoracodeApp(
                                 workspaces = workspaces,
                             )
                             is HomeDestination.Home -> {
-                                val savedCrews = settingsHostLease?.let { lease ->
-                                    com.poracode.app.ui.crews.SavedCrew.decodeAll(
-                                        settingsInformation.entries[lease.key]?.settings,
-                                    )
-                                }.orEmpty()
-                                val showAllPermissionModes = settingsHostLease?.let { lease ->
-                                    (settingsInformation.entries[lease.key]?.settings?.settings
+                                val leaseSettings = settingsHostLease?.let {
+                                    settingsInformation.entries[it.key]?.settings
+                                }
+                                val savedCrews = remember(leaseSettings) {
+                                    if (leaseSettings == null) {
+                                        emptyList()
+                                    } else {
+                                        com.poracode.app.ui.crews.SavedCrew.decodeAll(leaseSettings)
+                                    }
+                                }
+                                val showAllPermissionModes = remember(leaseSettings) {
+                                    (leaseSettings?.settings
                                         ?.get("showAllPermissionModes") as? kotlinx.serialization.json.JsonPrimitive)
-                                        ?.booleanOrNull
-                                } ?: false
-                                val userHiddenModels = settingsHostLease?.let {
-                                    settingsInformation.entries[it.key]?.settings?.settings
+                                        ?.booleanOrNull ?: false
+                                }
+                                val userHiddenModels = remember(leaseSettings) {
+                                    leaseSettings?.settings
                                         ?.get("hiddenModels") as? kotlinx.serialization.json.JsonObject
                                 }
+                                val selectedConnectionIdValue = state.hostCatalog.selectedConnectionId?.value
                                 val hostApiClientProvider: suspend () -> com.poracode.app.transport.RemoteApiClient? =
-                                    androidx.compose.runtime.remember(settings) {
+                                    remember(settings, selectedConnectionIdValue) {
                                         { settings.createBoundApiClient() }
                                     }
+                                val usageDisplayMode = deviceSettingsState.usageDisplayMode
+                                val providerUsageControl: @Composable (
+                                    com.poracode.app.model.RemoteThread?,
+                                    com.poracode.app.model.AgentStatusEntry?,
+                                    com.poracode.app.model.ProjectLocation?,
+                                ) -> Unit = remember(
+                                    settings,
+                                    selectedConnectionIdValue,
+                                    usageDisplayMode,
+                                    navigation,
+                                ) {
+                                    { thread, agent, location ->
+                                        com.poracode.app.ui.richchat.RichChatProviderUsageControl(
+                                            composition = settings,
+                                            expectedConnectionId = selectedConnectionIdValue,
+                                            thread = thread,
+                                            agentLabel = agent?.label,
+                                            projectLocation = location,
+                                            usageDisplayMode = usageDisplayMode,
+                                            onOpenUsage = {
+                                                navigation.settingsConnectionId = selectedConnectionIdValue
+                                                navigation.settingsPane = com.poracode.app.ui.settings.SettingsPane.Usage.name
+                                            },
+                                        )
+                                    }
+                                }
                                 androidx.compose.runtime.CompositionLocalProvider(
                                     com.poracode.app.ui.crews.LocalSavedCrews provides savedCrews,
                                     com.poracode.app.ui.components.LocalShowAllPermissionModes provides showAllPermissionModes,
@@ -302,20 +348,7 @@ fun PoracodeApp(
                                 deviceSettingsState = deviceSettingsState,
                                 userHiddenModels = userHiddenModels,
                                 onRefreshModelVisibility = settings.controller::refreshModelVisibility,
-                                providerUsageControl = { thread, agent, location ->
-                                    com.poracode.app.ui.richchat.RichChatProviderUsageControl(
-                                        composition = settings,
-                                        expectedConnectionId = state.hostCatalog.selectedConnectionId?.value,
-                                        thread = thread,
-                                        agentLabel = agent?.label,
-                                        projectLocation = location,
-                                        usageDisplayMode = deviceSettingsState.usageDisplayMode,
-                                        onOpenUsage = {
-                                            navigation.settingsConnectionId = state.hostCatalog.selectedConnectionId?.value
-                                            navigation.settingsPane = com.poracode.app.ui.settings.SettingsPane.Usage.name
-                                        },
-                                    )
-                                },
+                                providerUsageControl = providerUsageControl,
                             )
                                 }
                             }
@@ -337,3 +370,15 @@ fun PoracodeApp(
         }
     }
 }
+
+private val EMPTY_THREAD_DOMAIN = com.poracode.app.protocol.ThreadRuntimeDomainState()
+
+private fun AppSession.UiState.withoutThreadStreamingState(): AppSession.UiState =
+    if (threadItems.isEmpty() && threadDomain == EMPTY_THREAD_DOMAIN) {
+        this
+    } else {
+        copy(
+            threadItems = emptyList(),
+            threadDomain = EMPTY_THREAD_DOMAIN,
+        )
+    }

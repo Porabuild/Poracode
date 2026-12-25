@@ -63,6 +63,7 @@ struct AdvancedOperationFormView: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button(AdvancedOperationsStrings.close, systemImage: "xmark") { dismiss() }
+            .foregroundStyle(.primary)
         }
         ToolbarItem(placement: .confirmationAction) {
           Button(AdvancedOperationsStrings.run, systemImage: "play.fill") { Task { await run() } }
@@ -71,6 +72,7 @@ struct AdvancedOperationFormView: View {
         }
       }
     }
+    .tint(Color.primary)
   }
 
   @ViewBuilder

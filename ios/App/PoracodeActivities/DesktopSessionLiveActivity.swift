@@ -12,6 +12,9 @@ struct DesktopSessionLiveActivity: Widget {
             LockScreenView(context: context)
                 .activityBackgroundTint(Color.black.opacity(0.35))
                 .activitySystemActionForegroundColor(.primary)
+                .widgetURL(context.state.topThreads.first.flatMap {
+                    context.attributes.destinationURL(threadId: $0.threadId)
+                })
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -65,6 +68,9 @@ struct DesktopSessionLiveActivity: Widget {
                     StatusDot(status: context.state.primaryStatus)
                 }
             }
+            .widgetURL(context.state.topThreads.first.flatMap {
+                context.attributes.destinationURL(threadId: $0.threadId)
+            })
         }
     }
 }
@@ -185,7 +191,7 @@ private struct ElapsedText: View {
         Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
-            .frame(maxWidth: 56, alignment: .trailing)
+            .frame(maxWidth: 72, alignment: .trailing)
     }
 }
 

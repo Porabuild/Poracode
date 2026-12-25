@@ -367,4 +367,17 @@ enum OnboardingStrings {
   static func errorAccessibility(_ error: String) -> String {
     String(localized: "onboarding.error.accessibility", defaultValue: "Error: \(error)")
   }
+
+  static func sessionExpiredMessage(reason: String) -> String {
+    if reason.isEmpty {
+      return String(
+        localized: "onboarding.error.sessionExpired",
+        defaultValue: "Session expired. Pair again."
+      )
+    }
+    return String(
+      localized: "onboarding.error.sessionExpiredWithReason",
+      defaultValue: "\(reason). Pair again."
+    )
+  }
 }

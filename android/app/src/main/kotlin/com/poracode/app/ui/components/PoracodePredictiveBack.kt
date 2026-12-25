@@ -8,6 +8,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -49,6 +50,12 @@ fun rememberPredictiveBackModifier(
     val scrim = PoracodeTheme.colors.scrim
     val shiftPx = with(LocalDensity.current) { 24.dp.toPx() }
 
+    LaunchedEffect(enabled) {
+        if (!enabled && progress.value != 0f) {
+            progress.snapTo(0f)
+        }
+    }
+
     if (reducedMotion) {
         BackHandler(enabled = enabled, onBack = onBack)
     } else {
@@ -58,6 +65,7 @@ fun rememberPredictiveBackModifier(
                     swipeEdge.intValue = event.swipeEdge
                     progress.snapTo(event.progress)
                 }
+                progress.snapTo(0f)
                 onBack()
             } catch (cancelled: CancellationException) {
                 progress.animateTo(

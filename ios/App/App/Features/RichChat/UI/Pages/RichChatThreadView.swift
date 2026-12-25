@@ -31,6 +31,7 @@ struct RichChatThreadView: View {
   @State private var stickyPrompt: RichChatStickyPrompt?
   @State var fork = RichChatForkState()
   @State var resumeState = RichChatThreadResumeState()
+  @State private var actionMenuState: ThreadDetailActionMenuHostState
 
   init(
     session: AppSession, threadID: String, title: String, auxiliary: Bool = false,
@@ -47,6 +48,7 @@ struct RichChatThreadView: View {
     self.openWorkspaceTools = openWorkspaceTools
     _pageState = State(initialValue: RichChatThreadPageState(session: session, threadID: threadID,
       auxiliary: auxiliary, retainedSuite: retainedSuite, chatWindow: chatWindow))
+    _actionMenuState = State(initialValue: ThreadDetailActionMenuHostState(session: session))
   }
 
   var body: some View {
@@ -90,13 +92,13 @@ struct RichChatThreadView: View {
           }
           if let thread, let project = pageState.project, let projectLocation = pageState.projectLocation {
             ThreadDetailActionMenu(
-              session: session, owningConnectionID: pageState.owningConnectionID, thread: thread, project: project,
-              workspaceLocation: projectLocation, handoffItems: suite.transcript.state.transcript?.itemsInOrder ?? [],
-              terminalScrollback: isTerminal ? suite.terminal.state.cursor?.transcript : suite.transcript.state.terminalScrollback,
+              session: session, menuState: actionMenuState,
+              owningConnectionID: pageState.owningConnectionID, thread: thread, project: project,
+              workspaceLocation: projectLocation,
               canRefresh: !isTerminal && suite.transcript.state.loadState != .loading, canClose: pageState.canCloseThread,
-              selectDestination: { actionDestination = $0 }, externalHandoffRequest: crewHandoffBinding,
+              selectDestination: { actionDestination = $0 },
               refresh: { Task { await suite.refreshAuthoritativeHistory() } },
-              requestClose: { isConfirmingClose = true }, onThreadRemoved: closeAndDismiss
+              requestClose: { isConfirmingClose = true }
             ) {
               if let openWorkspaceTools {
                 Section {
@@ -134,6 +136,13 @@ struct RichChatThreadView: View {
       }
     }
     .modifier(RichChatForkPresentation(page: self))
+    .modifier(ThreadDetailActionMenuPresentation(
+      session: session, menuState: actionMenuState, owningConnectionID: pageState.owningConnectionID,
+      thread: thread, project: pageState.project, handoffItems: suite.transcript.state.transcript?.itemsInOrder ?? [],
+      terminalScrollback: isTerminal ? suite.terminal.state.cursor?.transcript : suite.transcript.state.terminalScrollback,
+      externalHandoffRequest: crewHandoffBinding, refresh: { Task { await suite.refreshAuthoritativeHistory() } },
+      onThreadRemoved: closeAndDismiss
+    ))
     .modifier(ThreadRepositoriesModifier(session: session, thread: thread, project: pageState.project))
     .modifier(RichChatSourceFilePresentation(session: session, threadID: threadID, destination: $sourceFileDestination))
     .modifier(RichChatPullRequestPresentation(session: session, destination: $pullRequestDestination))

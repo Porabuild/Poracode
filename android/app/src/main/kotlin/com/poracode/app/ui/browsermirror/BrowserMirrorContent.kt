@@ -62,7 +62,7 @@ internal fun BrowserContent(
         Text(
             stringResource(R.string.browser_mirror_privacy_notice),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = com.poracode.app.ui.theme.PoracodeTheme.colors.muted,
             modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
         )
     }
@@ -89,7 +89,7 @@ private fun BrowserToolbar(
             if (compactNav) {
                 Box {
                     IconButton(onClick = { navMenuOpen = true }, enabled = tab != null) {
-                        Icon(PoracodeIcons.MoreVert, contentDescription = stringResource(R.string.browser_mirror_back))
+                        Icon(PoracodeIcons.MoreVert, contentDescription = stringResource(R.string.home_more))
                     }
                     DropdownMenu(
                         expanded = navMenuOpen,

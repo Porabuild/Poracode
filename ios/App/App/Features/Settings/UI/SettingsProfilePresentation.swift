@@ -1,6 +1,45 @@
+import os
 import SwiftUI
 
 enum ProfilePresentation {
+  private static let formatterLock = OSAllocatedUnfairLock()
+  private nonisolated(unsafe) static let compactIntFormatter: NumberFormatter = {
+    let f = NumberFormatter()
+    f.numberStyle = .decimal
+    f.usesGroupingSeparator = false
+    f.minimumFractionDigits = 0
+    f.maximumFractionDigits = 0
+    return f
+  }()
+  private nonisolated(unsafe) static let compactDecimalFormatter: NumberFormatter = {
+    let f = NumberFormatter()
+    f.numberStyle = .decimal
+    f.usesGroupingSeparator = false
+    f.minimumFractionDigits = 0
+    f.maximumFractionDigits = 1
+    return f
+  }()
+  private nonisolated(unsafe) static let percentIntFormatter: NumberFormatter = {
+    let f = NumberFormatter()
+    f.numberStyle = .percent
+    f.multiplier = 1
+    f.maximumFractionDigits = 0
+    return f
+  }()
+  private nonisolated(unsafe) static let percentDecimalFormatter: NumberFormatter = {
+    let f = NumberFormatter()
+    f.numberStyle = .percent
+    f.multiplier = 1
+    f.maximumFractionDigits = 1
+    return f
+  }()
+  private nonisolated(unsafe) static let dayLabelFormatter: DateFormatter = {
+    let f = DateFormatter()
+    f.timeZone = .gmt
+    f.setLocalizedDateFormatFromTemplate("MMMd")
+    return f
+  }()
+  private nonisolated(unsafe) static let monthSymbolsFormatter = DateFormatter()
   struct HeatmapGrid {
     let columns: [[SettingsProfileHeatmapCell?]]
     let monthLabels: [String?]
@@ -36,14 +75,13 @@ enum ProfilePresentation {
     ]
     for unit in units where value >= unit.limit {
       let scaled = value / unit.limit
-      let formatter = NumberFormatter()
-      formatter.locale = .current
-      formatter.numberStyle = .decimal
-      formatter.usesGroupingSeparator = false
-      formatter.minimumFractionDigits = 0
-      formatter.maximumFractionDigits = scaled >= 100 ? 0 : 1
-      return
-        "\(formatter.string(from: NSNumber(value: scaled)) ?? String(Int(scaled)))\(unit.suffix)"
+      let formatted = formatterLock.withLock { () -> String? in
+        let formatter = scaled >= 100 ? compactIntFormatter : compactDecimalFormatter
+        let locale = Locale.current
+        if formatter.locale != locale { formatter.locale = locale }
+        return formatter.string(from: NSNumber(value: scaled))
+      }
+      return "\(formatted ?? String(Int(scaled)))\(unit.suffix)"
     }
     return Int64(value.rounded()).formatted()
   }
@@ -64,11 +102,14 @@ enum ProfilePresentation {
 
   static func dayLabel(_ value: String) -> String? {
     guard let date = date(value) else { return nil }
-    let formatter = DateFormatter()
-    formatter.locale = .current
-    formatter.timeZone = .gmt
-    formatter.setLocalizedDateFormatFromTemplate("MMMd")
-    return formatter.string(from: date)
+    return formatterLock.withLock {
+      let locale = Locale.current
+      if dayLabelFormatter.locale != locale {
+        dayLabelFormatter.locale = locale
+        dayLabelFormatter.setLocalizedDateFormatFromTemplate("MMMd")
+      }
+      return dayLabelFormatter.string(from: date)
+    }
   }
 
   static func heatmapGrid(_ cells: [SettingsProfileHeatmapCell]) -> HeatmapGrid {
@@ -85,7 +126,11 @@ enum ProfilePresentation {
       columns.append(Array(padded[start..<min(start + 7, padded.count)]))
     }
 
-    let monthSymbols = DateFormatter().shortMonthSymbols ?? []
+    let monthSymbols = formatterLock.withLock {
+      let locale = Locale.current
+      if monthSymbolsFormatter.locale != locale { monthSymbolsFormatter.locale = locale }
+      return monthSymbolsFormatter.shortMonthSymbols ?? []
+    }
     var previousMonth: Int?
     let labels = columns.map { column -> String? in
       guard let first = column.compactMap({ $0 }).first,
@@ -110,12 +155,13 @@ enum ProfilePresentation {
   }
 
   static func percent(_ value: Double) -> String {
-    let formatter = NumberFormatter()
-    formatter.locale = .current
-    formatter.numberStyle = .percent
-    formatter.multiplier = 1
-    formatter.maximumFractionDigits = value.rounded() == value ? 0 : 1
-    return formatter.string(from: NSNumber(value: value)) ?? "\(value)%"
+    let formatted = formatterLock.withLock { () -> String? in
+      let formatter = value.rounded() == value ? percentIntFormatter : percentDecimalFormatter
+      let locale = Locale.current
+      if formatter.locale != locale { formatter.locale = locale }
+      return formatter.string(from: NSNumber(value: value))
+    }
+    return formatted ?? "\(value)%"
   }
 
   static func breakdownSummary(_ entry: SettingsProfileBreakdown?) -> String {

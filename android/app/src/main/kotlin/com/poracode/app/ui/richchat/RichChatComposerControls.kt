@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -25,6 +26,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.model.ThreadConfig
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
 import com.poracode.app.ui.components.PoracodeChoiceOption
 import com.poracode.app.ui.components.PermissionModeSection
 import com.poracode.app.ui.components.PoracodeChoiceSection
@@ -38,7 +41,6 @@ import com.poracode.app.ui.components.PoracodeToggleRow
 import com.poracode.app.ui.components.modelFamilySelectorLabel
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
-import androidx.compose.material3.FilledTonalButton
 
 /** Segmented controls stay readable for the small, mutually exclusive option sets. */
 internal fun usesSegmentedComposerChoice(options: List<RichChatComposerOption>): Boolean =
@@ -88,6 +90,7 @@ internal fun RichChatComposerControlsSheet(
         Column(
             Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -282,7 +285,9 @@ internal fun RichChatComposerControlsSheet(
                 TextButton(onClick = onDismiss) {
                     Text(stringResource(R.string.rich_chat_cancel))
                 }
-                FilledTonalButton(
+                PoracodeActionButton(
+                    label = stringResource(R.string.rich_chat_save),
+                    variant = PoracodeButtonVariant.Tonal,
                     onClick = {
                         val next = catalog.normalize(draft)
                         if (catalog.confirmsContextChange(configuration, next, hasStartedSession)) {
@@ -292,9 +297,7 @@ internal fun RichChatComposerControlsSheet(
                         }
                     },
                     enabled = enabled,
-                ) {
-                    Text(stringResource(R.string.rich_chat_save))
-                }
+                )
             }
         }
     }

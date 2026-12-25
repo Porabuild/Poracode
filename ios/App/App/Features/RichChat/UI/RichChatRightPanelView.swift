@@ -230,7 +230,7 @@ struct RichChatRightPanelView<InfoContent: View>: View {
           )
         }
       case .notes:
-        if let project {
+        if isVisible, let project {
           ProjectNotesPageView(session: session, projectID: project.id)
         }
       case .ports:

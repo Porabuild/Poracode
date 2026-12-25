@@ -58,6 +58,7 @@ import com.poracode.app.ui.projects.workspace.pullRequestRows
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -94,47 +95,54 @@ internal fun HomeUtilityOverlay(
             if (utility != HomeProjectUtility.PullRequests || matchingProjects.isEmpty()) return@LaunchedEffect
             val api = app?.settings?.createBoundApiClient() ?: return@LaunchedEffect
             refreshing = true
-            val fetched = coroutineScope {
-                matchingProjects.take(12).map { opt ->
-                    async {
-                        runCatching {
-                            val locEl = RemoteJson.encodeToJsonElement(
-                                ProjectLocation.serializer(),
-                                opt.project.location,
-                            )
-                            val raw = HostParityClients.callProcedure(
-                                "ghListPullRequests",
-                                buildJsonObject { put("projectLocation", locEl) },
-                                api,
-                            )
-                            val payload = raw["result"] ?: raw
-                            payload.pullRequestRows().map { prRow ->
-                                CrossProjectPrRow(
-                                    connectionId = connKey,
-                                    project = opt.project,
-                                    branch = prRow.branch.ifBlank { "HEAD" },
-                                    pr = RemoteGitPrSummary(
-                                        number = prRow.number.toInt(),
-                                        state = prRow.state.uppercase(),
-                                        title = prRow.title,
-                                        url = "",
-                                        isDraft = prRow.isDraft,
-                                        checksStatus = prRow.checksStatus,
-                                    ),
-                                    author = prRow.author,
-                                    additions = prRow.additions,
-                                    deletions = prRow.deletions,
-                                    reviewRequested = prRow.reviewRequested,
-                                    reviewDecision = prRow.reviewDecision,
-                                    updatedAt = prRow.updatedAt,
+            try {
+                val fetched = coroutineScope {
+                    matchingProjects.take(12).map { opt ->
+                        async {
+                            try {
+                                val locEl = RemoteJson.encodeToJsonElement(
+                                    ProjectLocation.serializer(),
+                                    opt.project.location,
                                 )
+                                val raw = HostParityClients.callProcedure(
+                                    "ghListPullRequests",
+                                    buildJsonObject { put("projectLocation", locEl) },
+                                    api,
+                                )
+                                val payload = raw["result"] ?: raw
+                                payload.pullRequestRows().map { prRow ->
+                                    CrossProjectPrRow(
+                                        connectionId = connKey,
+                                        project = opt.project,
+                                        branch = prRow.branch.ifBlank { "HEAD" },
+                                        pr = RemoteGitPrSummary(
+                                            number = prRow.number.toInt(),
+                                            state = prRow.state.uppercase(),
+                                            title = prRow.title,
+                                            url = "",
+                                            isDraft = prRow.isDraft,
+                                            checksStatus = prRow.checksStatus,
+                                        ),
+                                        author = prRow.author,
+                                        additions = prRow.additions,
+                                        deletions = prRow.deletions,
+                                        reviewRequested = prRow.reviewRequested,
+                                        reviewDecision = prRow.reviewDecision,
+                                        updatedAt = prRow.updatedAt,
+                                    )
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                emptyList()
                             }
-                        }.getOrDefault(emptyList())
-                    }
-                }.awaitAll().flatten()
+                        }
+                    }.awaitAll().flatten()
+                }
+                if (fetched.isNotEmpty() || refreshEpoch > 0) livePrRows = fetched
+            } finally {
+                refreshing = false
             }
-            if (fetched.isNotEmpty() || refreshEpoch > 0) livePrRows = fetched
-            refreshing = false
         }
 
         val cachedPrRows = remember(matchingProjects, state.hostReplay.gitSummaryByTarget, connKey) {

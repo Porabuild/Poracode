@@ -122,9 +122,11 @@ struct HomeProjectFilterRow: View {
     }
     .poracodeDrawerRowSurface()
     .accessibilityIdentifier("native-e2e.project-actions.\(option.id)")
-    .simultaneousGesture(
-      LongPressGesture(minimumDuration: 0.5).onEnded { _ in openActions() }
-    )
+    .contextMenu {
+      Button(ProjectManagementStrings.title, systemImage: "ellipsis.circle") {
+        openActions()
+      }
+    }
     .accessibilityActions {
       Button(ProjectManagementStrings.title) { openActions() }
     }
