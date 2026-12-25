@@ -1,7 +1,7 @@
 //! Copying finished turns into project memory.
 
 use super::*;
-use crate::host_memory::{MemoryRole, MemorySettings, repo_key_of};
+use crate::host_memory::{MemoryRole, MemorySettings};
 
 impl DurableServices {
     /// Run one bounded memory capture pass enforcing B4 limits:
@@ -52,6 +52,17 @@ impl DurableServices {
 
         let mut stats = MemoryCaptureStats::default();
         let memory = MemorySettings::from_shared(&shared_settings);
+        let mut repo_key_cache: std::collections::HashMap<String, Option<String>> =
+            std::collections::HashMap::new();
+        let mut resolve_repo_key = |project_id: Option<&str>| -> Option<String> {
+            let id = project_id.filter(|id| !id.is_empty())?;
+            if let Some(cached) = repo_key_cache.get(id) {
+                return cached.clone();
+            }
+            let resolved = crate::host_memory::repo_key(&self.db, id).ok().flatten();
+            repo_key_cache.insert(id.to_owned(), resolved.clone());
+            resolved
+        };
 
         // Drain bounded spool rows first (at most 25 rows returned by writer).
         let spool = self
@@ -69,8 +80,11 @@ impl DurableServices {
                 if memory.spool_on_delete {
                     let text = item.get("text").and_then(Value::as_str).unwrap_or("");
                     let project = item.get("projectId").and_then(Value::as_str);
+                    let repo_key = resolve_repo_key(project);
                     // The chat is gone, so a failed model run settles for the rules.
-                    let Some(obs) = self.observe(&shared_settings, project, text, false)? else {
+                    let Some(obs) =
+                        self.observe(&shared_settings, project, repo_key.as_deref(), text, false)?
+                    else {
                         break;
                     };
                     let captured = self
@@ -82,9 +96,10 @@ impl DurableServices {
                                 "spoolId": spool_id,
                                 "threadId": item.get("threadId").cloned().unwrap_or(Value::Null),
                                 "projectId": item.get("projectId").cloned().unwrap_or(Value::Null),
-                                "repoKey": repo_key_of(&self.db, item),
+                                "repoKey": repo_key,
                                 "now": format_iso_ms(now_ms_val),
                                 "observations": obs,
+                                "userText": extract_user_lines(text),
                             }),
                         )
                         .map_err(|e| e.message)?;
@@ -166,7 +181,8 @@ impl DurableServices {
                 continue;
             }
             let project = Some(project_id).filter(|id| !id.is_empty());
-            let observed = self.observe(&shared_settings, project, text, true);
+            let repo_key = resolve_repo_key(project);
+            let observed = self.observe(&shared_settings, project, repo_key.as_deref(), text, true);
             // The model can take minutes; Memory may be off or the host leaving.
             if self.shutdown.is_triggered() || !self.memory_still_learning()? {
                 break;
@@ -186,9 +202,10 @@ impl DurableServices {
                     "expectedCursor": expected_cursor,
                     "cursor": cursor,
                     "observations": obs,
+                    "userText": extract_user_lines(text),
                     "threadId": thread_id,
                     "projectId": project_id,
-                    "repoKey": repo_key_of(&self.db, &slice),
+                    "repoKey": repo_key,
                     "now": updated_at,
                 }),
             ) {
@@ -212,14 +229,17 @@ impl DurableServices {
         &self,
         settings: &Value,
         project_id: Option<&str>,
+        repo_key: Option<&str>,
         text: &str,
         can_retry: bool,
     ) -> Result<Option<Value>, String> {
+        let has_project =
+            project_id.is_some_and(|id| !id.is_empty() && id != crate::db::HOME_PROJECT_ID);
         let analyze = |kind: &str, text: &str| {
             self.db
                 .execute_op(
                     "analyze_memory_observations",
-                    &json!({ "kind": kind, "text": text }),
+                    &json!({ "kind": kind, "text": text, "hasProject": has_project }),
                 )
                 .map_err(|e| e.message)
         };
@@ -227,12 +247,25 @@ impl DurableServices {
         if rules["shouldCallModel"] != true {
             return Ok(Some(rules["observations"].take()));
         }
-        let answer = self.complete_memory_prompt(
-            settings,
-            project_id,
-            MemoryRole::Capture,
-            &format!("{}\n\n{text}", super::memory_model::EXTRACT_PROMPT),
-        );
+        let hints = self
+            .db
+            .execute_op(
+                "read_memory_capture_hints",
+                &json!({ "projectId": project_id, "repoKey": repo_key }),
+            )
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let prompt = if hints.is_empty() {
+            format!("{}\n\n{text}", super::memory_model::EXTRACT_PROMPT)
+        } else {
+            format!(
+                "{}\n\nAlready remembered (do not repeat or paraphrase):\n{hints}\n\nTranscript:\n{text}",
+                super::memory_model::EXTRACT_PROMPT
+            )
+        };
+        let answer =
+            self.complete_memory_prompt(settings, project_id, MemoryRole::Capture, &prompt);
         if self.shutdown.is_triggered() || !self.memory_still_learning()? {
             return Ok(None);
         }
@@ -281,6 +314,26 @@ impl DurableServices {
 pub(super) fn memory_capture_enabled(settings: &Value) -> bool {
     let memory = MemorySettings::from_shared(settings);
     memory.enabled && memory.learning
+}
+
+/// Extract only `User:` message text from a formatted capture transcript so
+/// `capture_memory` can verify that `explicit=true` promotions come from the
+/// user's own words rather than an assistant summary.
+fn extract_user_lines(transcript: &str) -> String {
+    let mut out = String::new();
+    for line in transcript.lines() {
+        let trimmed = line.trim();
+        let rest = trimmed
+            .strip_prefix("User:")
+            .or_else(|| trimmed.strip_prefix("user:"));
+        if let Some(body) = rest.map(str::trim).filter(|s| !s.is_empty()) {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(body);
+        }
+    }
+    out
 }
 
 pub(super) fn spawn_memory_capture_loop(

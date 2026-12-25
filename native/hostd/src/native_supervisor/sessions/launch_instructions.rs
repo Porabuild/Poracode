@@ -7,19 +7,30 @@ use crate::host_memory::{self, MemorySettings};
 use crate::native_supervisor::crossagent_crew::brief::CrewBrief;
 
 #[derive(Clone)]
+struct PendingMemory {
+    project_id: Option<String>,
+    repo_key: Option<String>,
+    thread_saved: bool,
+    session_token_budget: u64,
+    suppress_native: bool,
+}
+
+#[derive(Clone)]
 pub(super) struct LaunchInstructions {
     text: String,
     memory_ids: Vec<String>,
+    pending_memory: Option<PendingMemory>,
     inherited_history: bool,
 }
 
-/// Saved notes for this launch and their ids. Incognito threads get none.
-fn launch_memory(
+/// Prepare memory lookup metadata without rendering yet so the first user
+/// prompt can rank memories by relevance. Incognito threads get none.
+fn prepare_launch_memory(
     db: &EmbeddedDb,
     settings: &Value,
     thread_id: &str,
     location: &Value,
-) -> Result<Option<(String, Vec<String>)>, String> {
+) -> Result<Option<PendingMemory>, String> {
     let settings = MemorySettings::from_shared(settings);
     if !settings.enabled {
         return Ok(None);
@@ -40,28 +51,58 @@ fn launch_memory(
                 .and_then(|project| project["id"].as_str().map(str::to_owned))
         }),
     };
-    let mut request = json!({
-        "sessionTokenBudget": settings.session_token_budget,
-        "suppressNative": settings.suppress_native,
-        "nowMs": now_ms(),
-    });
-    if let Some(id) = &project_id {
-        request["projectId"] = json!(id);
-        request["repoKey"] = json!(host_memory::repo_key(db, id)?);
+    let repo_key = match &project_id {
+        Some(id) => host_memory::repo_key(db, id)?,
+        None => None,
+    };
+    Ok(Some(PendingMemory {
+        project_id,
+        repo_key,
+        thread_saved: !thread.is_null(),
+        session_token_budget: settings.session_token_budget,
+        suppress_native: settings.suppress_native,
+    }))
+}
+
+fn render_pending_memory(
+    db: &EmbeddedDb,
+    thread_id: &str,
+    pending: &PendingMemory,
+    prompt: &str,
+) -> Result<Option<(String, Vec<String>)>, String> {
+    // Re-check thread mode right before rendering so toggling incognito after
+    // launch (e.g. before the first non-command turn) always blocks injection
+    // even if the `threads` row was not yet persisted at launch time.
+    let mode = db
+        .execute_op("read_memory_thread_mode", &json!({ "threadId": thread_id }))
+        .map_err(|error| error.message)?;
+    if mode == "incognito" {
+        return Ok(None);
     }
-    // The writer checks the project of a saved thread against the request.
-    if !thread.is_null() {
+    let mut request = json!({
+        "sessionTokenBudget": pending.session_token_budget,
+        "suppressNative": pending.suppress_native,
+        "nowMs": now_ms(),
+        "prompt": prompt,
+    });
+    if let Some(id) = &pending.project_id {
+        request["projectId"] = json!(id);
+        request["repoKey"] = json!(pending.repo_key);
+    }
+    if pending.thread_saved {
         request["threadId"] = json!(thread_id);
     }
-    let rendered = op("read_launch_memory", &request)?;
-    Ok(rendered["prompt"].as_str().map(|prompt| {
+    let rendered = db
+        .execute_op("read_launch_memory", &request)
+        .map_err(|error| error.message)?;
+    Ok(rendered["prompt"].as_str().map(|text| {
         let ids = rendered["entryIds"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|id| id.as_str().map(str::to_owned))
             .collect();
-        (prompt.to_owned(), ids)
+        (text.to_owned(), ids)
     }))
 }
 
@@ -72,32 +113,38 @@ impl LaunchInstructions {
         thread_id: &str,
         payload: &Value,
         repositories: Option<String>,
+        include_memory: bool,
     ) -> Result<Option<Self>, String> {
         // A launch that cannot tell the agent what the chat shows must not run.
         let history = super::inherited_history::owed_history(db, thread_id)?;
         let inherited_history = history.is_some();
-        let memory = launch_memory(db, settings, thread_id, &payload["projectLocation"])
-            .unwrap_or_else(|error| {
-                eprintln!("memory launch instructions skipped: {error}");
-                None
-            });
-        let (memory_text, memory_ids) = memory.unzip();
+        let pending_memory = if include_memory {
+            prepare_launch_memory(db, settings, thread_id, &payload["projectLocation"])
+                .unwrap_or_else(|error| {
+                    eprintln!("memory launch instructions skipped: {error}");
+                    None
+                })
+        } else {
+            None
+        };
         let text = [
             history,
             payload["initialInstructions"].as_str().map(str::to_owned),
             repositories,
-            memory_text,
         ]
         .into_iter()
         .flatten()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-        Ok((!text.is_empty()).then(|| Self {
-            text,
-            memory_ids: memory_ids.unwrap_or_default(),
-            inherited_history,
-        }))
+        Ok(
+            (!text.is_empty() || pending_memory.is_some()).then(|| Self {
+                text,
+                memory_ids: Vec::new(),
+                pending_memory,
+                inherited_history,
+            }),
+        )
     }
 }
 
@@ -277,13 +324,58 @@ impl ThreadSessionInner {
         segments: Option<&Value>,
     ) -> Result<(), String> {
         let command = !self.takes_host_text(thread_id, handle, turn_id, prompt);
+        // Resolve pending prompt-aware memory outside the session state lock,
+        // verifying handle identity across both locks so a replacement session
+        // or concurrent turn can never double-append memory context.
+        let pending_memory = if command {
+            None
+        } else {
+            lock_unpoisoned(&self.state)
+                .sessions
+                .get(thread_id)
+                .filter(|session| {
+                    session
+                        .structured_handle
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, handle))
+                })
+                .and_then(|session| session.launch_instructions.as_ref())
+                .and_then(|owed| owed.pending_memory.clone())
+        };
+        let rendered_memory = pending_memory.as_ref().and_then(|pending| {
+            render_pending_memory(&self.db, thread_id, pending, prompt).unwrap_or_else(|error| {
+                eprintln!("memory launch instructions skipped: {error}");
+                None
+            })
+        });
         let owed = lock_unpoisoned(&self.state)
             .sessions
             .get_mut(thread_id)
+            .filter(|session| {
+                session
+                    .structured_handle
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, handle))
+            })
             .and_then(|session| {
                 if command {
                     None
                 } else {
+                    if pending_memory.is_some()
+                        && let Some(owed) = session.launch_instructions.as_mut()
+                        && owed.pending_memory.take().is_some()
+                    {
+                        if let Some((memory_text, memory_ids)) = rendered_memory {
+                            if !owed.text.is_empty() {
+                                owed.text.push_str("\n\n");
+                            }
+                            owed.text.push_str(&memory_text);
+                            owed.memory_ids = memory_ids;
+                        }
+                        if owed.text.is_empty() && !owed.inherited_history {
+                            session.launch_instructions = None;
+                        }
+                    }
                     let owed = session.launch_instructions.clone();
                     // Before the submit: the agent may answer during it.
                     session.launch_instructions_turn = owed.is_some().then(|| turn_id.to_owned());

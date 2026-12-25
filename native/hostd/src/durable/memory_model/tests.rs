@@ -441,3 +441,404 @@ fn the_desktop_cannot_undo_while_a_dream_runs() {
     // Left to the database once nothing rewrites the notes.
     assert!(undo().is_none());
 }
+
+#[test]
+fn dream_sweeps_many_learned_entries_across_batches_and_single_undo_reverts_all() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let seen_prompts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_for_cb = Arc::clone(&seen_prompts);
+    let (svc, _lease, _requests) = crate::durable::schedule_launch::tests::launching_with_payload(
+        tmp.path(),
+        move |method, payload| match method {
+            "getAgentStatuses" => Ok(statuses()),
+            "generateMemoryText" => {
+                let prompt = payload["prompt"].as_str().unwrap_or("").to_owned();
+                seen_for_cb.lock().unwrap().push(prompt.clone());
+                let existing_start =
+                    prompt.find("\n\nExisting:\n").unwrap() + "\n\nExisting:\n".len();
+                let existing_end =
+                    prompt[existing_start..].find("\n\nPending:\n").unwrap() + existing_start;
+                let existing: Vec<Value> =
+                    serde_json::from_str(&prompt[existing_start..existing_end]).unwrap();
+                let retire: Vec<&str> = existing
+                    .iter()
+                    .filter_map(|row| row["id"].as_str())
+                    .collect();
+                let reply = json!({
+                    "observations": [],
+                    "retireIds": retire,
+                    "skillSuggestions": [{
+                        "name": "fast-verify",
+                        "description": "Run focused checks before pushing changes.",
+                        "why": "Repeated across project rules."
+                    }]
+                });
+                Ok(json!({ "text": reply.to_string() }))
+            }
+            _ => Ok(json!({})),
+        },
+    );
+    svc.db
+        .upsert_project(
+            &json!({"id": "p", "name": "P",
+                "location": {"kind": if cfg!(windows) { "windows" } else { "posix" },
+                    "path": tmp.path().to_string_lossy()}}),
+            0,
+            &svc.events,
+        )
+        .expect("project");
+    svc.db
+        .update_shared_settings(
+            &json!({ "memory": { "enabled": true, "suggestSkills": true } }),
+            None,
+            &svc.events,
+        )
+        .expect("settings");
+
+    let at = format_iso_ms(NOW);
+    // Insert 40 high-confidence `dream` entries + 170 lower-confidence `learned` entries.
+    // Previously `LIMIT 100 ORDER BY confidence DESC` hid ALL 170 `learned` entries forever.
+    for i in 0..40 {
+        svc.db
+            .execute_op(
+                "upsert_memory_entry",
+                &json!({"entry": {
+                    "id": format!("dream-{i}"), "scope": "project", "projectId": "p", "repoKey": null,
+                    "category": "project", "summary": format!("Existing dream note on port {} covering module alpha subsystem details.", 8000 + i),
+                    "body": "b", "confidence": 0.85, "polarity": "fact", "quote": null,
+                    "lockedByUser": false, "pinned": false, "archived": false,
+                    "usageCount": 5, "lastUsedAt": null, "createdAt": at, "updatedAt": at, "source": "dream"
+                }}),
+            )
+            .expect("dream entry");
+    }
+    for i in 0..170 {
+        svc.db
+            .execute_op(
+                "upsert_memory_entry",
+                &json!({"entry": {
+                    "id": format!("learned-{i}"), "scope": "project", "projectId": "p", "repoKey": null,
+                    "category": "project", "summary": format!("Ephemeral learned PR note #{:04} mentioning temporary branch details.", 1000 + i),
+                    "body": "b", "confidence": 0.75, "polarity": "fact", "quote": null,
+                    "lockedByUser": false, "pinned": false, "archived": false,
+                    "usageCount": 0, "lastUsedAt": null, "createdAt": at, "updatedAt": at, "source": "learned"
+                }}),
+            )
+            .expect("learned entry");
+    }
+    // Also add 1 locked user entry — must appear in Protected, never retired.
+    svc.db
+        .execute_op(
+            "upsert_memory_entry",
+            &json!({"entry": {
+                "id": "pinned-user", "scope": "project", "projectId": "p", "repoKey": null,
+                "category": "feedback", "summary": "Always show before/after screenshots.",
+                "body": "b", "confidence": 1.0, "polarity": "positive", "quote": null,
+                "lockedByUser": true, "pinned": true, "archived": false,
+                "usageCount": 100, "lastUsedAt": null, "createdAt": at, "updatedAt": at, "source": "user"
+            }}),
+        )
+        .expect("pinned entry");
+
+    let result = svc.run_memory_dream(true).expect("multi-batch dream");
+    let prompts = seen_prompts.lock().unwrap();
+    assert!(
+        prompts.len() >= 2,
+        "expected multi-batch sweep, got {} calls",
+        prompts.len()
+    );
+    assert!(prompts[0].contains("\n\nProtected:\n["));
+    assert!(
+        prompts[0].contains("learned-"),
+        "learned entries must be visible in batch 1"
+    );
+    assert_eq!(result["retired"], 210);
+    assert_eq!(result["suggested"], 1);
+
+    let remaining = svc
+        .db
+        .execute_op("read_memory_entries", &json!({}))
+        .expect("entries");
+    assert_eq!(remaining.as_array().map(Vec::len), Some(1));
+    assert_eq!(remaining[0]["id"], "pinned-user");
+
+    // One undo reverts ALL batches and removes the suggested skill!
+    let run_id = result["runId"].as_str().expect("runId");
+    let undone = svc
+        .db
+        .execute_op(
+            "undo_memory_dream",
+            &json!({ "id": run_id, "now": format_iso_ms(now_ms() + 60_000) }),
+        )
+        .expect("undo");
+    assert_eq!(undone, json!({ "ok": true }));
+    let restored = svc
+        .db
+        .execute_op("read_memory_entries", &json!({}))
+        .expect("restored");
+    assert_eq!(restored.as_array().map(Vec::len), Some(211));
+    let suggestions = svc
+        .db
+        .execute_op("read_memory_suggestions", &json!({}))
+        .expect("suggestions");
+    assert_eq!(suggestions.as_array().map(Vec::len), Some(0));
+}
+
+#[test]
+fn capture_includes_existing_hints_and_scheduled_dream_runs_for_learned_backlog() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let host = Host::new(tmp.path(), json!({"enabled": true}));
+    let at = format_iso_ms(NOW);
+    for (i, text) in [
+        "Learned convention alpha for bun package scripts.",
+        "Learned convention beta for cargo clippy verification.",
+        "Learned convention gamma for swift interface reviews.",
+        "Learned convention delta for kotlin compose tests.",
+        "Learned convention epsilon for postgres schema backups.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        host.op(
+            "upsert_memory_entry",
+            json!({"entry": {
+                "id": format!("l{i}"), "scope": "global", "projectId": null, "category": "user",
+                "summary": text, "body": text, "confidence": 0.75, "polarity": "fact",
+                "quote": null, "lockedByUser": false, "pinned": false, "archived": false,
+                "usageCount": 0, "lastUsedAt": null, "createdAt": at, "updatedAt": at,
+                "source": "learned"
+            }}),
+        );
+    }
+    host.thread("t", PROSE);
+    host.answer(Ok(learned()));
+    assert_eq!(host.pass(LATER).captured, 1);
+    let capture_runs = host.runs();
+    assert_eq!(capture_runs.len(), 1);
+    let prompt = capture_runs[0]["prompt"].as_str().expect("prompt");
+    assert!(
+        prompt.contains("Already remembered (do not repeat or paraphrase):"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Learned convention alpha"), "{prompt}");
+
+    // Even with 0 pending candidates, >=5 unconsolidated learned entries make scheduled Dream due!
+    host.answer(Ok(json!({ "observations": [], "retireIds": ["l0"] })));
+    host.svc.run_scheduled_dream(LATER);
+    assert!(
+        !host.runs().is_empty(),
+        "scheduled dream should fire on learned backlog"
+    );
+}
+
+#[test]
+fn dream_runs_global_bucket_before_large_project_buckets() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let scopes_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_cb = Arc::clone(&scopes_seen);
+    let (svc, _lease, _requests) = crate::durable::schedule_launch::tests::launching_with_payload(
+        tmp.path(),
+        move |method, payload| match method {
+            "getAgentStatuses" => Ok(statuses()),
+            "generateMemoryText" => {
+                let prompt = payload["prompt"].as_str().unwrap_or("");
+                let scope_line = prompt
+                    .lines()
+                    .find(|l| l.starts_with("Scope: "))
+                    .unwrap_or("")
+                    .to_owned();
+                seen_cb.lock().unwrap().push(scope_line);
+                Ok(json!({ "text": "{\"observations\":[],\"retireIds\":[]}" }))
+            }
+            _ => Ok(json!({})),
+        },
+    );
+    svc.db
+        .upsert_project(
+            &json!({"id": "big", "name": "BigRepo",
+                "location": {"kind": if cfg!(windows) { "windows" } else { "posix" },
+                    "path": tmp.path().to_string_lossy()}}),
+            0,
+            &svc.events,
+        )
+        .expect("project");
+    svc.db
+        .update_shared_settings(&json!({ "memory": { "enabled": true } }), None, &svc.events)
+        .expect("settings");
+    let at = format_iso_ms(NOW);
+    for (id, scope, pid, text) in [
+        (
+            "g1",
+            "global",
+            Value::Null,
+            "Prefer concise explanations in reviews.",
+        ),
+        (
+            "g2",
+            "global",
+            Value::Null,
+            "Always run formatter before final handoff.",
+        ),
+        (
+            "p1",
+            "project",
+            json!("big"),
+            "BigRepo deploys containers on port 9091.",
+        ),
+        (
+            "p2",
+            "project",
+            json!("big"),
+            "BigRepo migrations require postgres fourteen.",
+        ),
+        (
+            "p3",
+            "project",
+            json!("big"),
+            "BigRepo cache flushes on release tag push.",
+        ),
+        (
+            "p4",
+            "project",
+            json!("big"),
+            "BigRepo worker queues drain through redis.",
+        ),
+    ] {
+        svc.db
+            .execute_op(
+                "upsert_memory_entry",
+                &json!({"entry": {
+                    "id": id, "scope": scope, "projectId": pid, "repoKey": null,
+                    "category": if scope == "global" { "feedback" } else { "project" },
+                    "summary": text, "body": text, "confidence": 0.75, "polarity": "fact",
+                    "quote": null, "lockedByUser": false, "pinned": false, "archived": false,
+                    "usageCount": 0, "lastUsedAt": null, "createdAt": at, "updatedAt": at,
+                    "source": "learned"
+                }}),
+            )
+            .expect("entry");
+    }
+
+    svc.run_memory_dream(true).expect("dream");
+    let seen = scopes_seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen[0].starts_with("Scope: global"), "{seen:?}");
+    assert!(seen[1].starts_with("Scope: project"), "{seen:?}");
+}
+
+#[test]
+fn dream_reports_error_and_leaves_schedule_unadvanced_when_first_model_call_fails_after_preclean() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let host = Host::new(tmp.path(), json!({ "enabled": true }));
+    let at = format_iso_ms(NOW);
+    for (id, summary) in [
+        ("noise", "The user communicates in English."),
+        ("k1", "Prefer small focused pull requests."),
+        ("k2", "Avoid verbose shell output during builds."),
+    ] {
+        host.op(
+            "upsert_memory_entry",
+            json!({"entry": {
+                "id": id, "scope": "global", "projectId": null, "repoKey": null,
+                "category": "feedback", "summary": summary, "body": summary,
+                "confidence": 0.75, "polarity": "fact", "quote": null,
+                "lockedByUser": false, "pinned": false, "archived": false,
+                "usageCount": 0, "lastUsedAt": null, "createdAt": at, "updatedAt": at,
+                "source": "learned"
+            }}),
+        );
+    }
+    host.answer(Err("upstream 503"));
+    let err = host
+        .svc
+        .run_memory_dream(true)
+        .expect_err("first model failure must not be masked by preclean");
+    assert!(!err.is_empty());
+    // Preclean retired the provable noise without stamping lastDreamAt.
+    let status = host.op("read_memory_status", json!({}));
+    assert_eq!(status["entryCount"], 2);
+    assert!(status["lastDreamRunId"].is_string());
+    let schedule = host.op("read_memory_dream_schedule", json!({}));
+    assert!(
+        schedule.is_null() || schedule == Value::Bool(false),
+        "lastDreamAt should stay unset after failed model run: {schedule}"
+    );
+}
+
+#[test]
+fn dream_drains_more_than_80_concise_pending_candidates_within_20k_prompt_ceiling() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let max_prompt_len = Arc::new(Mutex::new(0usize));
+    let call_count = Arc::new(Mutex::new(0usize));
+    let max_cb = Arc::clone(&max_prompt_len);
+    let calls_cb = Arc::clone(&call_count);
+    let (svc, _lease, _rx) = crate::durable::schedule_launch::tests::launching_with_payload(
+        tmp.path(),
+        move |method, payload| match method {
+            "getAgentStatuses" => Ok(statuses()),
+            "generateMemoryText" => {
+                let prompt = payload["prompt"].as_str().unwrap_or("");
+                let mut m = max_cb.lock().unwrap();
+                *m = (*m).max(prompt.chars().count());
+                *calls_cb.lock().unwrap() += 1;
+                Ok(json!({ "text": "{\"observations\":[],\"retireIds\":[]}" }))
+            }
+            _ => Ok(json!({})),
+        },
+    );
+    svc.db
+        .upsert_project(
+            &json!({"id": "p", "name": "P",
+                "location": {"kind": if cfg!(windows) { "windows" } else { "posix" },
+                    "path": tmp.path().to_string_lossy()}}),
+            0,
+            &svc.events,
+        )
+        .expect("project");
+    svc.db
+        .update_shared_settings(&json!({ "memory": { "enabled": true } }), None, &svc.events)
+        .expect("settings");
+    let at = format_iso_ms(NOW);
+    for i in 0..95 {
+        svc.db
+            .execute_op(
+                "insert_memory_candidate",
+                &json!({"candidate": {
+                    "id": format!("c-{i:03}"), "threadId": "t", "projectId": null,
+                    "scope": "global", "category": "feedback",
+                    "statement": format!("Rule number {i} for port {}.", 5000 + i),
+                    "quote": null, "polarity": "positive", "confidence": 0.7,
+                    "explicit": false, "status": "pending", "createdAt": at
+                }}),
+            )
+            .expect("candidate");
+    }
+
+    svc.run_memory_dream(true).expect("dream");
+    assert!(
+        *call_count.lock().unwrap() >= 2,
+        "must drain >80 pending across >=2 calls"
+    );
+    assert!(
+        *max_prompt_len.lock().unwrap() <= 20_000,
+        "Dream prompt exceeded MAX_MEMORY_PROMPT_CHARS: {}",
+        *max_prompt_len.lock().unwrap()
+    );
+    let status = svc
+        .db
+        .execute_op("read_memory_status", &json!({}))
+        .expect("status");
+    assert_eq!(status["pendingCandidates"], 0);
+}
+
+#[test]
+fn cancelled_dream_before_first_batch_does_not_fall_through_to_rule_based_dream() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let host = Host::new(tmp.path(), json!({ "enabled": true }));
+    pending_note(&host, "cancel-check");
+    host.svc.shutdown.trigger();
+    assert!(host.svc.run_memory_dream(true).is_err());
+    let status = host.op("read_memory_status", json!({}));
+    assert_eq!(status["pendingCandidates"], 1);
+    assert_eq!(status["entryCount"], 0);
+}

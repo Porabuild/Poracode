@@ -810,7 +810,7 @@ mod tests {
     #[test]
     fn a_model_run_is_awaited_for_longer_than_it_may_take() {
         for (method, run) in [
-            ("generateMemoryText", 120),
+            ("generateMemoryText", 180),
             ("judgeExperimentSnapshot", 300),
         ] {
             assert!(reply_timeout(method) > Duration::from_secs(run), "{method}");

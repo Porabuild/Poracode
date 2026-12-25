@@ -134,6 +134,102 @@ describe("buildSdkUserMessage", () => {
         { type: "text", text: "/simplify this page" },
       ]);
     });
+
+    it("keeps a native leading slash command when poracode_memory precedes it", async () => {
+      const memory =
+        "<poracode_memory>\n- [feedback/global] Prefer small diffs\n</poracode_memory>";
+      const message = await buildSdkUserMessage("", [
+        { kind: "text", content: `${memory}\n\n` },
+        skill,
+        { kind: "text", content: " this page" },
+      ]);
+
+      expect(blocksOf(message)).toEqual([
+        { type: "text", text: memory },
+        { type: "text", text: "/simplify this page" },
+      ]);
+    });
+
+    it("lifts multiple host-context segments and combines with turnContext", async () => {
+      const memory = "<poracode_memory>\n- [feedback/global] Rule\n</poracode_memory>";
+      const app = "<poracode_context>tab</poracode_context>";
+      const message = await buildSdkUserMessage(
+        "",
+        [
+          { kind: "text", content: "   " },
+          { kind: "text", content: `${memory}\n` },
+          { kind: "text", content: `${app}\n\n` },
+          skill,
+          { kind: "text", content: " now" },
+        ],
+        undefined,
+        "[client context]",
+      );
+
+      expect(blocksOf(message)).toEqual([
+        { type: "text", text: `${memory}\n\n${app}\n\n[client context]` },
+        { type: "text", text: "/simplify now" },
+      ]);
+    });
+
+    it("does not lift mismatched tags, user prose between tags, or stall on repeated tags", async () => {
+      const mismatched = await buildSdkUserMessage("", [
+        { kind: "text", content: "<poracode_a>hi</poracode_b> " },
+        skill,
+      ]);
+      expect(textOf(mismatched)).toBe("<poracode_a>hi</poracode_b> Use the simplify skill.");
+
+      const withProse = await buildSdkUserMessage("", [
+        {
+          kind: "text",
+          content:
+            "<poracode_memory>a</poracode_memory> do not touch prod <poracode_memory>b</poracode_memory> ",
+        },
+        skill,
+      ]);
+      expect(textOf(withProse)).toContain("do not touch prod");
+      expect(textOf(withProse)).toContain("Use the simplify skill.");
+
+      const start = performance.now();
+      const many = "<poracode_a>x</poracode_a>".repeat(50) + " trailing ";
+      const stress = await buildSdkUserMessage("", [{ kind: "text", content: many }, skill]);
+      expect(performance.now() - start).toBeLessThan(100);
+      expect(textOf(stress)).toContain("Use the simplify skill.");
+
+      const interleaved = await buildSdkUserMessage("", [
+        {
+          kind: "text",
+          content: "<poracode_a>foo</poracode_b> prose <poracode_a>bar</poracode_a>",
+        },
+        skill,
+      ]);
+      expect(textOf(interleaved)).toContain("prose");
+      expect(textOf(interleaved)).toContain("Use the simplify skill.");
+
+      // Length-changing lowercase characters (Turkish `İ` -> `i\u0307`) preserve exact offsets.
+      const unicodeValid = await buildSdkUserMessage("", [
+        {
+          kind: "text",
+          content: "<poracode_memory>İİ</poracode_memory>\n<poracode_context>x</poracode_context>",
+        },
+        skill,
+      ]);
+      expect(blocksOf(unicodeValid)).toEqual([
+        {
+          type: "text",
+          text: "<poracode_memory>İİ</poracode_memory>\n<poracode_context>x</poracode_context>",
+        },
+        { type: "text", text: "/simplify" },
+      ]);
+
+      const unicodeTrailing = await buildSdkUserMessage("", [
+        { kind: "text", content: "<poracode_memory>İİİİİ</poracode_memory>hello" },
+        skill,
+      ]);
+      expect(textOf(unicodeTrailing)).toBe(
+        "<poracode_memory>İİİİİ</poracode_memory>helloUse the simplify skill.",
+      );
+    });
   });
 
   it("puts turn context ahead of a plain prompt and after-prompt inline instructions", async () => {

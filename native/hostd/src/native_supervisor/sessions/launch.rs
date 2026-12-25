@@ -574,6 +574,10 @@ impl ThreadSessionService {
             Err(_) => None,
         };
         let repositories = self.launch_repositories(&thread_id, payload);
+        // Provider switches never carry a `resume_session_id`, so a fresh
+        // session (including after a provider switch) gets memory while a true
+        // resume avoids duplicate `<poracode_memory>` re-injection.
+        let include_memory = resume_session_id.is_none();
         let launch_instructions = (presentation_mode == PresentationMode::Gui)
             .then(|| {
                 super::launch_instructions::LaunchInstructions::prepare(
@@ -582,6 +586,7 @@ impl ThreadSessionService {
                     &thread_id,
                     payload,
                     repositories,
+                    include_memory,
                 )
             })
             .transpose()?

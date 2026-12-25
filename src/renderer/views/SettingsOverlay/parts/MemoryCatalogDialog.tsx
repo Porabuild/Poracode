@@ -27,6 +27,7 @@ import {
 
 const ALL_MEMORY_SCOPE_FILTER = "__all__";
 const OTHER_PROJECT_SCOPE_FILTER = "__project_other__";
+const CATALOG_PAGE_SIZE = 100;
 
 function entryScopeFilterKey(entry: MemoryEntry): string {
   if (entry.scope === "global") return GLOBAL_MEMORY_SCOPE;
@@ -160,6 +161,7 @@ export function MemoryCatalogDialog(props: {
   const [entries, setEntries] = useState<MemoryEntry[] | undefined>();
   const [query, setQuery] = useState("");
   const [scopeFilter, setScopeFilter] = useState(ALL_MEMORY_SCOPE_FILTER);
+  const [pageState, setPageState] = useState({ key: "", limit: CATALOG_PAGE_SIZE });
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [editorState, setEditorState] = useState<EditorState | null>(null);
   const [returnFocus, setReturnFocus] = useState<EditorReturnFocus | null>(null);
@@ -170,6 +172,8 @@ export function MemoryCatalogDialog(props: {
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const focusRevealedIndexRef = useRef<number | null>(null);
 
   const scopeFilterOptions: SelectOption[] = (() => {
     const options: SelectOption[] = [
@@ -222,6 +226,8 @@ export function MemoryCatalogDialog(props: {
     : ALL_MEMORY_SCOPE_FILTER;
   const searchTerm = query.trim().toLowerCase();
   const isFiltered = searchTerm.length > 0 || activeScopeFilter !== ALL_MEMORY_SCOPE_FILTER;
+  const filterKey = `${props.connectionKey ?? ""}\0${props.projectId ?? ""}\0${activeScopeFilter}\0${searchTerm}`;
+  const visibleLimit = pageState.key === filterKey ? pageState.limit : CATALOG_PAGE_SIZE;
 
   const visibleEntries = entries?.filter((entry) => {
     if (
@@ -262,6 +268,15 @@ export function MemoryCatalogDialog(props: {
   useEffect(() => {
     if (compact && mobileSearchOpen) searchInputRef.current?.focus();
   }, [compact, mobileSearchOpen]);
+
+  useEffect(() => {
+    const revealIndex = focusRevealedIndexRef.current;
+    if (revealIndex === null || visibleLimit <= revealIndex) return;
+    focusRevealedIndexRef.current = null;
+    const item = listRef.current?.children[revealIndex];
+    const focusable = item?.querySelector<HTMLElement>("button, [tabindex]");
+    focusable?.focus();
+  }, [visibleLimit]);
 
   async function refreshCatalog() {
     const [next] = await Promise.all([
@@ -464,33 +479,52 @@ export function MemoryCatalogDialog(props: {
         </Button>
       </div>
     ) : (
-      <ul className="space-y-2 pb-1">
-        {visibleEntries?.map((entry) => (
-          <MemoryCatalogRow
-            key={entry.id}
-            entry={entry}
-            projectLabel={resolveEntryProjectLabel(entry, projectNamesById)}
-            compact={compact}
-            editButtonRef={
-              returnFocus?.kind === "edit" && returnFocus.id === entry.id
-                ? editButtonRef
-                : undefined
-            }
-            onPin={() => togglePin(entry)}
-            onEdit={() => openEditModal(entry)}
-            onDelete={() => {
-              setError(false);
-              void runMemoryCatalogCommand(props.connectionKey, {
-                action: "delete",
-                id: entry.id,
-                ...(props.projectId ? { projectId: props.projectId } : {}),
-              })
-                .then(refreshAfterChange)
-                .catch(() => setError(true));
-            }}
-          />
-        ))}
-      </ul>
+      <div className="space-y-3 pb-1">
+        <ul ref={listRef} className="space-y-2">
+          {visibleEntries?.slice(0, visibleLimit).map((entry) => (
+            <MemoryCatalogRow
+              key={entry.id}
+              entry={entry}
+              projectLabel={resolveEntryProjectLabel(entry, projectNamesById)}
+              compact={compact}
+              editButtonRef={
+                returnFocus?.kind === "edit" && returnFocus.id === entry.id
+                  ? editButtonRef
+                  : undefined
+              }
+              onPin={() => togglePin(entry)}
+              onEdit={() => openEditModal(entry)}
+              onDelete={() => {
+                setError(false);
+                void runMemoryCatalogCommand(props.connectionKey, {
+                  action: "delete",
+                  id: entry.id,
+                  ...(props.projectId ? { projectId: props.projectId } : {}),
+                })
+                  .then(refreshAfterChange)
+                  .catch(() => setError(true));
+              }}
+            />
+          ))}
+        </ul>
+        {visibleEntries && visibleEntries.length > visibleLimit ? (
+          <div className="flex justify-center pt-1">
+            <Button
+              size="sm"
+              variant="tertiary"
+              onPress={() => {
+                const nextLimit = visibleLimit + CATALOG_PAGE_SIZE;
+                if (nextLimit >= visibleEntries.length) {
+                  focusRevealedIndexRef.current = visibleLimit;
+                }
+                setPageState({ key: filterKey, limit: nextLimit });
+              }}
+            >
+              <Trans>Show more</Trans>
+            </Button>
+          </div>
+        ) : null}
+      </div>
     );
 
   const defaultAddProjectId = props.projectId ?? projectIdFromScopeFilter(activeScopeFilter);

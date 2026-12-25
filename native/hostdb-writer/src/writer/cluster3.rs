@@ -17,10 +17,13 @@ pub fn execute(conn: &Connection, op: &str, params: &Value) -> Option<OpResult<V
         "save_user_memory" => Some(atomic(conn, |tx| memory::save_user(tx, params))),
         "capture_memory" => Some(atomic(conn, |tx| memory::capture(tx, params))),
         "consolidate_memory" => Some(atomic(conn, |tx| memory::dream(tx, params))),
+        "preclean_memory_dream" => Some(atomic(conn, |tx| memory::preclean(tx, params))),
         "undo_memory_dream" => Some(atomic(conn, |tx| memory::undo(tx, params))),
         "sync_memory" => Some(atomic(conn, |tx| memory::sync(tx, params))),
         "read_memory_dream_schedule" => Some(memory::schedule(conn)),
-        "read_memory_dream_context" => Some(memory::context(conn)),
+        "read_memory_dream_buckets" => Some(memory::buckets(conn, params)),
+        "read_memory_dream_context" => Some(memory::context(conn, params)),
+        "read_memory_capture_hints" => Some(memory::capture_hints(conn, params)),
         "read_memory_capture_slice" => Some(memory::next_slice(conn, params)),
         "read_memory_spool" => Some(memory::spool(conn)),
         "read_memory_project_ids" => Some(memory::projects(conn)),
@@ -590,6 +593,438 @@ mod tests {
     }
 
     #[test]
+    fn capture_caps_bursts_and_deduplicates_near_duplicates() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        op(
+            &conn,
+            "spool_memory_capture",
+            json!({"id":"q1","threadId":"t","text":"notes","createdAt":"2026-12-25T00:00:00Z"}),
+        )?;
+        let statements = [
+            "Prefer bun over npm for workspace scripts.",
+            "Keep cargo builds capped to four parallel jobs.",
+            "Run swift format before committing native iOS changes.",
+            "Validate gradle unit tests after editing Android views.",
+            "Start local postgres container on port 5439.",
+            "Configure redis eviction policy to allkeys-lru locally.",
+            "Use nginx upstream keepalive for local proxy benchmarks.",
+            "Mount docker cache volumes read-only during CI dry runs.",
+        ];
+        let observations: Vec<Value> = statements
+            .iter()
+            .map(|statement| {
+                json!({
+                    "scope":"global","category":"feedback",
+                    "statement": statement,
+                    "polarity":"positive","explicit":true
+                })
+            })
+            .collect();
+        assert_eq!(
+            op(
+                &conn,
+                "capture_memory",
+                json!({"origin":"spool","spoolId":"q1","threadId":"t","now":"2026-12-25T00:00:00Z","observations":observations})
+            )?,
+            json!(true)
+        );
+        // Capped to MAX_OBSERVATIONS_PER_CAPTURE (5): 3 immediate active
+        // promotions plus 2 staged as pending candidates for Dream.
+        assert_eq!(
+            op(&conn, "read_memory_entries", json!({}))?
+                .as_array()
+                .map(Vec::len),
+            Some(3)
+        );
+        let staged_pending: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_candidates WHERE status='pending'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(staged_pending, 2);
+
+        // A near-duplicate paraphrase reinforces rather than creating a second row.
+        op(
+            &conn,
+            "spool_memory_capture",
+            json!({"id":"q2","threadId":"t2","text":"notes","createdAt":"2026-12-25T00:01:00Z"}),
+        )?;
+        op(
+            &conn,
+            "capture_memory",
+            json!({
+                "origin":"spool","spoolId":"q2","threadId":"t2","now":"2026-12-25T00:01:00Z",
+                "observations":[
+                    {"scope":"global","category":"feedback","statement":"Do not commit, push, or open a PR until the user explicitly asks.","polarity":"negative","explicit":true}
+                ]
+            }),
+        )?;
+        op(
+            &conn,
+            "spool_memory_capture",
+            json!({"id":"q3","threadId":"t3","text":"notes","createdAt":"2026-12-25T00:02:00Z"}),
+        )?;
+        op(
+            &conn,
+            "capture_memory",
+            json!({
+                "origin":"spool","spoolId":"q3","threadId":"t3","now":"2026-12-25T00:02:00Z",
+                "observations":[
+                    {"scope":"global","category":"feedback","statement":"Do not commit, push, or open a PR until the user explicitly says so.","polarity":"negative","explicit":true}
+                ]
+            }),
+        )?;
+        assert_eq!(
+            op(&conn, "read_memory_entries", json!({}))?
+                .as_array()
+                .map(Vec::len),
+            Some(4)
+        );
+
+        // Compatible polarity ("fact" vs existing "positive") reinforces instead of
+        // falsely staging a conflict, while an actual negative reversal on the same
+        // topic stages a conflict (and a different numeric port does not).
+        op(
+            &conn,
+            "spool_memory_capture",
+            json!({"id":"q4","threadId":"t4","text":"notes","createdAt":"2026-12-25T00:03:00Z"}),
+        )?;
+        op(
+            &conn,
+            "capture_memory",
+            json!({
+                "origin":"spool","spoolId":"q4","threadId":"t4","now":"2026-12-25T00:03:00Z",
+                "observations":[
+                    {"scope":"global","category":"feedback","statement":"Prefer bun over npm for workspace scripts.","polarity":"fact","explicit":true},
+                    {"scope":"global","category":"feedback","statement":"Always listen on port 3000 for local preview servers.","polarity":"positive","explicit":true}
+                ]
+            }),
+        )?;
+        let conflicts_after_fact: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_candidates WHERE status='conflict'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(conflicts_after_fact, 0);
+
+        op(
+            &conn,
+            "spool_memory_capture",
+            json!({"id":"q5","threadId":"t5","text":"notes","createdAt":"2026-12-25T00:04:00Z"}),
+        )?;
+        op(
+            &conn,
+            "capture_memory",
+            json!({
+                "origin":"spool","spoolId":"q5","threadId":"t5","now":"2026-12-25T00:04:00Z",
+                "observations":[
+                    {"scope":"global","category":"feedback","statement":"Never listen on port 4000 for local preview servers.","polarity":"negative","explicit":true},
+                    {"scope":"global","category":"feedback","statement":"Never prefer bun over npm for workspace scripts.","polarity":"negative","explicit":true}
+                ]
+            }),
+        )?;
+        let conflict_statements: Vec<String> = conn
+            .prepare("SELECT statement FROM memory_candidates WHERE status='conflict'")
+            .map_err(|e| e.to_string())?
+            .query_map([], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            conflict_statements,
+            vec!["Never prefer bun over npm for workspace scripts."]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_dream_buckets_separate_projects_backfill_repo_orphans_and_undo_multi_batch()
+    -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        conn.execute_batch(
+            "INSERT INTO projects(id,name,location_kind,created_at) VALUES ('p1','App','posix','2026-01-01'), ('p2','Other','posix','2026-01-01')",
+        )
+        .map_err(|e| e.to_string())?;
+        // Orphaned synced row (projectId=NULL, repoKey set) should land in p1's bucket.
+        for (id, scope, pid, rk, summary, src, locked) in [
+            (
+                "g-lock",
+                "global",
+                None,
+                None,
+                "Always show screenshots",
+                "user",
+                true,
+            ),
+            (
+                "g1",
+                "global",
+                None,
+                None,
+                "PC has RTX 5080 GPU and Ryzen 9800X3D",
+                "dream",
+                false,
+            ),
+            (
+                "g2",
+                "global",
+                None,
+                None,
+                "Machine has Ryzen 9800X3D and RTX 5080 GPU",
+                "learned",
+                false,
+            ),
+            (
+                "p1-a",
+                "project",
+                Some("p1"),
+                Some("repo/app"),
+                "Orphan sibling note A about widgets",
+                "learned",
+                false,
+            ),
+            (
+                "p1-orphan",
+                "project",
+                None,
+                Some("repo/app"),
+                "Orphan synced note B about widgets",
+                "learned",
+                false,
+            ),
+            (
+                "p2-a",
+                "project",
+                Some("p2"),
+                Some("repo/other"),
+                "Other repo note",
+                "learned",
+                false,
+            ),
+        ] {
+            op(
+                &conn,
+                "upsert_memory_entry",
+                json!({"entry": {
+                    "id": id, "scope": scope, "projectId": pid, "repoKey": rk,
+                    "category": if scope == "global" { "user" } else { "project" },
+                    "summary": summary, "body": summary, "confidence": 0.75,
+                    "polarity": "fact", "quote": null, "lockedByUser": locked,
+                    "pinned": locked, "archived": false, "usageCount": 0,
+                    "lastUsedAt": null, "createdAt": "2026-12-20T00:00:00Z",
+                    "updatedAt": "2026-12-20T00:00:00Z", "source": src,
+                }}),
+            )?;
+        }
+        let repo_keys = json!({"p1": "repo/app", "p2": "repo/other"});
+        let buckets = op(
+            &conn,
+            "read_memory_dream_buckets",
+            json!({"projectRepoKeys": repo_keys}),
+        )?;
+        let buckets = buckets.as_array().ok_or("buckets array")?;
+        let p1_bucket = buckets
+            .iter()
+            .find(|b| b["repoKey"] == "repo/app")
+            .ok_or("missing p1 bucket")?;
+        assert_eq!(p1_bucket["projectId"], "p1");
+        assert_eq!(p1_bucket["editableCount"], 2);
+        assert_eq!(p1_bucket["learnedCount"], 2);
+
+        // Fetch p1 context; edit p2 concurrently; p1 commit STILL succeeds because revision is bucket-scoped!
+        let p1_ctx = op(
+            &conn,
+            "read_memory_dream_context",
+            json!({"bucket": {"scope":"project","projectId":"p1","repoKey":"repo/app"}, "projectRepoKeys": repo_keys}),
+        )?;
+        assert_eq!(p1_ctx["existing"].as_array().map(Vec::len), Some(2));
+        op(
+            &conn,
+            "delete_memory_entry",
+            json!({"id": "p2-a", "deletedAt": "2026-12-25T00:00:01Z"}),
+        )?;
+
+        let run_id = "multi-batch-run";
+        let batch1 = op(
+            &conn,
+            "consolidate_memory",
+            json!({
+                "runId": run_id, "now": "2026-12-25T00:00:00Z", "projectRepoKeys": repo_keys,
+                "revision": p1_ctx["revision"],
+                "bucket": {"scope":"project","projectId":"p1","repoKey":"repo/app"},
+                "modelReview": true, "appendRun": false, "expireUnused": false,
+                "consolidated": [{"scope":"project","category":"project","statement":"Consolidated widget rule.","polarity":"fact","explicit":false}],
+                "retireIds": ["p1-a", "p1-orphan"], "reviewedCandidateIds": [],
+                "suggestSkills": false, "skillThreshold": 3, "archiveUnusedDays": 0
+            }),
+        )?;
+        assert_eq!(batch1["promoted"], 1);
+        assert_eq!(batch1["retired"], 2);
+
+        // Second batch appends into the SAME Dream run for global bucket.
+        let g_ctx = op(
+            &conn,
+            "read_memory_dream_context",
+            json!({"bucket": {"scope":"global"}, "projectRepoKeys": repo_keys}),
+        )?;
+        assert_eq!(g_ctx["protected"].as_array().map(Vec::len), Some(1));
+        assert_eq!(g_ctx["existing"].as_array().map(Vec::len), Some(2));
+        let batch2 = op(
+            &conn,
+            "consolidate_memory",
+            json!({
+                "runId": run_id, "now": "2026-12-25T00:00:05Z", "projectRepoKeys": repo_keys,
+                "revision": g_ctx["revision"],
+                "bucket": {"scope":"global"},
+                "modelReview": true, "appendRun": true, "expireUnused": false,
+                "consolidated": [], "retireIds": ["g1", "g2"], "reviewedCandidateIds": [],
+                "suggestSkills": false, "skillThreshold": 3, "archiveUnusedDays": 0
+            }),
+        )?;
+        assert_eq!(batch2["promoted"], 1);
+        assert_eq!(batch2["retired"], 4);
+
+        // One single undo rolls back BOTH batches cleanly!
+        assert_eq!(
+            op(
+                &conn,
+                "undo_memory_dream",
+                json!({"id": run_id, "now": "2026-12-25T00:01:00Z"})
+            )?,
+            json!({"ok": true})
+        );
+        let restored: Vec<String> = op(&conn, "read_memory_entries", json!({}))?
+            .as_array()
+            .ok_or("entries")?
+            .iter()
+            .filter_map(|e| e["id"].as_str().map(str::to_owned))
+            .collect();
+        assert!(restored.contains(&"g1".to_owned()));
+        assert!(restored.contains(&"g2".to_owned()));
+        assert!(restored.contains(&"p1-a".to_owned()));
+        assert!(restored.contains(&"p1-orphan".to_owned()));
+        assert_eq!(restored.len(), 5); // g-lock, g1, g2, p1-a, p1-orphan (p2-a was deleted)
+        Ok(())
+    }
+
+    #[test]
+    fn preclean_retires_noise_and_near_duplicates_preserving_protected_and_undo()
+    -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        for (id, summary, src, conf, locked) in [
+            (
+                "prot",
+                "Show before/after screenshots for UI changes",
+                "user",
+                1.0,
+                true,
+            ),
+            (
+                "dup-prot",
+                "Show before/after screenshots for UI changes!",
+                "learned",
+                0.75,
+                false,
+            ),
+            (
+                "gpu-dream",
+                "The user's PC has an AMD Ryzen 7 9800X3D CPU and an NVIDIA RTX 5080 GPU.",
+                "dream",
+                0.85,
+                false,
+            ),
+            (
+                "gpu-dup",
+                "The user's machine has an NVIDIA RTX 5080 GPU and an AMD Ryzen 7 9800X3D CPU.",
+                "learned",
+                0.75,
+                false,
+            ),
+            (
+                "noise-qa",
+                "Nightly remote QA. Reply exactly REMOTE_OK. Do not use any tools.",
+                "learned",
+                0.75,
+                false,
+            ),
+            (
+                "noise-en",
+                "The user communicates in English.",
+                "dream",
+                0.85,
+                false,
+            ),
+            (
+                "good",
+                "Prefer root-cause fixes over adapter workarounds.",
+                "learned",
+                0.75,
+                false,
+            ),
+        ] {
+            op(
+                &conn,
+                "upsert_memory_entry",
+                json!({"entry": {
+                    "id": id, "scope": "global", "projectId": null, "repoKey": null,
+                    "category": "feedback", "summary": summary, "body": summary,
+                    "confidence": conf, "polarity": "fact", "quote": null,
+                    "lockedByUser": locked, "pinned": locked, "archived": false,
+                    "usageCount": 0, "lastUsedAt": null, "createdAt": "2026-12-20T00:00:00Z",
+                    "updatedAt": "2026-12-20T00:00:00Z", "source": src,
+                }}),
+            )?;
+        }
+        op(
+            &conn,
+            "insert_memory_candidate",
+            json!({"id":"c-dup","scope":"global","statement":"Prefer root-cause fixes over adapter workarounds!","category":"feedback","polarity":"positive","confidence":0.5,"status":"pending","createdAt":"2026-12-21T00:00:00Z"}),
+        )?;
+        let res = op(
+            &conn,
+            "preclean_memory_dream",
+            json!({"runId":"pre-1","now":"2026-12-25T00:00:00Z","projectRepoKeys":{},"archiveUnusedDays":60}),
+        )?;
+        assert_eq!(res["changed"], true);
+        assert_eq!(res["retired"], 4); // dup-prot, gpu-dup, noise-qa, noise-en
+        assert_eq!(res["candidatesCleared"], 1);
+        let remaining: Vec<String> = op(&conn, "read_memory_entries", json!({}))?
+            .as_array()
+            .ok_or("entries")?
+            .iter()
+            .filter_map(|e| e["id"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(remaining.len(), 3);
+        assert!(remaining.contains(&"prot".to_owned()));
+        assert!(remaining.contains(&"gpu-dream".to_owned()));
+        assert!(remaining.contains(&"good".to_owned()));
+
+        // Undo reverts preclean completely.
+        assert_eq!(
+            op(
+                &conn,
+                "undo_memory_dream",
+                json!({"id":"pre-1","now":"2026-12-25T00:01:00Z"})
+            )?,
+            json!({"ok": true})
+        );
+        assert_eq!(
+            op(&conn, "read_memory_entries", json!({}))?
+                .as_array()
+                .map(Vec::len),
+            Some(7)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn failed_dream_or_undo_rolls_back_and_preserves_approved_suggestions() -> Result<(), String> {
         use serde_json::json;
         let conn = migrated_memory_db()?;
@@ -699,6 +1134,414 @@ mod tests {
             "set_memory_meta",
             serde_json::json!({"key": "k", "value": "v"}),
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn capture_demotes_assistant_only_explicit_notes_and_skips_scheduled_threads()
+    -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        conn.execute_batch(
+            "INSERT INTO projects(id,name,location_kind,created_at) VALUES ('p1','P','posix','2026-01-01');
+             INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at,last_turn_ended_at)
+               VALUES ('t1','p1','T','codex','{}','idle','none','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z'),
+                      ('t-sched','p1','Cron','codex','{}','idle','none','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z');
+             INSERT INTO scheduled_tasks(id,name,prompt,agent_kind,config,recurrence,enabled,project_id,created_at,updated_at)
+               VALUES ('s1','Daily','run checks','codex','{}','{}',1,'p1','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z');
+             INSERT INTO scheduled_task_runs(id,schedule_id,thread_id,started_at,status)
+               VALUES ('r1','s1','t-sched','2026-01-01T00:00:00.000Z','completed');
+             INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload)
+               VALUES ('t1','u1',1,'user_message','completed','{\"text\":\"Always keep diffs small and prefer Vitest over Jest, avoid snapshots, and keep logs quiet.\"}'),
+                      ('t-sched','u2',1,'user_message','completed','{\"text\":\"Always run automated cron report daily.\"}');",
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Scheduled task threads must never be surfaced by read_memory_capture_slice.
+        let slice = op(
+            &conn,
+            "read_memory_capture_slice",
+            json!({"after":"t1","nowMs":1_800_000_000_000i64,"settleMs":0,"remainingRows":100,"remainingBytes":100_000}),
+        )?;
+        assert!(
+            slice.is_null(),
+            "scheduled thread should be skipped: {slice}"
+        );
+
+        // Ungrounded explicit observation (only from assistant recap) is demoted to
+        // pending candidate; grounded user rules promote immediately up to cap of 3.
+        let user_text = "Always keep diffs small and prefer Vitest over Jest, avoid snapshots, and keep logs quiet.";
+        op(
+            &conn,
+            "capture_memory",
+            json!({
+                "origin": "thread",
+                "expectedCursor": -1,
+                "cursor": 1,
+                "threadId": "t1",
+                "projectId": "p1",
+                "now": "2026-01-02T00:00:00.000Z",
+                "userText": user_text,
+                "observations": [
+                    {"scope":"global","category":"project","statement":"Dream consolidation uses an inverted index for buckets.","polarity":"fact","explicit":true},
+                    {"scope":"global","category":"feedback","statement":"Always keep diffs small.","quote":"Always keep diffs small","polarity":"positive","explicit":true},
+                    {"scope":"global","category":"feedback","statement":"Prefer Vitest over Jest.","quote":"prefer Vitest over Jest","polarity":"positive","explicit":true},
+                    {"scope":"global","category":"feedback","statement":"Avoid snapshot assertions in tests.","quote":"avoid snapshots","polarity":"negative","explicit":true},
+                    {"scope":"global","category":"feedback","statement":"Keep build and test logs quiet.","quote":"keep logs quiet","polarity":"positive","explicit":true}
+                ]
+            }),
+        )?;
+
+        let entries = op(&conn, "read_memory_entries", json!({}))?;
+        let summaries: Vec<&str> = entries
+            .as_array()
+            .ok_or("entries array")?
+            .iter()
+            .filter_map(|e| e["summary"].as_str())
+            .collect();
+        // 3 grounded explicit observations promoted immediately; assistant summary
+        // and 4th explicit observation staged as pending candidates.
+        assert_eq!(summaries.len(), 3, "entries={summaries:?}");
+        assert!(
+            !summaries.iter().any(|s| s.contains("inverted index")),
+            "assistant summary leaked to active entries: {summaries:?}"
+        );
+        let pending_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_candidates WHERE status='pending'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(pending_count, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn conflict_reversal_reaches_dream_and_undo_restores_conflict_status() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        conn.execute_batch(
+            "INSERT INTO projects(id,name,location_kind,created_at) VALUES ('p1','P','posix','2026-01-01');
+             INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at,last_turn_ended_at)
+               VALUES ('t1','p1','T','codex','{}','idle','none','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z');
+             INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload)
+               VALUES ('t1','u1',1,'user_message','completed','{\"text\":\"Always use Jest.\"}'),
+                      ('t1','u2',2,'user_message','completed','{\"text\":\"Never use Jest.\"}');",
+        )
+        .map_err(|e| e.to_string())?;
+
+        op(
+            &conn,
+            "capture_memory",
+            json!({
+                "origin": "thread", "expectedCursor": -1, "cursor": 1,
+                "threadId": "t1", "projectId": "p1", "now": "2026-01-01T00:00:00.000Z",
+                "observations": [{"scope":"global","category":"feedback","statement":"Always use Jest.","polarity":"positive","explicit":true}]
+            }),
+        )?;
+        op(
+            &conn,
+            "capture_memory",
+            json!({
+                "origin": "thread", "expectedCursor": 1, "cursor": 2,
+                "threadId": "t1", "projectId": "p1", "now": "2026-01-02T00:00:00.000Z",
+                "observations": [{"scope":"global","category":"feedback","statement":"Never use Jest.","polarity":"negative","explicit":true}]
+            }),
+        )?;
+
+        // Conflict candidate is counted in status, triggers scheduled Dream,
+        // survives preclean, and reaches Dream context with conflict=true.
+        let status = op(&conn, "read_memory_status", json!({}))?;
+        assert_eq!(status["pendingCandidates"], 1);
+        assert_ne!(
+            op(&conn, "read_memory_dream_schedule", json!({}))?,
+            json!(false)
+        );
+
+        let preclean = op(
+            &conn,
+            "preclean_memory_dream",
+            json!({"runId":"r-pre","now":"2026-01-03T00:00:00.000Z","projectRepoKeys":{},"archiveUnusedDays":0,"recordLastDream":false}),
+        )?;
+        assert_eq!(preclean["changed"], false);
+
+        let ctx = op(
+            &conn,
+            "read_memory_dream_context",
+            json!({"bucket":{"scope":"global"},"projectRepoKeys":{}}),
+        )?;
+        assert_eq!(ctx["pending"].as_array().map(Vec::len), Some(1));
+        assert_eq!(ctx["pending"][0]["conflict"], true);
+        let old_id = ctx["existing"][0]["id"]
+            .as_str()
+            .ok_or("old id")?
+            .to_owned();
+        let cand_id = ctx["pending"][0]["id"]
+            .as_str()
+            .ok_or("cand id")?
+            .to_owned();
+
+        op(
+            &conn,
+            "consolidate_memory",
+            json!({
+                "runId": "r-dream",
+                "now": "2026-01-03T00:00:00.000Z",
+                "revision": ctx["revision"],
+                "bucket": {"scope":"global"},
+                "projectRepoKeys": {},
+                "modelReview": true,
+                "expireUnused": false,
+                "suggestSkills": false,
+                "skillThreshold": 3,
+                "archiveUnusedDays": 60,
+                "retireIds": [old_id],
+                "reviewedCandidateIds": [cand_id],
+                "consolidated": [{"scope":"global","category":"feedback","statement":"Never use Jest.","polarity":"negative","explicit":true}]
+            }),
+        )?;
+
+        let after = op(&conn, "read_memory_entries", json!({}))?;
+        assert_eq!(after.as_array().map(Vec::len), Some(1));
+        assert_eq!(after[0]["summary"], "Never use Jest.");
+
+        // Undo restores both the old entry and the conflict status of the candidate.
+        assert_eq!(
+            op(
+                &conn,
+                "undo_memory_dream",
+                json!({"id":"r-dream","now":"2026-01-04T00:00:00.000Z"})
+            )?,
+            json!({"ok": true})
+        );
+        let restored_status: String = conn
+            .query_row(
+                "SELECT status FROM memory_candidates WHERE id=?",
+                [&cand_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(restored_status, "conflict");
+        let restored = op(&conn, "read_memory_entries", json!({}))?;
+        assert_eq!(restored.as_array().map(Vec::len), Some(1));
+        assert_eq!(restored[0]["summary"], "Always use Jest.");
+        Ok(())
+    }
+
+    #[test]
+    fn dream_promotes_non_git_projects_preserves_fresh_over_expired_and_handles_pre_upgrade_undo()
+    -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        conn.execute_batch(
+            "INSERT INTO projects(id,name,location_kind,created_at)
+               VALUES ('p-ssh','SSHRepo','posix','2026-01-01'),
+                      ('p-a','A','posix','2026-01-01'),
+                      ('p-b','B','posix','2026-01-01'),
+                      ('p-c','C','posix','2026-01-01');
+             INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at,last_turn_ended_at)
+               VALUES ('t-ssh','p-ssh','T','codex','{}','idle','none','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z'),
+                      ('t-cron','p-a','Cron','codex','{}','idle','none','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z');
+             INSERT INTO scheduled_tasks(id,name,prompt,agent_kind,config,recurrence,enabled,project_id,created_at,updated_at)
+               VALUES ('sched-1','Daily','run','codex','{}','{}',1,'p-a','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z');
+             INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload)
+               VALUES ('t-cron','u1',1,'user_message','completed','{\"text\":\"Always run automated daily report.\"}');",
+        )
+        .map_err(|e| e.to_string())?;
+
+        // 1. Scheduled thread stays excluded from capture even after its run rows are deleted.
+        op(
+            &conn,
+            "insert_schedule_run",
+            json!({"run":{"id":"run-1","scheduleId":"sched-1","threadId":"t-cron","startedAt":"2026-01-01T00:00:00.000Z","status":"completed"}}),
+        )?;
+        op(
+            &conn,
+            "delete_schedule_runs",
+            json!({"scheduleId":"sched-1"}),
+        )?;
+        let cron_slice = op(
+            &conn,
+            "read_memory_capture_slice",
+            json!({"after":"","nowMs":1_800_000_000_000i64,"settleMs":0,"remainingRows":100,"remainingBytes":100_000}),
+        )?;
+        assert!(
+            cron_slice.is_null(),
+            "pruned/deleted cron thread leaked: {cron_slice}"
+        );
+
+        // 2. Non-git / SSH project with 0 active entries promotes model-reviewed Dream output.
+        op(
+            &conn,
+            "insert_memory_candidate",
+            json!({"candidate":{
+                "id":"c-ssh","threadId":"t-ssh","projectId":"p-ssh","scope":"project",
+                "category":"feedback","statement":"Use staging tunnel port 9443 for deploys.",
+                "quote":null,"polarity":"positive","confidence":0.7,"explicit":false,
+                "status":"pending","createdAt":"2026-12-20T00:00:00.000Z"
+            }}),
+        )?;
+        let ctx = op(
+            &conn,
+            "read_memory_dream_context",
+            json!({"bucket":{"scope":"project","projectId":"p-ssh","repoKey":null},"projectRepoKeys":{}}),
+        )?;
+        let dream_res = op(
+            &conn,
+            "consolidate_memory",
+            json!({
+                "runId": "r-ssh",
+                "now": "2026-12-25T00:00:00.000Z",
+                "revision": ctx["revision"],
+                "bucket": {"scope":"project","projectId":"p-ssh","repoKey":null},
+                "projectRepoKeys": {},
+                "modelReview": true,
+                "expireUnused": false,
+                "suggestSkills": false,
+                "skillThreshold": 3,
+                "archiveUnusedDays": 60,
+                "retireIds": [],
+                "reviewedCandidateIds": ["c-ssh"],
+                "consolidated": [{"scope":"project","category":"feedback","statement":"Use staging tunnel port 9443 for deploys.","polarity":"positive","explicit":true}]
+            }),
+        )?;
+        assert_eq!(dream_res["promoted"], 1);
+        let ssh_entries = op(&conn, "read_memory_entries", json!({"projectId":"p-ssh"}))?;
+        assert_eq!(ssh_entries.as_array().map(Vec::len), Some(1));
+
+        // 3. Preclean retires expired dream entries without dropping fresh near-duplicates
+        //    or opposite-polarity entries.
+        for (id, src, pol, updated, summary) in [
+            (
+                "e-exp",
+                "dream",
+                "positive",
+                "2026-06-01T00:00:00.000Z",
+                "Always run bun fmt before committing changes.",
+            ),
+            (
+                "e-fresh",
+                "learned",
+                "positive",
+                "2026-12-24T00:00:00.000Z",
+                "Always run bun fmt before committing code changes.",
+            ),
+            (
+                "e-pos",
+                "dream",
+                "positive",
+                "2026-12-20T00:00:00.000Z",
+                "Enable auto-format on save for Rust source files.",
+            ),
+            (
+                "e-neg",
+                "learned",
+                "negative",
+                "2026-12-24T00:00:00.000Z",
+                "Disable auto-format on save for Rust source files.",
+            ),
+        ] {
+            op(
+                &conn,
+                "upsert_memory_entry",
+                json!({"entry":{
+                    "id":id,"scope":"global","projectId":null,"repoKey":null,
+                    "category":"feedback","summary":summary,"body":summary,
+                    "confidence":if src == "dream" { 0.85 } else { 0.75 },
+                    "polarity":pol,"quote":null,"lockedByUser":false,"pinned":false,
+                    "archived":false,"usageCount":0,"lastUsedAt":null,
+                    "createdAt":updated,"updatedAt":updated,"source":src
+                }}),
+            )?;
+        }
+        let pre = op(
+            &conn,
+            "preclean_memory_dream",
+            json!({"runId":"r-pre","now":"2026-12-25T00:00:00.000Z","projectRepoKeys":{},"archiveUnusedDays":60,"recordLastDream":false}),
+        )?;
+        assert_eq!(pre["retired"], 1);
+        let surviving: Vec<String> = op(&conn, "read_memory_entries", json!({}))?
+            .as_array()
+            .ok_or("entries")?
+            .iter()
+            .filter_map(|e| e["id"].as_str().map(str::to_owned))
+            .collect();
+        assert!(!surviving.contains(&"e-exp".to_owned()));
+        assert!(surviving.contains(&"e-fresh".to_owned()));
+        assert!(surviving.contains(&"e-pos".to_owned()));
+        assert!(surviving.contains(&"e-neg".to_owned()));
+
+        // 4. Multi-project sub-threshold schedule stays false (3 buckets x 2 learned = 6 total, 0 buckets >= 5).
+        conn.execute_batch("DELETE FROM memory_entries; DELETE FROM memory_candidates;")
+            .map_err(|e| e.to_string())?;
+        for (pid, suffix) in [
+            ("p-a", "a1"),
+            ("p-a", "a2"),
+            ("p-b", "b1"),
+            ("p-b", "b2"),
+            ("p-c", "c1"),
+            ("p-c", "c2"),
+        ] {
+            op(
+                &conn,
+                "upsert_memory_entry",
+                json!({"entry":{
+                    "id":suffix,"scope":"project","projectId":pid,"repoKey":null,
+                    "category":"project","summary":format!("Unique project note {suffix}."),
+                    "body":"b","confidence":0.75,"polarity":"fact","quote":null,
+                    "lockedByUser":false,"pinned":false,"archived":false,"usageCount":0,
+                    "lastUsedAt":null,"createdAt":"2026-12-24T00:00:00.000Z",
+                    "updatedAt":"2026-12-24T00:00:00.000Z","source":"learned"
+                }}),
+            )?;
+        }
+        assert_eq!(
+            op(&conn, "read_memory_dream_schedule", json!({}))?,
+            json!(false)
+        );
+
+        // 5. Pre-upgrade undo_json (missing `conflictCandidateIds` and `finished_at IS NULL`) undoes cleanly.
+        op(
+            &conn,
+            "upsert_memory_entry",
+            json!({"entry":{
+                "id":"legacy-created","scope":"global","projectId":null,"repoKey":null,
+                "category":"feedback","summary":"Legacy dream entry.","body":"Legacy dream entry.",
+                "confidence":0.85,"polarity":"positive","quote":null,"lockedByUser":false,
+                "pinned":false,"archived":false,"usageCount":0,"lastUsedAt":null,
+                "createdAt":"2026-10-01T00:00:00.000Z","updatedAt":"2026-10-01T00:00:00.000Z","source":"dream"
+            }}),
+        )?;
+        let legacy_undo = json!({
+            "restore": [],
+            "createdIds": ["legacy-created"],
+            "suggestionIds": [],
+            "candidateIds": []
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO memory_dream_runs(id,scope_key,started_at,finished_at,report_json,undo_json,undone)
+             VALUES ('legacy-run','all','2026-10-01T00:00:00.000Z',NULL,'Promoted 1. Suggested 0 skills.',?,0)",
+            [&legacy_undo],
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(
+            op(
+                &conn,
+                "undo_memory_dream",
+                json!({"id":"legacy-run","now":"2026-12-25T00:00:00.000Z"})
+            )?,
+            json!({"ok": true})
+        );
+        let remaining_legacy: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM memory_entries WHERE id='legacy-created'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(remaining_legacy, 0);
         Ok(())
     }
 }

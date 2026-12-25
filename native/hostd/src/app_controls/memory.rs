@@ -66,16 +66,67 @@ impl AppControlsMcpServer {
         }
         // Without a known thread only global notes are visible.
         let rows = self.scoped_entries(project_id.unwrap_or(HOME_PROJECT_ID))?;
-        let found: Vec<&Value> = rows
+        const SEARCH_STOP_WORDS: &[&str] = &[
+            "a", "an", "and", "are", "as", "at", "be", "by", "do", "for", "from", "how", "in",
+            "is", "it", "of", "on", "or", "the", "to", "what", "when", "where", "why", "with",
+        ];
+        let mut all_terms: Vec<&str> = Vec::new();
+        for term in needle.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
+            if term.chars().count() >= 2 && !all_terms.contains(&term) {
+                all_terms.push(term);
+            }
+        }
+        let non_stop: Vec<&str> = all_terms
             .iter()
-            .filter(|entry| {
-                ["summary", "body", "quote"]
+            .copied()
+            .filter(|term| !SEARCH_STOP_WORDS.contains(term))
+            .collect();
+        let terms = if non_stop.is_empty() {
+            all_terms
+        } else {
+            non_stop
+        };
+        let mut scored: Vec<(usize, usize, &Value)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| {
+                let haystack = ["summary", "body", "quote"]
                     .map(|key| entry[key].as_str().unwrap_or(""))
                     .join("\n")
-                    .to_lowercase()
-                    .contains(&needle)
+                    .to_lowercase();
+                let exact = haystack.contains(&needle);
+                let matched_terms = if terms.is_empty() {
+                    usize::from(exact)
+                } else {
+                    let hay_words: std::collections::HashSet<&str> = haystack
+                        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                        .collect();
+                    terms
+                        .iter()
+                        .filter(|term| {
+                            if term.chars().count() <= 2 {
+                                hay_words.contains(**term)
+                            } else {
+                                haystack.contains(**term)
+                            }
+                        })
+                        .count()
+                };
+                if !exact && matched_terms == 0 {
+                    return None;
+                }
+                let all_terms_matched = !terms.is_empty() && matched_terms == terms.len();
+                let score = usize::from(exact) * 100
+                    + usize::from(all_terms_matched) * 50
+                    + matched_terms * 10;
+                Some((score, idx, entry))
             })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let found: Vec<&Value> = scored
+            .into_iter()
             .take(SEARCH_RESULTS)
+            .map(|(_, _, entry)| entry)
             .collect();
         if !found.is_empty() {
             let ids: Vec<&Value> = found.iter().map(|entry| &entry["id"]).collect();

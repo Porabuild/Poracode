@@ -8,7 +8,24 @@ use serde_json::{Value, json};
 
 const MAX_READ_RUNS: i64 = 20;
 
-fn prune_schedule_runs(conn: &Connection, schedule_id: &str) -> OpResult<()> {
+pub(super) fn mark_scheduled_threads_recall(
+    conn: &Connection,
+    schedule_id: &str,
+    now: &str,
+) -> OpResult<()> {
+    conn.execute(
+        "INSERT INTO memory_thread_state(thread_id, mode, last_item_position, updated_at) \
+         SELECT DISTINCT thread_id, 'recall', -1, ?2 FROM scheduled_task_runs \
+         WHERE schedule_id = ?1 AND thread_id IS NOT NULL AND thread_id != '' \
+         ON CONFLICT(thread_id) DO NOTHING",
+        params![schedule_id, now],
+    )
+    .map_err(sql_failed)?;
+    Ok(())
+}
+
+fn prune_schedule_runs(conn: &Connection, schedule_id: &str, now: &str) -> OpResult<()> {
+    mark_scheduled_threads_recall(conn, schedule_id, now)?;
     conn.execute(
         "DELETE FROM scheduled_task_runs \
          WHERE schedule_id = ? AND unread = 0 \
@@ -73,7 +90,16 @@ pub(super) fn insert(conn: &Connection, params: &Value) -> OpResult<Value> {
         ],
     )
     .map_err(sql_failed)?;
-    prune_schedule_runs(&tx, text_field(run, "scheduleId"))?;
+    let thread_id = text_field(run, "threadId");
+    if !thread_id.is_empty() {
+        tx.execute(
+            "INSERT INTO memory_thread_state(thread_id, mode, last_item_position, updated_at) \
+             VALUES (?1, 'recall', -1, ?2) ON CONFLICT(thread_id) DO NOTHING",
+            params![thread_id, started_at],
+        )
+        .map_err(sql_failed)?;
+    }
+    prune_schedule_runs(&tx, text_field(run, "scheduleId"), started_at)?;
     tx.commit().map_err(sql_failed)?;
     Ok(Value::Null)
 }

@@ -4291,6 +4291,61 @@ fn saved_memory_reaches_the_first_prompt_once_and_stays_out_of_the_transcript() 
         h.backend.latest_handle().calls().as_slice(),
         [RecordedCall::StartTurn { prompt, .. }] if prompt == "hello"
     ));
+
+    // Resuming an existing session without switching provider does not re-inject memory.
+    let mut resume = gui_start_payload("t-resume", "codex", "continue");
+    resume["sessionRef"] = json!({"providerSessionId": "existing-provider-session"});
+    h.service.dispatch("startThread", &resume).expect("resume");
+    assert!(matches!(
+        h.backend.latest_handle().calls().as_slice(),
+        [RecordedCall::StartTurn { prompt, .. }] if prompt == "continue"
+    ));
+
+    // Switching providers on a thread DOES inject memory for the new provider.
+    let mut switched = gui_start_payload("t-switch", "codex", "carry on");
+    switched["providerSwitch"] = json!({"fromAgentKind": "claude", "contextStrategy": "fresh"});
+    h.service
+        .dispatch("startThread", &switched)
+        .expect("provider switch");
+    let switch_prompts: Vec<String> = h
+        .backend
+        .latest_handle()
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::StartTurn { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        switch_prompts[0].starts_with("<poracode_memory>")
+            && switch_prompts[0].contains("Prefer small diffs"),
+        "{switch_prompts:?}"
+    );
+
+    // Toggling incognito after launch (before the first non-command turn) blocks
+    // deferred launch memory injection even when no `threads` row existed yet.
+    h.service
+        .dispatch(
+            "startThread",
+            &gui_start_payload("t-defer-incog", "codex", ""),
+        )
+        .expect("start empty");
+    h.db.execute_op(
+        "set_memory_thread_state",
+        &json!({"threadId": "t-defer-incog", "mode": "incognito", "updatedAt": "2026-01-01T00:00:00.000Z"}),
+    )
+    .expect("incognito");
+    h.service
+        .dispatch(
+            "sendThreadInput",
+            &json!({"threadId": "t-defer-incog", "prompt": "hello after incognito", "config": {}}),
+        )
+        .expect("send input");
+    assert!(matches!(
+        h.backend.latest_handle().calls().as_slice(),
+        [RecordedCall::StartTurn { prompt, .. }] if prompt == "hello after incognito"
+    ));
 }
 
 #[test]

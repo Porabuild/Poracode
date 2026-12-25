@@ -2920,6 +2920,7 @@ mod tests {
             "main_created_threads",
             "thread_runtime_item_image_refs",
             "thread_runtime_item_payload_origins",
+            "memory_thread_state",
         ] {
             assert_eq!(
                 scalar_i64(
@@ -2930,6 +2931,29 @@ mod tests {
                 "{table}"
             );
         }
+        // Forking inherits memory privacy mode (e.g. incognito) and advances the
+        // capture cursor past inherited parent items so they are not re-captured.
+        conn.execute_batch(
+            "INSERT INTO memory_thread_state(thread_id,mode,last_item_position,updated_at)
+               VALUES ('t1','incognito',0,'2026-01-01')
+             ON CONFLICT(thread_id) DO UPDATE SET mode='incognito';",
+        )
+        .map_err(|e| e.to_string())?;
+        let mut incog_req = json!({"threadId":"copy-incog","sourceThreadId":"t1","copies":[],"currentEpoch":null,"gap":null,"sortOrder":-3,"title":"fork2","createdAt":"2026-01-02"});
+        incog_req["proof"] = op(&conn, "plan_thread_fork", incog_req.clone())?["proof"].clone();
+        assert_eq!(
+            op(&conn, "fork_thread_snapshot", incog_req)?,
+            json!("applied")
+        );
+        let (mode, pos): (String, i64) = conn
+            .query_row(
+                "SELECT mode, last_item_position FROM memory_thread_state WHERE thread_id='copy-incog'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(mode, "incognito");
+        assert_eq!(pos, 0);
         Ok(())
     }
 

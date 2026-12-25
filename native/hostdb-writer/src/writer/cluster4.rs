@@ -214,8 +214,12 @@ fn op_normalize_schedule_ids(conn: &Connection) -> OpResult<Value> {
 
 fn op_delete_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
     let id = id_param(params)?;
-    conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", [&id])
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(sql_failed)?;
+    runs::mark_scheduled_threads_recall(&tx, &id, &crate::writer::now_iso())?;
+    tx.execute("DELETE FROM scheduled_tasks WHERE id = ?", [&id])
+        .map_err(sql_failed)?;
+    tx.commit().map_err(sql_failed)?;
     Ok(Value::Null)
 }
 
@@ -374,11 +378,17 @@ fn op_delete_runs(conn: &Connection, params: &Value) -> OpResult<Value> {
         Some(id) => id.to_string(),
         None => req_str(params, "id")?,
     };
-    conn.execute(
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(sql_failed)?;
+    // Preserve scheduled-thread capture opt-out after the schedule's run rows
+    // are deleted, so old automated threads are never ingested into memory.
+    runs::mark_scheduled_threads_recall(&tx, &schedule_id, &crate::writer::now_iso())?;
+    tx.execute(
         "DELETE FROM scheduled_task_runs WHERE schedule_id = ?",
         [&schedule_id],
     )
     .map_err(sql_failed)?;
+    tx.commit().map_err(sql_failed)?;
     Ok(Value::Null)
 }
 
