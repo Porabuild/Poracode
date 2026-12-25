@@ -1,10 +1,12 @@
 //! Measured activity in the default CLI's retained journals. These are host
 //! totals across recorded sessions, never a billing period or remaining quota.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
 
 use super::CollectorContext;
 use serde_json::{Value, json};
@@ -13,15 +15,34 @@ const MAX_LINE: u64 = 4 * 1024 * 1024;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 30_000;
 const READ_BUFFER_BYTES: usize = 64 * 1024;
+const MAX_CACHED_ROOTS: usize = 16;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    unix_identity: (u64, u64, i64, i64),
+}
+
+#[derive(Clone)]
+struct CachedActivity {
+    fingerprint: Vec<FileStamp>,
+    value: Option<Value>,
+}
+
+static ACTIVITY_CACHE: LazyLock<Mutex<HashMap<(Journal, PathBuf), CachedActivity>>> =
+    LazyLock::new(Mutex::default);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Journal {
     Qwen,
     Qoder,
     Kimi,
 }
 
-pub(in crate::native_supervisor::usage) fn read(ctx: &CollectorContext) -> Option<Value> {
+fn resolve_source(ctx: &CollectorContext) -> Option<(Journal, PathBuf)> {
     if ctx.isolated_home {
         return None;
     }
@@ -38,7 +59,56 @@ pub(in crate::native_supervisor::usage) fn read(ctx: &CollectorContext) -> Optio
     if overrides.iter().any(|key| ctx.env_var(key).is_some()) {
         return None;
     }
-    source.scan(&ctx.home_dir()?.join(root))
+    Some((source, ctx.home_dir()?.join(root)))
+}
+
+#[cfg(test)]
+pub(in crate::native_supervisor::usage) fn read(ctx: &CollectorContext) -> Option<Value> {
+    let (source, root) = resolve_source(ctx)?;
+    source.scan(&root)
+}
+
+fn insert_cache(key: (Journal, PathBuf), fingerprint: Vec<FileStamp>, value: Option<Value>) {
+    if let Ok(mut cache) = ACTIVITY_CACHE.lock() {
+        if cache.len() >= MAX_CACHED_ROOTS && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(key, CachedActivity { fingerprint, value });
+    }
+}
+
+/// Read local activity using a stat-only metadata fingerprint so periodic
+/// background refreshes pick up newly written journal records without opening
+/// or re-parsing unchanged files.
+pub(in crate::native_supervisor::usage) fn read_cached(
+    ctx: &CollectorContext,
+    force: bool,
+    prev: Option<&Value>,
+) -> Option<Value> {
+    let (source, root) = resolve_source(ctx)?;
+    let Some(fingerprint) = source.fingerprint(&root) else {
+        return if force { None } else { prev.cloned() };
+    };
+    let key = (source, root);
+    if !force
+        && let Ok(cache) = ACTIVITY_CACHE.lock()
+        && let Some(cached) = cache.get(&key)
+        && cached.fingerprint == fingerprint
+    {
+        return cached.value.clone();
+    }
+    if fingerprint.is_empty() {
+        insert_cache(key, fingerprint, None);
+        return None;
+    }
+    let scanned = source.scan_stamps(&fingerprint);
+    // Keep previous activity if a background scan hit a transient mid-write
+    // torn line, and leave the cache entry un-updated so the next tick retries.
+    if scanned.is_none() && !force && prev.is_some() {
+        return prev.cloned();
+    }
+    insert_cache(key, fingerprint, scanned.clone());
+    scanned
 }
 
 #[derive(Default)]
@@ -48,35 +118,49 @@ struct Totals {
     credits: f64,
     records: usize,
     bytes: u64,
-    entries: usize,
 }
 
 impl Journal {
-    fn scan(self, root: &Path) -> Option<Value> {
-        let pattern: &[&str] = match self {
+    fn pattern(self) -> &'static [&'static str] {
+        match self {
             Self::Qwen => &["usage", "token-usage-*.jsonl"],
             Self::Qoder => &["projects", "*", "*.jsonl"],
             Self::Kimi => &["sessions", "*", "session_*", "agents", "*", "wire.jsonl"],
-        };
-        if !fs::symlink_metadata(root).ok()?.is_dir() {
-            return None;
         }
-        let mut totals = Totals::default();
-        self.visit(root, pattern, &mut totals)?;
-        if totals.records == 0 {
-            return None;
-        }
-        Some(match self {
-            Self::Qoder => json!({"creditsUsed":totals.credits}),
-            _ => json!({"tokens":totals.tokens}),
-        })
     }
 
-    fn visit(self, dir: &Path, pattern: &[&str], totals: &mut Totals) -> Option<()> {
+    fn fingerprint(self, root: &Path) -> Option<Vec<FileStamp>> {
+        match fs::symlink_metadata(root) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return None,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+            Err(_) => return None,
+        }
+        let mut entries = 0usize;
+        let mut bytes = 0u64;
+        let mut stamps = Vec::new();
+        self.visit_fingerprint(root, self.pattern(), &mut entries, &mut bytes, &mut stamps)?;
+        stamps.sort_by(|a, b| a.path.cmp(&b.path));
+        Some(stamps)
+    }
+
+    fn visit_fingerprint(
+        self,
+        dir: &Path,
+        pattern: &[&str],
+        entries: &mut usize,
+        bytes: &mut u64,
+        stamps: &mut Vec<FileStamp>,
+    ) -> Option<()> {
         let (name, rest) = pattern.split_first()?;
-        for entry in fs::read_dir(dir).ok()? {
-            totals.entries += 1;
-            if totals.entries > MAX_ENTRIES {
+        let read_dir = match fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(()),
+            Err(_) => return None,
+        };
+        for entry in read_dir {
+            *entries += 1;
+            if *entries > MAX_ENTRIES {
                 return None;
             }
             let entry = entry.ok()?;
@@ -93,12 +177,52 @@ impl Journal {
             }
             let kind = entry.file_type().ok()?;
             if rest.is_empty() && kind.is_file() {
-                self.read_file(&entry.path(), totals)?;
+                let path = entry.path();
+                let meta = fs::symlink_metadata(&path).ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                *bytes = bytes.checked_add(meta.len())?;
+                if *bytes > MAX_BYTES {
+                    return None;
+                }
+                #[cfg(unix)]
+                let unix_identity = {
+                    use std::os::unix::fs::MetadataExt;
+                    (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+                };
+                stamps.push(FileStamp {
+                    path,
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                    #[cfg(unix)]
+                    unix_identity,
+                });
             } else if !rest.is_empty() && kind.is_dir() {
-                self.visit(&entry.path(), rest, totals)?;
+                self.visit_fingerprint(&entry.path(), rest, entries, bytes, stamps)?;
             }
         }
         Some(())
+    }
+
+    fn scan_stamps(self, stamps: &[FileStamp]) -> Option<Value> {
+        let mut totals = Totals::default();
+        for stamp in stamps {
+            self.read_file(&stamp.path, &mut totals)?;
+        }
+        if totals.records == 0 {
+            return None;
+        }
+        Some(match self {
+            Self::Qoder => json!({"creditsUsed":totals.credits}),
+            _ => json!({"tokens":totals.tokens}),
+        })
+    }
+
+    #[cfg(test)]
+    fn scan(self, root: &Path) -> Option<Value> {
+        let stamps = self.fingerprint(root)?;
+        self.scan_stamps(&stamps)
     }
 
     fn read_file(self, path: &Path, totals: &mut Totals) -> Option<()> {
@@ -243,6 +367,50 @@ mod tests {
         assert_eq!(Journal::Qwen.scan(root.path()), Some(json!({"tokens":3})));
         fs::File::create(dir.join("token-usage-c.jsonl"))?.set_len(MAX_BYTES)?;
         assert!(Journal::Qwen.scan(root.path()).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn cached_reads_update_when_journals_change_and_retain_on_mid_write_partial_line()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join(".qwen/usage");
+        fs::create_dir_all(&dir)?;
+        let ctx = super::super::test_server::context("qwen", home.path());
+
+        assert_eq!(read_cached(&ctx, false, None), None);
+        let file = dir.join("token-usage-1.jsonl");
+        fs::write(&file, "{\"id\":\"a\",\"totalTokens\":10}\n")?;
+        let first = read_cached(&ctx, false, None);
+        assert_eq!(first, Some(json!({"tokens": 10})));
+
+        // Unchanged fingerprint hits cache and returns the same total.
+        assert_eq!(read_cached(&ctx, false, first.as_ref()), first);
+
+        // Appending a new turn updates automatically on the next background read.
+        fs::write(
+            &file,
+            "{\"id\":\"a\",\"totalTokens\":10}\n{\"id\":\"b\",\"totalTokens\":25}\n",
+        )?;
+        let second = read_cached(&ctx, false, first.as_ref());
+        assert_eq!(second, Some(json!({"tokens": 35})));
+
+        // A transient partial line during background refresh retains previous activity.
+        fs::write(
+            &file,
+            "{\"id\":\"a\",\"totalTokens\":10}\n{\"id\":\"c\",\"totalTokens\":",
+        )?;
+        assert_eq!(read_cached(&ctx, false, second.as_ref()), second);
+
+        // Once the line finishes writing, background refresh picks up the new total.
+        fs::write(
+            &file,
+            "{\"id\":\"a\",\"totalTokens\":10}\n{\"id\":\"c\",\"totalTokens\":50}\n",
+        )?;
+        assert_eq!(
+            read_cached(&ctx, false, second.as_ref()),
+            Some(json!({"tokens": 60}))
+        );
         Ok(())
     }
 }

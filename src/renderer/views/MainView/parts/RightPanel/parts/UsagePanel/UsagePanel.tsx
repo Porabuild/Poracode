@@ -39,6 +39,9 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { UsageProviderCard } from "./parts/UsageProviderCard";
 import type { TranslateFn } from "@/renderer/i18n/i18n";
 
+/** Show a per-card timestamp when a provider lags behind the panel footer. */
+const STALE_CARD_LAG_MS = 2 * 60_000;
+
 /** "Updated 12s ago" style relative label from an epoch-ms timestamp. */
 function formatUpdatedAgo(fetchedAt: number, now: number, t: TranslateFn): string {
   const seconds = Math.max(0, Math.round((now - fetchedAt) / 1000));
@@ -208,7 +211,24 @@ function UsagePanelContent(props: {
       )
     : snapshots;
 
+  const lastUpdated = (() => {
+    let max = 0;
+    for (const provider of orderedProviders) {
+      const fetchedAt = displayedSnapshots[provider.sourceId ?? provider.id]?.fetchedAt;
+      if (fetchedAt && fetchedAt > max) max = fetchedAt;
+    }
+    return max;
+  })();
+
   function renderCard(provider: UsageProvider, index: number, draggable = true) {
+    const snapshot = displayedSnapshots[provider.sourceId ?? provider.id];
+    const cardFooter =
+      snapshot &&
+      snapshot.status === "ok" &&
+      snapshot.fetchedAt > 0 &&
+      lastUpdated - snapshot.fetchedAt >= STALE_CARD_LAG_MS ? (
+        <Trans>Updated {formatUpdatedAgo(snapshot.fetchedAt, nowTick, t)}</Trans>
+      ) : undefined;
     const common = {
       id: provider.id,
       label: provider.label,
@@ -216,13 +236,14 @@ function UsagePanelContent(props: {
       compact,
       collapsed: collapsedProviders.includes(provider.id),
       draggable,
+      ...(cardFooter ? { footer: cardFooter } : {}),
       onToggleCollapse: toggleCollapse,
     };
     return remoteView ? (
       <UsageProviderCardView
         key={provider.id}
         {...common}
-        snapshot={displayedSnapshots[provider.sourceId ?? provider.id]}
+        snapshot={snapshot}
         showAccount
         refreshing={hostView.usage.refreshing}
         refreshDisabled={!hostView.canRefresh}
@@ -237,15 +258,6 @@ function UsagePanelContent(props: {
       <UsageProviderCard key={provider.id} {...common} />
     );
   }
-
-  const lastUpdated = (() => {
-    let max = 0;
-    for (const provider of orderedProviders) {
-      const fetchedAt = displayedSnapshots[provider.sourceId ?? provider.id]?.fetchedAt;
-      if (fetchedAt && fetchedAt > max) max = fetchedAt;
-    }
-    return max;
-  })();
 
   const showPicker = servers.length > 0 || (!browserRuntime && requestedDesktopId !== null);
   const showFooter = !compact && (showPicker || lastUpdated > 0);
