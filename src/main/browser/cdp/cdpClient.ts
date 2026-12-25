@@ -1,12 +1,9 @@
 import type { WebContents } from "electron";
-import type { CdpEventHandler, CdpSession } from "@/main/browser-host/cdp/session";
-
-/**
- * CDP's own name for a lost session. The client emits it on every detach,
- * because `send` reattaches by itself and would otherwise hide the loss of
- * session state such as a running screencast.
- */
-export const CDP_DETACHED_EVENT = "Inspector.detached";
+import {
+  CDP_DETACHED_EVENT,
+  type CdpEventHandler,
+  type CdpSession,
+} from "@/main/browser-host/cdp/session";
 
 /**
  * Native Electron adapter for the host-owned {@link CdpSession} contract: the

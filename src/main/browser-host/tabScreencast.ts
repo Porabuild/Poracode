@@ -1,4 +1,5 @@
 import type { HostBrowserCdp } from "@/shared/host/browser/types";
+import { CDP_DETACHED_EVENT } from "./cdp/session";
 
 /**
  * One Chromium screencast per tab, shared by everything that watches it.
@@ -18,8 +19,8 @@ export interface ScreencastSubscriber {
   /** Accepts at most one frame per interval. Without it, frames are unlimited. */
   readonly minIntervalMs?: number;
   onFrame(frame: ScreencastFrame): void;
-  /** The debugger detached and ended the screencast. Subscribe again to resume. */
-  onDetached?(): void;
+  /** The screencast ended by itself. Subscribe again to resume. */
+  onEnded?(): void;
 }
 
 const SCREENCAST_QUALITY = 60;
@@ -43,6 +44,8 @@ class TabScreencast {
       await this.apply();
     } catch (error) {
       this.subscribers.delete(subscriber);
+      // The failed restart also stopped the cast the others were watching.
+      this.ended();
       throw error;
     }
     // A restart sends a frame by itself. Joining a running cast does not, and a
@@ -50,7 +53,7 @@ class TabScreencast {
     if (running === this.activeSize && this.latest && this.subscribers.has(subscriber))
       subscriber.onFrame(this.latest);
     return () => {
-      if (this.subscribers.delete(subscriber)) void this.apply().catch(() => {});
+      if (this.subscribers.delete(subscriber)) void this.apply().catch(() => this.ended());
     };
   }
 
@@ -72,7 +75,7 @@ class TabScreencast {
     if (size === 0) return;
     const unlisteners = [
       this.cdp.on("Page.screencastFrame", (params) => this.receive(params)),
-      this.cdp.on("Inspector.detached", () => this.detached()),
+      this.cdp.on(CDP_DETACHED_EVENT, () => this.ended()),
     ];
     this.unlisten = () => {
       for (const unlisten of unlisteners) unlisten();
@@ -102,11 +105,11 @@ class TabScreencast {
     this.timers.clear();
   }
 
-  private detached(): void {
+  private ended(): void {
     this.reset();
     for (const subscriber of [...this.subscribers]) {
       try {
-        subscriber.onDetached?.();
+        subscriber.onEnded?.();
       } catch {}
     }
   }

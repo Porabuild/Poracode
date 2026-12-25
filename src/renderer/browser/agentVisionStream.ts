@@ -29,7 +29,8 @@ function start(watch: Watch) {
 }
 
 export function setAgentVisionSocketSender(ownerId: string | undefined, next: Sender | null): void {
-  const previous = senders.get(ownerId);
+  const previous = senders.get(ownerId) ?? null;
+  // Every failed reconnect reports the loss again. Count from the first one.
   if (previous === next) return;
   if (next) senders.set(ownerId, next);
   else senders.delete(ownerId);

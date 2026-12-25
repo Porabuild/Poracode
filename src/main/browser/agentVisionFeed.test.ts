@@ -110,4 +110,25 @@ describe("readAgentVisionFeed", () => {
     push("two");
     await expect(stream(50)).resolves.toBe(image("two"));
   });
+
+  it("never answers a failed capture with a picture from an earlier activity", async () => {
+    const { capture, push, read, stream } = setup();
+    await expect(read()).resolves.toBe("shot 1");
+    await vi.advanceTimersByTimeAsync(60_000);
+    capture.mockResolvedValueOnce(null);
+    await expect(read()).resolves.toBeNull();
+    await stream(200);
+    push("one");
+    await stream(50);
+    // This capture outlives the feed it started in.
+    const slow = Promise.withResolvers<string | null>();
+    capture.mockReturnValueOnce(slow.promise);
+    await vi.advanceTimersByTimeAsync(400);
+    const pending = read();
+    await vi.advanceTimersByTimeAsync(60_000);
+    slow.resolve("late");
+    await expect(pending).resolves.toBe("late");
+    capture.mockResolvedValueOnce(null);
+    await expect(read()).resolves.toBeNull();
+  });
 });

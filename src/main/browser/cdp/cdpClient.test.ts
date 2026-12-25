@@ -1,7 +1,8 @@
 import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
 import { describe, expect, it, vi } from "vitest";
-import { CDP_DETACHED_EVENT, CdpClient } from "./cdpClient";
+import { CDP_DETACHED_EVENT } from "@/main/browser-host/cdp/session";
+import { CdpClient } from "./cdpClient";
 
 function createClient() {
   const debuggerApi = Object.assign(new EventEmitter(), {

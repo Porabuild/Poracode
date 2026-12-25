@@ -178,6 +178,29 @@ describe("ThreadAgentVisionDock", () => {
     hook.unmount();
   });
 
+  it("marks and then drops the last frame while a fallback request hangs", async () => {
+    vi.useFakeTimers();
+    setAgentVisionSocketSender(undefined, () => true);
+    const live = { ...vision, streamVersion: 1 as const };
+    fixture.agentVision
+      .mockReset()
+      .mockResolvedValueOnce(live)
+      .mockReturnValue(new Promise(() => {}));
+    fixture.activation = { client: { agentVision: fixture.agentVision } };
+    const hook = renderHook(() => useThreadAgentVision("hung", true, true));
+    await act(async () => {});
+    act(() => setAgentVisionSocketSender(undefined, null));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(hook.result.current).toEqual({ vision: live, reconnecting: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_VISION_GRACE_MS);
+    });
+    expect(hook.result.current).toEqual({ vision: null, reconnecting: false });
+    hook.unmount();
+  });
+
   it("says it is reconnecting instead of naming a running action", () => {
     render(
       <AppProvider>

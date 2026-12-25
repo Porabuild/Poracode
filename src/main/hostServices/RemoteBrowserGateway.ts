@@ -415,9 +415,13 @@ async function startMirrorSession(
     unsubscribeFrames = await subscribeTabScreencast(cdp, {
       maxSize: SCREENCAST_MAX_SIZE,
       onFrame,
+      onEnded: () => stop(true),
     });
-    // The tab can be destroyed while the screencast starts.
-    if (stopped) unsubscribeFrames();
+    // The tab can go away while the screencast starts.
+    if (stopped) {
+      unsubscribeFrames();
+      throw new Error("The browser tab closed before mirroring started.");
+    }
   } catch (error) {
     // startScreencast rejected before we returned a session, so `stop` is never
     // wired up and the 'destroyed' listener (and the attached CDP session)

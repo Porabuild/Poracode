@@ -48,11 +48,15 @@ class AgentVisionFeed {
 
     this.lastCaptureAt = now;
     this.unconfirmed = false;
+    const subscription = this.subscription;
     const captured = await source.capture(live);
     if (source.cursorHidden()) return null;
+    // Only a feed that stayed live may keep pictures. Another thread can read
+    // this tab later and must not get what an earlier one saw.
+    if (!subscription || this.subscription !== subscription) return captured;
     // A frame pushed during the capture is newer than the capture.
     if (captured !== null && !this.unconfirmed) this.image = captured;
-    return this.image;
+    return live || this.lastFrameAt > 0 ? this.image : captured;
   }
 
   private captureDue(now: number): boolean {
@@ -75,7 +79,7 @@ class AgentVisionFeed {
         this.image = `data:image/jpeg;base64,${data}`;
         this.lastFrameAt = Date.now();
       },
-      onDetached: () => {
+      onEnded: () => {
         if (this.subscription === subscription) this.release();
       },
     }).catch(() => null);

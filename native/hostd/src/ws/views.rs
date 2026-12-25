@@ -8,7 +8,11 @@ use std::time::{Duration, Instant};
 pub(crate) type NativeRequest = Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>;
 const IMAGE_BACKLOG: usize = 1_500_000;
 /// How long a watch keeps its last frame while the desktop shell cannot answer.
-const VISION_GRACE: Duration = Duration::from_secs(10);
+const VISION_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(1500)
+} else {
+    Duration::from_secs(10)
+};
 
 pub(super) fn live(options: &WsConnectionOptions) -> bool {
     options.session_live.as_ref().is_none_or(|live| live())

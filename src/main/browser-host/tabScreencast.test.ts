@@ -108,13 +108,30 @@ describe("subscribeTabScreencast", () => {
   it("restarts for every watcher when the debugger reattached unnoticed", async () => {
     const { cdp, calls, push, detach } = createCdp();
     const mirror = sink();
-    const onDetached = vi.fn<() => void>();
-    await subscribeTabScreencast(cdp, { maxSize: 960, onFrame: mirror, onDetached });
+    const onEnded = vi.fn<() => void>();
+    await subscribeTabScreencast(cdp, { maxSize: 960, onFrame: mirror, onEnded });
     detach();
-    expect(onDetached).toHaveBeenCalledOnce();
+    expect(onEnded).toHaveBeenCalledOnce();
     await subscribeTabScreencast(cdp, { maxSize: 960, onFrame: sink() });
     push("fresh");
     expect(calls).toEqual(["start 960", "start 960", "ack 1"]);
     expect(mirror).toHaveBeenCalledOnce();
+  });
+
+  it("tells the other watchers when a restart fails", async () => {
+    const { cdp } = createCdp();
+    const onEnded = vi.fn<() => void>();
+    const watcher = { maxSize: 960, onFrame: sink(), onEnded };
+    const larger = { maxSize: 1280, onFrame: sink() };
+    await subscribeTabScreencast(cdp, watcher);
+    cdp.failStart = true;
+    await expect(subscribeTabScreencast(cdp, larger)).rejects.toThrow("refused");
+    expect(onEnded).toHaveBeenCalledOnce();
+    cdp.failStart = false;
+    const stopLarger = await subscribeTabScreencast(cdp, larger);
+    cdp.failStart = true;
+    stopLarger();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onEnded).toHaveBeenCalledTimes(2);
   });
 });

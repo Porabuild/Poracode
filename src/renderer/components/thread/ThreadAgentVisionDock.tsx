@@ -24,6 +24,9 @@ import {
   toggleAgentVisionPictureInPicture,
 } from "@/renderer/browser/agentVisionPictureInPicture";
 
+/** A fallback request pending this long no longer vouches for the picture. */
+const STALLED_REQUEST_MS = 3_000;
+
 interface VisionSnapshot {
   threadId: string;
   vision: AgentVision | null;
@@ -60,6 +63,7 @@ export function useThreadAgentVision(
     }
     /** Hold the last frame through a short loss instead of removing the panel. */
     function miss() {
+      if (controller.signal.aborted || (stopStream && hasAgentVisionStream(ownerId))) return;
       const expired = Date.now() - lastSeen >= AGENT_VISION_GRACE_MS;
       setSnapshot((current) => {
         const vision = current.threadId === threadId && !expired ? current.vision : null;
@@ -72,6 +76,8 @@ export function useThreadAgentVision(
       });
     }
     async function poll() {
+      // A lost host can leave the request pending for up to a minute.
+      const stalled = setInterval(miss, STALLED_REQUEST_MS);
       try {
         if (stopStream && hasAgentVisionStream(ownerId)) {
           // A live stream stays silent while the picture is unchanged.
@@ -95,8 +101,9 @@ export function useThreadAgentVision(
             if (!controller.signal.aborted && hasAgentVisionStream(ownerId)) accept(frame);
           });
       } catch {
-        if (!controller.signal.aborted && !(stopStream && hasAgentVisionStream(ownerId))) miss();
+        miss();
       } finally {
+        clearInterval(stalled);
         if (!controller.signal.aborted)
           timer = setTimeout(() => {
             void poll();

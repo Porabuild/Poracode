@@ -77,4 +77,17 @@ describe("Agent Vision stream subscriptions", () => {
     expect(next).toHaveBeenLastCalledWith({ type: "agent-vision-unwatch", watchId: watch.watchId });
     setAgentVisionSocketSender("host", null);
   });
+
+  it("clears the view on time while reconnects keep failing", () => {
+    vi.useFakeTimers();
+    const listener = vi.fn<(vision: AgentVision | null) => void>();
+    setAgentVisionSocketSender("host", () => true);
+    const stop = subscribeAgentVisionStream("host", "thread", listener);
+    setAgentVisionSocketSender("host", null);
+    vi.advanceTimersByTime(AGENT_VISION_GRACE_MS / 2);
+    setAgentVisionSocketSender("host", null);
+    vi.advanceTimersByTime(AGENT_VISION_GRACE_MS / 2);
+    expect(listener).toHaveBeenCalledExactlyOnceWith(null);
+    stop();
+  });
 });
