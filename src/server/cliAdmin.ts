@@ -33,7 +33,7 @@ import {
   type HostAdminCommand,
 } from "@/shared/hostAdminProtocol";
 import { redactDiagnosticLine } from "./serverDoctorIo";
-import { promptCli, terminalText } from "./cliPrompts";
+import { promptCli, terminalErrorText, terminalText } from "./cliPrompts";
 import { renderAdminResult } from "./cliAdminOutput";
 import {
   collectProfileConfiguration,
@@ -1023,10 +1023,10 @@ export function printAdminResult(value: unknown, json: boolean) {
 
 export function reportAdminError(error: unknown, json: boolean) {
   const message = redactDiagnosticLine(error instanceof Error ? error.message : "Command failed.");
-  const detail = /control.*(unavailable|reached)|ENOENT/iu.test(message)
-    ? `${message} Start poracode serve with the same --base-dir, or run poracode doctor.`
-    : message;
-  if (json) process.stdout.write(`${JSON.stringify({ ok: false, error: detail })}\n`);
-  else process.stderr.write(`[poracode] ${terminalText(detail)}\n`);
+  const hint = /control.*(unavailable|reached)|ENOENT/iu.test(message)
+    ? " Start poracode serve with the same --base-dir, or run poracode doctor."
+    : "";
+  if (json) process.stdout.write(`${JSON.stringify({ ok: false, error: message + hint })}\n`);
+  else process.stderr.write(`[poracode] ${terminalErrorText(error, message)}${hint}\n`);
   process.exitCode = 1;
 }

@@ -6,6 +6,7 @@ import { parseSetupCliOptions } from "./cliSetup";
 import { parseUpCliOptions } from "./cliUp";
 import { parseStatusCliOptions } from "./cliStatus";
 import { parseLogsCliOptions } from "./cliLogs";
+import { checkRepositoryArguments } from "@/shared/repositoryArgs";
 
 export type ServerCliCommand =
   | "admin"
@@ -182,6 +183,8 @@ export interface TuiCliOptions {
   readonly prompt?: string;
   readonly auto?: boolean;
   readonly directory?: string;
+  /** Repositories of every new thread: `NAME_OR_ID[@BASE_BRANCH]`. */
+  readonly repositories?: readonly string[];
   /** One-time pairing link of a remote host to pair with and open. */
   readonly pairingUrl?: string;
   /** Label for the server `--pair` saves. */
@@ -193,7 +196,7 @@ export interface TuiCliOptions {
 }
 
 const TUI_USAGE =
-  "Usage: poracode tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | poracode tui --prefetch";
+  "Usage: poracode tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | poracode tui --prefetch";
 
 export function assertTuiTerminal(stdinIsTTY: boolean, stdoutIsTTY: boolean) {
   if (!stdinIsTTY || !stdoutIsTTY)
@@ -210,6 +213,7 @@ export function parseTuiCliOptions(args: readonly string[]): TuiCliOptions {
       session: { type: "string" },
       prompt: { type: "string" },
       auto: { type: "boolean" },
+      repo: { type: "string", multiple: true },
       pair: { type: "string" },
       name: { type: "string" },
       server: { type: "string" },
@@ -223,6 +227,7 @@ export function parseTuiCliOptions(args: readonly string[]): TuiCliOptions {
       parsed.values.session !== undefined ||
       parsed.values.prompt !== undefined ||
       parsed.values.auto !== undefined ||
+      parsed.values.repo !== undefined ||
       parsed.values.pair !== undefined ||
       parsed.values.name !== undefined ||
       parsed.values.server !== undefined
@@ -240,11 +245,17 @@ export function parseTuiCliOptions(args: readonly string[]): TuiCliOptions {
     (parsed.values.name !== undefined && parsed.values.pair === undefined)
   )
     throw new Error(TUI_USAGE);
+  if (parsed.values.repo) {
+    checkRepositoryArguments(parsed.values.repo);
+    if (parsed.values.continue || parsed.values.session !== undefined)
+      throw new Error("--repo is for new threads. Remove --continue or --session.");
+  }
   return {
     ...(parsed.values.continue !== undefined ? { continue: parsed.values.continue } : {}),
     ...(parsed.values.session !== undefined ? { sessionId: parsed.values.session } : {}),
     ...(parsed.values.prompt !== undefined ? { prompt: parsed.values.prompt } : {}),
     ...(parsed.values.auto !== undefined ? { auto: parsed.values.auto } : {}),
+    ...(parsed.values.repo !== undefined ? { repositories: parsed.values.repo } : {}),
     ...(parsed.positionals[0] !== undefined ? { directory: parsed.positionals[0] } : {}),
     ...(parsed.values.pair !== undefined ? { pairingUrl: parsed.values.pair } : {}),
     ...(parsed.values.name !== undefined ? { serverName: parsed.values.name.trim() } : {}),
@@ -393,8 +404,8 @@ export function parseServerCliCommand(
     return "up";
   }
   throw new Error(
-    "Usage: poracode [tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | " +
-      "-p|--print PROMPT [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--format text|json] [--directory PATH] | " +
+    "Usage: poracode [tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | " +
+      "-p|--print PROMPT [--provider PROVIDER] [--model MODEL] [--effort EFFORT] [--format text|json] [--directory PATH] [--repo NAME_OR_ID[@BASE_BRANCH] ...] | " +
       "serve [--open|--no-open] [--config PATH] [--host HOST] [--port PORT] | " +
       "setup | activate | doctor | logs | backup | init-tls | upgrade | pair | status | stop | --version | --help]",
   );

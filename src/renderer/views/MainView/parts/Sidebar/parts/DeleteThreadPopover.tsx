@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import { Button, Checkbox } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { BottomSheet, BOTTOM_SHEET_EXIT_MS } from "@/renderer/components/common/BottomSheet";
@@ -77,6 +77,10 @@ export function DeleteThreadPopover(props: {
   anchorPosition: { x: number; y: number };
   /** Set only when confirming also removes the worktree directory. */
   worktreeBranch?: string;
+  /** Work the removal would lose, below the question. */
+  details?: ReactNode;
+  /** The work is still being looked for. */
+  isDeleteDisabled?: boolean;
   returnFocusElement?: HTMLElement;
   onClose: () => void;
   onDelete: () => void;
@@ -118,6 +122,7 @@ export function DeleteThreadPopover(props: {
         </div>
         <div className="m-sheet-scroll">
           <p className="break-words px-2.5 pt-2 text-xs leading-5 text-muted">{body}</p>
+          {props.details ? <div className="px-2.5 pt-2 text-xs">{props.details}</div> : null}
           <div className="px-1.5">
             <DontAskAgainCheckbox checked={dontAskAgain} onChange={setDontAskAgain} fullWidth />
           </div>
@@ -130,7 +135,13 @@ export function DeleteThreadPopover(props: {
             >
               {cancelLabel}
             </Button>
-            <Button size="sm" variant="danger" className={TAP_MIN_CLASS} onPress={handleDelete}>
+            <Button
+              size="sm"
+              variant="danger"
+              className={TAP_MIN_CLASS}
+              isDisabled={props.isDeleteDisabled ?? false}
+              onPress={handleDelete}
+            >
               {deleteLabel}
             </Button>
           </div>
@@ -152,10 +163,12 @@ export function DeleteThreadPopover(props: {
         {
           label: deleteLabel,
           variant: "danger",
+          ...(props.isDeleteDisabled ? { isDisabled: true } : {}),
           onPress: handleDelete,
         },
       ]}
     >
+      {props.details ? <div className="mb-3 text-xs">{props.details}</div> : null}
       <DontAskAgainCheckbox checked={dontAskAgain} onChange={setDontAskAgain} />
     </ConfirmationPopover>
   );

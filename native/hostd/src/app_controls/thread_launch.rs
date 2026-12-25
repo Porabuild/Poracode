@@ -8,12 +8,13 @@ use super::host::{arg, object, text};
 use super::*;
 use crate::db::HOME_PROJECT_ID;
 use crate::durable::thread_titles::UntitledThread;
+use crate::native_supervisor::thread_folders::ThreadFolder;
 
 mod config;
 mod worktree;
 
 use config::{LaunchRequest, launch_defaults};
-pub(super) use worktree::generate_worktree_branch;
+pub(crate) use worktree::{generate_worktree_branch, implicit_base};
 
 const PROMPT_MAX: u64 = 50_000;
 const TITLE_MAX: u64 = 200;
@@ -26,6 +27,8 @@ pub(super) struct LaunchCheckout {
     /// Set when this call made the worktree, with whether it made the branch.
     created: Option<bool>,
     changes_transferred: Option<bool>,
+    /// Set when the worktree holds several repositories.
+    folder: Option<ThreadFolder>,
 }
 
 impl AppControlsMcpServer {
@@ -49,7 +52,8 @@ impl AppControlsMcpServer {
         let home = project_id == HOME_PROJECT_ID;
         let uses_worktree = args.get("existingWorktreePath").is_some()
             || args.get("worktreeBranch").is_some()
-            || args["worktreeIsNewBranch"] == true;
+            || args["worktreeIsNewBranch"] == true
+            || args.get("repositories").is_some();
         if home && uses_worktree {
             return Err("The Home project has no worktrees. Choose a Git project.".to_owned());
         }
@@ -119,7 +123,14 @@ impl AppControlsMcpServer {
             selection,
         };
         let plugin_defaults = self.check_overrides(&project, &settings, requested)?;
-        let checkout = self.prepare_launch_checkout(&project, &settings, args)?;
+        let parent = (caller["projectId"] == project["id"])
+            .then(|| {
+                caller["worktreePath"]
+                    .as_str()
+                    .filter(|path| !path.is_empty())
+            })
+            .flatten();
+        let checkout = self.prepare_launch_checkout(&project, &settings, args, parent)?;
         let launched = self.launch_thread(&LaunchPlan {
             project: &project,
             settings: &settings,
@@ -132,7 +143,16 @@ impl AppControlsMcpServer {
             workspace,
         });
         match launched {
-            Ok(result) => Ok(result),
+            Ok(mut result) => {
+                let native = self.native_supervisor.as_ref().and_then(Weak::upgrade);
+                if let (Some(folder), Some(native)) = (&checkout.folder, native) {
+                    let kept = native.take_changes_from_sources(folder);
+                    if !kept.is_empty() {
+                        result["changesKeptIn"] = json!(kept);
+                    }
+                }
+                Ok(result)
+            }
             Err(LaunchFailure::Refused(error)) => {
                 Err(self.remove_launch_worktree(&project, &checkout, error))
             }
@@ -333,7 +353,7 @@ impl AppControlsMcpServer {
             result["changesTransferred"] = json!(moved);
         }
         if checkout.created.is_some()
-            && let Err(error) = self.run_worktree_setup(project, checkout.path.as_deref())
+            && let Err(error) = self.run_checkout_setup(project, checkout)
         {
             result["setupError"] = json!(error);
         }
@@ -493,12 +513,13 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             "worktreeBaseBranch": text(),
             "worktreeIsNewBranch": boolean(),
             "worktreeTransferUncommitted": boolean(),
+            "repositories": super::thread_lifecycle::repositories_schema(),
         }),
     );
     vec![tool(
         "create_thread",
         "threads",
-        "Create and launch a separate top-level Poracode thread in the sidebar when requested. For in-chat subagents or reviews, use Crossagents spawn_agent by default and do not fall back to create_thread if a Crossagents provider or model is unavailable. Pass config and presentationMode (gui or terminal), optional worktree fields (worktreeIsNewBranch or existingWorktreePath from list_worktrees), and segments for attachments/mentions. Inherits caller agent/model when omitted.",
+        "Create and launch a separate top-level Poracode thread in the sidebar when requested. For in-chat subagents or reviews, use Crossagents spawn_agent by default and do not fall back to create_thread if a Crossagents provider or model is unavailable. Pass config and presentationMode (gui or terminal), optional worktree fields (worktreeIsNewBranch or existingWorktreePath from list_worktrees), repositories for a new worktree of a project with several repositories (omitted, it gets the ones of the calling thread, else the project's last choice), and segments for attachments/mentions. Inherits caller agent/model when omitted.",
         false,
         true,
         schema,

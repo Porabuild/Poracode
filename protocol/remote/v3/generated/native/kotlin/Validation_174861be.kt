@@ -9,14 +9,6 @@ internal val schema_0943be33f9e190f8: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("currentDeviceId", "devices"), properties = mapOf("currentDeviceId" to schema_bf0b727f7b1c6d07, "devices" to schema_744f57e3eb025261), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
-internal val schema_09765c7778825d10: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("kind", "projectId", "threadIds", "worktreePath"), properties = mapOf("kind" to schema_6a0abedb39fd6f31, "projectId" to schema_36fea325bf1aca70, "threadIds" to schema_0c6254245418ba4c, "worktreePath" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_09b66dd237e8c823: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("baseCheckpointItemId", "baseRef", "capturedAt", "changedFiles", "checkpointItemId", "commit", "ref", "threadId"), properties = mapOf("baseCheckpointItemId" to schema_36fea325bf1aca70, "baseRef" to schema_36fea325bf1aca70, "capturedAt" to schema_36fea325bf1aca70, "changedFiles" to schema_5604f00f2a788035, "checkpointItemId" to schema_36fea325bf1aca70, "commit" to schema_36fea325bf1aca70, "ref" to schema_36fea325bf1aca70, "threadId" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_09b78d9c1d4c3a6b: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("threadId"), properties = mapOf("threadId" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -43,6 +35,10 @@ internal val schema_0a0c8726ed2784f3: RemoteSchema by lazy {
 
 internal val schema_0a18d7dfd6025fad: RemoteSchema by lazy {
     RemoteSchema(type = "array", minItems = 1, maxItems = 1, items = schema_19bc3ac82d723fad, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_0a2ac0758f0aaa33: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("layout", "projectId", "repositories"), properties = mapOf("lastSelection" to schema_c4c6e8152fea936d, "layout" to schema_a06963c2bf6df60e, "projectId" to schema_36fea325bf1aca70, "repositories" to schema_3612d3af910be70f, "truncated" to schema_feeb8bb50144d96d), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_0a49efe270718ab9: RemoteSchema by lazy {

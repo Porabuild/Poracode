@@ -5,8 +5,18 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Readable, Writable } from "node:stream";
 import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
 import { HostControlUnsupportedOperationError } from "@/shared/hostOwnership/hostControlClient";
-import { hostRunToolEventsCommandSchema, type HostAdminCommand } from "@/shared/hostAdminProtocol";
-import { terminalText } from "./cliPrompts";
+import {
+  hostRunRepositoriesPreparationCommandSchema,
+  hostRunToolEventsCommandSchema,
+  type HostAdminCommand,
+} from "@/shared/hostAdminProtocol";
+import {
+  checkRepositoryArguments,
+  REPOSITORY_ARGS_UNSUPPORTED,
+  resolveRepositoryArguments,
+} from "@/shared/repositoryArgs";
+import type { LaunchRepositories } from "@/shared/contracts/repositories";
+import { CliLinesError, terminalText } from "./cliPrompts";
 import { CliRunInteraction } from "./cliRunInteraction";
 import { deriveLocationFromPath } from "@/shared/createProject";
 import { projectIdentityKey } from "@/shared/projectIdentity";
@@ -35,6 +45,8 @@ import {
   hostRunFilesPreparationCommandSchema,
   hostRunFilesResumeCommandSchema,
   hostRunFilesDirectoryCommandSchema,
+  hostRunRepositoriesCommandSchema,
+  hostRunRepositoriesSchema,
   type HostRunFinished,
   type HostRunCommand,
 } from "@/shared/contracts/hostRun";
@@ -56,6 +68,7 @@ const RUN_CLI_OPTIONS = {
   standalone: { type: "boolean" },
   file: { type: "string", multiple: true },
   interactive: { type: "boolean" },
+  repo: { type: "string", multiple: true },
 } as const;
 
 export interface RunCliDefaultSelection {
@@ -193,11 +206,11 @@ export function resolveRunCliDefaults(
           : `--sandbox ${terminalText(sandboxMode)} is not advertised.`
         : undefined,
     ].filter((value) => value !== undefined);
-    throw new Error(
-      `${issues.join(" ")} Specify an advertised value before running.\n` +
-        `Advertised --approval-policy choices: ${describe(options.approvalPolicies)}\n` +
-        `Advertised --sandbox choices: ${describe(options.sandboxModes)}`,
-    );
+    throw new CliLinesError([
+      `${issues.join(" ")} Specify an advertised value before running.`,
+      `Advertised --approval-policy choices: ${describe(options.approvalPolicies)}`,
+      `Advertised --sandbox choices: ${describe(options.sandboxModes)}`,
+    ]);
   }
   return {
     model,
@@ -249,6 +262,32 @@ async function requestRunPreparation(
       throw error;
     return request(command, signal);
   }
+}
+
+/** Asks the owner before any other request, so that an older one refuses. */
+async function requestRunRepositories(
+  request: AdminRequest,
+  target: { readonly directory: string } | { readonly projectId: string },
+  values: readonly string[],
+  signal: AbortSignal,
+): Promise<LaunchRepositories> {
+  let response: unknown;
+  try {
+    response = await request(
+      hostRunRepositoriesCommandSchema.parse({ action: "run-repositories", ...target }),
+      signal,
+    );
+  } catch (error) {
+    const cause = error instanceof Error ? error.cause : undefined;
+    if (
+      error instanceof HostControlUnsupportedOperationError ||
+      cause instanceof HostControlUnsupportedOperationError
+    )
+      throw new Error(REPOSITORY_ARGS_UNSUPPORTED, { cause: error });
+    throw error;
+  }
+  return resolveRepositoryArguments(values, hostRunRepositoriesSchema.parse(response).repositories)
+    .repositories;
 }
 
 function commandForDefaultRun(
@@ -319,6 +358,12 @@ export function parseRunCli(
     throw new Error(
       "--interactive requires a quoted prompt and terminal input; remove --options and --prompt-stdin.",
     );
+  const repo = parsed.values.repo;
+  if (repo) checkRepositoryArguments(repo);
+  const repositories: { readonly repositories?: readonly string[] } = repo
+    ? { repositories: repo }
+    : {};
+  if (repo && parsed.values.options) throw new Error("--repo is for a task, not --options.");
   const files = parsed.values.file?.map((path) => {
     if (!path.length) throw new Error("--file requires a native regular file path.");
     const absolute = resolvePath(path);
@@ -353,6 +398,7 @@ export function parseRunCli(
           "sandbox",
           "wsl",
           "options",
+          "repo",
         ] as const
       ).some((key) => parsed.values[key] !== undefined)
     )
@@ -444,6 +490,7 @@ export function parseRunCli(
       format,
       standalone,
       interactive,
+      ...repositories,
       defaultSelection: {
         target:
           directory !== undefined
@@ -516,6 +563,7 @@ export function parseRunCli(
       format,
       standalone,
       interactive,
+      ...repositories,
     };
   }
   if (parsed.values.options) {
@@ -551,6 +599,7 @@ export function parseRunCli(
     format,
     standalone,
     interactive,
+    ...repositories,
   };
 }
 
@@ -718,9 +767,23 @@ export async function runRunCli(
       const prompt = input.prompt ?? (await readPrompt(streams.stdin, controller.signal));
       hostRunPreparationCommandSchema.shape.prompt.parse(prompt);
       let preparation = input.command;
+      const wanted = "repositories" in input ? input.repositories : undefined;
+      let repositories: LaunchRepositories | undefined;
+      if (wanted) {
+        request = await connect(controller.signal);
+        const target = input.command;
+        if (!("directory" in target) && !("projectId" in target))
+          throw new Error("--repo requires a project or directory.");
+        repositories = await requestRunRepositories(
+          request,
+          "directory" in target ? { directory: target.directory } : { projectId: target.projectId },
+          wanted,
+          controller.signal,
+        );
+      }
       const defaultSelection = "defaultSelection" in input ? input.defaultSelection : undefined;
       if (defaultSelection) {
-        request = await connect(controller.signal);
+        request ??= await connect(controller.signal);
         if (
           input.command.action !== "run-options" &&
           input.command.action !== "run-directory-options"
@@ -753,12 +816,24 @@ export async function runRunCli(
       const preparationCommand = input.interactive
         ? { action: "run-interactive-prepare" as const, command }
         : command;
-      const response = await requestRunPreparation(
-        request,
-        preparationCommand,
-        input.format === "json",
-        controller.signal,
-      );
+      const response = repositories
+        ? await request(
+            hostRunRepositoriesPreparationCommandSchema.parse({
+              action: "run-repositories-prepare",
+              command:
+                input.format === "json"
+                  ? { action: "run-tool-events-prepare", command: preparationCommand }
+                  : preparationCommand,
+              repositories,
+            }),
+            controller.signal,
+          )
+        : await requestRunPreparation(
+            request,
+            preparationCommand,
+            input.format === "json",
+            controller.signal,
+          );
       let prepared: ReturnType<typeof hostRunMetadataSchema.parse>;
       if (
         command.action === "run-directory-prepare" ||

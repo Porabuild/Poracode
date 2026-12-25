@@ -13,6 +13,7 @@ use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 use crate::experiment_guard::{self, Experiments};
 
+pub(crate) mod moving;
 mod provider_switch;
 mod removal;
 #[cfg(test)]
@@ -129,6 +130,22 @@ impl ThreadCommands<'_> {
         }
         self.publish_changed(&[thread_id]);
         Ok(linked.is_none())
+    }
+
+    /// Undoes [`Self::set_worktree`] for the thread as `before` describes it.
+    fn unset_worktree(&self, before: &Value, path: &str) -> Outcome<()> {
+        let id = before["id"].as_str().unwrap_or_default();
+        let change = json!({
+            "kind": "unassign-worktree",
+            "projectId": before["projectId"],
+            "worktreePath": path,
+            "worktreeBranch": before["worktreeBranch"],
+        });
+        if !self.edit_row(id, change)? {
+            return Err(checkout_conflict("The thread changed meanwhile."));
+        }
+        self.publish_changed(&[id]);
+        Ok(())
     }
 
     pub fn project_id(&self, thread_id: &str) -> Outcome<Value> {

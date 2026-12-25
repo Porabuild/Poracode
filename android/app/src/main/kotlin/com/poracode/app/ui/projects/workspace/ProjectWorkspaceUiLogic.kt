@@ -43,6 +43,10 @@ data class ProjectWorkspaceActions(
     val canLoadDiff: Boolean,
 )
 
+/** These act on the project folder's repository, so several repositories do not offer them. */
+internal fun showsWorkspaceBranchActions(section: ProjectWorkspaceSection, hasSeveralRepositories: Boolean): Boolean =
+    section == ProjectWorkspaceSection.Git && !hasSeveralRepositories
+
 fun projectWorkspaceActions(
     access: ProjectWorkspaceAccess,
     entry: ProjectWorkspaceEntry,

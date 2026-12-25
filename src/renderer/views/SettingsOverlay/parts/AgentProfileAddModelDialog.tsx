@@ -1,8 +1,9 @@
 import { useRef, useState, type Key, type RefObject } from "react";
-import { Button, Modal, Tabs } from "@heroui/react";
+import { Button, Tabs } from "@heroui/react";
 import { Info } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Input } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import type { AgentSettingsHost } from "@/renderer/components/providers/settings/AgentSettingsHostContext";
 import { LOCAL_PROFILE_MODEL_MAX_LENGTH } from "./localModelServer";
 import { OllamaModelDownloadPanel, useOllamaModelDownload } from "./OllamaModelDownloadPanel";
@@ -65,245 +66,233 @@ export function AgentProfileAddModelDialog(props: {
   const onComputerFile = fileLocation === "computer";
 
   return (
-    <Modal.Backdrop
+    <Modal
       isOpen={props.isOpen}
-      isDismissable={!downloadActive}
-      isKeyboardDismissDisabled={downloadActive}
-      onOpenChange={(open) => (open ? undefined : close())}
+      isDismissLocked={downloadActive}
+      onClose={close}
+      size="sm"
+      title={t`Add model`}
+      footer={
+        <>
+          <Modal.CancelButton isDisabled={downloadActive} onPress={close} />
+          <Modal.ActionButton
+            isDisabled={downloadActive || !activeServedId || activeServedTooLong}
+            onPress={done}
+          >
+            <Trans>Use model</Trans>
+          </Modal.ActionButton>
+        </>
+      }
     >
-      <Modal.Container>
-        <Modal.Dialog className="sm:max-w-[460px]">
-          <Modal.Header>
-            <Modal.Heading>{t`Add model`}</Modal.Heading>
-          </Modal.Header>
-          <Modal.Body className="flex flex-col gap-3 p-4">
-            {source !== "ollama" ? (
+      {source !== "ollama" ? (
+        <div className="flex flex-col gap-1">
+          <span className="text-[11px] font-medium text-muted">
+            <Trans>Server</Trans>
+          </span>
+          <p className="form-field rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+            {props.serverLabel}
+          </p>
+        </div>
+      ) : null}
+
+      <div className="flex items-center gap-1">
+        <span className="text-[11px] font-medium text-muted">
+          <Trans>Source</Trans>
+        </span>
+        <Button
+          isIconOnly
+          size="sm"
+          variant="ghost"
+          className="size-6 min-h-6 min-w-6 text-muted"
+          aria-label={t`About model sources`}
+          aria-expanded={showInfo}
+          onPress={() => setShowInfo((open) => !open)}
+        >
+          <Info className="size-3.5" aria-hidden />
+        </Button>
+      </div>
+      {showInfo ? (
+        <p className="text-[11px] text-muted">
+          {source === "ollama" ? (
+            <Trans>
+              Ollama downloads run only when you choose Download. The exact pulled tag becomes
+              available after completion.
+            </Trans>
+          ) : props.sameAsWorkspaceHost ? (
+            <Trans>
+              The weights must already be available to the server on this host before this ID can be
+              used. Nothing is uploaded here.
+            </Trans>
+          ) : (
+            <Trans>
+              A local file on this computer is not readable by a remote server. Copy or import the
+              weights there first, then enter the ID that server exposes. A Hugging Face account is
+              not needed for local files.
+            </Trans>
+          )}
+        </p>
+      ) : null}
+      <Tabs selectedKey={source} onSelectionChange={changeSource}>
+        <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
+          <Tabs.List aria-label={t`Source`}>
+            {props.ollamaDownload ? (
+              <Tabs.Tab id="ollama" className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]">
+                <Trans>Ollama</Trans>
+                <Tabs.Indicator />
+              </Tabs.Tab>
+            ) : null}
+            <Tabs.Tab
+              id="huggingface"
+              isDisabled={downloadActive}
+              className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+            >
+              <Trans>Hugging Face</Trans>
+              <Tabs.Indicator />
+            </Tabs.Tab>
+            <Tabs.Tab
+              id="file"
+              isDisabled={downloadActive}
+              className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+            >
+              <Trans>File</Trans>
+              <Tabs.Indicator />
+            </Tabs.Tab>
+          </Tabs.List>
+        </Tabs.ListContainer>
+        <Tabs.Panel id={source} className="flex flex-col gap-3 pt-3">
+          {source === "ollama" ? (
+            <OllamaModelDownloadPanel
+              download={ollamaDownload}
+              destinationLabel={props.serverLabel}
+            />
+          ) : source === "huggingface" ? (
+            <>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,0.6fr)]">
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-muted">
+                    <Trans>Repository</Trans>
+                  </span>
+                  <Input
+                    aria-label={t`Hugging Face repository`}
+                    placeholder="org/model"
+                    value={repository}
+                    onChange={(event) => setRepository(event.target.value)}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] font-medium text-muted">
+                    <Trans>Revision</Trans>
+                  </span>
+                  <Input
+                    aria-label={t`Hugging Face revision`}
+                    placeholder="main"
+                    value={revision}
+                    onChange={(event) => setRevision(event.target.value)}
+                  />
+                </div>
+              </div>
               <div className="flex flex-col gap-1">
                 <span className="text-[11px] font-medium text-muted">
-                  <Trans>Server</Trans>
+                  <Trans>Artifact (optional)</Trans>
                 </span>
-                <p className="form-field rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-foreground">
-                  {props.serverLabel}
-                </p>
-              </div>
-            ) : null}
-
-            <div className="flex items-center gap-1">
-              <span className="text-[11px] font-medium text-muted">
-                <Trans>Source</Trans>
-              </span>
-              <Button
-                isIconOnly
-                size="sm"
-                variant="ghost"
-                className="size-6 min-h-6 min-w-6 text-muted"
-                aria-label={t`About model sources`}
-                aria-expanded={showInfo}
-                onPress={() => setShowInfo((open) => !open)}
-              >
-                <Info className="size-3.5" aria-hidden />
-              </Button>
-            </div>
-            {showInfo ? (
-              <p className="text-[11px] text-muted">
-                {source === "ollama" ? (
-                  <Trans>
-                    Ollama downloads run only when you choose Download. The exact pulled tag becomes
-                    available after completion.
-                  </Trans>
-                ) : props.sameAsWorkspaceHost ? (
-                  <Trans>
-                    The weights must already be available to the server on this host before this ID
-                    can be used. Nothing is uploaded here.
-                  </Trans>
-                ) : (
-                  <Trans>
-                    A local file on this computer is not readable by a remote server. Copy or import
-                    the weights there first, then enter the ID that server exposes. A Hugging Face
-                    account is not needed for local files.
-                  </Trans>
-                )}
-              </p>
-            ) : null}
-            <Tabs selectedKey={source} onSelectionChange={changeSource}>
-              <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
-                <Tabs.List aria-label={t`Source`}>
-                  {props.ollamaDownload ? (
-                    <Tabs.Tab
-                      id="ollama"
-                      className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
-                    >
-                      <Trans>Ollama</Trans>
-                      <Tabs.Indicator />
-                    </Tabs.Tab>
-                  ) : null}
-                  <Tabs.Tab
-                    id="huggingface"
-                    isDisabled={downloadActive}
-                    className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
-                  >
-                    <Trans>Hugging Face</Trans>
-                    <Tabs.Indicator />
-                  </Tabs.Tab>
-                  <Tabs.Tab
-                    id="file"
-                    isDisabled={downloadActive}
-                    className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
-                  >
-                    <Trans>File</Trans>
-                    <Tabs.Indicator />
-                  </Tabs.Tab>
-                </Tabs.List>
-              </Tabs.ListContainer>
-              <Tabs.Panel id={source} className="flex flex-col gap-3 pt-3">
-                {source === "ollama" ? (
-                  <OllamaModelDownloadPanel
-                    download={ollamaDownload}
-                    destinationLabel={props.serverLabel}
-                  />
-                ) : source === "huggingface" ? (
-                  <>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,0.6fr)]">
-                      <div className="flex flex-col gap-1">
-                        <span className="text-[11px] font-medium text-muted">
-                          <Trans>Repository</Trans>
-                        </span>
-                        <Input
-                          aria-label={t`Hugging Face repository`}
-                          placeholder="org/model"
-                          value={repository}
-                          onChange={(event) => setRepository(event.target.value)}
-                        />
-                      </div>
-                      <div className="flex flex-col gap-1">
-                        <span className="text-[11px] font-medium text-muted">
-                          <Trans>Revision</Trans>
-                        </span>
-                        <Input
-                          aria-label={t`Hugging Face revision`}
-                          placeholder="main"
-                          value={revision}
-                          onChange={(event) => setRevision(event.target.value)}
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-[11px] font-medium text-muted">
-                        <Trans>Artifact (optional)</Trans>
-                      </span>
-                      <Input
-                        aria-label={t`Hugging Face artifact`}
-                        placeholder="model-Q4_K_M.gguf"
-                        value={artifact}
-                        onChange={(event) => setArtifact(event.target.value)}
-                      />
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    {showLocationChoice ? (
-                      <Tabs
-                        selectedKey={fileLocation}
-                        onSelectionChange={(key) => setFileLocation(key as FileLocation)}
-                      >
-                        <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
-                          <Tabs.List aria-label={t`File location`}>
-                            <Tabs.Tab
-                              id="computer"
-                              className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
-                            >
-                              <Trans>This computer</Trans>
-                              <Tabs.Indicator />
-                            </Tabs.Tab>
-                            <Tabs.Tab
-                              id="server"
-                              className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
-                            >
-                              <Trans>On the server</Trans>
-                              <Tabs.Indicator />
-                            </Tabs.Tab>
-                          </Tabs.List>
-                        </Tabs.ListContainer>
-                        <Tabs.Panel id={fileLocation} className="pt-3">
-                          <FileLocationFields
-                            onComputer={onComputerFile}
-                            filePath={filePath}
-                            onFilePathChange={setFilePath}
-                            pickedFile={pickedFile}
-                            onPickFile={(name) => setPickedFile(name)}
-                          />
-                        </Tabs.Panel>
-                      </Tabs>
-                    ) : (
-                      <FileLocationFields
-                        onComputer
-                        filePath={filePath}
-                        onFilePathChange={setFilePath}
-                        pickedFile={pickedFile}
-                        onPickFile={(name) => setPickedFile(name)}
-                      />
-                    )}
-                  </>
-                )}
-              </Tabs.Panel>
-            </Tabs>
-
-            {source !== "ollama" ? (
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center gap-1">
-                  <span className="text-[11px] font-medium text-muted">
-                    <Trans>Served model ID</Trans>
-                  </span>
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="ghost"
-                    className="size-6 min-h-6 min-w-6 text-muted"
-                    aria-label={t`About the served model ID`}
-                    aria-expanded={showServedInfo}
-                    onPress={() => setShowServedInfo((open) => !open)}
-                  >
-                    <Info className="size-3.5" aria-hidden />
-                  </Button>
-                </div>
-                {showServedInfo ? (
-                  <p className="text-[11px] text-muted">
-                    <Trans>
-                      Enter the ID the server exposes after the weights are available. Nothing is
-                      uploaded or imported here.
-                    </Trans>
-                  </p>
-                ) : null}
                 <Input
-                  aria-label={t`Served model ID`}
-                  placeholder={t`ID the server exposes after loading`}
-                  maxLength={LOCAL_PROFILE_MODEL_MAX_LENGTH}
-                  value={manualServedId}
-                  onChange={(event) => setManualServedId(event.target.value)}
+                  aria-label={t`Hugging Face artifact`}
+                  placeholder="model-Q4_K_M.gguf"
+                  value={artifact}
+                  onChange={(event) => setArtifact(event.target.value)}
                 />
-                {manualServedTooLong ? (
-                  <p role="alert" className="text-[11px] text-danger">
-                    <Trans>Model IDs are limited to 200 characters.</Trans>
-                  </p>
-                ) : null}
               </div>
-            ) : null}
-          </Modal.Body>
-          <Modal.Footer>
-            <Button variant="ghost" isDisabled={downloadActive} onPress={close}>
-              <Trans>Cancel</Trans>
-            </Button>
+            </>
+          ) : (
+            <>
+              {showLocationChoice ? (
+                <Tabs
+                  selectedKey={fileLocation}
+                  onSelectionChange={(key) => setFileLocation(key as FileLocation)}
+                >
+                  <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
+                    <Tabs.List aria-label={t`File location`}>
+                      <Tabs.Tab
+                        id="computer"
+                        className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+                      >
+                        <Trans>This computer</Trans>
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                      <Tabs.Tab
+                        id="server"
+                        className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+                      >
+                        <Trans>On the server</Trans>
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                    </Tabs.List>
+                  </Tabs.ListContainer>
+                  <Tabs.Panel id={fileLocation} className="pt-3">
+                    <FileLocationFields
+                      onComputer={onComputerFile}
+                      filePath={filePath}
+                      onFilePathChange={setFilePath}
+                      pickedFile={pickedFile}
+                      onPickFile={(name) => setPickedFile(name)}
+                    />
+                  </Tabs.Panel>
+                </Tabs>
+              ) : (
+                <FileLocationFields
+                  onComputer
+                  filePath={filePath}
+                  onFilePathChange={setFilePath}
+                  pickedFile={pickedFile}
+                  onPickFile={(name) => setPickedFile(name)}
+                />
+              )}
+            </>
+          )}
+        </Tabs.Panel>
+      </Tabs>
+
+      {source !== "ollama" ? (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-1">
+            <span className="text-[11px] font-medium text-muted">
+              <Trans>Served model ID</Trans>
+            </span>
             <Button
-              variant="primary"
-              isDisabled={downloadActive || !activeServedId || activeServedTooLong}
-              onPress={done}
+              isIconOnly
+              size="sm"
+              variant="ghost"
+              className="size-6 min-h-6 min-w-6 text-muted"
+              aria-label={t`About the served model ID`}
+              aria-expanded={showServedInfo}
+              onPress={() => setShowServedInfo((open) => !open)}
             >
-              <Trans>Use model</Trans>
+              <Info className="size-3.5" aria-hidden />
             </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+          </div>
+          {showServedInfo ? (
+            <p className="text-[11px] text-muted">
+              <Trans>
+                Enter the ID the server exposes after the weights are available. Nothing is uploaded
+                or imported here.
+              </Trans>
+            </p>
+          ) : null}
+          <Input
+            aria-label={t`Served model ID`}
+            placeholder={t`ID the server exposes after loading`}
+            maxLength={LOCAL_PROFILE_MODEL_MAX_LENGTH}
+            value={manualServedId}
+            onChange={(event) => setManualServedId(event.target.value)}
+          />
+          {manualServedTooLong ? (
+            <p role="alert" className="text-[11px] text-danger">
+              <Trans>Model IDs are limited to 200 characters.</Trans>
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </Modal>
   );
 }
 

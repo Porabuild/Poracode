@@ -75,6 +75,8 @@ sealed interface ProjectOperationFailure {
         val statusCode: Int?,
         val code: String?,
         val requestMayHaveCommitted: Boolean,
+        /** Set only for repository errors, whose text names the repository and the reason. */
+        val hostMessage: String? = null,
     ) : ProjectOperationFailure
 
     data object InvalidProjectIdentity : ProjectOperationFailure
@@ -87,6 +89,7 @@ class ProjectGatewayException(
     val code: String?,
     val requestMayHaveCommitted: Boolean,
     cause: Throwable? = null,
+    val hostMessage: String? = null,
 ) : Exception("Project request failed.", cause)
 
 sealed interface ProjectOperationResult<out T> {
@@ -176,6 +179,7 @@ internal fun Throwable.asProjectFailure(
             code = gateway?.code,
             requestMayHaveCommitted = gateway?.requestMayHaveCommitted
                 ?: defaultMayHaveCommitted,
+            hostMessage = gateway?.hostMessage,
         )
     }
 }

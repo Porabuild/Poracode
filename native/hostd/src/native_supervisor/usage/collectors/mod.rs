@@ -6,6 +6,7 @@
 
 mod claude_token;
 pub mod cloud_and_cli;
+mod codex_token;
 mod factory_credentials;
 mod grok_sdk;
 mod grok_token;
@@ -27,9 +28,10 @@ use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::binary_exec::user_home_dir;
@@ -40,7 +42,6 @@ use super::secrets::UsageSecretStore;
 const MAX_USAGE_HTTP_BYTES: usize = 2 * 1024 * 1024;
 pub const USER_AGENT: &str = "Poracode";
 
-#[derive(Clone)]
 pub struct CollectorContext {
     pub provider_id: String,
     pub secrets: Arc<UsageSecretStore>,
@@ -53,6 +54,10 @@ pub struct CollectorContext {
     pub home: Option<PathBuf>,
     /// Distributions that may hold a sign-in Windows does not.
     pub wsl: Option<Arc<WslSignIns>>,
+    /// Exact post-write file generation recorded when this collector renewed a
+    /// profile credential file in place, so the host can adopt the new scope
+    /// without accepting unrelated external credential swaps.
+    pub renewed_generation: Mutex<Option<String>>,
 }
 
 /// Test builds never reach the user's home, environment or credential stores,
@@ -169,6 +174,10 @@ pub struct CollectorSpec {
     /// Names the default account, from the shared settings. A cached reading is
     /// reused only while the answer stays the same. Only its hash is stored.
     pub account: Option<fn(&Value) -> Option<String>>,
+    /// Carry forward the last known plan for the same account when a healthy
+    /// reading reports windows without naming the tier (for example, a CLI
+    /// whose zero-usage response omits the subscription label).
+    pub retain_plan_when_omitted: bool,
     pub collect: CollectorFn,
 }
 
@@ -181,6 +190,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: Some("CLAUDE_CONFIG_DIR"),
         account: Some(claude_account),
+        retain_plan_when_omitted: false,
         collect: oauth_providers::collect_claude,
     },
     CollectorSpec {
@@ -189,6 +199,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: Some("CODEX_HOME"),
         account: None,
+        retain_plan_when_omitted: false,
         collect: oauth_providers::collect_codex,
     },
     CollectorSpec {
@@ -197,6 +208,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: None,
         account: None,
+        retain_plan_when_omitted: false,
         collect: oauth_providers::collect_copilot,
     },
     CollectorSpec {
@@ -205,6 +217,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: Some("GROK_HOME"),
         account: Some(grok_account),
+        retain_plan_when_omitted: false,
         collect: cloud_and_cli::collect_grok,
     },
     CollectorSpec {
@@ -213,6 +226,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: Some("GEMINI_CLI_HOME"),
         account: Some(gemini_account),
+        retain_plan_when_omitted: false,
         collect: oauth_providers::collect_gemini,
     },
     CollectorSpec {
@@ -221,6 +235,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: None,
         account: None,
+        retain_plan_when_omitted: false,
         collect: oauth_providers::collect_commandcode,
     },
     CollectorSpec {
@@ -229,6 +244,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: SLOW_BACKOFF_MS,
         home_env_key: None,
         account: Some(default_muse_account),
+        retain_plan_when_omitted: true,
         collect: cloud_and_cli::collect_muse,
     },
     CollectorSpec {
@@ -237,6 +253,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: None,
         account: None,
+        retain_plan_when_omitted: false,
         collect: cloud_and_cli::collect_factory,
     },
     CollectorSpec {
@@ -245,6 +262,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: None,
         account: None,
+        retain_plan_when_omitted: false,
         collect: cloud_and_cli::collect_zai,
     },
     CollectorSpec {
@@ -253,6 +271,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: Some("DEVIN_CONFIG_DIR"),
         account: None,
+        retain_plan_when_omitted: false,
         collect: oauth_providers::collect_devin,
     },
     CollectorSpec {
@@ -261,6 +280,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: None,
         account: None,
+        retain_plan_when_omitted: false,
         collect: cloud_and_cli::collect_kimi,
     },
     CollectorSpec {
@@ -269,6 +289,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: None,
         account: None,
+        retain_plan_when_omitted: false,
         collect: cloud_and_cli::collect_qwen,
     },
     CollectorSpec {
@@ -277,14 +298,16 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: None,
         account: None,
+        retain_plan_when_omitted: false,
         collect: cloud_and_cli::collect_qoder,
     },
     CollectorSpec {
         id: "antigravity",
-        default_interval_minutes: 15,
+        default_interval_minutes: 0,
         backoff_ms: SLOW_BACKOFF_MS,
         home_env_key: None,
         account: None,
+        retain_plan_when_omitted: false,
         collect: cloud_and_cli::collect_antigravity,
     },
     CollectorSpec {
@@ -293,6 +316,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: None,
         account: None,
+        retain_plan_when_omitted: false,
         collect: cloud_and_cli::collect_opencode,
     },
     CollectorSpec {
@@ -301,6 +325,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         backoff_ms: &[],
         home_env_key: None,
         account: None,
+        retain_plan_when_omitted: false,
         collect: cloud_and_cli::collect_fx,
     },
 ];
@@ -857,6 +882,19 @@ mod transport_tests {
     }
 }
 
+pub(super) fn record_renewed_credential(slot: &Mutex<Option<String>>, path: &Path) {
+    let generation = credential_file_generation(path);
+    *slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(generation);
+}
+
+pub(super) fn jwt_claims(token: &str) -> Option<Value> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 pub fn simple_snapshot(
     provider_id: &str,
     status: &str,
@@ -884,6 +922,10 @@ pub fn clamp_percent(v: f64) -> f64 {
     }
     let rounded = (v * 10.0).round() / 10.0;
     rounded.clamp(0.0, 100.0)
+}
+
+pub(super) fn non_empty_str(val: &Value) -> Option<&str> {
+    val.as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
 pub fn json_f64(val: &Value) -> Option<f64> {

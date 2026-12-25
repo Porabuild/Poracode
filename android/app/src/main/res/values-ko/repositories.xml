@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repositories_add_names">%s 추가</string>
+    <string name="repositories_add_to_thread">이 스레드에 %s을(를) 추가할까요?</string>
+    <string name="repositories_all_repos">모든 저장소</string>
+    <string name="repositories_base_branch">기준 브랜치</string>
+    <string name="repositories_branch_not_found">%s을(를) 찾을 수 없음</string>
+    <string name="repositories_branch_of_named">%1$s의 브랜치: %2$s</string>
+    <string name="repositories_change_repos">저장소 변경</string>
+    <plurals name="repositories_changed_files">
+        <item quantity="other">변경된 파일 %d개</item>
+    </plurals>
+    <string name="repositories_changes_move">이 변경 사항은 스레드와 함께 이동합니다.</string>
+    <string name="repositories_changes_unreadable">%s: 변경 사항을 읽을 수 없음</string>
+    <string name="repositories_choose_branch">브랜치 선택</string>
+    <string name="repositories_choose_repositories">저장소 선택</string>
+    <string name="repositories_choose_to_commit">커밋할 저장소 선택</string>
+    <string name="repositories_commit">커밋</string>
+    <plurals name="repositories_commits">
+        <item quantity="other">커밋 %d개</item>
+    </plurals>
+    <string name="repositories_could_not_read_branches">브랜치를 읽을 수 없음</string>
+    <string name="repositories_could_not_read_changes">%s의 변경 사항을 읽을 수 없습니다.</string>
+    <string name="repositories_default_branch">저장소 기본 브랜치</string>
+    <string name="repositories_delete_worktree">작업 트리 삭제</string>
+    <string name="repositories_detached_instead">%s 대신 분리된 HEAD에 있습니다.</string>
+    <string name="repositories_folder_not_found">폴더를 찾을 수 없음</string>
+    <string name="repositories_folder_stays">폴더는 유지됨</string>
+    <string name="repositories_hidden">숨김</string>
+    <string name="repositories_hide_from_git">Git에서 숨기기</string>
+    <plurals name="repositories_in_repositories">
+        <item quantity="other">저장소 %2$d개 중 %1$d개</item>
+    </plurals>
+    <string name="repositories_in_use">사용 중</string>
+    <string name="repositories_local">로컬</string>
+    <string name="repositories_move_thread">스레드 이동</string>
+    <string name="repositories_move_title">작업 트리로 이동할까요?</string>
+    <string name="repositories_names_from">%1$s (%2$s에서)</string>
+    <string name="repositories_names_from_count">%1$s (브랜치 %2$s개에서)</string>
+    <string name="repositories_needs_branch">%s: 브랜치 필요</string>
+    <string name="repositories_no_changes">변경 사항이 있는 저장소가 없습니다</string>
+    <string name="repositories_none_found">저장소를 찾을 수 없습니다</string>
+    <string name="repositories_none_to_show">표시할 저장소가 없습니다</string>
+    <string name="repositories_not_downloaded">다운로드되지 않음</string>
+    <string name="repositories_not_downloaded_hint">다운로드되지 않았습니다. 프로젝트 폴더에서 git submodule update를 실행하세요.</string>
+    <string name="repositories_not_now">나중에</string>
+    <string name="repositories_not_pushed">이 작업은 푸시되지 않았습니다.</string>
+    <string name="repositories_on_instead">%2$s 대신 %1$s에 있습니다.</string>
+    <string name="repositories_problem_choose">%s: 브랜치를 선택하세요</string>
+    <string name="repositories_problem_not_found">%1$s: %2$s을(를) 찾을 수 없음</string>
+    <string name="repositories_problem_unreadable">%s: 브랜치를 읽을 수 없음</string>
+    <string name="repositories_remote">원격</string>
+    <string name="repositories_removal_refused">삭제된 항목이 없습니다. 푸시되지 않은 작업이 있습니다.</string>
+    <plurals name="repositories_repos_on_branch">
+        <item quantity="other">%2$s의 저장소 %1$d개</item>
+    </plurals>
+    <string name="repositories_repos_on_branches">저장소 %1$s개, 브랜치 %2$s개</string>
+    <string name="repositories_repositories">저장소</string>
+    <string name="repositories_repository_description">설명</string>
+    <string name="repositories_restore_branch">브랜치 복원</string>
+    <string name="repositories_rewind_summary">다음 저장소의 파일이 되돌아갑니다. 커밋은 유지됩니다.</string>
+    <string name="repositories_rewind_untouched">나중에 추가되어 그대로 유지되는 저장소: %1$s</string>
+    <string name="repositories_search_branches">브랜치 검색</string>
+    <string name="repositories_search_count">저장소 %s개 검색</string>
+    <string name="repositories_search_failed">이 폴더에서 저장소를 검색할 수 없습니다.</string>
+    <string name="repositories_search_repos">저장소 검색</string>
+    <string name="repositories_truncated">이 폴더가 너무 커서 전체를 검색할 수 없습니다. 누락된 저장소를 직접 추가하세요.</string>
+    <string name="repositories_try_again">다시 시도</string>
+    <string name="repositories_uncertain">호스트에서 확인되지 않았습니다. 다시 시도하여 완료하세요.</string>
+    <string name="repositories_unchecked">푸시하지 않은 작업을 확인할 수 없습니다.</string>
+    <string name="repositories_unchecked_named">%s에 푸시하지 않은 작업이 있는지 확인할 수 없습니다.</string>
+    <string name="repositories_use_one_branch">하나의 브랜치 사용</string>
+    <string name="repositories_changes_kept">변경 사항은 %s의 기본 폴더에도 남아 있습니다.</string>
+    <string name="repositories_setup_failed">스레드를 이동했지만 설정 스크립트가 시작되지 않았습니다.</string>
+    <string name="repositories_mode_branch">브랜치</string>
+    <string name="repositories_mode_worktree">Worktree</string>
+    <string name="repositories_mode_worktree_with_changes">Worktree + 변경 사항</string>
+</resources>

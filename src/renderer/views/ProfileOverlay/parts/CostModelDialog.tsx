@@ -1,9 +1,8 @@
-import { Modal } from "@heroui/react";
-import { CircleDashed, X } from "lucide-react";
+import { CircleDashed } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ProfileCostStats, ProfileCostTotals } from "@/shared/contracts/costHistory";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
-import { Button } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { formatCompact, formatCost } from "../format";
 import {
@@ -145,94 +144,73 @@ export function CostModelDialog(props: CostModelDialogProps) {
   ];
 
   return (
-    <Modal.Backdrop isOpen onOpenChange={(open) => !open && onClose()}>
-      <Modal.Container scroll="inside">
-        <Modal.Dialog className="p-0 sm:max-w-[680px]" aria-label={titleLabel}>
-          <div className="flex items-start justify-between gap-3 border-b border-[var(--hairline-soft)] px-5 py-4">
-            <div className="flex min-w-0 items-center gap-2.5">
-              {providerKey ? (
-                <ProviderIcon
-                  kind={providerKey}
-                  fallbackLabel={model.label}
-                  className="size-5 shrink-0"
-                />
-              ) : null}
-              <div className="min-w-0">
-                <h2 className="flex min-w-0 items-baseline gap-1.5 text-base font-semibold text-foreground">
-                  <span className="truncate">{titleLabel}</span>
-                  {modelDisplay.accountSuffix ? (
-                    <span className="shrink-0 text-xs font-normal text-muted">
-                      · {modelDisplay.accountSuffix}
-                    </span>
-                  ) : null}
-                </h2>
-                {costShare !== null ? (
-                  <p className="mt-0.5 text-xs text-muted">
-                    {t`${formatPercentShare(costShare)} of cost`}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-            <Button isIconOnly size="sm" variant="ghost" aria-label={t`Close`} onPress={onClose}>
-              <X className="size-4" />
-            </Button>
+    <Modal
+      isOpen
+      onClose={onClose}
+      size="lg"
+      aria-label={titleLabel}
+      icon={
+        providerKey ? (
+          <ProviderIcon
+            kind={providerKey}
+            fallbackLabel={model.label}
+            className="size-5 shrink-0"
+          />
+        ) : undefined
+      }
+      title={
+        <span className="flex min-w-0 items-baseline gap-1.5">
+          <span className="truncate">{titleLabel}</span>
+          {modelDisplay.accountSuffix ? (
+            <span className="shrink-0 text-xs font-normal text-muted">
+              · {modelDisplay.accountSuffix}
+            </span>
+          ) : null}
+        </span>
+      }
+      description={costShare !== null ? t`${formatPercentShare(costShare)} of cost` : undefined}
+      bodyClassName="@container gap-5"
+    >
+      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {stats.map((stat) => (
+          <ContentSurface key={stat.label} className="min-w-0 px-3 py-2.5">
+            <dt className="text-[11px] text-muted">{stat.label}</dt>
+            <dd className="mt-1 flex items-center gap-1.5 truncate text-lg font-semibold text-foreground tabular-nums">
+              <span className="truncate">{stat.value}</span>
+              {stat.partial ? <PartialCostIcon reason={partialReason} /> : null}
+            </dd>
+          </ContentSurface>
+        ))}
+      </dl>
+
+      {byDay.size > 0 ? (
+        <ContentSurface className="flex flex-col gap-3 p-4">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="text-xs font-medium text-foreground">
+              {chartMetric === "tokens" ? <Trans>Daily tokens</Trans> : <Trans>Daily cost</Trans>}
+            </h3>
+            {costUnknown ? (
+              <span className="text-[11px] text-muted">
+                <Trans>Showing tokens (model is unpriced)</Trans>
+              </span>
+            ) : null}
           </div>
+          <CostTrend points={points} metric={chartMetric} currency={currency} locale={locale} />
+        </ContentSurface>
+      ) : null}
 
-          <Modal.Body className="@container flex flex-col gap-5 px-5 py-4">
-            <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {stats.map((stat) => (
-                <ContentSurface key={stat.label} className="min-w-0 px-3 py-2.5">
-                  <dt className="text-[11px] text-muted">{stat.label}</dt>
-                  <dd className="mt-1 flex items-center gap-1.5 truncate text-lg font-semibold text-foreground tabular-nums">
-                    <span className="truncate">{stat.value}</span>
-                    {stat.partial ? <PartialCostIcon reason={partialReason} /> : null}
-                  </dd>
-                </ContentSurface>
-              ))}
-            </dl>
+      <CostTypeShareSection
+        costSegments={costSegments}
+        tokenSegments={tokenSegments}
+        currency={currency}
+        locale={locale}
+      />
 
-            {byDay.size > 0 ? (
-              <ContentSurface className="flex flex-col gap-3 p-4">
-                <div className="flex items-baseline justify-between gap-2">
-                  <h3 className="text-xs font-medium text-foreground">
-                    {chartMetric === "tokens" ? (
-                      <Trans>Daily tokens</Trans>
-                    ) : (
-                      <Trans>Daily cost</Trans>
-                    )}
-                  </h3>
-                  {costUnknown ? (
-                    <span className="text-[11px] text-muted">
-                      <Trans>Showing tokens (model is unpriced)</Trans>
-                    </span>
-                  ) : null}
-                </div>
-                <CostTrend
-                  points={points}
-                  metric={chartMetric}
-                  currency={currency}
-                  locale={locale}
-                />
-              </ContentSurface>
-            ) : null}
-
-            <CostTypeShareSection
-              costSegments={costSegments}
-              tokenSegments={tokenSegments}
-              currency={currency}
-              locale={locale}
-            />
-
-            {model.totals.unpricedTokens > 0 ? (
-              <p className="text-xs text-muted">
-                <Trans>
-                  {formatCompact(model.totals.unpricedTokens)} tokens have no known price.
-                </Trans>
-              </p>
-            ) : null}
-          </Modal.Body>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+      {model.totals.unpricedTokens > 0 ? (
+        <p className="text-xs text-muted">
+          <Trans>{formatCompact(model.totals.unpricedTokens)} tokens have no known price.</Trans>
+        </p>
+      ) : null}
+    </Modal>
   );
 }

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { hostProjectSummarySchema } from "./hostProjects";
+import { projectRepositoriesSchema } from "./repositories";
 import {
   canonicalItemTypeSchema,
   canonicalRequestTypeSchema,
@@ -111,6 +112,21 @@ export const hostRunInteractiveCommandSchema = z.discriminatedUnion("action", [
       ),
   }),
 ]);
+// Asked before anything else for a run that names repositories, so an older
+// owner refuses before a project is registered or a run is prepared.
+export const hostRunRepositoriesCommandSchema = z.union([
+  hostRunPreparationCommandSchema
+    .pick({ projectId: true })
+    .extend({ action: z.literal("run-repositories") }),
+  hostRunDirectoryPreparationCommandSchema
+    .pick({ directory: true })
+    .extend({ action: z.literal("run-repositories") }),
+]);
+export const hostRunRepositoriesSchema = z.strictObject({
+  formatVersion: z.literal(HOST_RUN_FORMAT_VERSION),
+  scope: z.literal("controlled-run-repositories"),
+  repositories: projectRepositoriesSchema,
+});
 export type HostRunInteractiveCommand = z.infer<typeof hostRunInteractiveCommandSchema>;
 export const hostRunPendingRequestSchema = z
   .strictObject({

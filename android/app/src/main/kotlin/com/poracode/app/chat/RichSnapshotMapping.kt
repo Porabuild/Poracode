@@ -30,6 +30,8 @@ data class RichCheckpointChangedFile(
     val path: String,
     val oldPath: String? = null,
     val status: String,
+    /** Absent for the repository at the project folder. */
+    val repositoryId: String? = null,
 )
 
 data class RichCheckpoint(
@@ -41,6 +43,11 @@ data class RichCheckpoint(
     val baseCheckpointItemId: String? = null,
     val baseRef: String? = null,
     val changedFiles: List<RichCheckpointChangedFile>? = null,
+    /**
+     * Repositories saved at this checkpoint, the root as "". A rewind to it leaves the others
+     * alone. Absent when only the project folder was saved.
+     */
+    val repositoryIds: List<String>? = null,
 ) {
     val isTurn: Boolean get() = baseCheckpointItemId != null
 }
@@ -131,7 +138,10 @@ object RichSnapshotMapping {
         val baseId = objectValue.optionalString("baseCheckpointItemId", allowEmpty = false)
         val baseRef = objectValue.optionalString("baseRef", allowEmpty = false)
         val files = objectValue.optionalArray("changedFiles")
-        if (baseId is RichField.Invalid || baseRef is RichField.Invalid || files is RichField.Invalid) {
+        val repositories = objectValue.optionalArray("repositoryIds")
+        if (baseId is RichField.Invalid || baseRef is RichField.Invalid || files is RichField.Invalid ||
+            repositories is RichField.Invalid
+        ) {
             return null
         }
         val hasAnyTurnField = baseId is RichField.Value ||
@@ -151,6 +161,7 @@ object RichSnapshotMapping {
             baseId.valueOrNull(),
             baseRef.valueOrNull(),
             changed,
+            (repositories as? RichField.Value)?.value?.map { it.stringOrNull() ?: return null },
         )
     }
 
@@ -159,8 +170,9 @@ object RichSnapshotMapping {
         val path = objectValue.requiredString("path", allowEmpty = false) ?: return null
         val status = objectValue.requiredString("status", allowEmpty = false) ?: return null
         val oldPath = objectValue.optionalString("oldPath", allowEmpty = false)
-        if (oldPath is RichField.Invalid) return null
-        return RichCheckpointChangedFile(path, oldPath.valueOrNull(), status)
+        val repositoryId = objectValue.optionalString("repositoryId")
+        if (oldPath is RichField.Invalid || repositoryId is RichField.Invalid) return null
+        return RichCheckpointChangedFile(path, oldPath.valueOrNull(), status, repositoryId.valueOrNull())
     }
 
     private fun parseEpochMs(value: String): Long? =

@@ -400,6 +400,7 @@ export async function runCliTui(
     ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
     ...(options.prompt !== undefined ? { prompt: options.prompt } : {}),
     ...(options.auto !== undefined ? { auto: options.auto } : {}),
+    ...(options.repositories ? { repositories: [...options.repositories] } : {}),
   };
   const named = options.server ? findTuiServer(readTuiServers(home), options.server) : undefined;
   if (options.server && !named)

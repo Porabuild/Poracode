@@ -87,6 +87,7 @@ pub mod remote_http_bridge;
 pub mod remote_profile;
 mod remote_trust;
 mod removals;
+pub(crate) mod repositories;
 pub mod runtime_download;
 pub mod scrollback;
 mod secret_keyring;

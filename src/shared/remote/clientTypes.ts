@@ -6,6 +6,7 @@ import type {
   ThreadConfig,
   ThreadPresentationMode,
 } from "@/shared/contracts";
+import type { LaunchRepositories } from "@/shared/contracts/repositories";
 import type { RemoteClientMetadata } from "@/shared/remote";
 import type { RemoteRequestPriority, RemoteRequestScheduler } from "./requestScheduler";
 
@@ -64,6 +65,11 @@ export interface StartRemoteNewThreadInput extends StartRemoteThreadCommon {
   readonly worktreePath?: string | undefined;
   readonly worktreeBranch?: string | undefined;
   readonly isNewWorktree?: boolean | undefined;
+  /**
+   * The host makes the thread's folder with these repositories. An older host
+   * ignores the field, so read the ids from `listProjectRepositories` first.
+   */
+  readonly repositories?: LaunchRepositories | undefined;
   /** Explicit title (a remote fork inherits its source's). */
   readonly title?: string | undefined;
   readonly groupId?: string | undefined;

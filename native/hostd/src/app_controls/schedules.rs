@@ -13,7 +13,7 @@ use crate::durable::{DurableServices, SHELL_AGENT_KIND, ScheduleCaller, Schedule
 mod tests;
 
 /// The fields a client may set on a schedule.
-const INPUT_FIELDS: [&str; 8] = [
+const INPUT_FIELDS: [&str; 9] = [
     "name",
     "prompt",
     "agentKind",
@@ -22,6 +22,7 @@ const INPUT_FIELDS: [&str; 8] = [
     "enabled",
     "projectId",
     "automation",
+    "repositories",
 ];
 
 impl AppControlsMcpServer {
@@ -135,6 +136,12 @@ impl AppControlsMcpServer {
                 Some(((*key).to_owned(), value.clone()))
             })
             .collect();
+        if patch
+            .get("projectId")
+            .is_some_and(|id| *id != current["projectId"])
+        {
+            input.remove("repositories");
+        }
         input.extend(patch);
         if let Some(requested) = args.get("projectId") {
             input.insert("projectId".into(), self.schedule_project(requested)?);
@@ -273,8 +280,10 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         "enabled": { "type": "boolean" },
         "projectId": { "type": ["string", "null"], "description": "null is Home" },
         "automation": automation,
+        "repositories": super::thread_lifecycle::repositories_schema(),
     });
     let mut update_fields = fields.clone();
+    update_fields["repositories"]["type"] = json!(["array", "null"]);
     update_fields["id"] = json!({ "type": "string" });
 
     let spec = |name, description, read_only, schema| {
@@ -297,7 +306,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "create_schedule",
-            "Create a schedule. Omitted project, agent and model config inherit the calling thread's; projectId null is Home. Set automation.action to shell to run a command instead of an agent.",
+            "Create a schedule. Omitted project, agent and model config inherit the calling thread's; projectId null is Home. In a project with several repositories each agent run gets its own worktree with repositories, or with the project's last choice when omitted. Set automation.action to shell to run a command in the project folder instead of an agent.",
             false,
             object(&["name", "prompt", "recurrence"], fields),
         ),

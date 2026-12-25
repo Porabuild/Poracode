@@ -6,6 +6,7 @@ import {
   ResponsiveMenuSurface,
   useResponsiveMenu,
 } from "@/renderer/components/common/ResponsiveMenuSurface";
+import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { useMenuSearchAutofocus } from "@/renderer/components/common/ProviderModelMenu/parts/useMenuSearchAutofocus";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import {
@@ -775,7 +776,7 @@ function ProviderModelVisibilityPanel(props: {
               setSearchScopeKind(null);
               searchRef.current?.focus();
             }}
-            className="flex size-5 shrink-0 items-center justify-center rounded-xl text-muted transition-colors hover:bg-foreground/10 hover:text-foreground"
+            className={iconButtonClass({ iconSize: "xs" })}
           >
             <X className="size-3.5" />
           </button>

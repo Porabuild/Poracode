@@ -17,6 +17,11 @@ import type { GitStatusResult, Project } from "@/shared/contracts";
 }
 import { readBridge } from "@/renderer/bridge";
 import { PixelLoader } from "@/renderer/components/common";
+import {
+  owningProject,
+  owningProjectPath,
+  owningWorktreePath,
+} from "@/renderer/state/projectRepositories/repositoryScope";
 import { GitFindBar } from "@/renderer/components/find/GitFindBar";
 import { useDiffTheme } from "../diffBuildClient";
 import { DiffSection } from "./parts/DiffSection";
@@ -185,8 +190,9 @@ export function GitDiffContent(props: {
                 mode={diffMode}
                 theme={theme}
                 projectLocation={project.location}
-                projectId={project.id}
-                worktreePath={worktreePath}
+                projectId={owningProject(project).id}
+                annotationPath={owningProjectPath(project, entry.filePath)}
+                worktreePath={owningWorktreePath(project, worktreePath)}
                 scrollRef={scrollRef}
                 visible={!selectedFile}
                 contentKey={contentKey}
@@ -203,7 +209,11 @@ export function GitDiffContent(props: {
           diffMode={diffMode}
           refreshKey={refreshKey}
           containerRef={singleFileScrollRef}
-          annotationTarget={{ projectId: project.id, worktreePath }}
+          annotationTarget={{
+            projectId: owningProject(project).id,
+            filePath: owningProjectPath(project, selectedFile),
+            worktreePath: owningWorktreePath(project, worktreePath),
+          }}
         />
       )}
     </div>

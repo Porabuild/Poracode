@@ -10,6 +10,7 @@ import {
 } from "@/shared/keybindings";
 import { readBridge } from "@/renderer/bridge";
 import { Input } from "@/renderer/components/common";
+import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { useKeybindingStore } from "@/renderer/commands/keybindingStore";
 import { setCapturingKeybinding } from "@/renderer/commands/keybindingCapture";
 import {
@@ -372,7 +373,7 @@ function RowKeybindingEditor(props: { editor: EditorApi; row: ShortcutRow }) {
         <button
           type="button"
           aria-label={t`Add shortcut`}
-          className="flex size-5 items-center justify-center rounded text-muted hover:bg-foreground/[0.08] hover:text-foreground"
+          className={iconButtonClass()}
           onClick={() => editor.startAdd(row)}
         >
           <Plus className="size-3.5" />
@@ -383,7 +384,7 @@ function RowKeybindingEditor(props: { editor: EditorApi; row: ShortcutRow }) {
         <button
           type="button"
           aria-label={t`Reset to default`}
-          className="flex size-5 items-center justify-center rounded text-muted hover:bg-foreground/[0.08] hover:text-foreground"
+          className={iconButtonClass()}
           onClick={() => editor.reset(row)}
         >
           <RotateCcw className="size-3" />
@@ -485,7 +486,7 @@ function ChordRecorder(props: {
       <button
         type="button"
         aria-label={t`Save shortcut`}
-        className="flex size-5 items-center justify-center rounded text-success hover:bg-success/20"
+        className={`${iconButtonClass({ tone: "inherit", hoverWash: false })} text-success hover:bg-success/20`}
         onClick={() => onCommit(captured)}
       >
         <Check className="size-3.5" />
@@ -493,7 +494,7 @@ function ChordRecorder(props: {
       <button
         type="button"
         aria-label={t`Discard`}
-        className="flex size-5 items-center justify-center rounded text-muted hover:bg-foreground/[0.08] hover:text-foreground"
+        className={iconButtonClass()}
         onClick={onCancel}
       >
         <X className="size-3.5" />

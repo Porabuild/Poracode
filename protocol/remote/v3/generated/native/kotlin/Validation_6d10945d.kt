@@ -61,6 +61,10 @@ internal val schema_9a31823931d35a7f: RemoteSchema by lazy {
     RemoteSchema(type = "array", items = schema_f21019f9bac698a1, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_9a86c086ebd15591: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("hidden", "id", "location", "name", "source", "state", "submodule"), properties = mapOf("baseBranch" to schema_bf0b727f7b1c6d07, "copyPatterns" to schema_0f732b9fceb2c6ac, "currentBranch" to schema_bf0b727f7b1c6d07, "description" to schema_bf0b727f7b1c6d07, "hidden" to schema_feeb8bb50144d96d, "id" to schema_dfc3f3726c991dbe, "location" to schema_080f9cc154af9e27, "name" to schema_bf0b727f7b1c6d07, "setupScript" to schema_bf0b727f7b1c6d07, "source" to schema_fed3c7ad9286868c, "state" to schema_442cf661156db9dc, "submodule" to schema_feeb8bb50144d96d), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_9a8b3412f7d55317: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("webrtc")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -71,6 +75,10 @@ internal val schema_9a9f19f594a18814: RemoteSchema by lazy {
 
 internal val schema_9ab386636c31e53c: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("ready"), JsonPrimitive("unsupported_host"), JsonPrimitive("missing_sdk"), JsonPrimitive("missing_xcode"), JsonPrimitive("missing_idb"), JsonPrimitive("unavailable")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_9ac64e50a4cf9e56: RemoteSchema by lazy {
+    RemoteSchema(type = "array", items = schema_e9248bb78a900f31, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_9addfc34d28f29dc: RemoteSchema by lazy {

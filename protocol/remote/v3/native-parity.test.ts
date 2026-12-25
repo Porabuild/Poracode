@@ -58,7 +58,7 @@ const UI_DISPOSITIONS = [
 
 const EXPECTED_COUNTS = {
   httpRoutes: 136,
-  procedures: 201,
+  procedures: 212,
   webSocketClientMessages: 13,
   // 10 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
   webSocketServerMessages: 14,
@@ -260,6 +260,18 @@ const PLANNED_ABSENCE_TOKENS: Record<
   string,
   ReadonlyArray<{ platform: Platform; token: string }>
 > = {
+  addProjectRepository: [
+    { platform: "ios", token: "addProjectRepository" },
+    { platform: "android", token: "addProjectRepository" },
+  ],
+  removeProjectRepository: [
+    { platform: "ios", token: "removeProjectRepository" },
+    { platform: "android", token: "removeProjectRepository" },
+  ],
+  createProjectFromFolders: [
+    { platform: "ios", token: "createProjectFromFolders" },
+    { platform: "android", token: "createProjectFromFolders" },
+  ],
   "cross-host-read-relay-register": [
     { platform: "ios", token: "/api/threads/cross-host-read-relay" },
     { platform: "android", token: "/api/threads/cross-host-read-relay" },

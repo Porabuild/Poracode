@@ -95,13 +95,15 @@ extension HomeQuickComposeView {
       .accessibilityIdentifier("native-e2e.new-thread-prompt")
       .onChange(of: draft.prompt) { _, value in draft.fileMentionController.update(draft: value) }
 
-      if draft.worktreeSelection != .branch { worktreeButton }
+      if worktreeMode != .branch { worktreeButton }
+      repositoryButton
 
       if let failure = draft.failureMessage {
         Text(failure)
           .font(.caption)
           .foregroundStyle(.red)
-          .lineLimit(2)
+          .lineLimit(draft.repositories.hasFailed ? nil : 2)
+        repositoryFailureActions
       }
       if case .failed(let failure) = draft.tools.document.state {
         SettingsUnavailableView(failure: failure) {
@@ -119,11 +121,11 @@ extension HomeQuickComposeView {
       draft.selector = .add
     } label: {
       HStack(spacing: 7) {
-        Label(draft.worktreeSelection.label, systemImage: draft.worktreeSelection.icon)
+        Label(worktreeMode.label, systemImage: worktreeMode.icon)
           .foregroundStyle(.primary)
-        if draft.worktreeSelection == .branch, let branch = currentBranch {
+        if worktreeMode == .branch, let branch = currentBranch {
           Text(branch).foregroundStyle(.secondary).lineLimit(1)
-        } else if draft.worktreeSelection != .branch {
+        } else if worktreeMode != .branch {
           Text(selectedWorktreeBranchLabel).foregroundStyle(.secondary).lineLimit(1)
         }
         Spacer(minLength: 4)
@@ -219,7 +221,7 @@ extension HomeQuickComposeView {
   }
 
   var selectedWorktreeBranchLabel: String {
-    if draft.worktreeSelection == .worktree, let branch = draft.branchSelection?.branch {
+    if repositoryControl == .none, draft.worktreeSelection == .worktree, let branch = draft.branchSelection?.branch {
       return branch
     }
     return draft.worktreeBranchName

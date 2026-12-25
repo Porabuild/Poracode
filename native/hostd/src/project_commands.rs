@@ -378,6 +378,11 @@ impl<'a> ProjectCommands<'a> {
         }
         self.remove_experiments(project)?;
         self.op("delete_project", &json!({ "projectId": project["id"] }))?;
+        // A project made from separate folders leaves its own small one behind.
+        let _ = (self.supervisor)(
+            crate::native_supervisor::REMOVE_PROJECT_FOLDER,
+            json!({ "location": project["location"] }),
+        );
         Ok(())
     }
 
@@ -547,7 +552,7 @@ fn name_is_valid(name: &str) -> bool {
         && name.encode_utf16().count() <= MAX_NAME_UNITS
 }
 
-fn validate_name(name: &str) -> Outcome<()> {
+pub(crate) fn validate_name(name: &str) -> Outcome<()> {
     if name_is_valid(name) {
         return Ok(());
     }
@@ -615,7 +620,7 @@ fn validate_clone_url(raw: &str) -> Outcome<()> {
 }
 
 /// A WSL UNC path always wins; otherwise the host platform decides.
-fn derive_location(path: &str, windows: bool) -> Value {
+pub(crate) fn derive_location(path: &str, windows: bool) -> Value {
     if let Some((distro, linux_path)) = parse_wsl_unc_path(path) {
         return json!({
             "kind": "wsl",

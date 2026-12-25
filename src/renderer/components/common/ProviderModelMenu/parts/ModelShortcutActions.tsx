@@ -25,7 +25,7 @@ export function ModelShortcutActions({
         <button
           type="button"
           aria-label={isFavorite ? t`Remove from favorites` : t`Add to favorites`}
-          className={`ml-1 flex size-5 shrink-0 items-center justify-center rounded transition ${
+          className={`ml-1 flex size-5 shrink-0 items-center justify-center rounded-3xl transition hover:bg-[var(--row-hover)] ${
             isFavorite
               ? "text-foreground"
               : "text-muted/40 opacity-0 group-hover:opacity-100 hover:text-foreground"
@@ -48,7 +48,7 @@ export function ModelShortcutActions({
           isIconOnly
           variant="ghost"
           aria-label={t`Remove from recent`}
-          className="size-4 min-h-0 min-w-0 shrink-0 rounded p-0 text-muted/60 opacity-100 transition-opacity hover:text-foreground [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100"
+          className="size-4 min-h-0 min-w-0 shrink-0 rounded-3xl p-0 text-muted/60 opacity-100 transition-opacity [--button-bg-hover:var(--row-hover)] hover:text-foreground [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100"
           onPress={removeRecent}
           onClick={(event) => event.stopPropagation()}
           onKeyDown={(event) => {

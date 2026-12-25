@@ -15,6 +15,7 @@ enum RichChatControllerFailure: Error, Equatable, Sendable {
   case ambiguousOutcome
   case rejected(statusCode: Int, code: String?)
   case transport
+  case repositoryBlocked(message: String)
 }
 
 extension RichChatControllerFailure {
@@ -33,6 +34,8 @@ extension RichChatControllerFailure {
       return .ambiguousOutcome
     case .transport:
       return .transport
+    case .repositoryBlocked(let message):
+      return .repositoryBlocked(message: message)
     case .http(let statusCode, let code, let missingScope):
       if statusCode == 401 { return .authenticationExpired }
       if statusCode == 403, code == "missing_scope" {

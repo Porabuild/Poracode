@@ -5,6 +5,10 @@ import Observation
 @Observable
 final class ThreadLifecycleController {
   typealias AuthoritativeRefresh = @MainActor @Sendable (ThreadHostLease) async -> Void
+  /// Work that removing a worktree would lose, read again from the target's host.
+  typealias RemovalInspection =
+    @MainActor (_ target: ThreadLifecycleTarget, _ projectID: String, _ path: String) async
+    -> WorktreeRemovalFindings?
   typealias CommandIDProvider = @Sendable () -> String
 
   private(set) var target: ThreadLifecycleTarget?
@@ -18,6 +22,7 @@ final class ThreadLifecycleController {
   private let serializer: ThreadLifecycleOperationSerializer
   private let authoritativeRefresh: AuthoritativeRefresh
   private let commandIDProvider: CommandIDProvider
+  private let inspectRemoval: RemovalInspection
   private var activationRevision: UInt64 = 0
   private var submissionRevision: UInt64 = 0
 
@@ -25,11 +30,13 @@ final class ThreadLifecycleController {
     gateway: any ThreadLifecycleGateway,
     serializer: ThreadLifecycleOperationSerializer = ThreadLifecycleOperationSerializer(),
     commandIDProvider: @escaping CommandIDProvider = { UUID().uuidString },
+    inspectRemoval: @escaping RemovalInspection = { _, _, _ in nil },
     authoritativeRefresh: @escaping AuthoritativeRefresh = { _ in }
   ) {
     self.gateway = gateway
     self.serializer = serializer
     self.commandIDProvider = commandIDProvider
+    self.inspectRemoval = inspectRemoval
     self.authoritativeRefresh = authoritativeRefresh
   }
 
@@ -151,14 +158,16 @@ final class ThreadLifecycleController {
   func deleteWorktreeGroup(
     projectID: String,
     worktreePath: String,
-    threadIDs: [String]
+    threadIDs: [String],
+    findings: WorktreeRemovalFindings? = nil
   ) {
     guard let target else { return }
     pendingDestructiveIntent = .deleteWorktreeGroup(
       target: target,
       projectID: projectID,
       worktreePath: worktreePath,
-      threadIDs: threadIDs
+      threadIDs: threadIDs,
+      findings: findings
     )
   }
 
@@ -189,27 +198,43 @@ final class ThreadLifecycleController {
     case .delete(let target):
       await run(.delete, action: .delete, capturedTarget: target)
     case .deleteWorktreeGroup(
-      let target, let projectID, let worktreePath, let threadIDs):
+      let target, let projectID, let worktreePath, let threadIDs, let findings):
       await run(
         .deleteWorktreeGroup(
           projectID: projectID,
           worktreePath: worktreePath,
-          threadIDs: threadIDs
+          threadIDs: threadIDs,
+          confirmedRepositoryWork: findings?.confirmation
         ),
         action: .deleteWorktreeGroup,
-        capturedTarget: target
+        capturedTarget: target,
+        askAgain: { [inspectRemoval] failure in
+          // There is more to lose than the user saw, so show the new list.
+          guard case .rejected(_, WorktreeRemovalFindings.refusalCode) = failure,
+            let findings = await inspectRemoval(target, projectID, worktreePath),
+            findings.confirmation != nil
+          else { return nil }
+          return .deleteWorktreeGroup(
+            target: target, projectID: projectID, worktreePath: worktreePath,
+            threadIDs: threadIDs, findings: findings)
+        }
       )
     }
   }
+
+  /// A new question to ask instead of reporting this failure.
+  private typealias FailureQuestion =
+    @MainActor (ThreadLifecycleFailure) async -> ThreadLifecycleDestructiveIntent?
 
   private func run(
     _ command: ThreadRemoteCommand,
     action: ThreadLifecycleAction,
     commandID: String? = nil,
-    capturedTarget: ThreadLifecycleTarget? = nil
+    capturedTarget: ThreadLifecycleTarget? = nil,
+    askAgain: @escaping FailureQuestion = { _ in nil }
   ) async {
     guard let operationTarget = capturedTarget ?? target else { return }
-    await execute(action: action, target: operationTarget) { [gateway] in
+    await execute(action: action, target: operationTarget, askAgain: askAgain) { [gateway] in
       try await gateway.runThreadCommand(
         target: operationTarget,
         command: command,
@@ -222,6 +247,7 @@ final class ThreadLifecycleController {
   private func execute<Value: Sendable>(
     action: ThreadLifecycleAction,
     target operationTarget: ThreadLifecycleTarget,
+    askAgain: FailureQuestion = { _ in nil },
     operation: @escaping @Sendable () async throws -> Value,
     apply: @escaping @MainActor (Value) -> Void
   ) async {
@@ -273,7 +299,16 @@ final class ThreadLifecycleController {
           submission: submission
         )
       else { return }
-      lastOutcome = .failed(action, .map(error))
+      let failure = ThreadLifecycleFailure.map(error)
+      let question = await askAgain(failure)
+      guard owns(operationTarget, activation: capturedActivation, submission: submission)
+      else { return }
+      if let question {
+        lastOutcome = nil
+        pendingDestructiveIntent = question
+      } else {
+        lastOutcome = .failed(action, failure)
+      }
     }
   }
 

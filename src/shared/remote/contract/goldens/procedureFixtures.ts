@@ -83,6 +83,36 @@ const nativeMcpSetupStatus = {
  * One producer-shaped success value per remote procedure. Void procedures use
  * the shared omitted codec (`undefined` on the wire).
  */
+const PROJECT_REPOSITORIES = {
+  projectId: "p1",
+  layout: "folder" as const,
+  repositories: [
+    {
+      id: "api",
+      name: "api",
+      location: { kind: "posix" as const, path: "/work/acme-workspace/api" },
+      source: "found" as const,
+      submodule: false,
+      state: "ready" as const,
+      currentBranch: "main",
+      hidden: false,
+    },
+  ],
+  lastSelection: ["api"],
+};
+
+const WORKTREE_REPOSITORY = {
+  repositoryId: "api",
+  name: "api",
+  location: { kind: "posix" as const, path: "/work/trees/fix/api" },
+  branch: "fix",
+  currentBranch: "fix",
+  baseRef: "main",
+  baseCommit: "0123456789abcdef0123456789abcdef01234567",
+  createdByUs: true,
+  state: "ready" as const,
+};
+
 export const REMOTE_PROCEDURE_RESULT_FIXTURES = {
   hexVoice: { kind: "catalog", models: [] },
   forgeGetPrReviewGuide: { status: "empty", guide: null, stale: false },
@@ -381,6 +411,33 @@ export const REMOTE_PROCEDURE_RESULT_FIXTURES = {
   createRevertAnchor: { anchor: { version: 1 as const, data: { cursor: 1 } } },
   restoreToRevertAnchor: undefined,
   relocateProject: { repairedWorktrees: 0 },
+  listProjectRepositories: PROJECT_REPOSITORIES,
+  updateProjectRepository: PROJECT_REPOSITORIES,
+  addProjectRepository: PROJECT_REPOSITORIES,
+  removeProjectRepository: PROJECT_REPOSITORIES,
+  createProjectFromFolders: {
+    id: "p2",
+    name: "acme-workspace",
+    location: { kind: "posix" as const, path: "/work/projects/acme-workspace" },
+    createdAt: "2026-08-12T00:00:00.000Z",
+    mcpServers: [],
+  },
+  listWorktreeRepositories: [WORKTREE_REPOSITORY],
+  inspectWorktreeRemoval: [{ repositoryId: "api", name: "api", uncommitted: 2, unpushed: 1 }],
+  createRepositoryWorktree: {
+    worktreePath: "/work/trees/fix",
+    branch: "fix",
+    repositories: [WORKTREE_REPOSITORY],
+  },
+  addWorktreeRepositories: [WORKTREE_REPOSITORY],
+  moveThreadToRepositoryWorktree: {
+    threadId: "t1",
+    worktreePath: "/work/trees/fix",
+    branch: "fix",
+    changesTransferred: true,
+    changesKeptIn: ["api"],
+  },
+  restoreRepositoryBranch: WORKTREE_REPOSITORY,
   cloneRepo: { path: "/tmp/cloned" },
   extractContext: {
     summary: "summary",

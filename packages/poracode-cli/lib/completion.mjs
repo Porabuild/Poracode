@@ -107,6 +107,7 @@ const nodes = {
       "--options": flag,
       "--project": value,
       "--directory": file,
+      "--repo": repeated(value),
       "--file": repeated(file),
       "--session": value,
       "--provider": value,

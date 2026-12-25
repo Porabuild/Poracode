@@ -29,7 +29,7 @@ export function CopyValueButton({ value }: { value: string }) {
           })
           .catch(() => {});
       }}
-      className={`inline-flex h-5 shrink-0 items-center justify-center overflow-hidden rounded-2xl text-muted/70 transition-[width,opacity,margin] duration-150 hover:bg-foreground/5 hover:text-foreground focus-visible:ml-1 focus-visible:w-5 focus-visible:opacity-100 ${
+      className={`inline-flex h-5 shrink-0 items-center justify-center overflow-hidden rounded-3xl text-muted/70 transition-[width,opacity,margin,color,background-color] duration-150 hover:bg-[var(--row-hover)] hover:text-foreground focus-visible:ml-1 focus-visible:w-5 focus-visible:opacity-100 ${
         copied
           ? "ml-1 w-5 opacity-100 text-foreground"
           : "w-0 opacity-0 group-hover/row:ml-1 group-hover/row:w-5 group-hover/row:opacity-100"

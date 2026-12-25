@@ -59,8 +59,9 @@ export const BUILT_IN_USAGE_PROVIDER_DESCRIPTORS = {
     id: "muse",
     rings: { outer: ["session-5h"], inner: ["weekly"] },
     label: "Muse Code",
-    // `muse usage --json` owns quota and plan; a stored browser session is an
-    // optional source for 30-day billed spend only.
+    // `muse usage --json` owns quota and plan when reported; a stored browser
+    // session adds 30-day billed spend and supplements plan/quota when the CLI
+    // omits them (such as at 0% usage).
     mechanism: "cli-jsonrpc",
     needsLogin: true,
     browserSessionForDetails: true,
@@ -151,10 +152,10 @@ export const LOCAL_USAGE_PROVIDER_DESCRIPTORS: readonly UsageProviderDescriptor[
     mechanism: "cli-jsonrpc",
     needsLogin: false,
     windowIds: [],
-    // Signed-in CLI/ACP probes are heavier than HTTP collectors; keep explicit
-    // per-provider settings authoritative.
+    // Inherits the global default refresh interval (5 min); keep slow
+    // rate-limit backoff if the CLI quota probe is ever throttled.
     refreshPolicy: {
-      defaultIntervalMinutes: 15,
+      defaultIntervalMinutes: 0,
       rateLimitBackoffMs: [15, 30, 60].map((minutes) => minutes * 60_000),
     },
   },

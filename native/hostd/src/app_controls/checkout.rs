@@ -9,6 +9,8 @@ pub(super) struct Checkout {
     pub(super) project_id: String,
     pub(super) worktree_path: Option<String>,
     pub(super) location: Value,
+    /// Set when the tool acts on one of several repositories.
+    pub(super) repository: Option<String>,
 }
 
 impl Checkout {
@@ -27,10 +29,34 @@ impl Checkout {
         if let Some(path) = &self.worktree_path {
             answer["worktreePath"] = json!(path);
         }
+        if let Some(repository) = &self.repository {
+            answer["repository"] = json!(repository);
+        }
         if let (Some(answer), Value::Object(result)) = (answer.as_object_mut(), result) {
             answer.extend(result);
         }
         answer
+    }
+
+    /// The one of its repositories, `known`, that `wanted` names.
+    pub(super) fn in_repository(mut self, wanted: &str, known: &[Value]) -> Result<Self, String> {
+        let by_id = known.iter().find(|entry| entry["repository"] == wanted);
+        let found = by_id.or_else(|| {
+            // Names are for people. One that fits two repositories is no answer.
+            let mut named = known.iter().filter(|entry| entry["name"] == wanted);
+            named.next().filter(|_| named.next().is_none())
+        });
+        let Some(found) = found else {
+            return Err(format!(
+                "\"{wanted}\" is not one repository of this checkout. Call list_repositories for the ids."
+            ));
+        };
+        if found["location"].is_null() {
+            return Err(format!("The repository \"{wanted}\" is not available."));
+        }
+        self.location = found["location"].clone();
+        self.repository = found["repository"].as_str().map(str::to_owned);
+        Ok(self)
     }
 }
 
@@ -79,6 +105,38 @@ impl AppControlsMcpServer {
             project_id: project_id.to_owned(),
             worktree_path,
             location,
+            repository: None,
         })
+    }
+
+    /// The checkout, or the repository in it that `repository` names.
+    pub(super) fn repository_checkout(
+        &self,
+        args: &Value,
+        identity: &McpThreadIdentity,
+    ) -> Result<Checkout, String> {
+        let checkout = self.checkout(args, identity)?;
+        let Some(wanted) = args["repository"].as_str() else {
+            return Ok(checkout);
+        };
+        let known = self.repositories(&checkout, false)?;
+        checkout.in_repository(wanted, &known)
+    }
+
+    /// Every repository of a checkout, the project folder's own first. With
+    /// `changes` each one's uncommitted files are counted.
+    pub(super) fn repositories(
+        &self,
+        checkout: &Checkout,
+        changes: bool,
+    ) -> Result<Vec<Value>, String> {
+        let mut answer = self.call_supervisor(
+            crate::native_supervisor::DESCRIBE_REPOSITORIES,
+            checkout.request(json!({ "projectId": checkout.project_id, "changes": changes })),
+        )?;
+        match answer["repositories"].take() {
+            Value::Array(repositories) => Ok(repositories),
+            _ => Err("The repositories of this checkout could not be read.".to_owned()),
+        }
     }
 }

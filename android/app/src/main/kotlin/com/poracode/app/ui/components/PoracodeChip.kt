@@ -53,6 +53,9 @@ fun PoracodeChip(
     showChevron: Boolean = true,
     enabled: Boolean = true,
     contentDescription: String? = null,
+    maxLabelWidth: Dp = 160.dp,
+    maxLines: Int = 1,
+    labelColor: Color = PoracodeTheme.colors.foreground,
 ) {
     val colors = PoracodeTheme.colors
     val interaction = remember { MutableInteractionSource() }
@@ -76,7 +79,7 @@ fun PoracodeChip(
     ) {
         Row(
             Modifier
-                .height(32.dp)
+                .heightIn(min = 32.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -84,10 +87,10 @@ fun PoracodeChip(
             leading?.invoke()
             Text(
                 label,
-                modifier = Modifier.widthIn(max = 160.dp),
+                modifier = Modifier.widthIn(max = maxLabelWidth),
                 style = PoracodeTextStyles.rowTitle.copy(fontWeight = FontWeight.Medium),
-                color = (if (enabled) colors.foreground else colors.muted).copy(alpha = contentAlpha),
-                maxLines = 1,
+                color = (if (enabled) labelColor else colors.muted).copy(alpha = contentAlpha),
+                maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
             )
             if (showChevron) {

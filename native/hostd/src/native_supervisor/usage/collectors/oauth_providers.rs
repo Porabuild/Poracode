@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 use super::claude_token;
+use super::codex_token::{self, CodexCreds};
 use super::{
     CollectorContext, HttpReply, clamp_percent, http_request, json_f64, parse_retry_after,
     simple_snapshot, to_epoch_ms,
@@ -196,9 +197,16 @@ fn resolve_claude_creds(
     let other = |creds: &ClaudeCreds| rejected != Some(creds.access_token.as_str());
     let from_file = |dir: &Path, email: Option<String>| {
         let path = dir.join(".credentials.json");
-        claude_token::current(&ctx.http, token_endpoint, &path, ctx.now_ms, rejected)
-            .and_then(|raw| parse_claude_creds_blob(&raw, email))
-            .filter(other)
+        claude_token::current(
+            &ctx.http,
+            token_endpoint,
+            &path,
+            ctx.now_ms,
+            rejected,
+            &ctx.renewed_generation,
+        )
+        .and_then(|raw| parse_claude_creds_blob(&raw, email))
+        .filter(other)
     };
     if let Some(custom_dir) = ctx.env_var("CLAUDE_CONFIG_DIR") {
         if let Some(creds) = from_file(Path::new(&custom_dir), None) {
@@ -470,16 +478,25 @@ fn collect_claude_from(ctx: &CollectorContext, endpoints: &ClaudeEndpoints<'_>) 
 
 // ── Codex ──────────────────────────────────────────────────────────────────
 
-const CODEX_USAGE_ENDPOINT: &str = "https://chatgpt.com/backend-api/wham/usage";
+const CODEX_ENDPOINTS: CodexEndpoints<'_> = CodexEndpoints {
+    usage: "https://chatgpt.com/backend-api/wham/usage",
+    token: codex_token::TOKEN_ENDPOINT,
+};
+
+struct CodexEndpoints<'a> {
+    usage: &'a str,
+    token: &'a str,
+}
+
 const CODEX_SESSION_MINUTES: f64 = 300.0;
 const CODEX_WEEKLY_MINUTES: f64 = 10_080.0;
 
-struct CodexCreds {
-    access_token: String,
-    account_id: Option<String>,
-}
-
-fn resolve_codex_creds(ctx: &CollectorContext) -> Option<CodexCreds> {
+fn resolve_codex_creds(
+    ctx: &CollectorContext,
+    token_endpoint: &str,
+    rejected: Option<&str>,
+) -> Option<CodexCreds> {
+    let other = |creds: &CodexCreds| rejected != Some(creds.access_token.as_str());
     let explicit = ctx.env_var("CODEX_HOME");
     let auth_path = if let Some(home) = &explicit {
         PathBuf::from(home).join("auth.json")
@@ -488,9 +505,15 @@ fn resolve_codex_creds(ctx: &CollectorContext) -> Option<CodexCreds> {
     } else {
         ctx.home_dir()?.join(".codex").join("auth.json")
     };
-    let native = fs::read_to_string(auth_path)
-        .ok()
-        .and_then(|raw| parse_codex_creds(&raw));
+    let native = codex_token::current(
+        &ctx.http,
+        token_endpoint,
+        &auth_path,
+        ctx.now_ms,
+        rejected,
+        &ctx.renewed_generation,
+    )
+    .filter(other);
     // A named home is authoritative, even when it holds no token.
     native.or_else(|| {
         if explicit.is_some() {
@@ -498,25 +521,8 @@ fn resolve_codex_creds(ctx: &CollectorContext) -> Option<CodexCreds> {
         }
         ctx.wsl()?
             .outputs(r#"cat "$HOME/.codex/auth.json" 2>/dev/null"#)
-            .find_map(|raw| parse_codex_creds(&raw))
-    })
-}
-
-fn parse_codex_creds(raw: &str) -> Option<CodexCreds> {
-    let val: Value = serde_json::from_str(raw).ok()?;
-    let access_token = val["tokens"]["access_token"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let account_id = val["tokens"]["account_id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    Some(CodexCreds {
-        access_token,
-        account_id,
+            .filter_map(|raw| codex_token::creds(&raw))
+            .find(other)
     })
 }
 
@@ -730,20 +736,36 @@ pub fn parse_codex_usage(body: &Value, headers: &HashMap<String, String>, now_ms
 }
 
 pub fn collect_codex(ctx: &CollectorContext) -> Value {
-    let Some(creds) = resolve_codex_creds(ctx) else {
+    collect_codex_from(ctx, &CODEX_ENDPOINTS)
+}
+
+fn collect_codex_from(ctx: &CollectorContext, endpoints: &CodexEndpoints<'_>) -> Value {
+    let Some(mut creds) = resolve_codex_creds(ctx, endpoints.token, None) else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
-    let auth_header = format!("Bearer {}", creds.access_token);
-    let mut headers: Vec<(&str, &str)> = vec![
-        ("Authorization", &auth_header),
-        ("Accept", "application/json"),
-        ("User-Agent", "codex-cli"),
-    ];
-    let acct_id = creds.account_id.unwrap_or_default();
-    if !acct_id.is_empty() {
-        headers.push(("ChatGPT-Account-Id", &acct_id));
+    let request = |creds: &CodexCreds| {
+        let auth_header = format!("Bearer {}", creds.access_token);
+        let mut headers: Vec<(&str, &str)> = vec![
+            ("Authorization", &auth_header),
+            ("Accept", "application/json"),
+            ("User-Agent", "codex-cli"),
+        ];
+        let acct_id = creds.account_id.as_deref().unwrap_or_default();
+        if !acct_id.is_empty() {
+            headers.push(("ChatGPT-Account-Id", acct_id));
+        }
+        http_request(&ctx.http, "GET", endpoints.usage, &headers, None)
+    };
+    let mut reply = request(&creds);
+    if reply
+        .as_ref()
+        .is_ok_and(|reply| matches!(reply.status, 401 | 403))
+        && let Some(renewed) = resolve_codex_creds(ctx, endpoints.token, Some(&creds.access_token))
+    {
+        creds = renewed;
+        reply = request(&creds);
     }
-    let reply = match http_request(&ctx.http, "GET", CODEX_USAGE_ENDPOINT, &headers, None) {
+    let reply = match reply {
         Ok(r) => r,
         Err(err) => {
             return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
@@ -2019,6 +2041,7 @@ mod gemini_billing_tests {
             isolated_home: false,
             home: Some(dir.path().to_path_buf()),
             wsl: None,
+            renewed_generation: std::sync::Mutex::new(None),
         };
         assert!(super::super::local_activity::read(&ctx).is_none());
         assert_eq!(super::collect_gemini(&ctx)["status"], "auth-missing");
@@ -2073,6 +2096,7 @@ mod gemini_billing_tests {
             isolated_home: true,
             home: Some(dir.path().to_path_buf()),
             wsl: None,
+            renewed_generation: std::sync::Mutex::new(None),
         };
         assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
         Ok(())
@@ -2104,6 +2128,7 @@ mod gemini_billing_tests {
             isolated_home: true,
             home: Some(dir.path().to_path_buf()),
             wsl: None,
+            renewed_generation: std::sync::Mutex::new(None),
         };
         assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
         std::fs::write(
@@ -2123,7 +2148,7 @@ mod claude_renewal_tests {
     use super::super::test_server::{context, server};
     use super::*;
 
-    fn run(expires_at: u64, stored: &str) -> (Value, Value, Vec<String>) {
+    fn run(expires_at: u64, stored: &str) -> (Value, Value, Vec<String>, bool) {
         let (base, seen) = server(|request| {
             if request.starts_with("POST /token") {
                 (
@@ -2160,13 +2185,15 @@ mod claude_renewal_tests {
         );
         let file = serde_json::from_str(&fs::read_to_string(path).expect("file")).expect("json");
         let requests = seen.lock().unwrap().clone();
-        (snapshot, file, requests)
+        let renewed = ctx.renewed_generation.lock().unwrap().is_some();
+        (snapshot, file, requests, renewed)
     }
 
     #[test]
     fn an_expiring_token_is_renewed_before_use_and_stored() {
-        let (snapshot, file, requests) = run(1_000_000 + 60_000, "old");
+        let (snapshot, file, requests, renewed) = run(1_000_000 + 60_000, "old");
         assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        assert!(renewed);
         assert_eq!(file["claudeAiOauth"]["accessToken"], "fresh");
         assert_eq!(file["claudeAiOauth"]["refreshToken"], "rotated");
         assert_eq!(file["claudeAiOauth"]["expiresAt"], 1_000_000 + 60_000_000);
@@ -2176,14 +2203,281 @@ mod claude_renewal_tests {
 
     #[test]
     fn a_rejected_token_is_renewed_and_a_working_one_left_alone() {
-        let (snapshot, file, requests) = run(999_000_000, "revoked");
+        let (snapshot, file, requests, renewed) = run(999_000_000, "revoked");
         assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        assert!(renewed);
         assert_eq!(file["claudeAiOauth"]["accessToken"], "fresh");
         assert_eq!(requests.len(), 3);
 
-        let (snapshot, file, requests) = run(999_000_000, "working");
+        let (snapshot, file, requests, renewed) = run(999_000_000, "working");
         assert_eq!(snapshot["status"], "ok");
+        assert!(!renewed);
         assert_eq!(file["claudeAiOauth"]["refreshToken"], "original");
         assert_eq!(requests.len(), 1);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod codex_renewal_tests {
+    use super::super::test_server::{context, server};
+    use super::*;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    fn make_jwt(exp_secs: u64, client_id: Option<&str>) -> String {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#);
+        let mut claims = json!({"exp": exp_secs});
+        if let Some(id) = client_id {
+            claims["client_id"] = json!(id);
+        }
+        let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+        format!("{header}.{payload}.sig")
+    }
+
+    fn write_auth(path: &Path, access: &str, refresh: Option<&str>) {
+        let mut tokens = json!({
+            "id_token": "old-id",
+            "access_token": access,
+            "account_id": "acct-1",
+            "oauth_provenance": "cli",
+        });
+        if let Some(refresh) = refresh {
+            tokens["refresh_token"] = json!(refresh);
+        }
+        let auth = json!({
+            "auth_mode": "chatgpt",
+            "OPENAI_API_KEY": null,
+            "tokens": tokens,
+            "last_refresh": "2026-01-01T00:00:00Z",
+        });
+        fs::write(path, auth.to_string()).expect("auth");
+    }
+
+    fn run(stored_access: String) -> (Value, Value, Vec<String>, bool) {
+        let (base, seen) = server(|request| {
+            if request.starts_with("POST /token") {
+                (
+                    200,
+                    r#"{"access_token":"fresh-access","refresh_token":"rotated-refresh","id_token":"fresh-id"}"#,
+                )
+            } else if request.contains("Bearer revoked") {
+                (401, "{}")
+            } else {
+                (
+                    200,
+                    r#"{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":12,"window_minutes":300}}}"#,
+                )
+            }
+        });
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join("auth.json");
+        write_auth(&path, &stored_access, Some("original-refresh"));
+        let mut ctx = context("codex", home.path());
+        ctx.env_overrides.insert(
+            "CODEX_HOME".into(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        let (usage, token) = (format!("{base}/usage"), format!("{base}/token"));
+        let snapshot = collect_codex_from(
+            &ctx,
+            &CodexEndpoints {
+                usage: &usage,
+                token: &token,
+            },
+        );
+        let file = serde_json::from_str(&fs::read_to_string(path).expect("file")).expect("json");
+        let requests = seen.lock().unwrap().clone();
+        let renewed = ctx.renewed_generation.lock().unwrap().is_some();
+        (snapshot, file, requests, renewed)
+    }
+
+    #[test]
+    fn an_expiring_codex_token_is_renewed_and_preserves_auth_shape() {
+        // ctx.now_ms is 1_000_000 ms (1000 s), so exp = 1030 s is within the 60s skew.
+        let expiring = make_jwt(1030, Some("client-from-jwt"));
+        let (snapshot, file, requests, renewed) = run(expiring);
+        assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        assert!(renewed);
+        assert_eq!(file["auth_mode"], "chatgpt");
+        assert_eq!(file["tokens"]["account_id"], "acct-1");
+        assert_eq!(file["tokens"]["oauth_provenance"], "cli");
+        assert_eq!(file["tokens"]["refresh_token"], "rotated-refresh");
+        assert_eq!(file["tokens"]["id_token"], "fresh-id");
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("client-from-jwt"));
+    }
+
+    #[test]
+    fn a_rejected_codex_token_is_renewed_and_falls_back_to_default_client_id() {
+        let (snapshot, file, requests, renewed) = run("revoked".to_owned());
+        assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        assert!(renewed);
+        assert_eq!(file["tokens"]["refresh_token"], "rotated-refresh");
+        assert_eq!(requests.len(), 3);
+        assert!(requests[1].contains("app_EMoamEEZ73f0CkXaXp7hrann"));
+
+        let working = make_jwt(9_999_999, Some("client-from-jwt"));
+        let (snapshot, file, requests, renewed) = run(working);
+        assert_eq!(snapshot["status"], "ok");
+        assert!(!renewed);
+        assert_eq!(file["tokens"]["refresh_token"], "original-refresh");
+        assert_eq!(requests.len(), 1);
+    }
+
+    #[test]
+    fn failed_grant_on_expired_codex_token_does_not_retry_twice() {
+        let (base, seen) = server(|request| {
+            if request.starts_with("POST /token") {
+                (400, r#"{"error":"invalid_grant"}"#)
+            } else {
+                (401, "{}")
+            }
+        });
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join("auth.json");
+        // Already past exp (900s < 1000s).
+        write_auth(&path, &make_jwt(900, None), Some("original-refresh"));
+        let mut ctx = context("codex", home.path());
+        ctx.env_overrides.insert(
+            "CODEX_HOME".into(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        let (usage, token) = (format!("{base}/usage"), format!("{base}/token"));
+        let snapshot = collect_codex_from(
+            &ctx,
+            &CodexEndpoints {
+                usage: &usage,
+                token: &token,
+            },
+        );
+        assert_eq!(snapshot["status"], "auth-missing");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(ctx.renewed_generation.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn concurrent_logout_api_key_switch_and_account_swap_are_never_clobbered() {
+        // 1. Concurrent logout deletes auth.json during POST /token -> must not recreate it.
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join("auth.json");
+        write_auth(&path, &make_jwt(1030, None), Some("orig"));
+        let p_del = path.clone();
+        let (base, _) = server(move |request| {
+            if request.starts_with("POST /token") {
+                let _ = fs::remove_file(&p_del);
+                (
+                    200,
+                    r#"{"access_token":"stale-grant","refresh_token":"stale-rot"}"#,
+                )
+            } else {
+                (200, "{}")
+            }
+        });
+        let mut ctx = context("codex", home.path());
+        ctx.env_overrides.insert(
+            "CODEX_HOME".into(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        let (usage, token) = (format!("{base}/usage"), format!("{base}/token"));
+        let snap = collect_codex_from(
+            &ctx,
+            &CodexEndpoints {
+                usage: &usage,
+                token: &token,
+            },
+        );
+        assert_eq!(snap["status"], "auth-missing");
+        assert!(!path.exists());
+        assert!(ctx.renewed_generation.lock().unwrap().is_none());
+
+        // 2. Concurrent switch to API-key mode (tokens: null) -> must not rewrite file.
+        write_auth(&path, &make_jwt(1030, None), Some("orig"));
+        let p_api = path.clone();
+        let api_mode = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-test","tokens":null}"#;
+        let (base, _) = server(move |request| {
+            if request.starts_with("POST /token") {
+                fs::write(&p_api, api_mode).expect("api mode");
+                (
+                    200,
+                    r#"{"access_token":"stale-grant","refresh_token":"stale-rot"}"#,
+                )
+            } else {
+                (200, "{}")
+            }
+        });
+        let (usage, token) = (format!("{base}/usage"), format!("{base}/token"));
+        let snap = collect_codex_from(
+            &ctx,
+            &CodexEndpoints {
+                usage: &usage,
+                token: &token,
+            },
+        );
+        assert_eq!(snap["status"], "auth-missing");
+        assert_eq!(fs::read_to_string(&path).expect("read"), api_mode);
+
+        // 3. Concurrent CLI rotation to a fresh token -> CLI token wins without overwriting.
+        write_auth(&path, &make_jwt(1030, None), Some("orig"));
+        let p_cli = path.clone();
+        let cli_fresh = make_jwt(9_999_999, None);
+        let cli_fresh_clone = cli_fresh.clone();
+        let (base, _) = server(move |request| {
+            if request.starts_with("POST /token") {
+                write_auth(&p_cli, &cli_fresh_clone, Some("cli-refresh"));
+                (
+                    200,
+                    r#"{"access_token":"our-grant","refresh_token":"our-rot"}"#,
+                )
+            } else {
+                (
+                    200,
+                    r#"{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":5,"window_minutes":300}}}"#,
+                )
+            }
+        });
+        let (usage, token) = (format!("{base}/usage"), format!("{base}/token"));
+        let snap = collect_codex_from(
+            &ctx,
+            &CodexEndpoints {
+                usage: &usage,
+                token: &token,
+            },
+        );
+        assert_eq!(snap["status"], "ok");
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(saved["tokens"]["access_token"], cli_fresh);
+        assert_eq!(saved["tokens"]["refresh_token"], "cli-refresh");
+        assert!(ctx.renewed_generation.lock().unwrap().is_none());
+
+        // 4. Concurrent account swap to another expiring token -> must not overwrite it.
+        write_auth(&path, &make_jwt(1030, None), Some("orig"));
+        let p_swap = path.clone();
+        let other_expiring = make_jwt(1020, None);
+        let other_expiring_clone = other_expiring.clone();
+        let (base, _) = server(move |request| {
+            if request.starts_with("POST /token") {
+                write_auth(&p_swap, &other_expiring_clone, Some("other-refresh"));
+                (
+                    200,
+                    r#"{"access_token":"our-grant","refresh_token":"our-rot"}"#,
+                )
+            } else {
+                (200, "{}")
+            }
+        });
+        let (usage, token) = (format!("{base}/usage"), format!("{base}/token"));
+        let snap = collect_codex_from(
+            &ctx,
+            &CodexEndpoints {
+                usage: &usage,
+                token: &token,
+            },
+        );
+        assert_eq!(snap["status"], "auth-missing");
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(saved["tokens"]["access_token"], other_expiring);
+        assert_eq!(saved["tokens"]["refresh_token"], "other-refresh");
     }
 }

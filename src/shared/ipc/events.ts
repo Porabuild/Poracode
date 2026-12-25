@@ -479,6 +479,8 @@ export function isAgentStatusSupervisorEvent(
   return (AGENT_STATUS_SUPERVISOR_EVENT_TYPES as readonly string[]).includes(event.type);
 }
 
+export type BrowserRevealMode = BrowserLinkPresentationMode | "drawer";
+
 export type BrowserEvent =
   | { type: "state"; state: BrowserState }
   | { type: "tab-updated"; tab: BrowserTabInfo }
@@ -488,7 +490,7 @@ export type BrowserEvent =
   | { type: "download-updated"; download: BrowserDownloadInfo }
   | { type: "download-removed"; downloadId: string }
   | { type: "credentials-updated" }
-  | { type: "open-panel"; mode?: BrowserLinkPresentationMode }
+  | { type: "open-panel"; mode?: BrowserRevealMode }
   | { type: "usage-login-confirmation"; request: UsageLoginConfirmationRequest }
   | { type: "usage-login-confirmation-closed"; requestId: string }
   | { type: "usage-login-device-code"; deviceCode: UsageLoginDeviceCode }

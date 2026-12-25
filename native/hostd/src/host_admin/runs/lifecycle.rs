@@ -10,6 +10,7 @@ use crate::native_supervisor::sessions::{
     CONTROLLED_THREAD_REQUEST_VERSION, THREAD_EXECUTION_CONTROL_VERSION,
     THREAD_EXECUTION_RESERVATION_VERSION,
 };
+use crate::native_supervisor::thread_folders::ThreadFolder;
 
 const POLL: Duration = Duration::from_millis(100);
 const CALLER_GONE: &str = "The CLI caller disconnected or cancelled this run.";
@@ -230,7 +231,14 @@ impl HostAdminService {
         }
         let thread = match &selection.resume {
             Some(saved) => saved.clone(),
-            None => self.create_run_thread(run)?,
+            None => {
+                let folder = self.make_run_folder(run)?;
+                let thread = self
+                    .create_run_thread(run, folder.as_ref())
+                    .map_err(|error| self.remove_run_folder(run, folder.as_ref(), error))?;
+                self.start_run_setups(&project, folder.as_ref());
+                thread
+            }
         };
         let mut launch = json!({
             "threadId": run.thread_id,
@@ -262,7 +270,7 @@ impl HostAdminService {
         Ok(launch)
     }
 
-    fn create_run_thread(&self, run: &Run) -> Result<Value, String> {
+    fn create_run_thread(&self, run: &Run, folder: Option<&ThreadFolder>) -> Result<Value, String> {
         let selection = &run.selection;
         let words = run.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
         let title = events::prefix(&words, 80);
@@ -287,6 +295,10 @@ impl HostAdminService {
         });
         if let Some(id) = &selection.instance_id {
             thread["agentInstanceId"] = json!(id);
+        }
+        if let Some(folder) = folder {
+            thread["worktreePath"] = json!(folder.path);
+            thread["worktreeBranch"] = json!(folder.branch);
         }
         let sort_order = -i64::try_from(current_unix_ms()).unwrap_or(0);
         self.db

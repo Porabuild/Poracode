@@ -1,8 +1,8 @@
-import { Modal, ToggleButton, ToggleButtonGroup } from "@heroui/react";
+import { ToggleButton, ToggleButtonGroup } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Crown } from "lucide-react";
 import type { AgentStatus, ExperimentJudgeMode } from "@/shared/contracts";
-import { Button } from "@/renderer/components/common/Button";
+import { Modal } from "@/renderer/components/common/Modal";
 import {
   buildModelPickerControls,
   buildProviderModelMenuProviders,
@@ -92,76 +92,68 @@ export function ExperimentJudgeDialog(props: {
     : [];
 
   return (
-    <Modal.Backdrop isOpen onOpenChange={(open) => !open && props.onClose()}>
-      <Modal.Container size="sm">
-        <Modal.Dialog className="sm:max-w-[480px]">
-          <Modal.CloseTrigger />
-          <Modal.Header data-direct-modal-icon="">
-            <Modal.Icon className="bg-default text-foreground">
-              <Crown className="size-5" />
-            </Modal.Icon>
-            <Modal.Heading>
-              <Trans>AI judge</Trans>
-            </Modal.Heading>
-          </Modal.Header>
-          <Modal.Body className="flex flex-col gap-5">
-            <p className="text-sm text-muted">
-              {props.config.mode === "responses" ? (
-                <Trans>
-                  The selected model compares each candidate's chat response under anonymous labels.
-                  Files in their worktrees are ignored.
-                </Trans>
-              ) : (
-                <Trans>
-                  The selected model compares snapshots of each candidate's changes under anonymous
-                  labels. It recommends a winner without merging anything.
-                </Trans>
-              )}
-            </p>
-            <ToggleButtonGroup
-              aria-label={t`Mode`}
-              className="h-8 w-fit [&_button]:h-8 [&_button]:min-h-0 [&_button]:min-w-0 [&_button]:px-3"
-              selectionMode="single"
-              disallowEmptySelection
-              size="sm"
-              selectedKeys={[props.config.mode]}
-              onSelectionChange={(keys) => {
-                const mode = [...keys][0] as ExperimentJudgeMode | undefined;
-                if (mode) props.onChange({ ...props.config, mode });
-              }}
-            >
-              <ToggleButton id="changes">
-                <Trans>Changes</Trans>
-              </ToggleButton>
-              <ToggleButton id="responses">
-                <Trans>Chat</Trans>
-              </ToggleButton>
-            </ToggleButtonGroup>
-            <div className="-ml-1.5">
-              <ThreadComposer
-                compact
-                toolbarOnly
-                hideSubmitButton
-                controls={controls}
-                placeholder=""
-                prompt=""
-                submitDisabled
-                submitLabel=""
-                onPromptChange={() => undefined}
-                onSubmit={() => undefined}
-              />
-            </div>
-          </Modal.Body>
-          <Modal.Footer>
-            <Button slot="close" variant="ghost" className="text-muted">
-              <Trans>Cancel</Trans>
-            </Button>
-            <Button isDisabled={!props.config.model} onPress={props.onConfirm}>
-              <Trans>Crown with AI</Trans>
-            </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+    <Modal
+      isOpen
+      onClose={props.onClose}
+      size="sm"
+      icon={<Crown className="size-5" />}
+      title={<Trans>AI judge</Trans>}
+      bodyClassName="gap-5"
+      footer={
+        <>
+          <Modal.CancelButton />
+          <Modal.ActionButton isDisabled={!props.config.model} onPress={props.onConfirm}>
+            <Trans>Crown with AI</Trans>
+          </Modal.ActionButton>
+        </>
+      }
+    >
+      <p className="text-sm text-muted">
+        {props.config.mode === "responses" ? (
+          <Trans>
+            The selected model compares each candidate's chat response under anonymous labels. Files
+            in their worktrees are ignored.
+          </Trans>
+        ) : (
+          <Trans>
+            The selected model compares snapshots of each candidate's changes under anonymous
+            labels. It recommends a winner without merging anything.
+          </Trans>
+        )}
+      </p>
+      <ToggleButtonGroup
+        aria-label={t`Mode`}
+        className="h-8 w-fit [&_button]:h-8 [&_button]:min-h-0 [&_button]:min-w-0 [&_button]:px-3"
+        selectionMode="single"
+        disallowEmptySelection
+        size="sm"
+        selectedKeys={[props.config.mode]}
+        onSelectionChange={(keys) => {
+          const mode = [...keys][0] as ExperimentJudgeMode | undefined;
+          if (mode) props.onChange({ ...props.config, mode });
+        }}
+      >
+        <ToggleButton id="changes">
+          <Trans>Changes</Trans>
+        </ToggleButton>
+        <ToggleButton id="responses">
+          <Trans>Chat</Trans>
+        </ToggleButton>
+      </ToggleButtonGroup>
+      <div className="-ml-1.5">
+        <ThreadComposer
+          compact
+          toolbarOnly
+          hideSubmitButton
+          controls={controls}
+          placeholder=""
+          prompt=""
+          submitDisabled
+          submitLabel=""
+          onPromptChange={() => undefined}
+          onSubmit={() => undefined}
+        />
+      </div>
+    </Modal>
   );
 }

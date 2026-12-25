@@ -9,8 +9,14 @@ class RichChatInvalidRequestException(message: String) : RichChatTransportExcept
 class RichChatAuthorizationException(val status: Int) :
     RichChatTransportException("Remote authorization failed.")
 
-class RichChatRemoteRejectedException(val status: Int) :
-    RichChatTransportException("The remote host rejected the request.")
+class RichChatRemoteRejectedException(
+    val status: Int,
+    /** Set only when the host names the repository that blocked the request. */
+    val repositoryProblem: RichChatRepositoryProblem? = null,
+) : RichChatTransportException("The remote host rejected the request.")
+
+/** A repository error of the host, whose [message] may be shown as it is. */
+data class RichChatRepositoryProblem(val code: String, val message: String)
 
 /**
  * The revert request settled server-side with a failed outcome; retry is

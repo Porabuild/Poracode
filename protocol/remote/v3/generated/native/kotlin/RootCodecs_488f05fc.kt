@@ -5,6 +5,18 @@ import kotlinx.serialization.*
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
+val RemoteRootCodecs.procedureU2EAddProjectRepositoryU2ERequest: RemoteRootCodec<ProcedureaddProjectRepositoryRequest_5875f9cc6f>
+    get() = RemoteRootCodec("procedure.addProjectRepository.request", serializer<ProcedureaddProjectRepositoryRequest_5875f9cc6f>(), schema_5875f9cc6fd82241)
+
+val RemoteRootCodecs.procedureU2EAddProjectRepositoryU2EResult: RemoteRootCodec<ProcedureaddProjectRepositoryResult_0a2ac0758f>
+    get() = RemoteRootCodec("procedure.addProjectRepository.result", serializer<ProcedureaddProjectRepositoryResult_0a2ac0758f>(), schema_0a2ac0758f0aaa33)
+
+val RemoteRootCodecs.procedureU2EAddWorktreeRepositoriesU2ERequest: RemoteRootCodec<ProcedureaddWorktreeRepositoriesRequest_cf8a5fd791>
+    get() = RemoteRootCodec("procedure.addWorktreeRepositories.request", serializer<ProcedureaddWorktreeRepositoriesRequest_cf8a5fd791>(), schema_cf8a5fd79118bbc4)
+
+val RemoteRootCodecs.procedureU2EAddWorktreeRepositoriesU2EResult: RemoteRootCodec<ProcedureaddWorktreeRepositoriesResult_6cba388606>
+    get() = RemoteRootCodec("procedure.addWorktreeRepositories.result", serializer<ProcedureaddWorktreeRepositoriesResult_6cba388606>(), schema_6cba388606c5c0d7)
+
 val RemoteRootCodecs.procedureU2EApplyNativeMcpSetupU2ERequest: RemoteRootCodec<ProcedureapplyNativeMcpSetupRequest_00abdaf4c5>
     get() = RemoteRootCodec("procedure.applyNativeMcpSetup.request", serializer<ProcedureapplyNativeMcpSetupRequest_00abdaf4c5>(), schema_00abdaf4c5a182d1)
 
@@ -53,11 +65,23 @@ val RemoteRootCodecs.procedureU2EControlMcpAppU2EResult: RemoteRootCodec<Procedu
 val RemoteRootCodecs.procedureU2ECreateFileCheckpointU2ERequest: RemoteRootCodec<ProcedurecreateFileCheckpointRequest_412fb1bbf4>
     get() = RemoteRootCodec("procedure.createFileCheckpoint.request", serializer<ProcedurecreateFileCheckpointRequest_412fb1bbf4>(), schema_412fb1bbf466cf98)
 
-val RemoteRootCodecs.procedureU2ECreateFileCheckpointU2EResult: RemoteRootCodec<ProcedurecreateFileCheckpointResult_012b6b31ad>
-    get() = RemoteRootCodec("procedure.createFileCheckpoint.result", serializer<ProcedurecreateFileCheckpointResult_012b6b31ad>(), schema_012b6b31ad80d567)
+val RemoteRootCodecs.procedureU2ECreateFileCheckpointU2EResult: RemoteRootCodec<ProcedurecreateFileCheckpointResult_040cb03c5c>
+    get() = RemoteRootCodec("procedure.createFileCheckpoint.result", serializer<ProcedurecreateFileCheckpointResult_040cb03c5c>(), schema_040cb03c5c73150c)
 
 val RemoteRootCodecs.procedureU2ECreateProjectEntryU2ERequest: RemoteRootCodec<ProcedurecreateProjectEntryRequest_5027b509e8>
     get() = RemoteRootCodec("procedure.createProjectEntry.request", serializer<ProcedurecreateProjectEntryRequest_5027b509e8>(), schema_5027b509e87ee5fb)
+
+val RemoteRootCodecs.procedureU2ECreateProjectFromFoldersU2ERequest: RemoteRootCodec<ProcedurecreateProjectFromFoldersRequest_46de484c1c>
+    get() = RemoteRootCodec("procedure.createProjectFromFolders.request", serializer<ProcedurecreateProjectFromFoldersRequest_46de484c1c>(), schema_46de484c1c82b73c)
+
+val RemoteRootCodecs.procedureU2ECreateProjectFromFoldersU2EResult: RemoteRootCodec<ProcedurecreateProjectFromFoldersResult_d47b41fc92>
+    get() = RemoteRootCodec("procedure.createProjectFromFolders.result", serializer<ProcedurecreateProjectFromFoldersResult_d47b41fc92>(), schema_d47b41fc923c56b9)
+
+val RemoteRootCodecs.procedureU2ECreateRepositoryWorktreeU2ERequest: RemoteRootCodec<ProcedurecreateRepositoryWorktreeRequest_34cd5347cd>
+    get() = RemoteRootCodec("procedure.createRepositoryWorktree.request", serializer<ProcedurecreateRepositoryWorktreeRequest_34cd5347cd>(), schema_34cd5347cde0dfdc)
+
+val RemoteRootCodecs.procedureU2ECreateRepositoryWorktreeU2EResult: RemoteRootCodec<ProcedurecreateRepositoryWorktreeResult_fdd9978796>
+    get() = RemoteRootCodec("procedure.createRepositoryWorktree.result", serializer<ProcedurecreateRepositoryWorktreeResult_fdd9978796>(), schema_fdd9978796a86328)
 
 val RemoteRootCodecs.procedureU2ECreateRevertAnchorU2ERequest: RemoteRootCodec<ProcedurecreateRevertAnchorRequest_d219a0eca2>
     get() = RemoteRootCodec("procedure.createRevertAnchor.request", serializer<ProcedurecreateRevertAnchorRequest_d219a0eca2>(), schema_d219a0eca21e348f)
@@ -104,8 +128,8 @@ val RemoteRootCodecs.procedureU2EExtractContextU2EResult: RemoteRootCodec<Proced
 val RemoteRootCodecs.procedureU2EFinalizeFileCheckpointU2ERequest: RemoteRootCodec<ProcedurefinalizeFileCheckpointRequest_9cb900aa2d>
     get() = RemoteRootCodec("procedure.finalizeFileCheckpoint.request", serializer<ProcedurefinalizeFileCheckpointRequest_9cb900aa2d>(), schema_9cb900aa2dda44d0)
 
-val RemoteRootCodecs.procedureU2EFinalizeFileCheckpointU2EResult: RemoteRootCodec<ProcedurefinalizeFileCheckpointResult_505ae61467>
-    get() = RemoteRootCodec("procedure.finalizeFileCheckpoint.result", serializer<ProcedurefinalizeFileCheckpointResult_505ae61467>(), schema_505ae61467accdeb)
+val RemoteRootCodecs.procedureU2EFinalizeFileCheckpointU2EResult: RemoteRootCodec<ProcedurefinalizeFileCheckpointResult_172675ebfd>
+    get() = RemoteRootCodec("procedure.finalizeFileCheckpoint.result", serializer<ProcedurefinalizeFileCheckpointResult_172675ebfd>(), schema_172675ebfd87dfcc)
 
 val RemoteRootCodecs.procedureU2EForgeClosePrU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2>
     get() = RemoteRootCodec("procedure.forgeClosePr.request", serializer<ProcedureforgeClosePrRequest_c5c17f76a2>(), schema_c5c17f76a21e5ff1)
@@ -424,27 +448,3 @@ val RemoteRootCodecs.procedureU2EGhGetPrDiffU2ERequest: RemoteRootCodec<Procedur
 
 val RemoteRootCodecs.procedureU2EGhGetPrDiffU2EResult: RemoteRootCodec<ProcedureforgeGetPrCommitDiffResult_ecbd7591c9>
     get() = RemoteRootCodec("procedure.ghGetPrDiff.result", serializer<ProcedureforgeGetPrCommitDiffResult_ecbd7591c9>(), schema_ecbd7591c9493c90)
-
-val RemoteRootCodecs.procedureU2EGhGetPrFilesU2ERequest: RemoteRootCodec<ProcedureghClosePrRequest_868bf1042a>
-    get() = RemoteRootCodec("procedure.ghGetPrFiles.request", serializer<ProcedureghClosePrRequest_868bf1042a>(), schema_868bf1042a1bbba1)
-
-val RemoteRootCodecs.procedureU2EGhGetPrFilesU2EResult: RemoteRootCodec<ProcedureforgeGetPrFilesResult_24cb35c8f9>
-    get() = RemoteRootCodec("procedure.ghGetPrFiles.result", serializer<ProcedureforgeGetPrFilesResult_24cb35c8f9>(), schema_24cb35c8f91ba9a7)
-
-val RemoteRootCodecs.procedureU2EGhGetPrForBranchU2ERequest: RemoteRootCodec<ProcedureghGetPrChecksRequest_50e8e4265c>
-    get() = RemoteRootCodec("procedure.ghGetPrForBranch.request", serializer<ProcedureghGetPrChecksRequest_50e8e4265c>(), schema_50e8e4265cb34b55)
-
-val RemoteRootCodecs.procedureU2EGhGetPrForBranchU2EResult: RemoteRootCodec<ProcedureforgeGetPrForBranchResult_ae91be402c>
-    get() = RemoteRootCodec("procedure.ghGetPrForBranch.result", serializer<ProcedureforgeGetPrForBranchResult_ae91be402c>(), schema_ae91be402cbf5376)
-
-val RemoteRootCodecs.procedureU2EGhGetPrReviewCommentsU2ERequest: RemoteRootCodec<ProcedureghClosePrRequest_868bf1042a>
-    get() = RemoteRootCodec("procedure.ghGetPrReviewComments.request", serializer<ProcedureghClosePrRequest_868bf1042a>(), schema_868bf1042a1bbba1)
-
-val RemoteRootCodecs.procedureU2EGhGetPrReviewCommentsU2EResult: RemoteRootCodec<ProcedureforgeGetPrReviewCommentsResult_36ca2b1ea6>
-    get() = RemoteRootCodec("procedure.ghGetPrReviewComments.result", serializer<ProcedureforgeGetPrReviewCommentsResult_36ca2b1ea6>(), schema_36ca2b1ea64910b4)
-
-val RemoteRootCodecs.procedureU2EGhGetWorkflowDefinitionU2ERequest: RemoteRootCodec<ProcedureghGetWorkflowDefinitionRequest_30b422e470>
-    get() = RemoteRootCodec("procedure.ghGetWorkflowDefinition.request", serializer<ProcedureghGetWorkflowDefinitionRequest_30b422e470>(), schema_30b422e470a61b28)
-
-val RemoteRootCodecs.procedureU2EGhGetWorkflowDefinitionU2EResult: RemoteRootCodec<ProcedureghGetWorkflowDefinitionResult_8a0ca790b0>
-    get() = RemoteRootCodec("procedure.ghGetWorkflowDefinition.result", serializer<ProcedureghGetWorkflowDefinitionResult_8a0ca790b0>(), schema_8a0ca790b0047a5e)

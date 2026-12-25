@@ -242,13 +242,15 @@ final class ThreadLifecycleControllerTests: XCTestCase {
       target: target,
       projectID: "p1",
       worktreePath: "/wt/a",
-      threadIDs: ["t1"]
+      threadIDs: ["t1"],
+      findings: nil
     )
     let three = ThreadLifecycleDestructiveIntent.deleteWorktreeGroup(
       target: target,
       projectID: "p1",
       worktreePath: "/wt/a",
-      threadIDs: ["t1", "t2", "t-archived"]
+      threadIDs: ["t1", "t2", "t-archived"],
+      findings: nil
     )
 
     XCTAssertEqual(
@@ -263,6 +265,16 @@ final class ThreadLifecycleControllerTests: XCTestCase {
       ThreadLifecycleDestructivePresentation.message(three),
       ThreadLifecycleStrings.deleteWorktreeMessage(threadCount: 3)
     )
+    let atRisk = ThreadLifecycleDestructiveIntent.deleteWorktreeGroup(
+      target: target,
+      projectID: "p1",
+      worktreePath: "/wt/a",
+      threadIDs: ["t1"],
+      findings: WorktreeRemovalFindings(failure: .init())
+    )
+    let message = ThreadLifecycleDestructivePresentation.message(atRisk) ?? ""
+    XCTAssertTrue(message.hasPrefix(ThreadLifecycleStrings.deleteWorktreeMessage(threadCount: 1)))
+    XCTAssertTrue(message.hasSuffix(RepositoriesStrings.unchecked))
     XCTAssertNil(ThreadLifecycleDestructivePresentation.message(.delete(target: target)))
   }
 

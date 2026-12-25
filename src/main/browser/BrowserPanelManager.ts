@@ -4,6 +4,7 @@ import { BrowserWindow, shell, type Session } from "electron";
 import {
   IPC_EVENT_CHANNELS,
   type BrowserEvent,
+  type BrowserRevealMode,
   type BrowserCredentialInfo,
   type BrowserDeviceEmulation,
   type BrowserDownloadInfo,
@@ -119,10 +120,8 @@ export class BrowserPanelManager {
     release: (id: string) => void;
   };
   private readonly loginCoordinator = new BrowserLoginCaptureCoordinator({
-    createTab: async (payload) => {
-      const tab = await this.createTab(payload, { transientLogin: true });
-      return tab;
-    },
+    createTab: (payload) =>
+      this.createTab({ ...payload, reveal: "drawer" }, { transientLogin: true }),
     closeTab: (tabId) => this.closeTab(tabId),
     findTab: (tabId) => this.findTab(tabId),
     emit: (event) => this.emit(event),
@@ -338,7 +337,7 @@ export class BrowserPanelManager {
     this.emitState();
   }
 
-  revealPanel(mode?: BrowserLinkPresentationMode): void {
+  revealPanel(mode?: BrowserRevealMode): void {
     if (this.options.isExtracted?.()) {
       this.options.focusExtractedWindow?.();
       return;
@@ -589,7 +588,12 @@ export class BrowserPanelManager {
   }
 
   async createTab(
-    payload: { url?: string; activate?: boolean; reveal?: boolean },
+    payload: {
+      url?: string;
+      activate?: boolean;
+      reveal?: boolean | BrowserRevealMode;
+      ifEmpty?: boolean;
+    },
     opts: {
       markActivity?: boolean;
       awaitAttach?: boolean;
@@ -601,6 +605,11 @@ export class BrowserPanelManager {
       transientLogin?: boolean;
     } = {},
   ): Promise<BrowserTabInfo> {
+    if (payload.ifEmpty && this.tabs.length > 0) {
+      const existing =
+        (this.activeTabId ? this.findTab(this.activeTabId) : undefined) ?? this.tabs[0]!;
+      return this.toInfo(existing);
+    }
     // Creating a tab is agent activity (mounts the headless host). Restore
     // passes markActivity:false so reopening the app doesn't wake dormant tabs.
     if (opts.markActivity !== false) this.markAutomationActivity();
@@ -654,8 +663,10 @@ export class BrowserPanelManager {
     this.schedulePersist();
     // Publish the tab before revealing the panel so its empty-state effect
     // cannot create and activate a default tab ahead of the linked page.
-    if (payload.reveal) {
+    if (payload.reveal === true) {
       this.revealForUserOpen();
+    } else if (payload.reveal) {
+      this.revealPanel(payload.reveal);
     }
     // Wait for the renderer to mount the <webview> and attach its webContents
     // so callers (e.g. MCP) can immediately use cdp / dialogs / network.
@@ -972,6 +983,10 @@ export class BrowserPanelManager {
    * {@link BrowserLoginCaptureCoordinator}; these thin delegates keep the public
    * API stable for `UsageLoginManager` and the IPC layer.
    */
+  openLoginTab(loginUrl: string) {
+    return this.loginCoordinator.openLoginTab(loginUrl);
+  }
+
   captureLoginCookies(opts: {
     loginUrl: string;
     cookieUrl: string;

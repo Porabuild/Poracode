@@ -1,6 +1,7 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { Modal } from "@/renderer/components/common/Modal";
 import { useState } from "react";
-import { Button, Modal, Tooltip } from "@heroui/react";
+import { Button, Tooltip } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { AppWindow, Code2, Maximize2 } from "lucide-react";
 import { INLINE_VISUAL_FORMAT_VERSION } from "@/shared/inlineVisuals";
@@ -136,28 +137,28 @@ function HtmlVisualPreview({
           />
         </>
       )}
-      <Modal.Backdrop isOpen={expanded} onOpenChange={setExpanded}>
-        <Modal.Container size="full" scroll="inside">
-          <Modal.Dialog aria-label={label}>
-            <Modal.CloseTrigger aria-label={t`Close expanded visual`} />
-            <Modal.Header className="border-b border-border">
-              <Modal.Heading>{label}</Modal.Heading>
-            </Modal.Header>
-            <Modal.Body className="flex min-h-0 flex-1 flex-col bg-background p-0">
-              {expanded ? (
-                <HtmlVisualFrame
-                  key={html}
-                  html={html}
-                  title={label}
-                  endpoint={endpoint}
-                  fill
-                  onUnavailable={() => setExpanded(false)}
-                />
-              ) : null}
-            </Modal.Body>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
+      <Modal
+        isOpen={expanded}
+        onOpenChange={setExpanded}
+        size="full"
+        aria-label={label}
+        closeButtonLabel={t`Close expanded visual`}
+        title={label}
+        headerClassName="border-b border-[var(--hairline)] pb-3"
+        bodyFlush
+        bodyClassName="mt-0 flex min-h-0 flex-1 flex-col bg-background"
+      >
+        {expanded ? (
+          <HtmlVisualFrame
+            key={html}
+            html={html}
+            title={label}
+            endpoint={endpoint}
+            fill
+            onUnavailable={() => setExpanded(false)}
+          />
+        ) : null}
+      </Modal>
     </ContentSurface>
   );
 }

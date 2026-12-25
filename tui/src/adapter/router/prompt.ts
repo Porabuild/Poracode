@@ -10,7 +10,12 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { SessionPromptOutput } from "@opencode/client";
 import { isThreadSessionAbsenceRefusal } from "@/shared/threadSessionRefusal";
-import { DEFAULT_TERMINAL_SIZE, isThreadTurnActive, type ThreadConfig } from "@/shared/contracts";
+import {
+  DEFAULT_TERMINAL_SIZE,
+  isThreadTurnActive,
+  type Thread,
+  type ThreadConfig,
+} from "@/shared/contracts";
 import { RemoteClientError, type RemoteDesktopClient } from "@/shared/remote/client";
 import {
   handoffContextInstruction,
@@ -478,6 +483,7 @@ export function createPrompt(ctx: RouterContext) {
         selectedStatus.capabilities.defaultSandboxMode,
     };
     let switchedProvider = false;
+    let madeFolder: Thread | undefined;
     // Per-session MCP toggles apply at launch — overlay the pending flags
     // and clear them so they fire exactly once per thread start.
     const pendingMcp = sessionMcpPending.get(session) ?? sessionMcpPending.get("");
@@ -851,6 +857,11 @@ export function createPrompt(ctx: RouterContext) {
       const startIsNewWorktree = startWorktreePath
         ? createdWorktrees.has(startWorktreePath)
         : undefined;
+      const launchRepositories = input.launchRepositories;
+      const startRepositories =
+        !startWorktreePath && launchRepositories?.projectId === currentProject.id
+          ? launchRepositories.repositories
+          : undefined;
       const startRequest = {
         threadId: id,
         projectId: currentProject.id,
@@ -862,14 +873,22 @@ export function createPrompt(ctx: RouterContext) {
         ...(startWorktreePath ? { worktreePath: startWorktreePath } : {}),
         ...(raw?.worktreeBranch ? { worktreeBranch: raw.worktreeBranch } : {}),
         ...(startIsNewWorktree ? { isNewWorktree: true } : {}),
+        ...(startRepositories ? { repositories: startRepositories } : {}),
       } satisfies Parameters<RemoteDesktopClient["startNewThread"]>[0];
       try {
-        await captureFileCheckpoint(
-          id,
-          userMessageItemId,
-          resolveProjectLocation(currentProject.location, startRequest.worktreePath),
-        );
+        // The host makes that folder and captures its first checkpoint itself.
+        if (!startRepositories)
+          await captureFileCheckpoint(
+            id,
+            userMessageItemId,
+            resolveProjectLocation(currentProject.location, startRequest.worktreePath),
+          );
         await input.client.startNewThread(startRequest);
+        // The new folder arrives with the thread.
+        if (startRepositories) {
+          await listThreads().catch(() => undefined);
+          madeFolder = threadCache.get(id);
+        }
         if (startWorktreePath && startIsNewWorktree) createdWorktrees.delete(startWorktreePath);
         sessionMcpPending.delete(session);
         sessionMcpPending.delete("");
@@ -882,12 +901,16 @@ export function createPrompt(ctx: RouterContext) {
           input: { hostRequest: startRequest },
           error,
         });
+        if (startRepositories && error instanceof RemoteClientError)
+          return { status: 409, error: { code: error.code ?? "conflict", message: error.message } };
         throw error;
       }
     }
     sessions.set(session, {
       ...raw,
       ...sessions.get(session),
+      ...(madeFolder?.worktreePath ? { worktreePath: madeFolder.worktreePath } : {}),
+      ...(madeFolder?.worktreeBranch ? { worktreeBranch: madeFolder.worktreeBranch } : {}),
       threadId: id,
       projectId: currentProject.id,
       createdAt: raw?.createdAt ?? Date.now(),

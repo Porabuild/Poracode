@@ -11,6 +11,7 @@ import { BottomSheet } from "@/renderer/components/common/BottomSheet";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { openFileInEditor } from "@/renderer/utils/gitHelpers";
 import { reconcileStagingStatus } from "./GitReviewSidebar/parts/reconcileStagingStatus";
+import { RevertAllBody } from "./GitReviewSidebar/parts/RevertAllBody";
 import { revertChanges } from "./GitReviewSidebar/parts/revertChanges";
 import {
   GitTouchProvider,
@@ -26,6 +27,8 @@ export function GitReviewTouchMenus(props: {
   children: ReactNode;
   worktreePath?: string;
   worktreeBranch?: string;
+  /** Set when the project has several repositories. */
+  repositoryName?: string | undefined;
 }) {
   const { t } = useLingui();
   const [fileTarget, setFileTarget] = useState<GitTouchFileTarget | null>(null);
@@ -248,11 +251,7 @@ export function GitReviewTouchMenus(props: {
       <ConfirmDialog
         isOpen={revertGroup}
         title={t`Revert all changes`}
-        body={
-          <Trans>
-            Are you sure you want to revert all unstaged changes? This cannot be undone.
-          </Trans>
-        }
+        body={<RevertAllBody repositoryName={props.repositoryName} />}
         confirmLabel={t`Revert all`}
         onConfirm={revertGroupChanges}
         onClose={() => setRevertGroup(false)}

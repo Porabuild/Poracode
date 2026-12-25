@@ -12,7 +12,7 @@ import com.poracode.app.ui.theme.PoracodeIcons
 
 /**
  * Top app bar for compact [ProjectWorkspaceScreen]: back navigation, branch/worktree entry
- * points (Git section only), and the section-aware refresh action.
+ * points ([showsBranchActions]), and the section-aware refresh action.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -21,6 +21,7 @@ internal fun ProjectWorkspaceTopBar(
     section: ProjectWorkspaceSection,
     access: ProjectWorkspaceAccess,
     actions: ProjectWorkspaceActions,
+    showsBranchActions: Boolean,
     onBack: () -> Unit,
     onShowBranches: () -> Unit,
     onShowWorktrees: () -> Unit,
@@ -42,7 +43,7 @@ internal fun ProjectWorkspaceTopBar(
             )
         },
         actions = {
-            if (section == ProjectWorkspaceSection.Git) {
+            if (showsBranchActions) {
                 PoracodeIconButton(
                     icon = PoracodeIcons.CallSplit,
                     contentDescription = stringResource(R.string.git_view_branches),

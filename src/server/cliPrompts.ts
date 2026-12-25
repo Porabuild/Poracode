@@ -1,6 +1,8 @@
 import { createInterface } from "node:readline/promises";
 import { Writable, type Readable } from "node:stream";
 import { finished } from "node:stream/promises";
+import { z } from "zod";
+import { redactDiagnosticLine } from "./serverDoctorIo";
 
 export async function promptCli(
   question: string,
@@ -138,4 +140,24 @@ export function terminalText(value: string): string {
     /[\p{Cc}\u2028\u2029]/gu,
     (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
+}
+
+/** An error of several lines. Only the breaks between them are printed as breaks. */
+export class CliLinesError extends Error {
+  constructor(readonly lines: readonly string[]) {
+    super(lines.join("\n"));
+  }
+}
+
+/** The error's text for a terminal, with every other control character escaped. */
+export function terminalErrorText(error: unknown, fallback: string): string {
+  if (!(error instanceof Error)) return fallback;
+  // Zod lists its issues as JSON, so a break inside a value is already escaped.
+  const lines =
+    error instanceof CliLinesError
+      ? error.lines
+      : error instanceof z.ZodError
+        ? error.message.split("\n")
+        : [error.message];
+  return lines.map((line) => terminalText(redactDiagnosticLine(line))).join("\n");
 }

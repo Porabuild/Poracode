@@ -11,6 +11,7 @@ use crate::native_supervisor::sessions::CONTROLLED_THREAD_REQUEST_VERSION;
 mod attachments;
 mod events;
 mod lifecycle;
+mod repositories;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -56,6 +57,8 @@ struct Run {
 
 struct State {
     stream: Stream,
+    /// `[{ repositoryId, baseBranch? }]` for a run in its own thread folder.
+    repositories: Option<Value>,
     started: bool,
     reservation: Reservation,
     result: Option<Value>,
@@ -256,6 +259,7 @@ impl HostAdminService {
             files,
             state: Mutex::new(State {
                 stream: Stream::default(),
+                repositories: None,
                 started: false,
                 reservation: Reservation::None,
                 result: None,
@@ -290,16 +294,7 @@ impl HostAdminService {
                     .to_owned(),
             );
         }
-        let mut add = Map::new();
-        add.insert("action".to_owned(), json!("projects-add"));
-        add.insert("path".to_owned(), json!(directory));
-        let added = self.handle_projects_add(&add)?;
-        if added["project"]["disabled"] == true {
-            return Err(
-                "The project at this directory is disabled. Enable it explicitly before running."
-                    .to_owned(),
-            );
-        }
+        let added = self.register_run_directory(directory)?;
         let mut inner = command.clone();
         inner.remove("directory");
         inner.insert("projectId".to_owned(), added["project"]["id"].clone());
@@ -318,6 +313,20 @@ impl HostAdminService {
         Ok(reply)
     }
 
+    fn register_run_directory(&self, directory: &str) -> Result<Value, String> {
+        let mut add = Map::new();
+        add.insert("action".to_owned(), json!("projects-add"));
+        add.insert("path".to_owned(), json!(directory));
+        let added = self.handle_projects_add(&add)?;
+        if added["project"]["disabled"] == true {
+            return Err(
+                "The project at this directory is disabled. Enable it explicitly before running."
+                    .to_owned(),
+            );
+        }
+        Ok(added)
+    }
+
     fn prepare_inner_run(
         &self,
         command: &Map<String, Value>,
@@ -333,6 +342,14 @@ impl HostAdminService {
             "run-interactive-prepare" => {
                 return self
                     .handle_run_interactive_prepare(inner, is_active)
+                    .map(|reply| {
+                        let directory = !reply["run"].is_null();
+                        (reply, directory)
+                    });
+            }
+            "run-tool-events-prepare" => {
+                return self
+                    .handle_run_tool_events_prepare(inner, is_active)
                     .map(|reply| {
                         let directory = !reply["run"].is_null();
                         (reply, directory)
@@ -360,7 +377,7 @@ impl HostAdminService {
         self.configure_run(
             metadata,
             "The prepared interactive run is no longer available. No run was started.",
-            |stream| stream.interactive = true,
+            |state| state.stream.interactive = true,
         )?;
         Ok(reply)
     }
@@ -379,7 +396,7 @@ impl HostAdminService {
         self.configure_run(
             metadata,
             "The prepared CLI run is no longer available. No run was started.",
-            |stream| stream.tool_events = true,
+            |state| state.stream.tool_events = true,
         )?;
         metadata["formatVersion"] = json!(HOST_RUN_TOOL_EVENT_FORMAT_VERSION);
         Ok(reply)
@@ -389,7 +406,7 @@ impl HostAdminService {
         &self,
         metadata: &Value,
         gone: &str,
-        configure: impl FnOnce(&mut Stream),
+        configure: impl FnOnce(&mut State),
     ) -> Result<(), String> {
         let run = self
             .runs
@@ -399,7 +416,7 @@ impl HostAdminService {
         if state.started || state.stream.stopped() {
             return Err(gone.to_owned());
         }
-        configure(&mut state.stream);
+        configure(&mut state);
         Ok(())
     }
 

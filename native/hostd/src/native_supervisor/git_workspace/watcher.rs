@@ -1270,6 +1270,8 @@ impl GitWorkspaceService {
         if !watches.apply(&self.watcher, project_id) {
             return Err("Git project watch unavailable".into());
         }
+        drop(watches);
+        self.watch_repositories(project_id);
         Ok(Value::Null)
     }
 
@@ -1287,6 +1289,8 @@ impl GitWorkspaceService {
         let watch = watches.local.entry(project_id.to_owned()).or_default();
         watch.paths.insert(watch_owner(payload), worktree_paths);
         watches.apply_paths(&self.watcher, project_id);
+        drop(watches);
+        self.watch_repositories(project_id);
         Ok(Value::Null)
     }
 
