@@ -1,5 +1,6 @@
-import { act, render } from "@testing-library/react";
+import { render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installFakeFrameClock, type FakeFrameClock } from "@/renderer/testUtils/fakeFrameClock";
 import { I18nTestWrapper } from "@/renderer/testUtils/i18n";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { ReasoningInline } from "./ReasoningInline";
@@ -18,21 +19,10 @@ function mediaQueryList(query: string): MediaQueryList {
 }
 
 describe("ReasoningInline", () => {
-  let nextFrameId: number;
-  let frames: Map<number, FrameRequestCallback>;
+  let clock: FakeFrameClock;
 
   beforeEach(() => {
-    nextFrameId = 1;
-    frames = new Map();
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-      const id = nextFrameId;
-      nextFrameId += 1;
-      frames.set(id, callback);
-      return id;
-    });
-    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
-      frames.delete(id);
-    });
+    clock = installFakeFrameClock();
     vi.spyOn(window, "matchMedia").mockImplementation(mediaQueryList);
   });
 
@@ -40,14 +30,6 @@ describe("ReasoningInline", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
-
-  function flushFrame(now: number): void {
-    const pending = [...frames.values()];
-    frames.clear();
-    act(() => {
-      for (const callback of pending) callback(now);
-    });
-  }
 
   it("reveals appended Thinking preview text progressively", () => {
     const initial = "Checking the i18n provider";
@@ -66,15 +48,15 @@ describe("ReasoningInline", () => {
     expect(preview).toHaveTextContent(initial);
     expect(preview).not.toHaveTextContent(target);
 
-    flushFrame(1_000);
-    flushFrame(1_016);
-    flushFrame(1_032);
+    clock.flushFrame(1_000);
+    clock.flushFrame(1_016);
+    clock.flushFrame(1_032);
 
     expect(preview.textContent!.length).toBeGreaterThan(initial.length);
     expect(preview.textContent!.length).toBeLessThan(target.length);
 
-    for (let frame = 3; frame < 80 && frames.size > 0; frame += 1) {
-      flushFrame(1_000 + frame * 16);
+    for (let frame = 3; frame < 80 && clock.hasPending(); frame += 1) {
+      clock.flushFrame(1_000 + frame * 16);
     }
 
     expect(preview).toHaveTextContent(target);

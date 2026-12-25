@@ -165,145 +165,6 @@ pub(super) fn create_duo(
     }
 }
 
-#[cfg(test)]
-mod duo_tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn duo_runtime_cache_refreshes_after_expiry_without_caching_errors() {
-        let now = Instant::now();
-        let mut cache = None;
-        assert_eq!(cached_duo_runtime(&mut cache, now, || Ok(false)), Ok(false));
-        assert_eq!(
-            cached_duo_runtime(&mut cache, now + Duration::from_secs(29), || Ok(true)),
-            Ok(false)
-        );
-        assert_eq!(
-            cached_duo_runtime(&mut cache, now + Duration::from_secs(30), || Err(
-                "failed".into()
-            )),
-            Err("failed".into())
-        );
-        assert_eq!(
-            cached_duo_runtime(&mut cache, now + Duration::from_secs(30), || Ok(true)),
-            Ok(true)
-        );
-    }
-
-    #[test]
-    fn duo_runtime_requires_available_ios_and_supported_device_type() {
-        let runtimes = json!({"runtimes": [
-            {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-1","isAvailable":false,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]},
-            {"identifier":"com.apple.CoreSimulator.SimRuntime.tvOS-27-1","isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]},
-            {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-0","isAvailable":true,"supportedDeviceTypes":[{"identifier":"other"}]},
-            {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-1","isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]}
-        ]});
-        assert_eq!(
-            duo_runtime_id(&runtimes),
-            Ok(Some("com.apple.CoreSimulator.SimRuntime.iOS-27-1"))
-        );
-        assert_eq!(
-            duo_runtime_id(&json!({"runtimes":[
-                {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4","isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]}
-            ]})),
-            Ok(Some(
-                "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"
-            ))
-        );
-        assert!(duo_runtime_id(&json!({"runtimes":null})).is_err());
-        assert_eq!(
-            duo_runtime_id(&json!({"runtimes":[
-                {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27;bad","isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]}
-            ]})),
-            Ok(None)
-        );
-    }
-
-    #[test]
-    fn duo_create_rechecks_authorization_and_uses_verified_runtime() -> Result<(), String> {
-        let mut calls = Vec::new();
-        let authorized = std::cell::Cell::new(false);
-        create_duo_with(
-            |args, timeout| {
-                calls.push((
-                    args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
-                    timeout,
-                ));
-                let output = match args {
-                    ["simctl", "list", "devices", "available", "-j"] => json!({"devices":{}}),
-                    ["simctl", "list", "runtimes", "--json"] => json!({"runtimes":[{
-                        "identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-1",
-                        "isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]
-                    }]}),
-                    ["simctl", "create", "iPhone Duo", DUO_DEVICE_TYPE, _] => {
-                        assert!(authorized.get());
-                        json!({})
-                    }
-                    _ => return Err("Unexpected command".into()),
-                };
-                Ok(output.to_string().into_bytes())
-            },
-            || {
-                authorized.set(true);
-                Ok(())
-            },
-        )?;
-        assert_eq!(calls.len(), 3);
-        assert_eq!(
-            calls[2].0,
-            [
-                "simctl",
-                "create",
-                "iPhone Duo",
-                DUO_DEVICE_TYPE,
-                "com.apple.CoreSimulator.SimRuntime.iOS-27-1"
-            ]
-        );
-        assert_eq!(calls[2].1, Duration::from_secs(60));
-        Ok(())
-    }
-
-    #[test]
-    fn existing_duo_and_denied_authorization_never_create() -> Result<(), String> {
-        let inventory = json!({"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-1":[
-            {"deviceTypeIdentifier":DUO_DEVICE_TYPE,"isAvailable":true}
-        ]}});
-        let mut calls = 0;
-        create_duo_with(
-            |_, _| {
-                calls += 1;
-                Ok(inventory.to_string().into_bytes())
-            },
-            || Err("Denied".into()),
-        )?;
-        assert_eq!(calls, 1);
-        let mut calls = 0;
-        let result = create_duo_with(
-            |args, _| {
-                calls += 1;
-                match args {
-                    ["simctl", "list", "devices", "available", "-j"] => {
-                        Ok(br#"{"devices":{}}"#.to_vec())
-                    }
-                    ["simctl", "list", "runtimes", "--json"] => Ok(json!({"runtimes":[{
-                        "identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-1",
-                        "isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]
-                    }]})
-                    .to_string()
-                    .into_bytes()),
-                    _ => Err("Unexpected command".into()),
-                }
-            },
-            || Err("Denied".into()),
-        );
-        assert_eq!(result, Err("Denied".into()));
-        assert_eq!(calls, 2);
-        Ok(())
-    }
-}
-
 pub(super) struct IosDevice {
     udid: String,
     idb: PathBuf,
@@ -945,6 +806,145 @@ fn redact_secure_values(value: &mut Value) {
             object.values_mut().for_each(redact_secure_values);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod duo_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn duo_runtime_cache_refreshes_after_expiry_without_caching_errors() {
+        let now = Instant::now();
+        let mut cache = None;
+        assert_eq!(cached_duo_runtime(&mut cache, now, || Ok(false)), Ok(false));
+        assert_eq!(
+            cached_duo_runtime(&mut cache, now + Duration::from_secs(29), || Ok(true)),
+            Ok(false)
+        );
+        assert_eq!(
+            cached_duo_runtime(&mut cache, now + Duration::from_secs(30), || Err(
+                "failed".into()
+            )),
+            Err("failed".into())
+        );
+        assert_eq!(
+            cached_duo_runtime(&mut cache, now + Duration::from_secs(30), || Ok(true)),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn duo_runtime_requires_available_ios_and_supported_device_type() {
+        let runtimes = json!({"runtimes": [
+            {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-1","isAvailable":false,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]},
+            {"identifier":"com.apple.CoreSimulator.SimRuntime.tvOS-27-1","isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]},
+            {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-0","isAvailable":true,"supportedDeviceTypes":[{"identifier":"other"}]},
+            {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-1","isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]}
+        ]});
+        assert_eq!(
+            duo_runtime_id(&runtimes),
+            Ok(Some("com.apple.CoreSimulator.SimRuntime.iOS-27-1"))
+        );
+        assert_eq!(
+            duo_runtime_id(&json!({"runtimes":[
+                {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4","isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]}
+            ]})),
+            Ok(Some(
+                "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"
+            ))
+        );
+        assert!(duo_runtime_id(&json!({"runtimes":null})).is_err());
+        assert_eq!(
+            duo_runtime_id(&json!({"runtimes":[
+                {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27;bad","isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]}
+            ]})),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn duo_create_rechecks_authorization_and_uses_verified_runtime() -> Result<(), String> {
+        let mut calls = Vec::new();
+        let authorized = std::cell::Cell::new(false);
+        create_duo_with(
+            |args, timeout| {
+                calls.push((
+                    args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
+                    timeout,
+                ));
+                let output = match args {
+                    ["simctl", "list", "devices", "available", "-j"] => json!({"devices":{}}),
+                    ["simctl", "list", "runtimes", "--json"] => json!({"runtimes":[{
+                        "identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+                        "isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]
+                    }]}),
+                    ["simctl", "create", "iPhone Duo", DUO_DEVICE_TYPE, _] => {
+                        assert!(authorized.get());
+                        json!({})
+                    }
+                    _ => return Err("Unexpected command".into()),
+                };
+                Ok(output.to_string().into_bytes())
+            },
+            || {
+                authorized.set(true);
+                Ok(())
+            },
+        )?;
+        assert_eq!(calls.len(), 3);
+        assert_eq!(
+            calls[2].0,
+            [
+                "simctl",
+                "create",
+                "iPhone Duo",
+                DUO_DEVICE_TYPE,
+                "com.apple.CoreSimulator.SimRuntime.iOS-27-1"
+            ]
+        );
+        assert_eq!(calls[2].1, Duration::from_secs(60));
+        Ok(())
+    }
+
+    #[test]
+    fn existing_duo_and_denied_authorization_never_create() -> Result<(), String> {
+        let inventory = json!({"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-1":[
+            {"deviceTypeIdentifier":DUO_DEVICE_TYPE,"isAvailable":true}
+        ]}});
+        let mut calls = 0;
+        create_duo_with(
+            |_, _| {
+                calls += 1;
+                Ok(inventory.to_string().into_bytes())
+            },
+            || Err("Denied".into()),
+        )?;
+        assert_eq!(calls, 1);
+        let mut calls = 0;
+        let result = create_duo_with(
+            |args, _| {
+                calls += 1;
+                match args {
+                    ["simctl", "list", "devices", "available", "-j"] => {
+                        Ok(br#"{"devices":{}}"#.to_vec())
+                    }
+                    ["simctl", "list", "runtimes", "--json"] => Ok(json!({"runtimes":[{
+                        "identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+                        "isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]
+                    }]})
+                    .to_string()
+                    .into_bytes()),
+                    _ => Err("Unexpected command".into()),
+                }
+            },
+            || Err("Denied".into()),
+        );
+        assert_eq!(result, Err("Denied".into()));
+        assert_eq!(calls, 2);
+        Ok(())
     }
 }
 

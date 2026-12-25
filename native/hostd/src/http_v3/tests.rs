@@ -1319,6 +1319,11 @@ fn worded_refusals_and_conflicts_keep_their_message() {
             "host_resource_busy",
             "host_resource_busy: one agent is running",
         ),
+        (
+            502,
+            "supervisor_bridge_error",
+            "Git is not installed or not on PATH.",
+        ),
     ] {
         let response = public_errors::withhold_internal_detail(
             "test",
@@ -1371,12 +1376,59 @@ fn github_failures_reach_the_client_as_a_reason_without_other_detail() {
             "error connecting to api.github.com\ncheck your internet connection",
             "Source host request failed. Check its connection and login.",
         ),
+        (
+            "Post \"https://api.github.com/graphql\": dial tcp: connection refused",
+            "Source host request failed. Check its connection and login.",
+        ),
+        (
+            "a pull request for branch \"qa/one\" into branch \"main\" already exists:",
+            "A pull request for qa/one already exists.",
+        ),
+        (
+            "failed to create review: GraphQL: Review Can not approve your own pull request (addPullRequestReview)",
+            "GitHub: Can not approve your own pull request.",
+        ),
+        (
+            "GraphQL: Pull Request is still a draft (mergePullRequest)",
+            "GitHub: Pull Request is still a draft.",
+        ),
+        (
+            "GraphQL: Could not resolve to a PullRequest with the number of 999. (repository.pullRequest)",
+            "GitHub: Could not resolve to a PullRequest with the number of 999.",
+        ),
+        (
+            "gh: Must have admin rights to Repository. (HTTP 403)",
+            "GitHub: Must have admin rights to Repository.",
+        ),
+        (
+            "X Cannot update PR branch due to conflicts",
+            "GitHub: Cannot update PR branch due to conflicts.",
+        ),
+        (
+            "X Pull request acme/app#4 is not mergeable: the base branch policy prohibits the merge.",
+            "This pull request can't be merged: the base branch policy prohibits the merge.",
+        ),
+        (
+            "failed to update https://github.com/acme/app/pull/4: 'no-label' not found",
+            "GitHub has no \"no-label\" in this repository.",
+        ),
     ] {
         assert_eq!(shown(detail), reason);
         assert_eq!(
             shown(&format!("{detail}\n/Users/someone/private {token}")),
             reason
         );
+    }
+    // The source-control code's own refusals say what to do next.
+    for own in [
+        "The pull request head changed or is unavailable. Refresh and review it before merging.",
+        "GitHub CLI (gh) is not installed or not on PATH. Install it from https://cli.github.com",
+        "GitHub CLI is not authenticated. Run \"gh auth login\" in the terminal.",
+        "This operation is not supported by the gitea integration. Open the review on its source host.",
+        "Source control command gh failed. Check its installation and host login.",
+        "Source host git.acme.dev returned HTTP 502.",
+    ] {
+        assert_eq!(shown(own), own);
     }
     // Another subsystem's failure is not GitHub's.
     let other = map_supervisor_reply_error("sendThreadInput", "API rate limit exceeded for org 1");
@@ -1550,5 +1602,69 @@ fn the_automation_reads_show_unread_runs_unless_asked_otherwise() {
         assert_eq!(plain.status, 200, "{path}");
         let unread = read(&[("filter".to_owned(), "unread".to_owned())]);
         assert_eq!(plain.body, unread.body, "{path}");
+    }
+}
+
+#[test]
+fn busy_refusals_are_worded_for_clients_and_say_when_to_retry() {
+    let answer = |response| public_errors::withhold_internal_detail("test", response);
+    let retry_after = |response: &V3Response| {
+        response
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Retry-After")
+            .map(|(_, value)| value.clone())
+    };
+
+    let busy = answer(map_supervisor_reply_error(
+        "startThread",
+        "host_resource_busy: Active agent session limit (2) reached.",
+    ));
+    assert_eq!(busy.status, 429);
+    let body: Value = serde_json::from_slice(&busy.body).unwrap();
+    assert_eq!(body["error"]["code"], "host_resource_busy");
+    assert_eq!(
+        body["error"]["message"],
+        "Active agent session limit (2) reached."
+    );
+    assert_eq!(retry_after(&busy).as_deref(), Some("1"));
+
+    for (message, seconds) in [
+        (
+            "git_admission_queue_full: Git process admission queue is full (class short, units 1).",
+            "10",
+        ),
+        (
+            "git_admission_queue_full: Git process admission queue is full (class checkout, units 1).",
+            "60",
+        ),
+        (
+            "git_admission_wait_timeout: Git process admission timed out after 60000ms (class long, units 1).",
+            "60",
+        ),
+    ] {
+        let refused = answer(map_supervisor_reply_error("gitFetch", message));
+        assert_eq!(refused.status, 503);
+        assert_eq!(
+            refused.error_message().as_deref(),
+            Some("Git work is temporarily unavailable. Retry the operation.")
+        );
+        assert_eq!(retry_after(&refused).as_deref(), Some(seconds), "{message}");
+    }
+
+    for code in ["persistence_contaminated", "persistence_unavailable"] {
+        let refused = answer(V3Response::error(
+            503,
+            code,
+            "Runtime history is unavailable.",
+        ));
+        assert_eq!(retry_after(&refused).as_deref(), Some("1"), "{code}");
+    }
+    // Waiting does not repair these.
+    for response in [
+        V3Response::error(429, "host_resource_policy_unavailable", "No policy."),
+        V3Response::error(409, "runtime_history_notice_unsupported", "Unsupported."),
+    ] {
+        assert_eq!(retry_after(&answer(response)), None);
     }
 }

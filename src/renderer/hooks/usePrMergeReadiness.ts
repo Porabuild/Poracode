@@ -128,3 +128,5 @@ export function usePrMergeReadiness(
     isEnqueueBlocked: reasonKey === "DIRTY" || reviewDecision === "CHANGES_REQUESTED",
   };
 }
+
+export type PrMergeReadiness = ReturnType<typeof usePrMergeReadiness>;

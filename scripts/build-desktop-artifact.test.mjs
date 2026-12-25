@@ -25,10 +25,12 @@ import {
   buildElectronBuilderConfig,
   buildStagePackageJson,
   copyDesktopResources,
+  LINUX_ICON_SIZES,
   verifyDesktopExecdTargets,
   verifyDesktopNativeHelpers,
   verifyDesktopWslTargets,
   verifyLockedComputerUseResources,
+  writeLinuxIcons,
 } from "./build-desktop-artifact.mjs";
 import { checkDiscovery, hasTerminalResponse, seedUpgrade } from "./qualify-desktop-launch.mjs";
 
@@ -431,6 +433,24 @@ void test("supports x64 and arm64 Linux targets including Omarchy/Arch pacman an
       { target: "pacman", arch: [arch] },
     ]);
   }
+});
+
+void test("Linux packages carry an icon at every size the desktop theme looks up", async (t) => {
+  const icons = mkdtempSync(join(tmpdir(), "poracode-linux-icons-"));
+  t.after(() => rmSync(icons, { recursive: true, force: true }));
+  await writeLinuxIcons(join(import.meta.dirname, "../build/icon-nightly.png"), icons);
+
+  // A PNG names its width and height at fixed offsets in its header.
+  for (const size of LINUX_ICON_SIZES) {
+    const png = readFileSync(join(icons, `${size}x${size}.png`));
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [size, size]);
+  }
+  // hicolor has no 1024x1024 folder, so an icon there is never found.
+  assert.equal(Math.max(...LINUX_ICON_SIZES), 512);
+  assert.equal(
+    parse(buildElectronBuilderConfig("branded", "linux", false)).linux.icon,
+    "build/linux-icons",
+  );
 });
 
 void test("presigned macOS packaging preserves only the signed execd bytes", () => {

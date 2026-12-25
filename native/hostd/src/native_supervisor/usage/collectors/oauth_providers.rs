@@ -787,6 +787,39 @@ pub fn collect_codex(ctx: &CollectorContext) -> Value {
 
 const COPILOT_USER_ENDPOINT: &str = "https://api.github.com/copilot_internal/user";
 
+/// Where the Copilot CLI keeps the token of its last signed-in user: the name
+/// its native runtime writes, then the one older releases wrote. The CLI heads
+/// its config with `//` comment lines.
+fn copilot_credential_targets(config: &str) -> Option<[String; 2]> {
+    let config: Value =
+        serde_json::from_str(&crate::native_supervisor::mcp::strip_jsonc(config)).ok()?;
+    let user = &config["lastLoggedInUser"];
+    let field = |name: &str| user[name].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let account = format!("{}:{}", field("host")?, field("login")?);
+    Some([
+        format!("{account}.copilot-cli"),
+        format!("copilot-cli/{account}"),
+    ])
+}
+
+#[test]
+fn copilot_config_with_comments_names_its_stored_credential() {
+    let user = r#"{"lastLoggedInUser":{"host":"https://github.com","login":"qa"}}"#;
+    let commented =
+        format!("// User settings belong in settings.json.\n// Managed automatically.\n{user}");
+    for config in [user, commented.as_str()] {
+        assert_eq!(
+            copilot_credential_targets(config),
+            Some([
+                "https://github.com:qa.copilot-cli".to_owned(),
+                "copilot-cli/https://github.com:qa".to_owned(),
+            ])
+        );
+    }
+    assert_eq!(copilot_credential_targets("// signed out\n{}"), None);
+    assert_eq!(copilot_credential_targets("{"), None);
+}
+
 fn resolve_copilot_token(ctx: &CollectorContext) -> Option<String> {
     if let Some(secret) = ctx.secret("token") {
         return Some(secret);
@@ -804,20 +837,12 @@ fn resolve_copilot_token(ctx: &CollectorContext) -> Option<String> {
         return None;
     };
     if let Ok(raw) = fs::read_to_string(cfg_path)
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
-        && let Some(host) = val["lastLoggedInUser"]["host"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        && let Some(login) = val["lastLoggedInUser"]["login"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        && let Some(tok) = copilot_credential_targets(&raw)
+            .into_iter()
+            .flatten()
+            .find_map(|target| ctx.windows_credential(&target))
     {
-        let target = format!("copilot-cli/{host}:{login}");
-        if let Some(tok) = ctx.windows_credential(&target) {
-            return Some(tok);
-        }
+        return Some(tok);
     }
     ctx.wsl()?.outputs("gh auth token 2>/dev/null").next()
 }
@@ -924,6 +949,32 @@ pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
         }
     }
 
+    // Current free plans have no premium requests and count chat in its own
+    // snapshot instead of `limited_user_quotas`.
+    let chat = &body["quota_snapshots"]["chat"];
+    if windows.is_empty()
+        && !unlimited_premium
+        && chat["unlimited"].as_bool() != Some(true)
+        && let Some(limit) = json_f64(&chat["entitlement"]).filter(|limit| *limit > 0.0)
+        && let Some(remaining) = json_f64(&chat["remaining"])
+    {
+        let used = (limit - remaining).max(0.0);
+        let mut w = Map::new();
+        w.insert("id".into(), json!("monthly"));
+        w.insert("label".into(), json!("Chat (monthly)"));
+        w.insert(
+            "usedPercent".into(),
+            json!(clamp_percent(used / limit * 100.0)),
+        );
+        w.insert("unit".into(), json!("requests"));
+        w.insert("limit".into(), json!(limit));
+        w.insert("used".into(), json!(used));
+        if let Some(resets_at) = paid_reset {
+            w.insert("resetsAt".into(), json!(resets_at));
+        }
+        windows.push(Value::Object(w));
+    }
+
     let mut snap = Map::new();
     snap.insert("providerId".into(), json!("copilot"));
     snap.insert("status".into(), json!("ok"));
@@ -953,6 +1004,28 @@ fn zero_copilot_entitlement_does_not_report_exhausted_quota() {
             "premium_interactions": {"entitlement": 0, "remaining": 0, "percent_remaining": 0}
         }
     });
+    assert_eq!(parse_copilot_usage(&body, 0)["windows"], json!([]));
+}
+
+#[test]
+fn a_free_copilot_plan_reports_its_chat_quota() {
+    let mut body = json!({
+        "copilot_plan": "individual",
+        "access_type_sku": "free_limited_copilot",
+        "limited_user_quotas": null,
+        "quota_reset_date": "2027-01-01",
+        "quota_snapshots": {
+            "chat": {"entitlement": 200, "remaining": 150, "unlimited": false},
+            "premium_interactions": {"entitlement": 0, "remaining": 0, "percent_remaining": 0}
+        }
+    });
+    let window = &parse_copilot_usage(&body, 0)["windows"][0];
+    assert_eq!(window["label"], "Chat (monthly)");
+    assert_eq!(window["usedPercent"].as_f64(), Some(25.0));
+    assert_eq!(window["used"].as_f64(), Some(50.0));
+    assert!(window["resetsAt"].is_number());
+
+    body["quota_snapshots"]["chat"]["unlimited"] = json!(true);
     assert_eq!(parse_copilot_usage(&body, 0)["windows"], json!([]));
 }
 

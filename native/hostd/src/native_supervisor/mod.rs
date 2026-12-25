@@ -641,6 +641,12 @@ impl NativeSupervisor {
         None
     }
 
+    /// Whether a chat thread of this agent could lead a crew in this project.
+    /// An agent nothing is known about counts as able to.
+    pub(crate) fn can_lead_crew(&self, agent_kind: &str, location: &Value) -> bool {
+        self.sessions_service.can_lead_crew(agent_kind, location)
+    }
+
     pub(crate) fn dispatch_thread_command(
         &self,
         method: &str,

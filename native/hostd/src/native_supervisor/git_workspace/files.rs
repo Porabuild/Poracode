@@ -36,6 +36,19 @@ pub(crate) fn is_media_or_pdf_path(path: &str) -> bool {
     )
 }
 
+/// A missing entry, by its project-relative path. Clients recognize `ENOENT`.
+fn not_found(rel: &str) -> String {
+    format!("ENOENT: No such file or directory: {rel}")
+}
+
+/// A project folder that is itself gone is another failure, not a missing entry.
+fn missing_entry(error: ResolveError, location: &ProjectLocation, rel: &str) -> String {
+    match error {
+        ResolveError::Missing(_) if Path::new(&location.fs_path()).is_dir() => not_found(rel),
+        other => other.into(),
+    }
+}
+
 pub(super) fn metadata_mtime_ms(meta: &fs::Metadata) -> f64 {
     meta.modified()
         .ok()
@@ -256,35 +269,58 @@ impl GitWorkspaceService {
             }));
         }
 
-        let root_path = PathBuf::from(location.fs_path());
-        let canonical_root = fs::canonicalize(&root_path)
-            .map_err(|err| format!("Failed to resolve project root: {err}"))?;
-        let target_dir = resolve_contained_existing_path(&root_path, &directory_path)?;
+        let (canonical_root, target_dir, dirents, links) = if location.is_wsl() {
+            let listed = self
+                .list_distro_directory(&location, &directory_path)
+                .map_err(|error| missing_entry(error, &location, &directory_path))?;
+            // Links come from the distribution, so no root is compared here.
+            (None, listed.path, listed.entries, listed.links)
+        } else {
+            let root_path = PathBuf::from(location.fs_path());
+            let canonical_root = fs::canonicalize(&root_path)
+                .map_err(|err| format!("Failed to resolve project root: {err}"))?;
+            let (_, target_dir) = self
+                .resolve_project_entry(&location, &directory_path)
+                .map_err(|error| missing_entry(error, &location, &directory_path))?;
+            let dirents = fs::read_dir(&target_dir)
+                .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+                .map_err(|err| {
+                    format!("Failed to read directory {}: {err}", target_dir.display())
+                })?;
+            (Some(canonical_root), target_dir, dirents, HashMap::new())
+        };
 
         let mut entries = Vec::new();
-        for dirent in fs::read_dir(&target_dir)
-            .map_err(|err| format!("Failed to read directory {}: {err}", target_dir.display()))?
-        {
-            let dirent = dirent.map_err(|err| err.to_string())?;
+        for dirent in dirents {
             let name = dirent.file_name().to_string_lossy().into_owned();
             if name == ".git" {
                 continue;
             }
-            let child_path = dirent.path();
-            let is_contained_dir = match fs::symlink_metadata(&child_path) {
-                Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(&child_path)
+            let child_path = target_dir.join(dirent.file_name());
+            // The folder to look into, when this entry is one.
+            let directory = match links.get(&name) {
+                Some(real) => real.clone(),
+                None => fs::symlink_metadata(&child_path)
                     .ok()
-                    .is_some_and(|canon| canon.starts_with(&canonical_root) && canon.is_dir()),
-                Ok(meta) => meta.is_dir(),
-                Err(_) => false,
+                    .filter(|meta| match &canonical_root {
+                        Some(root) if meta.file_type().is_symlink() => {
+                            fs::canonicalize(&child_path)
+                                .ok()
+                                .is_some_and(|canon| canon.starts_with(root) && canon.is_dir())
+                        }
+                        Some(_) => meta.is_dir(),
+                        // A link the distribution did not confirm stays a file.
+                        None => meta.is_dir() && !self.distro.is_link(&child_path, meta),
+                    })
+                    .map(|_| child_path.clone()),
             };
             let rel_path = if directory_path.is_empty() {
                 name.clone()
             } else {
                 format!("{directory_path}/{name}")
             };
-            if is_contained_dir {
-                let has_children = fs::read_dir(&child_path).ok().is_some_and(|rd| {
+            if let Some(directory) = directory {
+                let has_children = fs::read_dir(&directory).ok().is_some_and(|rd| {
                     rd.filter_map(Result::ok)
                         .any(|c| c.file_name().to_string_lossy() != ".git")
                 });
@@ -411,31 +447,30 @@ impl GitWorkspaceService {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let raw_path = required_str(payload, "path")?;
         let rel = normalize_project_relative_path(raw_path)?;
-        let root = PathBuf::from(location.fs_path());
-        let full = resolve_contained_existing_path(&root, &rel)?;
+        let (_, full) = self
+            .resolve_project_entry(&location, &rel)
+            .map_err(|error| missing_entry(error, &location, &rel))?;
         read_text_file_payload(&full, Some(&rel), true)
     }
 
     pub(super) fn handle_read_absolute_file(&self, payload: &Value) -> Result<Value, String> {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let raw_path = required_str(payload, "absolutePath")?;
-        let absolute = location.host_path(raw_path);
-        let full = if absolute.is_absolute() {
-            absolute
+        let resolved = if location.is_wsl() && raw_path.starts_with('/') {
+            self.resolve_absolute(&location, raw_path)
         } else {
-            let root = PathBuf::from(location.fs_path());
-            match resolve_contained_existing_path(&root, raw_path) {
-                Ok(p) => p,
-                // Windows words a missing parent folder as its own error.
-                Err(err)
-                    if err.contains("No such file")
-                        || err.contains("os error 2")
-                        || (cfg!(windows) && err.contains("os error 3")) =>
-                {
-                    return Ok(json!({ "status": "missing" }));
-                }
-                Err(err) => return Err(err),
+            let absolute = location.host_path(raw_path);
+            if absolute.is_absolute() {
+                Ok(absolute)
+            } else {
+                self.resolve_project_entry(&location, &normalize_project_relative_path(raw_path)?)
+                    .map(|(_, path)| path)
             }
+        };
+        let full = match resolved {
+            Ok(full) => full,
+            Err(ResolveError::Missing(_)) => return Ok(json!({ "status": "missing" })),
+            Err(err) => return Err(err.into()),
         };
         match read_text_file_payload(&full, None, false) {
             Ok(v) => Ok(v),
@@ -450,7 +485,12 @@ impl GitWorkspaceService {
         if !Path::new(raw_path).is_absolute() && !raw_path.starts_with('/') {
             return Err("Path must be absolute.".to_owned());
         }
-        match read_text_file_payload(&location.host_path(raw_path), Some(raw_path), true) {
+        let read = match self.resolve_absolute(&location, raw_path) {
+            Ok(full) => read_text_file_payload(&full, Some(raw_path), true),
+            Err(ResolveError::Missing(_)) => Err("ENOENT".to_owned()),
+            Err(err) => Err(err.into()),
+        };
+        match read {
             Ok(v) => Ok(v),
             Err(err) if err == "ENOENT" => Ok(json!({
                 "path": raw_path,
@@ -475,8 +515,9 @@ impl GitWorkspaceService {
             .ok_or_else(|| "baseModifiedAtMs is required".to_owned())?;
 
         let rel = normalize_project_relative_path(raw_path)?;
-        let root = PathBuf::from(location.fs_path());
-        let full = resolve_contained_existing_path(&root, &rel)?;
+        let (_, full) = self
+            .resolve_project_entry(&location, &rel)
+            .map_err(|error| missing_entry(error, &location, &rel))?;
         self.write_editor_file_native(&full, content, base_modified_at_ms, Some(&location))
     }
 
@@ -497,11 +538,26 @@ impl GitWorkspaceService {
             .ok_or_else(|| "baseModifiedAtMs is required".to_owned())?;
 
         self.write_editor_file_native(
-            &location.host_path(raw_path),
+            &self.resolve_absolute(&location, raw_path)?,
             content,
             base_modified_at_ms,
             None,
         )
+    }
+
+    fn mutation_path(
+        &self,
+        root: &ContainedRoot,
+        rel: &str,
+        include_target: bool,
+    ) -> Result<PathBuf, String> {
+        assert_safe_mutation_path(&root.host, rel, include_target, |path, meta| {
+            if root.is_wsl() {
+                self.distro.is_link(path, meta)
+            } else {
+                meta.file_type().is_symlink()
+            }
+        })
     }
 
     pub(super) fn handle_create_project_entry(&self, payload: &Value) -> Result<Value, String> {
@@ -515,22 +571,27 @@ impl GitWorkspaceService {
         if rel.is_empty() {
             return Err("A new entry must have a path.".to_owned());
         }
-        let root = PathBuf::from(location.fs_path());
-        let (_canon_root, full_path) = assert_safe_mutation_path(&root, &rel, false)?;
+        let full_path = self.mutation_path(&self.contained_root(&location)?, &rel, false)?;
         if let Some(parent) = full_path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("Failed to create parent directories: {err}"))?;
         }
-        if entry_type == "directory" {
+        let created = if entry_type == "directory" {
             fs::create_dir(&full_path)
-                .map_err(|err| format!("Failed to create directory {rel}: {err}"))?;
         } else {
             fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&full_path)
-                .map_err(|err| format!("Failed to create file {rel}: {err}"))?;
-        }
+                .map(drop)
+        };
+        created.map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("An entry already exists at {rel}.")
+            } else {
+                format!("Failed to create {entry_type} {rel}: {err}")
+            }
+        })?;
         self.invalidate_caches_for_location(&location);
         Ok(Value::Null)
     }
@@ -580,10 +641,15 @@ impl GitWorkspaceService {
             return Ok(Value::Null);
         }
 
-        let root = PathBuf::from(location.fs_path());
-        let (_canon_root, src_path) = assert_safe_mutation_path(&root, &rel, true)?;
-        let (_canon_root, dst_path) = assert_safe_mutation_path(&root, &next_rel, false)?;
+        let root = self.contained_root(&location)?;
+        let src_path = self.mutation_path(&root, &rel, true)?;
+        let dst_path = self.mutation_path(&root, &next_rel, false)?;
         Self::assert_entry_missing(&dst_path, &next_rel)?;
+        if fs::symlink_metadata(&src_path)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(not_found(&rel));
+        }
         Self::move_entry_no_replace(&src_path, &dst_path)?;
         self.invalidate_caches_for_location(&location);
         Ok(Value::Null)
@@ -615,13 +681,18 @@ impl GitWorkspaceService {
             return Ok(Value::Null);
         }
 
-        let root = PathBuf::from(location.fs_path());
-        let (_canon_root, src_path) = assert_safe_mutation_path(&root, &rel, true)?;
-        let (_canon_root, dst_path) = assert_safe_mutation_path(&root, &next_rel, false)?;
+        let root = self.contained_root(&location)?;
+        let src_path = self.mutation_path(&root, &rel, true)?;
+        let dst_path = self.mutation_path(&root, &next_rel, false)?;
         Self::assert_entry_missing(&dst_path, &next_rel)?;
 
-        let meta =
-            fs::metadata(&src_path).map_err(|err| format!("Failed to inspect {rel}: {err}"))?;
+        let meta = fs::metadata(&src_path).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                not_found(&rel)
+            } else {
+                format!("Failed to inspect {rel}: {err}")
+            }
+        })?;
         if meta.is_dir() && (next_parent == rel || next_parent.starts_with(&format!("{rel}/"))) {
             return Err("Folders cannot be moved into themselves.".to_owned());
         }
@@ -638,10 +709,14 @@ impl GitWorkspaceService {
         if rel.is_empty() {
             return Err("The project root cannot be deleted.".to_owned());
         }
-        let root = PathBuf::from(location.fs_path());
-        let (_canon_root, full_path) = assert_safe_mutation_path(&root, &rel, true)?;
-        let meta = fs::symlink_metadata(&full_path)
-            .map_err(|err| format!("Failed to inspect {rel}: {err}"))?;
+        let full_path = self.mutation_path(&self.contained_root(&location)?, &rel, true)?;
+        let meta = fs::symlink_metadata(&full_path).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                not_found(&rel)
+            } else {
+                format!("Failed to inspect {rel}: {err}")
+            }
+        })?;
         if meta.is_dir() {
             fs::remove_dir_all(&full_path)
                 .map_err(|err| format!("Failed to delete directory {rel}: {err}"))?;

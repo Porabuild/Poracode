@@ -3,6 +3,7 @@ import type { PoracodeChannel } from "@/shared/channel";
 import { IPC_EVENT_CHANNELS } from "@/shared/ipc/channels";
 import type { RendererProcessGoneIntent } from "@/main/diagnostics/processGone";
 import { installSessionPermissions } from "../browser/permissions";
+import { onceWindowReady } from "./onceWindowReady";
 import { showAndFocusWindow } from "./showAndFocusWindow";
 import {
   buildRendererAdditionalArguments,
@@ -150,7 +151,7 @@ export function createQuickComposerWindow(
 
   window.on("show", () => publishQuickComposerVisibility(window));
   window.on("hide", () => publishQuickComposerVisibility(window));
-  window.once("ready-to-show", () => showQuickComposerWindow(window));
+  onceWindowReady(window, () => showQuickComposerWindow(window));
 
   const loadRenderer = () => {
     if (options.isDev) {

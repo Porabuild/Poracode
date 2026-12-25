@@ -177,7 +177,7 @@ export function ThreadInfoPreview(props: { threadId: string; interactive?: boole
                 ),
                 detail: (
                   <span className="inline-flex items-center gap-1 text-[10px] tabular-nums">
-                    <span className="font-mono">#{item.number}</span>
+                    <span>#{item.number}</span>
                     {isQueued ? (
                       <span className="text-warning">
                         {queuePos && queuePos > 0 ? `${t`Queued`} #${queuePos}` : t`Queued`}

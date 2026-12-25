@@ -10,7 +10,7 @@ import {
 } from "@/shared/prStacks";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import type { PrWriteAction } from "@/renderer/hooks/usePrWriteActions";
-import { usePrMergeReadiness } from "@/renderer/hooks/usePrMergeReadiness";
+import { usePrMergeReadiness, type PrMergeReadiness } from "@/renderer/hooks/usePrMergeReadiness";
 import { usePrNumber } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { prMergeMethodOptions } from "@/renderer/views/SettingsOverlay/parts/settingsOptions";
@@ -45,7 +45,7 @@ export interface PrPanelActions {
   alternatives: PanelAction[];
   /** Actions that are never the next step. */
   maintenance: PanelAction[];
-  readiness: ReturnType<typeof usePrMergeReadiness>;
+  readiness: PrMergeReadiness;
   /** The stack this pull request belongs to, if any. */
   stack: PrStackInfo | null;
   /** What a stack merge would include; null when the host cannot act on stacks. */

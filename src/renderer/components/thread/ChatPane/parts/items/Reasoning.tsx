@@ -19,7 +19,7 @@ export const Reasoning = memo(function Reasoning({ item, isLive }: ReasoningProp
   const hasText = rawText.trim().length > 0;
   const isStreaming = isLive && item.state !== "completed";
   const [isOpen, setIsOpen] = useState(false);
-  const smoothedText = useSmoothStreamedText(rawText, isStreaming && !isOpen);
+  const smoothedText = useSmoothStreamedText(rawText, isStreaming && !isOpen, 16);
   const actions = useChatPaneActions();
 
   const thinkingTextRef = useShimmer<HTMLSpanElement>(isStreaming);

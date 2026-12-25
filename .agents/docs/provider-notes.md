@@ -242,10 +242,18 @@ runtime. Fresh installs use `@cursor/sdk@^1.5.3`. Existing packages remain
 supported from `1.0.38` through stable 1.x. Stored `sdk:` references select the
 SDK lane. Unprefixed Grok Build chat references select ACP. Retired Cursor
 CLI/ACP references cannot resume and their saved history remains available.
-Gap: the Rust host does not probe the SDK, so detection publishes no `sdk`
-runtime variant and a new thread cannot pick it in the composer. Saved `sdk:`
-sessions and launches whose config already selects `runtimeVariant: "sdk"` run in
-the sidecar. The SDK-only-install default is also missing.
+Native discovery asks the sidecar's `cursorSdkWorker.mjs` for the SDK, its
+catalog and its sign-in, on the host and in each WSL distribution
+(`providers/cursor_sdk.rs`). No worker starts without a key, a recorded
+install, or `@cursor/sdk` in one of the folders the worker searches. A machine
+with a custom location and none of the first two reads as not installed until a
+key is saved.
+
+A new Chat session that names no runtime runs on the SDK when it is signed in
+and no CLI was found. The launch does not say where it runs, so a CLI in any
+probed environment keeps ACP; choose SDK in the composer for an SDK-only
+environment beside it. A cancelled discovery discards a running probe's result;
+the worker ends with its own deadlines (15 s to start, 30 s in WSL, then 20 s).
 
 - **Grok Build ACP 1.0.116.** The stable Windows x64 CLI (build
   `d45bc0d81417`) accepts protocol 1. Live Rust host checks covered an

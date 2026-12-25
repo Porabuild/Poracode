@@ -208,7 +208,13 @@ impl ThreadSessionService {
                 &formatted,
                 segments.as_ref(),
                 &config,
-                client_context,
+                self.inner.turn_client_context(
+                    thread_id,
+                    &handle,
+                    turn_id,
+                    &formatted,
+                    client_context,
+                ),
                 &user_item_id,
             )
         {
@@ -679,11 +685,14 @@ impl ThreadSessionInner {
         );
         self.publish_thread_state(&state_event);
 
-        let input = turn_prep::prepare(
+        let client_context = self.turn_client_context(
+            thread_id,
+            &handle,
+            &turn_id,
             &slot.prompt,
-            slot.segments.as_ref(),
             slot.client_context.as_ref(),
         );
+        let input = turn_prep::prepare(&slot.prompt, slot.segments.as_ref(), client_context);
         if let Err(err) = self.start_structured_turn(
             &handle,
             thread_id,
@@ -810,11 +819,14 @@ impl ThreadSessionInner {
         );
         self.publish_thread_state(&state_event);
 
-        let input = turn_prep::prepare(
+        let client_context = self.turn_client_context(
+            thread_id,
+            &handle,
+            &turn_id,
             &formatted,
-            item.segments.as_ref(),
             item.client_context.as_ref(),
         );
+        let input = turn_prep::prepare(&formatted, item.segments.as_ref(), client_context);
         if let Err(err) = self.start_structured_turn(
             &handle,
             thread_id,

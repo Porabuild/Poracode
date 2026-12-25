@@ -881,6 +881,7 @@ export function ProviderModelVisibilityPopover(props: {
       label={listAriaLabel}
       trigger={trigger}
       placement="bottom end"
+      maxHeight={448}
       contentClassName={
         multiProvider
           ? "w-[36rem] max-w-[calc(100vw-2rem)] p-0"
@@ -889,7 +890,7 @@ export function ProviderModelVisibilityPopover(props: {
       dialogClassName={
         multiProvider
           ? "flex h-[28rem] max-h-[inherit] flex-col overflow-hidden !p-0"
-          : "flex max-h-[min(28rem,inherit)] flex-col overflow-hidden !p-0"
+          : "flex max-h-[inherit] flex-col overflow-hidden !p-0"
       }
     >
       {open ? (

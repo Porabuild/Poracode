@@ -209,7 +209,7 @@ export function LinkPrModal({
                             <span className="min-w-0 flex-1 truncate font-medium text-foreground">
                               {item.pr.title}
                             </span>
-                            <span className="shrink-0 font-mono text-[11px] text-muted tabular-nums">
+                            <span className="shrink-0 tabular-nums text-muted">
                               #{item.pr.number}
                             </span>
                           </span>

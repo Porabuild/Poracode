@@ -15,6 +15,7 @@ import {
 } from "./windowHardening";
 import { openDevToolsAfterStartup } from "./deferredDevTools";
 import { rectOverlapsWorkArea } from "./windowGeometry";
+import { onceWindowReady } from "./onceWindowReady";
 import { windowsKeptHiddenForQuit } from "./showAndFocusWindow";
 
 interface WindowBounds {
@@ -216,7 +217,7 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
     webPreferences.contextIsolation = true;
   });
 
-  window.once("ready-to-show", () => {
+  onceWindowReady(window, () => {
     // maximize() below shows the window as well, so a quit that already took
     // the UI off screen leaves this one hidden before either can run.
     if (windowsKeptHiddenForQuit()) return;

@@ -763,3 +763,148 @@ fn git_refusals_are_definite_and_carry_their_codes() {
         "thread_transfer_invalid_package"
     );
 }
+
+#[test]
+fn a_moved_thread_keeps_a_crew_only_under_an_agent_that_can_lead_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = Arc::new(EventBus::new());
+    let headers = auth_headers(&auth);
+    let project = dir.path().join("proj");
+    fs::create_dir_all(&project).expect("project");
+    let kind = if cfg!(windows) { "windows" } else { "posix" };
+    db.upsert_project(
+        &json!({
+            "id": "proj-1",
+            "name": "Proj",
+            "location": { "kind": kind, "path": project.to_string_lossy() },
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &events,
+    )
+    .expect("upsert project");
+    let home = dir.path().join("home");
+    // Chat overrides the agent's own declaration, as detection reports it.
+    let detected = |agent: &str, chat_scope: &str| {
+        json!({"kind": agent, "label": agent, "installed": true, "authState": "authenticated",
+            "capabilities": {"mcpScope": {"gui": "launch", "terminal": "launch"},
+                "presentationCapabilities": {"gui": {"mcpScope": {"gui": chat_scope}}}}})
+    };
+    use crate::native_supervisor::detection::status_cache::write_status_cache_atomic;
+    assert!(write_status_cache_atomic(
+        &home,
+        &[detected("cannot", "none"), detected("can", "launch")],
+        &[],
+    ));
+    let supervisor = crate::native_supervisor::NativeSupervisor::new_direct(
+        home,
+        Arc::clone(&db),
+        Arc::clone(&events),
+        Arc::new(crate::scrollback::TerminalScrollbackPersistence::with_defaults(Arc::clone(&db))),
+        Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+    );
+    let ctx = V3DispatchContext {
+        owner_generation: "gen-1",
+        desktop_id: "desk-1",
+        host_label: "TargetHost",
+        host_mode: "desktop",
+        app_version: "1.0.0",
+        http_base_url: "http://127.0.0.1:8080",
+        ws_base_url: "ws://127.0.0.1:8080/ws",
+        direct_loopback_peer: true,
+        db: Some(&db),
+        auth: Some(&auth),
+        events: &events,
+        native_supervisor: Some(&supervisor),
+        supervisor_bridge: None,
+        supervisor_sessions: None,
+        provider_dispatcher: None,
+        settings: None,
+        base_dir: Some(dir.path()),
+        durable: None,
+        uploads: None,
+        local_images: None,
+        image_store: None,
+        uptime_ms: 0,
+        requests_total: 0,
+        ws_active: 0,
+        helpers: None,
+        service_support: None,
+        native_requests: None,
+        host_capabilities: None,
+        forwards: None,
+        environments: None,
+        computer_use: None,
+    };
+    let items_gz = make_gzip_items(
+        r#"[{"id":"item-1","type":"user_message","state":"completed","payload":{"content":[{"kind":"text","text":"moved"}]},"streams":{}}]"#,
+    );
+    let package = dir.path().join("crew.pkg");
+    let written = write_thread_transfer_package(
+        &package,
+        make_header("src-thread", json!([]), Value::Null),
+        &[PackagePartInput {
+            name: "items",
+            source: PackagePartSource::Bytes(&items_gz),
+        }],
+    )
+    .expect("build package");
+    let bytes = fs::read(&package).expect("read package");
+    let crew = json!({"version": 1, "policy": "crew-first", "roles": [{"id": "build",
+        "label": "Build", "selection": {"agentKind": "can", "model": "m"}}]});
+
+    for (agent, keeps) in [("cannot", false), ("can", true), ("undetected", true)] {
+        let transfer_id = format!("transfer-crew-{agent}");
+        let thread_id = format!("moved-{agent}");
+        let uploaded = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: &format!("/api/thread-transfers/{transfer_id}/package"),
+                query: &[
+                    ("offset".to_owned(), "0".to_owned()),
+                    ("total".to_owned(), written.byte_length.to_string()),
+                    ("sha256".to_owned(), written.sha256.clone()),
+                ],
+                headers: &headers,
+                body: &bytes,
+            },
+            &ctx,
+        )
+        .expect("upload");
+        assert_eq!(uploaded.status, 200);
+        let commit = serde_json::to_vec(&json!({
+            "kind": "commit",
+            "transferId": transfer_id,
+            "threadId": thread_id,
+            "projectId": "proj-1",
+            "byteLength": written.byte_length,
+            "sha256": written.sha256,
+            "agent": {"kind": agent, "config": {"model": "m", "crew": crew}},
+        }))
+        .expect("commit body");
+        let committed = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/thread-transfers/command",
+                query: &[],
+                headers: &headers,
+                body: &commit,
+            },
+            &ctx,
+        )
+        .expect("commit");
+        assert_eq!(
+            committed.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&committed.body)
+        );
+        let saved = db
+            .execute_op("read_thread", &json!({ "id": thread_id }))
+            .expect("thread");
+        assert_eq!(saved["config"]["model"], "m", "{agent}");
+        assert_eq!(!saved["config"]["crew"].is_null(), keeps, "{agent}");
+    }
+}

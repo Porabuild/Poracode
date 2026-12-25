@@ -2,6 +2,7 @@ import { Activity } from "react";
 import { act, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PaneVisibility } from "@/renderer/paneVisibility";
+import { installFakeFrameClock, type FakeFrameClock } from "@/renderer/testUtils/fakeFrameClock";
 import { advanceStreamReveal, INITIAL_STREAM_REVEAL_RATE } from "@/shared/streamReveal";
 import { readStreamRevealProgress } from "./streamRevealProgress";
 import { useSmoothStreamedText } from "./useSmoothStreamedText";
@@ -20,21 +21,10 @@ function mediaQueryList(query: string, matches: boolean): MediaQueryList {
 }
 
 describe("useSmoothStreamedText", () => {
-  let nextFrameId: number;
-  let frames: Map<number, FrameRequestCallback>;
+  let frameClock: FakeFrameClock;
 
   beforeEach(() => {
-    nextFrameId = 1;
-    frames = new Map();
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-      const id = nextFrameId;
-      nextFrameId += 1;
-      frames.set(id, callback);
-      return id;
-    });
-    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
-      frames.delete(id);
-    });
+    frameClock = installFakeFrameClock();
     vi.spyOn(window, "matchMedia").mockImplementation((query) => mediaQueryList(query, false));
   });
 
@@ -43,13 +33,17 @@ describe("useSmoothStreamedText", () => {
     vi.unstubAllGlobals();
   });
 
-  function flushFrame(now: number): void {
-    const pending = [...frames.values()];
-    frames.clear();
-    act(() => {
-      for (const callback of pending) callback(now);
-    });
-  }
+  const flushFrame = (now: number) => frameClock.flushFrame(now);
+  const frames = {
+    get size() {
+      return frameClock.frameCount();
+    },
+  };
+  const timers = {
+    get size() {
+      return frameClock.timerCount();
+    },
+  };
 
   it("does not query reduced motion when text is not streaming", () => {
     renderHook(() => useSmoothStreamedText("Complete", false));
@@ -97,7 +91,7 @@ describe("useSmoothStreamedText", () => {
     expect(result.current).toBe(target);
   });
 
-  it.each([60, 120, 144, 165, 240])(
+  it.each([60, 120, 144, 165, 240, 360])(
     "caps reveal at 60 updates per second on a %i Hz display without cadence drift",
     (refreshRate) => {
       const target = `A${"x".repeat(10_000)}`;
@@ -121,6 +115,87 @@ describe("useSmoothStreamedText", () => {
       expect(result.current.length).toBeLessThan(target.length);
     },
   );
+
+  it.each([
+    { intervalMs: 55, maxRafCalls: 48, minEmissions: 15 },
+    { intervalMs: 1_000, maxRafCalls: 3, minEmissions: 1 },
+  ])(
+    "sleeps with setTimeout instead of spinning 360 Hz rAF for minEmitIntervalMs=$intervalMs",
+    ({ intervalMs, maxRafCalls, minEmissions }) => {
+      const target = `A${"x".repeat(10_000)}`;
+      const { result, rerender } = renderHook(
+        ({ text }) => useSmoothStreamedText(text, true, intervalMs),
+        { initialProps: { text: "A" } },
+      );
+      rerender({ text: target });
+
+      let previous = result.current;
+      const emissionStates: Array<{ timers: number; frames: number }> = [];
+      for (let frame = 0; frame < 360; frame += 1) {
+        flushFrame(Math.round((1_000 + (frame * 1_000) / 360) * 100) / 100);
+        if (result.current !== previous) {
+          emissionStates.push({ timers: timers.size, frames: frames.size });
+        }
+        previous = result.current;
+      }
+
+      expect(emissionStates.length).toBeGreaterThanOrEqual(minEmissions);
+      // Frame 0 of short cadences (<= 60 ms) takes one measurement frame before sleeping.
+      const checkedStates = intervalMs <= 60 ? emissionStates.slice(1) : emissionStates;
+      expect(checkedStates.length).toBeGreaterThanOrEqual(Math.max(1, minEmissions - 1));
+      expect(checkedStates.every((s) => s.timers === 1 && s.frames === 0)).toBe(true);
+      expect(frameClock.rafCallCount()).toBeLessThanOrEqual(maxRafCalls);
+    },
+  );
+
+  it("does not double-advance reveal when chunks arrive while sleeping on a slow cadence", () => {
+    let now = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const chunk = "x".repeat(500);
+    let text = chunk;
+
+    const sleepRun = renderHook(({ t }) => useSmoothStreamedText(t, true, 1_000), {
+      initialProps: { t: "A" },
+    });
+    sleepRun.rerender({ t: text });
+    flushFrame(now);
+    for (let step = 1; step <= 4; step += 1) {
+      now = 1_000 + step * 200;
+      text += chunk;
+      sleepRun.rerender({ t: text });
+    }
+    now = 2_000;
+    flushFrame(now);
+    const sleptLength = sleepRun.result.current.length;
+
+    // Reset clock and compare against a single uninterrupted wake tick with the same final text.
+    now = 1_000;
+    const singleRun = renderHook(({ t }) => useSmoothStreamedText(t, true, 1_000), {
+      initialProps: { t: "A" },
+    });
+    singleRun.rerender({ t: text });
+    flushFrame(now);
+    now = 2_000;
+    flushFrame(now);
+    const singleLength = singleRun.result.current.length;
+
+    expect(sleptLength).toBeLessThanOrEqual(singleLength);
+  });
+
+  it("stops scheduling frames or timers immediately once caught up", () => {
+    const initial = "Start ";
+    const target = `${initial}done.`;
+    const { result, rerender } = renderHook(({ text }) => useSmoothStreamedText(text, true, 16), {
+      initialProps: { text: initial },
+    });
+    rerender({ text: target });
+    for (let frame = 0; frame < 120 && (frames.size > 0 || timers.size > 0); frame += 1) {
+      flushFrame(1_000 + frame * 16);
+    }
+    expect(result.current).toBe(target);
+    expect(frames.size).toBe(0);
+    expect(timers.size).toBe(0);
+  });
 
   it("respects the cadence after a zero timestamp", () => {
     const { result, rerender } = renderHook(

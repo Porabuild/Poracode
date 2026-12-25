@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
 import { Clock } from "lucide-react";
 import { Link, Popover } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ForgeRepository, PrCheck } from "@/shared/contracts";
 import { PrCheckStatusText } from "@/renderer/components/common";
+import { useHoverPopover } from "@/renderer/hooks/useHoverPopover";
 import { usePrChecksEta } from "@/renderer/hooks/usePrChecksEta";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 import { formatEstimatedClockTime, formatEstimatedRemaining } from "@/renderer/utils/prCheckEta";
@@ -13,16 +13,6 @@ import {
   summarizePrChecks,
   type PrChecksSummary,
 } from "@/renderer/utils/prStatus";
-
-const HOVER_OPEN_DELAY_MS = 150;
-const HOVER_CLOSE_DELAY_MS = 150;
-
-function clearTimerRef(ref: { current: ReturnType<typeof setTimeout> | null }): void {
-  if (ref.current !== null) {
-    clearTimeout(ref.current);
-    ref.current = null;
-  }
-}
 
 const TONE_DOT_BG_CLASS = {
   success: "bg-success",
@@ -103,53 +93,17 @@ export function PrChecksIndicator(props: {
 }) {
   const { checks, projectId, source } = props;
   const { t } = useLingui();
-  const [isOpen, setIsOpen] = useState(false);
-  const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const {
+    isOpen,
+    handleOpenChange,
+    handleMouseEnterTrigger,
+    handleMouseLeave,
+    handleMouseEnterContent,
+  } = useHoverPopover();
 
   const summary = summarizePrChecks(checks);
   const { estimate } = usePrChecksEta({ projectId, checks, source });
   const sortedChecks = sortPrChecksForDisplay(checks);
-
-  const clearTimers = () => {
-    clearTimerRef(openTimerRef);
-    clearTimerRef(closeTimerRef);
-  };
-
-  useEffect(
-    () => () => {
-      clearTimerRef(openTimerRef);
-      clearTimerRef(closeTimerRef);
-    },
-    [],
-  );
-
-  const handleMouseEnterTrigger = () => {
-    clearTimerRef(closeTimerRef);
-    if (isOpen || openTimerRef.current !== null) return;
-    openTimerRef.current = setTimeout(() => {
-      openTimerRef.current = null;
-      setIsOpen(true);
-    }, HOVER_OPEN_DELAY_MS);
-  };
-
-  const handleMouseLeave = () => {
-    clearTimerRef(openTimerRef);
-    clearTimerRef(closeTimerRef);
-    closeTimerRef.current = setTimeout(() => {
-      closeTimerRef.current = null;
-      setIsOpen(false);
-    }, HOVER_CLOSE_DELAY_MS);
-  };
-
-  const handleMouseEnterContent = () => {
-    clearTimerRef(closeTimerRef);
-  };
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    clearTimers();
-    setIsOpen(nextOpen);
-  };
 
   const endTimeText =
     estimate && !estimate.overdue ? formatEstimatedClockTime(estimate.estimatedEndMs) : undefined;

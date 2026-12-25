@@ -370,7 +370,7 @@ export function GitToolPreview(props: {
                 ),
                 detail: (
                   <span className="inline-flex items-center gap-1 text-[10px] tabular-nums">
-                    <span className="font-mono">#{link.number}</span>
+                    <span>#{link.number}</span>
                     {isQueued ? (
                       <span className="text-warning">
                         {queuePos && queuePos > 0 ? `${t`Queued`} #${queuePos}` : t`Queued`}

@@ -152,6 +152,7 @@ pub(super) fn launch_env(id: &str, policy: Option<&str>) -> super::BTreeMap<Stri
 pub(super) fn modes(manifest_id: &str) -> ModeProfile {
     match manifest_id {
         "commandcode" => super::commandcode_acp::MODES,
+        "deepseek" => super::deepseek::MODES,
         "fx" => super::fx_acp::MODES,
         "kimi" => super::kimi_acp::MODES,
         _ => STANDARD,
@@ -218,6 +219,13 @@ pub(super) fn config_options(provider_id: &str) -> Option<fn(&mut serde_json::Va
 /// selection is sent even when it matches. Copilot reports `auto` while it
 /// uses the model saved in the user's CLI settings, which may be retired.
 pub(super) fn misreports_first_model(provider_id: &str) -> bool {
+    provider_id == "copilot"
+}
+
+/// Agents whose turn fails when they no longer list the picked model, instead
+/// of running on whichever one they use. What Copilot lists follows the plan,
+/// so a saved thread can name a model the account has lost.
+pub(super) fn needs_listed_model(provider_id: &str) -> bool {
     provider_id == "copilot"
 }
 
@@ -613,6 +621,25 @@ mod tests {
     fn resolve(provider: &str, config: &serde_json::Value, available: &[&str]) -> Option<String> {
         let available: Vec<_> = available.iter().map(|id| (*id).to_owned()).collect();
         (modes(provider).resolve)(&Posture::of_turn(Some(config), None), &available)
+    }
+
+    #[test]
+    fn an_unstated_policy_is_trusted_only_for_the_agent_that_declares_it() {
+        let approves = |provider: &str, turn: serde_json::Value, launch: Option<&str>| {
+            (modes(provider).host_approves)(&Posture::of_turn(Some(&turn), launch), &[])
+        };
+        assert!(approves("deepseek", json!({}), None));
+        assert!(approves("deepseek", json!({"approvalPolicy": ""}), None));
+        assert!(!approves("qwen", json!({}), None));
+        for stated in ["default", "auto-review", "on-request"] {
+            assert!(!approves(
+                "deepseek",
+                json!({"approvalPolicy": stated}),
+                None
+            ));
+            assert!(!approves("deepseek", json!({}), Some(stated)));
+        }
+        assert!(!approves("deepseek", json!({"mode": "plan"}), None));
     }
 
     #[test]

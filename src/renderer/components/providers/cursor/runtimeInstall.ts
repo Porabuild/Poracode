@@ -35,7 +35,7 @@ function isWindowsProject(project: Project): boolean {
   return project.location.kind === "windows";
 }
 
-/** `if <tool> exists then <body> else explain` in the project's shell dialect. */
+/** `if <tool> exists then <body> else explain and fail` in the project's shell dialect. */
 function guardedCommand(
   project: Project,
   tool: string,
@@ -43,8 +43,8 @@ function guardedCommand(
   missingMessage: string,
 ): string {
   return isWindowsProject(project)
-    ? `if (Get-Command ${tool} -ErrorAction SilentlyContinue) { ${body} } else { Write-Host '${missingMessage}' }`
-    : `if command -v ${tool} >/dev/null 2>&1; then ${body}; else printf '${missingMessage}\\n'; fi`;
+    ? `if (Get-Command ${tool} -ErrorAction SilentlyContinue) { ${body} } else { Write-Host '${missingMessage}'; cmd /c exit 1 }`
+    : `if command -v ${tool} >/dev/null 2>&1; then ${body}; else printf '${missingMessage}\\n' && false; fi`;
 }
 
 /** Shell-quoted install spec; the range itself lives in `cursorSdkPackage.ts`. */

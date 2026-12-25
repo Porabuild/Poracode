@@ -83,19 +83,30 @@ function buildDirectWslEnvCommandArgs(
   };
   const names: string[] = [];
   const exports: string[] = [];
-  for (const [key, value] of Object.entries(env)) {
-    if (!POSIX_ENV_NAME_RE.test(key) || key.toUpperCase() === "WSLENV") continue;
+  const forward = (key: string, value: string) => {
     const slot = `PORACODE_WSL_${names.length}`;
     hostEnv[slot] = value;
     names.push(`${slot}/u`);
     exports.push(`export ${key}="$${slot}"; unset ${slot}`);
+  };
+  for (const [key, value] of Object.entries(env)) {
+    if (!POSIX_ENV_NAME_RE.test(key) || key === "PATH" || key.toUpperCase() === "WSLENV") continue;
+    forward(key, value);
   }
+  // Match the native WSL discovery path: the shell's Linux folders, then the
+  // fixed ones. Windows drive folders go last because their shims would hide a
+  // Linux install.
+  const shellPath = (env.PATH ?? "").split(":").filter(Boolean);
+  const isWindowsDir = (dir: string) => dir.startsWith("/mnt/");
+  const linuxDirs = shellPath.filter((dir) => !isWindowsDir(dir));
+  const windowsDirs = shellPath.filter(isWindowsDir);
+  if (linuxDirs.length > 0) forward("PORACODE_LINUX_PATH", linuxDirs.join(":"));
+  if (windowsDirs.length > 0) forward("PORACODE_WINDOWS_PATH", windowsDirs.join(":"));
   hostEnv.WSLENV = names.join(":");
-  // A fresh sidecar has no shell cache. Match the native WSL discovery path.
-  if (!env.PATH)
-    exports.push(`PATH="$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.pnpm:$HOME/.volta/bin:$HOME/.asdf/shims:$HOME/.local/share/mise/shims:$HOME/.fnm/aliases/default/bin:$HOME/.kimi-code/bin:$HOME/.grok/bin:$HOME/.opencode2/node_modules/@opencode/cli/bin:/usr/local/bin:/usr/bin:/bin"
+  exports.push(`PATH="$HOME/.local/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.pnpm:$HOME/.volta/bin:$HOME/.asdf/shims:$HOME/.local/share/mise/shims:$HOME/.fnm/aliases/default/bin:$HOME/.kimi-code/bin:$HOME/.grok/bin:$HOME/.opencode2/node_modules/@opencode/cli/bin:/usr/local/bin:/usr/bin:/bin"
 for d in "$HOME/.nvm/versions/node/"*/bin; do [ -d "$d" ] && PATH="$d:$PATH"; done
-export PATH`);
+export PATH="\${PORACODE_LINUX_PATH:+$PORACODE_LINUX_PATH:}$PATH\${PORACODE_WINDOWS_PATH:+:$PORACODE_WINDOWS_PATH}"
+unset PORACODE_LINUX_PATH PORACODE_WINDOWS_PATH`);
   const exec = `exec ${[command, ...args].map(quotePosixShellArg).join(" ")}`;
   const rootArgs = claudeSdkPermissionArgs(args, 0, false);
   const rootExec = `exec ${[command, ...rootArgs].map(quotePosixShellArg).join(" ")}`;

@@ -305,14 +305,6 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
     },
 ];
 
-/// Only user-requested refreshes may run a provider's active quota command.
-pub(super) fn explicit_collector(id: &str) -> Option<CollectorFn> {
-    match id {
-        "antigravity" => Some(cloud_and_cli::refresh_antigravity),
-        _ => None,
-    }
-}
-
 /// The SDK whose API key can also read a provider's quota.
 fn sdk_account(id: &str) -> Option<&'static SidecarAccount> {
     match id {
@@ -1084,19 +1076,14 @@ mod sealed_context_tests {
             ctx.isolated_home = isolated_home;
             for spec in BUILTIN_COLLECTORS {
                 ctx.provider_id = spec.id.to_owned();
-                for collect in [Some(spec.collect), explicit_collector(spec.id)]
-                    .into_iter()
-                    .flatten()
-                {
-                    let status = collect(&ctx)["status"].clone();
-                    assert!(
-                        ["auth-missing", "unsupported", "error", "app-not-running"]
-                            .iter()
-                            .any(|expected| status == *expected),
-                        "{}: {status}",
-                        spec.id
-                    );
-                }
+                let status = (spec.collect)(&ctx)["status"].clone();
+                assert!(
+                    ["auth-missing", "unsupported", "error", "app-not-running"]
+                        .iter()
+                        .any(|expected| status == *expected),
+                    "{}: {status}",
+                    spec.id
+                );
             }
         }
         assert_eq!(seen.lock().unwrap().len(), 0, "a collector made a request");
