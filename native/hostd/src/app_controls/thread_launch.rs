@@ -519,7 +519,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     vec![tool(
         "create_thread",
         "threads",
-        "Create and launch a Poracode thread. Pass config and presentationMode (gui or terminal), optional worktree fields (worktreeIsNewBranch or existingWorktreePath from list_worktrees), repositories for a new worktree of a project with several repositories (omitted, it gets the ones of the calling thread, else the project's last choice), and segments for attachments/mentions. Inherits caller agent/model when omitted.",
+        "Create and launch a separate top-level Poracode thread in the sidebar when requested. For in-chat subagents or reviews, use Crossagents spawn_agent by default and do not fall back to create_thread if a Crossagents provider or model is unavailable. Pass config and presentationMode (gui or terminal), optional worktree fields (worktreeIsNewBranch or existingWorktreePath from list_worktrees), repositories for a new worktree of a project with several repositories (omitted, it gets the ones of the calling thread, else the project's last choice), and segments for attachments/mentions. Inherits caller agent/model when omitted.",
         false,
         true,
         schema,
