@@ -68,7 +68,7 @@ class BoundedCatalogSignalAdoptionTest {
     fun capableHostFirstStoredSocketDeclaresBoundedCatalogChanges() = runBlocking {
         val fixture = HostFixture(catalogVersions = listOf(1), projectCount = 1)
         fixture.start()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = sessionScope()
         val session = session(scope, fixture)
         try {
             session.bootstrap()
@@ -103,7 +103,7 @@ class BoundedCatalogSignalAdoptionTest {
     fun incapableHostStaysUndeclaredAndLegacyFullFormStillRefreshes() = runBlocking {
         val fixture = HostFixture(catalogVersions = null, projectCount = 1)
         fixture.start()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = sessionScope()
         val session = session(scope, fixture)
         try {
             session.bootstrap()
@@ -123,7 +123,9 @@ class BoundedCatalogSignalAdoptionTest {
             fixture.projectIds = listOf("p0", "p1")
             // The historical full form (payload present) keeps arriving undeclared.
             fixture.pushFullForm()
-            awaitCondition { session.state.value.snapshot?.projects?.any { it.id == "p1" } == true }
+            awaitCondition(diagnostics = { fixture.diagnostics(session) }) {
+                session.state.value.snapshot?.projects?.any { it.id == "p1" } == true
+            }
 
             assertTrue(
                 "the legacy full event still drives the bounded refresh",
@@ -147,7 +149,7 @@ class BoundedCatalogSignalAdoptionTest {
             projectCount = 1,
         )
         fixture.start()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = sessionScope()
         val session = session(scope, fixture)
         try {
             session.bootstrap()
@@ -178,7 +180,7 @@ class BoundedCatalogSignalAdoptionTest {
     fun failedPreflightReconcilesOnceThroughTheSharedAuthoritativeBarrier() = runBlocking {
         val fixture = HostFixture(catalogVersions = listOf(1), environmentFailures = 1)
         fixture.start()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = sessionScope()
         val session = session(scope, fixture)
         try {
             session.bootstrap()
@@ -222,7 +224,7 @@ class BoundedCatalogSignalAdoptionTest {
         val second = HostFixture(catalogVersions = listOf(1), gate = gate)
         first.start()
         second.start()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = sessionScope()
         val harness = ControllerHarness(scope, gate)
         val hold = CompletableDeferred<Unit>()
         first.environmentHold = hold
@@ -260,7 +262,7 @@ class BoundedCatalogSignalAdoptionTest {
     fun projectSignalDrivesBoundedProjectRefreshAndConverges() = runBlocking {
         val fixture = HostFixture(catalogVersions = listOf(1), projectCount = 1)
         fixture.start()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = sessionScope()
         val session = session(scope, fixture)
         try {
             session.bootstrap()
@@ -291,7 +293,7 @@ class BoundedCatalogSignalAdoptionTest {
     fun twoThousandProjectCatalogSignalAndReconnectConvergeBoundBounded() = runBlocking {
         val fixture = HostFixture(catalogVersions = listOf(1), projectCount = 2_000)
         fixture.start()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = sessionScope()
         val session = session(scope, fixture)
         try {
             session.bootstrap()
@@ -348,7 +350,7 @@ class BoundedCatalogSignalAdoptionTest {
     fun heldProjectInventorySupersededByGapCannotPaint() = runBlocking {
         val fixture = HostFixture(catalogVersions = listOf(1), projectCount = 1)
         fixture.start()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = sessionScope()
         val session = session(scope, fixture)
         try {
             session.bootstrap()
@@ -694,6 +696,9 @@ class BoundedCatalogSignalAdoptionTest {
             controller.destroyAllForUnpair()
         }
     }
+
+    /** The session is confined to one thread, as it is to the main thread in the app. */
+    private fun sessionScope() = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
 
     private fun session(scope: CoroutineScope, fixture: HostFixture): AppSession {
         val endpoint = fixture.baseUrl
