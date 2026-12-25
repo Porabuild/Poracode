@@ -27,6 +27,7 @@ import {
 } from "@/renderer/state/remoteTerminalFeed";
 import { noteShellExited } from "@/renderer/utils/shellStartRegistry";
 import { getDesktopBrowserMirrorSocket } from "./browserBridge";
+import { noteConnectionHeard } from "./lastConnected";
 import { markRemoteServerRowResyncPending } from "./connectionRefresh";
 import {
   noteBoundedCatalogMembershipEvent,
@@ -488,6 +489,7 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
   socket.onmessage = (event) => {
     if (!isCurrent() || entry.socket !== socket) return;
     entry.health?.noteActivity();
+    noteConnectionHeard(connectionKey);
     const raw = String(event.data);
     if (ctx.decodeInline) {
       // Platform capability: there is no Worker global at all, so the frame is

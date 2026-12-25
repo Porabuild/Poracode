@@ -126,11 +126,11 @@ internal fun GithubActionsList(
                         overflow = TextOverflow.Ellipsis,
                     )
                     PoracodeIconButton(
-                        icon = PoracodeIcons.Star,
+                        icon = if (pinned) PoracodeIcons.PinOff else PoracodeIcons.Pin,
                         contentDescription = stringResource(
                             if (pinned) R.string.workspace_workflow_unpin else R.string.workspace_workflow_pin,
                         ),
-                        tint = if (pinned) colors.warning else colors.muted,
+                        tint = if (pinned) colors.accent else colors.muted,
                         onClick = { togglePin(workflow.id) },
                     )
                 }

@@ -468,11 +468,16 @@ impl ureq::unversioned::resolver::Resolver for PublicPushResolver {
 }
 
 pub(crate) fn build_push_http_agent() -> ureq::Agent {
+    build_public_http_agent(Duration::from_secs(10))
+}
+
+/// An agent that connects only to public addresses, with no proxy or redirects.
+pub(crate) fn build_public_http_agent(timeout: Duration) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .proxy(None)
         .http_status_as_error(false)
         .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(10)))
+        .timeout_global(Some(timeout))
         .build();
     ureq::Agent::with_parts(
         config,

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useReducer, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useDroppable } from "@dnd-kit/react";
 import { msg } from "@lingui/core/macro";
 import type { ThreadPresentationMode } from "@/shared/contracts";
@@ -623,12 +624,17 @@ export function SplitPaneContainer(props: {
           />
         ))}
       </div>
-      <div
-        ref={overlayRef}
-        aria-hidden="true"
-        className="fixed inset-0 z-50"
-        style={{ display: "none" }}
-      />
+      {typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={overlayRef}
+              aria-hidden="true"
+              className="fixed inset-0 z-50"
+              style={{ display: "none" }}
+            />,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

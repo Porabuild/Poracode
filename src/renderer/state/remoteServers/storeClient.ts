@@ -38,6 +38,7 @@ import {
   SharedCredentialRefusedError,
   type SharedCredentialCustody,
 } from "./sharedCredentials";
+import { withHostUpdate } from "./hostUpdateChecks";
 import { noteDesktopTokenCommitted } from "./tokenVault";
 import { SessionRenewal } from "./sessionRenewal";
 import {
@@ -423,9 +424,7 @@ export function createRemoteServerClientBindings(
       .checkHostUpdate()
       .then((update) => {
         if (remoteHostUpdateRequestSeq(connectionKey) !== requestSeq) return;
-        set((state) => ({
-          hostUpdates: { ...state.hostUpdates, [connectionKey]: update },
-        }));
+        set((state) => withHostUpdate(state, connectionKey, update));
       })
       .catch(() => undefined);
   };

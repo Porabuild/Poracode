@@ -1241,8 +1241,12 @@ fn error_status_survives_transient_external_lock() {
         ").expect("seed");
     let external = Connection::open(&path).expect("external");
     external.execute_batch("BEGIN IMMEDIATE").expect("lock");
-    let event =
-        json!({"threadId":"t","status":"error","attention":"error","updatedAt":"2040-01-01"});
+    // Only a working state moves the time, so this one shows the order of the writes.
+    db.persist_thread_state_event(
+        &json!({"threadId":"t","status":"working","attention":"none","updatedAt":"2040-01-01"}),
+    )
+    .expect("defer working");
+    let event = json!({"threadId":"t","status":"error","attention":"error"});
     let unlock = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(400));
         external.execute_batch("ROLLBACK").expect("unlock");

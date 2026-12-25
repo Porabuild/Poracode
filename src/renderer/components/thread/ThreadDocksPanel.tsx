@@ -94,7 +94,11 @@ function ThreadDocksContent({
   const docksShowing = usePanelStore((s) => s.threadDocksPanelOpen && s.rightPanelTab === "docks");
   const [visionCollapse, setVisionCollapse] = useState({ threadId, collapsed: false });
   const visionCollapsed = visionCollapse.threadId === threadId && visionCollapse.collapsed;
-  const vision = useThreadAgentVision(threadId, visible, !visionCollapsed);
+  const { vision, reconnecting: visionReconnecting } = useThreadAgentVision(
+    threadId,
+    visible,
+    !visionCollapsed,
+  );
   const gallery = useThreadGalleryImages(threadId, { lightbox: true, requestPending: visible });
   const videos = useThreadVideos(threadId);
   const { files, artifacts } = useThreadFilesAndArtifacts(threadId);
@@ -121,6 +125,7 @@ function ThreadDocksContent({
       <ThreadAgentVisionDock
         threadId={threadId}
         vision={vision}
+        reconnecting={visionReconnecting}
         collapsed={visionCollapsed}
         onCollapsedChange={(collapsed) => setVisionCollapse({ threadId, collapsed })}
       />

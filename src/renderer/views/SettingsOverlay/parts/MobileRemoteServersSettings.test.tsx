@@ -1,8 +1,9 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { MobileRemoteServersSettings } from "./MobileRemoteServersSettings";
-import { RemoteServersSettings } from "./RemoteServersSettings";
+import { RemoteServersSettings as ControlledSettings } from "./RemoteServersSettings";
 import type { RemoteServerRecord } from "@/renderer/state/remoteServers/types";
 import type { Project } from "@/shared/contracts";
 
@@ -228,13 +229,16 @@ describe("MobileRemoteServersSettings", () => {
     expect(screen.getByRole("button", { name: "Remove connection" })).toBeInTheDocument();
   });
 
-  it("removes a connection from the action sheet", () => {
+  it("confirms before removing a connection from the action sheet", () => {
     state.servers = [sampleServer];
     state.runtime = { "desk-1": { status: "online" } };
 
     render(<MobileRemoteServersSettings />);
     fireEvent.contextMenu(screen.getByRole("button", { name: "amd-pc-12-25" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove connection" }));
+    expect(state.removeServer).not.toHaveBeenCalled();
+    const confirm = screen.getByRole("dialog", { name: "Remove this connection?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Remove connection" }));
 
     expect(state.removeServer).toHaveBeenCalledWith("desk-1");
   });
@@ -314,6 +318,39 @@ describe("MobileRemoteServersSettings", () => {
     });
   });
 
+  it("searches the listed folders in the mobile folder picker", async () => {
+    state.browseHostDirectory.mockResolvedValue({
+      path: "/home/dev",
+      parentPath: "/home",
+      homePath: "/home/dev",
+      entries: ["api", "website"].map((name) => ({
+        name,
+        path: `/home/dev/${name}`,
+        type: "directory",
+      })),
+      truncated: false,
+    });
+    state.servers = [sampleServer];
+    state.runtime = { "desk-1": { status: "online" } };
+
+    render(<MobileRemoteServersSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "amd-pc-12-25" }));
+    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add a project" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add an existing folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Folder path on the server" }));
+
+    await waitFor(() => expect(state.browseHostDirectory).toHaveBeenCalledWith("desk-1", ""));
+    await screen.findByRole("button", { name: "website" });
+    const search = screen.getByRole("searchbox", { name: "Search this folder" });
+
+    fireEvent.change(search, { target: { value: "API" } });
+    expect(screen.getByRole("button", { name: "api" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "website" })).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "zzz" } });
+    expect(screen.getByText("No matches.")).toBeInTheDocument();
+  });
+
   it("retries the initial host folder listing after a transient failure", async () => {
     state.servers = [sampleServer];
     state.runtime = { "desk-1": { status: "online" } };
@@ -373,6 +410,12 @@ describe("MobileRemoteServersSettings", () => {
   });
 });
 
+/** Holds the open connection the way SettingsOverlay does. */
+function RemoteServersSettings() {
+  const [openServerKey, setOpenServerKey] = useState<string | null>(null);
+  return <ControlledSettings openServerKey={openServerKey} onOpenServer={setOpenServerKey} />;
+}
+
 describe("RemoteServersSettings desktop pairing", () => {
   beforeEach(() => {
     state.servers = [];
@@ -420,7 +463,7 @@ describe("RemoteServersSettings desktop pairing", () => {
     );
   });
 
-  it("opens projects in a modal and keeps connection management in a kebab menu", async () => {
+  it("opens projects on a page and keeps connection management in a kebab menu", async () => {
     state.servers = [sampleServer];
     state.runtime = {
       "desk-1": {
@@ -441,16 +484,16 @@ describe("RemoteServersSettings desktop pairing", () => {
     expect(screen.queryByText("Mobile app")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "amd-pc-12-25" }));
 
-    expect(screen.getByRole("dialog", { name: "amd-pc-12-25" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "amd-pc-12-25" })).toBeInTheDocument();
     expect(screen.getByText("Mobile app")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remote Environments" }));
     fireEvent.click(screen.getByRole("button", { name: "Actions" }));
 
-    expect(screen.queryByRole("dialog", { name: "amd-pc-12-25" })).not.toBeInTheDocument();
     const renameAction = await screen.findByRole("menuitem", { name: "Rename" });
     expect(renameAction).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Refresh" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Reconnect" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Remove" })).toBeInTheDocument();
 
     fireEvent.click(renameAction);

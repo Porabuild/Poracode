@@ -4,8 +4,11 @@ import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { REMOTE_OPERATOR_SCOPES } from "@/shared/remote";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
+import type { EnvironmentPublicProjection } from "@/shared/environments";
 
-const listEnvironments = vi.hoisted(() => vi.fn<() => Promise<never[]>>(async () => []));
+const listEnvironments = vi.hoisted(() =>
+  vi.fn<() => Promise<EnvironmentPublicProjection[]>>(async () => []),
+);
 const retryManagedParentDescriptor = vi.hoisted(() => vi.fn<() => void>());
 
 vi.mock("@/renderer/hostTransport/loopbackHttpWsTransport", async (importOriginal) => {
@@ -34,6 +37,21 @@ import { useEnvironmentManagementStore } from "@/renderer/state/remoteServers/en
 import { ManagedHostEnvironmentsSection } from "./ManagedHostEnvironmentsSection";
 
 const HOST = "managed-host";
+
+const ENVIRONMENT: EnvironmentPublicProjection = {
+  environmentId: "11111111-1111-4111-8111-111111111111",
+  revision: 1,
+  label: "Build box",
+  target: "user@host",
+  trust: { state: "unknown" },
+  runtime: { hash: "a".repeat(64) },
+  credential: "none",
+  legacyConnectionIds: [],
+  desired: "enabled",
+  createdAt: 1,
+  updatedAt: 1,
+  state: "disconnected",
+};
 
 function fakeClient(): RemoteDesktopClient {
   return {
@@ -81,19 +99,21 @@ describe("ManagedHostEnvironmentsSection", () => {
     expect(view.container.textContent).toBe("");
   });
 
-  it("renders the shared section for a ready authority with gated scopes", () => {
+  it("renders the shared section for a ready authority with gated scopes", async () => {
+    listEnvironments.mockResolvedValueOnce([ENVIRONMENT]);
     publishManaged(true, ["session:read"]);
     renderSection();
-    expect(screen.getByText("Host-owned environments")).toBeTruthy();
+    expect(await screen.findByText("Host-owned environments")).toBeTruthy();
     // A viewer of the desktop's own server can read but never manage.
     expect(screen.queryByText("New environment")).toBeNull();
     expect(screen.queryByText("Edit")).toBeNull();
   });
 
-  it("reconnects management for an operator authority", () => {
+  it("reconnects management for an operator authority", async () => {
+    listEnvironments.mockResolvedValueOnce([ENVIRONMENT]);
     publishManaged(true, ["session:read", "session:operate", "ports:forward"]);
     renderSection();
-    expect(screen.getByText("Host-owned environments")).toBeTruthy();
+    expect(await screen.findByText("Host-owned environments")).toBeTruthy();
     expect(screen.queryByText("New environment")).toBeNull();
   });
 
