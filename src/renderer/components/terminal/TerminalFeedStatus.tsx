@@ -1,5 +1,6 @@
 import { useLingui } from "@lingui/react/macro";
-import { Loader2, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useEffect, useState } from "react";
 import type { RemoteTerminalWatchResultError } from "@/shared/remote/protocol";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
@@ -74,7 +75,7 @@ export function TerminalFeedStatus({
         className="pointer-events-auto flex max-w-sm items-center gap-2 px-3 py-2 text-xs text-muted shadow-sm"
       >
         {pending ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden />
+          <PixelLoader size="xs" aria-hidden />
         ) : (
           <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
         )}

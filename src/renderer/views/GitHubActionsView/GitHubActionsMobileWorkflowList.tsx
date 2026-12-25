@@ -1,5 +1,7 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import { LoaderCircle, Pin, Play, Workflow } from "lucide-react";
+import { Pin, Play, Workflow } from "lucide-react";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { GitHubActionsWorkflow, Project } from "@/shared/contracts";
 import { ResponsiveContextMenu } from "@/renderer/components/common/ResponsiveContextMenu";
 import { SidebarButton } from "@/renderer/components/common/SidebarButton";
@@ -31,15 +33,14 @@ export function GitHubActionsMobileWorkflowList(props: {
       <div className="m-page-content min-h-0 flex-1 overflow-y-auto px-5 pt-0 pb-[calc(var(--m-floating-control-height)+1.75rem+env(safe-area-inset-bottom))]">
         {props.loading && workflows.length === 0 ? (
           <div className="flex justify-center py-12 text-muted">
-            <LoaderCircle className="size-5 animate-spin" />
+            <PixelLoader size="md" role="status" />
           </div>
         ) : workflows.length === 0 ? (
-          <div className="py-12 text-center text-muted">
-            <Workflow className="mx-auto mb-3 size-8" />
-            <p className="text-sm font-medium text-foreground">
-              <Trans>No active workflows found.</Trans>
-            </p>
-          </div>
+          <EmptyState
+            density="spacious"
+            icon={<Workflow className="size-8" />}
+            title={<Trans>No active workflows found.</Trans>}
+          />
         ) : (
           <nav aria-label={t`Workflows`}>
             {workflows.map((workflow) => {

@@ -75,7 +75,9 @@ function mount(overrides: Partial<Parameters<typeof EverythingSearchResults>[0]>
 describe("saved message result states", () => {
   it("shows a successful empty query but does not suggest different keywords after a refusal", () => {
     const view = mount();
-    expect(screen.getByText("No results")).toBeTruthy();
+    const heading = screen.getByText("No results");
+    const hint = screen.getByText("Try different keywords or choose a category.");
+    expect(heading.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     view.unmount();
     mount({ messagesFailed: true });
     expect(screen.queryByText("No results")).toBeNull();

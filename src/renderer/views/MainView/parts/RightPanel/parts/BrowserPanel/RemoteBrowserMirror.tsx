@@ -1,7 +1,7 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent, type WheelEvent } from "react";
 import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Loader2 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { RemoteBrowserFrameMetadata, RemoteBrowserKey } from "@/shared/remote";
 import {
   pauseBrowserWatch,
@@ -258,7 +258,7 @@ export function RemoteBrowserMirror(props: {
         </div>
       ) : !activeFrame && props.activeTabId ? (
         <div className="absolute inset-0 flex items-center justify-center text-muted">
-          <Loader2 className="size-4 animate-spin" aria-label={t`Loading`} />
+          <PixelLoader size="sm" aria-label={t`Loading`} />
         </div>
       ) : null}
     </div>

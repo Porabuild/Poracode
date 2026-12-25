@@ -1,10 +1,12 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { Tooltip } from "@heroui/react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
-import { Crown, FlaskConical, LayoutGrid, Loader2, Trash2, X } from "lucide-react";
+import { Crown, FlaskConical, LayoutGrid, Trash2, X } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { isThreadTurnActive } from "@/shared/contracts";
 import { getProjectAgentStatuses } from "@/shared/agentStatus";
 import {
@@ -205,7 +207,7 @@ export function ExperimentView(props: { experimentId: string }) {
               onPress={judge.open}
             >
               {operation === "crown" ? (
-                <Loader2 className="size-3 animate-spin" />
+                <PixelLoader size="xxs" aria-hidden />
               ) : (
                 <Crown className="size-3" />
               )}
@@ -310,19 +312,13 @@ export function ExperimentView(props: { experimentId: string }) {
           />
 
           {decided ? (
-            <div
-              className={`rounded-lg border px-3 py-2 text-sm ${
-                hasCleanupPending
-                  ? "border-warning/40 bg-warning/5 text-warning"
-                  : "border-success/40 bg-success/5 text-success"
-              }`}
-            >
+            <InlineAlert tone={hasCleanupPending ? "warning" : "success"} className="text-sm">
               {hasCleanupPending ? (
                 <Trans>Some losing worktrees could not be removed.</Trans>
               ) : (
                 <Trans>Winner merged.</Trans>
               )}
-            </div>
+            </InlineAlert>
           ) : null}
 
           <ContentSurface variant="group" className="overflow-hidden">

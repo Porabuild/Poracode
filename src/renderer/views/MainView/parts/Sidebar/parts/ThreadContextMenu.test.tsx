@@ -371,7 +371,7 @@ describe("ThreadContextMenu project actions", () => {
     fireEvent.pointerEnter(screen.getByRole("menuitem", { name: "Run" }));
     const action = await screen.findByRole("menuitem", { name: "Build" });
 
-    expect(action.querySelector(".animate-spin")).not.toBeNull();
+    expect(action.querySelector(".poracode-pixel-loader")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Stop Build" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Stop Build" })).not.toBeInTheDocument();
   });

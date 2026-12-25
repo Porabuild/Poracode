@@ -3,6 +3,7 @@ import { Button } from "@heroui/react";
 import { ArrowDownUp, Funnel } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { PixelLoader } from "@/renderer/components/common";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePrDetailScope } from "../detail/prDetailScope";
 import { PrLoadError } from "../parts/PrLoadError";
@@ -100,13 +101,13 @@ export function TimelineTab() {
         }
       >
         {all.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted">
+          <EmptyState>
             <Trans>No activity yet.</Trans>
-          </p>
+          </EmptyState>
         ) : entries.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted">
+          <EmptyState>
             <Trans>Nothing matches this filter.</Trans>
-          </p>
+          </EmptyState>
         ) : (
           <div className="relative">
             <span

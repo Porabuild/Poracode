@@ -17448,10 +17448,6 @@ msgstr "Direita"
 msgid "Right panel"
 msgstr "Painel direito"
 
-#: src/renderer/components/providers/UsageTooltipBody.tsx
-msgid "Right-click to switch ring"
-msgstr "Clique com o botão direito para trocar o anel"
-
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "Rocket"
 msgstr "Foguete"

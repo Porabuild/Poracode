@@ -4,6 +4,7 @@ import { useLingui } from "@lingui/react/macro";
 import { ChevronsDownUp, ChevronsUpDown, Plus, Ungroup, X } from "lucide-react";
 import { readBridge } from "@/renderer/bridge";
 import { PopoverSurface } from "@/renderer/components/common";
+import { Input } from "@/renderer/components/common/Input";
 import type { BrowserTabGroupColor, BrowserTabGroupInfo } from "@/shared/ipc";
 import { GROUP_COLOR_ORDER, groupColor } from "./groupColors";
 
@@ -78,8 +79,9 @@ export function BrowserTabGroupMenu(props: {
       style={{ left, top }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <input
+      <Input
         ref={inputRef}
+        size="sm"
         aria-label={t`Group name`}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
@@ -91,7 +93,7 @@ export function BrowserTabGroupMenu(props: {
         }}
         onBlur={commitTitle}
         placeholder={t`Group name`}
-        className="mb-1.5 w-full rounded-md border border-border bg-transparent px-2 py-1 text-[12px] text-foreground outline-none focus-visible:outline-1 focus-visible:outline-offset-[-1px] focus-visible:outline-focus"
+        className="mb-1.5 w-full text-xs"
       />
       <div className="mb-1.5 flex items-center justify-between px-1 py-1">
         {GROUP_COLOR_ORDER.map((c: BrowserTabGroupColor) => (

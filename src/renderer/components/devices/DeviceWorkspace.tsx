@@ -6,7 +6,9 @@ import {
   DEVICE_PREVIEW_WINDOW_URL,
 } from "@/shared/devicePreviewWindow";
 import type { ConnectionStatus } from "@expo/hub-client";
-import { Button, Dropdown, Input, Label, Modal, Slider, Tooltip } from "@heroui/react";
+import { Button, Dropdown, Label, Modal, Slider, Tooltip } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import {
   ArrowLeft,
   ArrowUp,
@@ -1164,31 +1166,33 @@ export function DeviceWorkspace({
               className="flex shrink-0 flex-col gap-2 border-t border-[var(--border)] pt-2"
             >
               {live.error ? (
-                <div
-                  role="alert"
+                <InlineAlert
+                  tone="danger"
+                  density="compact"
                   data-testid="device-live-error"
-                  className="space-y-1.5 rounded-lg bg-danger/10 p-2 text-xs text-danger"
+                  action={
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        isDisabled={busy}
+                        onPress={() => live.retry()}
+                      >
+                        <Trans>Retry live</Trans>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        isDisabled={busy}
+                        onPress={() => setSnapshotMode(true)}
+                      >
+                        <Trans>Use snapshots</Trans>
+                      </Button>
+                    </div>
+                  }
                 >
                   <p className="break-words">{live.error}</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      isDisabled={busy}
-                      onPress={() => live.retry()}
-                    >
-                      <Trans>Retry live</Trans>
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      isDisabled={busy}
-                      onPress={() => setSnapshotMode(true)}
-                    >
-                      <Trans>Use snapshots</Trans>
-                    </Button>
-                  </div>
-                </div>
+                </InlineAlert>
               ) : null}
 
               {foldAdvertised ? (

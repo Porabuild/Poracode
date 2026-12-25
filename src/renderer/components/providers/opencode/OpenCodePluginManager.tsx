@@ -1,9 +1,11 @@
 import { useEffect, useEffectEvent, useState } from "react";
-import { Button, Input, Label, TextField } from "@heroui/react";
+import { Button, Label, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { AgentPluginPackage, ManageAgentPluginsPayload } from "@/shared/contracts";
 import { agentEnvKey, type AgentEnv } from "@/shared/machines";
 import { ConfirmDialog, PixelLoader } from "@/renderer/components/common";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { LightballTabs } from "@/renderer/components/common/LightballTabs";
 import { readBridge } from "@/renderer/bridge";
 import { useAgentSettingsHost } from "@/renderer/components/providers/settings/AgentSettingsHostContext";
@@ -211,14 +213,7 @@ export function OpenCodePluginManager({ agentKind, env }: { agentKind: string; e
           </div>
         ) : null}
       </div>
-      {error ? (
-        <div
-          role="alert"
-          className="rounded-xl border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
-        >
-          {error}
-        </div>
-      ) : null}
+      {error ? <InlineAlert tone="danger">{error}</InlineAlert> : null}
       {tab === "installed" ? (
         <div role="tabpanel" aria-label={t`Installed`} className="space-y-3">
           {!loaded && busy ? (

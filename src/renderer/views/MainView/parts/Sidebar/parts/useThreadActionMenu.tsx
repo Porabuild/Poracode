@@ -8,7 +8,6 @@ import {
   FileDiff,
   FlaskConical,
   GitFork,
-  Loader2,
   MonitorUp,
   Pencil,
   PictureInPicture2,
@@ -21,6 +20,7 @@ import {
   Trash2,
   Workflow,
 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useLingui } from "@lingui/react/macro";
 import type { Project, Thread } from "@/shared/contracts";
 import { canForkThread } from "@/shared/threadFork";
@@ -177,7 +177,7 @@ export function useThreadActionMenu(props: {
       id: `action:${action.id}`,
       label: action.name,
       icon: isRunning ? (
-        <Loader2 className="size-3.5 animate-spin text-accent" aria-hidden />
+        <PixelLoader size="xs" className="text-accent" aria-hidden />
       ) : (
         resolveActionIcon(action.icon)
       ),

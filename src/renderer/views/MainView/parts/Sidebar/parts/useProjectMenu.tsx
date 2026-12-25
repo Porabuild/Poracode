@@ -2,7 +2,6 @@ import {
   EyeOff,
   FileDiff,
   GitFork,
-  Loader2,
   Play,
   Power,
   PowerOff,
@@ -13,6 +12,7 @@ import {
   Trash2,
   Workflow,
 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useLingui } from "@lingui/react/macro";
 import type { Project } from "@/shared/contracts";
 import type { ContextMenuEntry, ContextMenuItem } from "@/renderer/components/common/ContextMenu";
@@ -61,7 +61,7 @@ export function useProjectMenu(
       id: `action:${action.id}`,
       label: action.name,
       icon: isRunning ? (
-        <Loader2 className="size-3.5 animate-spin text-accent" aria-hidden />
+        <PixelLoader size="xs" className="text-accent" aria-hidden />
       ) : (
         resolveActionIcon(action.icon)
       ),

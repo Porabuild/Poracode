@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Button, ComboBox, ListBox, Modal, Tabs, toast } from "@heroui/react";
+import { Button, ComboBox, Label, ListBox, Modal, Tabs, toast } from "@heroui/react";
 import type { MessageDescriptor } from "@lingui/core";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Info } from "lucide-react";
@@ -7,7 +7,8 @@ import type { AgentInstanceConfig, AgentStatus } from "@/shared/contracts";
 import { MIN_CONTEXT_WINDOW_TOKENS, MAX_CONTEXT_WINDOW_TOKENS } from "@/shared/contextWindow";
 import { parseOllamaContextInput } from "@/shared/agents/ollamaContext";
 import { friendlyError } from "@/shared/messages";
-import { Input, Select } from "@/renderer/components/common";
+import { Select } from "@/renderer/components/common";
+import { Input } from "@/renderer/components/common/Input";
 import type { AgentSettingsHost } from "@/renderer/components/providers/settings/AgentSettingsHostContext";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import type { NativeAgentProfileSupport } from "./agentRegistryNative";
@@ -260,9 +261,9 @@ export function AgentProfileDialog(props: {
           </Modal.Header>
           <Modal.Body className="flex flex-col gap-3 p-4">
             <div className="flex flex-col gap-1">
-              <label htmlFor={nameId} className="text-[11px] font-medium text-muted">
+              <Label htmlFor={nameId}>
                 <Trans>Profile name</Trans>
-              </label>
+              </Label>
               <Input
                 ref={nameRef}
                 id={nameId}
@@ -578,7 +579,7 @@ export function AgentProfileDialog(props: {
           </Modal.Body>
           <Modal.Footer>
             <Button
-              className="flex-1 sm:flex-none"
+              className="flex-1 text-muted sm:flex-none"
               variant="ghost"
               isDisabled={saving}
               onPress={dismiss}
@@ -587,7 +588,7 @@ export function AgentProfileDialog(props: {
             </Button>
             <Button
               className="flex-1 sm:flex-none"
-              variant="primary"
+              variant="tertiary"
               isDisabled={!canCreate}
               isPending={saving}
               onPress={submit}

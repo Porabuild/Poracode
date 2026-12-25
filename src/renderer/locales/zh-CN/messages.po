@@ -17447,10 +17447,6 @@ msgstr "右"
 msgid "Right panel"
 msgstr "右面板"
 
-#: src/renderer/components/providers/UsageTooltipBody.tsx
-msgid "Right-click to switch ring"
-msgstr "右键点击以切换环"
-
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "Rocket"
 msgstr "火箭"

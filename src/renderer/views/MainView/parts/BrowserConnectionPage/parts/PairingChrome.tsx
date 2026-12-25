@@ -1,16 +1,17 @@
 import type { KeyboardEvent, ReactNode } from "react";
-import { Button, Drawer, Input } from "@heroui/react";
+import { Button, Drawer } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import {
   ChevronDown,
   ClipboardPaste,
   Download,
   Link2,
-  Loader2,
   MoreHorizontal,
   QrCode,
   SlidersHorizontal,
 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { isIosInstallBrowser, useCanInstall, promptInstall } from "@/renderer/pwa/install";
 import { QrScanner } from "@/renderer/components/common/QrScanner";
 import type { Pairing } from "../usePairing";
@@ -258,7 +259,7 @@ export function OtherWaysDrawer(props: {
                 isDisabled={!canSubmit}
                 onPress={submit}
               >
-                {props.pairing.busy ? <Loader2 className="size-4 animate-spin" /> : null}
+                {props.pairing.busy ? <PixelLoader size="sm" aria-hidden /> : null}
                 {props.pairing.busy ? <Trans>Pairing…</Trans> : <Trans>Connect</Trans>}
               </Button>
             </Drawer.Footer>
@@ -409,7 +410,7 @@ export function PairingUrlForm(props: {
         isDisabled={pairing.busy || props.value.trim().length === 0}
         onPress={submit}
       >
-        {pairing.busy ? <Loader2 className="size-4 animate-spin" /> : null}
+        {pairing.busy ? <PixelLoader size="sm" aria-hidden /> : null}
         {pairing.busy ? <Trans>Pairing…</Trans> : <Trans>Connect</Trans>}
       </Button>
     </div>

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Input, Label, Modal, TextField } from "@heroui/react";
+import { Label, Modal, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Button } from "@/renderer/components/common/Button";
 
@@ -63,7 +64,7 @@ export function WorkspaceNameDialog(props: {
             <Button slot="close" variant="ghost" className="text-muted">
               <Trans>Cancel</Trans>
             </Button>
-            <Button variant="primary" isDisabled={!canSubmit} onPress={submit}>
+            <Button variant="tertiary" isDisabled={!canSubmit} onPress={submit}>
               {mode === "create" ? <Trans>Create</Trans> : <Trans>Save</Trans>}
             </Button>
           </Modal.Footer>

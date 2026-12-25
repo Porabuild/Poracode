@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { CircleCheck, GitFork, Loader2, Play, Plus, Square, Trash2 } from "lucide-react";
+import { CircleCheck, GitFork, Play, Plus, Square, Trash2 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useLingui } from "@lingui/react/macro";
 import { useSortable } from "@dnd-kit/react/sortable";
 import type { Project } from "@/shared/contracts";
@@ -86,7 +87,7 @@ export function SidebarWorktreeGroup(props: {
       id: `action:${action.id}`,
       label: action.name,
       icon: isRunning ? (
-        <Loader2 className="size-3.5 animate-spin text-accent" aria-hidden />
+        <PixelLoader size="xs" className="text-accent" aria-hidden />
       ) : (
         resolveActionIcon(action.icon)
       ),

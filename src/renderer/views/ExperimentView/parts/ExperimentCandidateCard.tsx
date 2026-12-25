@@ -1,6 +1,7 @@
 import { ButtonGroup, Dropdown, Label, Tooltip } from "@heroui/react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
-import { ChevronDown, Crown, GitMerge, GitPullRequest, Loader2 } from "lucide-react";
+import { ChevronDown, Crown, GitMerge, GitPullRequest } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { ExperimentCandidate } from "@/shared/contracts";
 import { showGitReviewPanel } from "@/renderer/actions/panelActions";
 import { Button } from "@/renderer/components/common/Button";
@@ -117,9 +118,7 @@ export function ExperimentCandidateCard(props: {
           }}
         >
           <span className="flex items-center gap-1 font-medium tabular-nums">
-            {statsRefreshing ? (
-              <Loader2 className="size-2.5 animate-spin text-muted" aria-hidden />
-            ) : null}
+            {statsRefreshing ? <PixelLoader size="xxs" className="text-muted" aria-hidden /> : null}
             <span className="text-success">+{stats.insertions}</span>
             <span className="text-danger">−{stats.deletions}</span>
           </span>
@@ -162,7 +161,7 @@ export function ExperimentCandidateCard(props: {
                 isDisabled
                 isPending
               >
-                <Loader2 className="size-3.5 animate-spin" />
+                <PixelLoader size="xs" aria-hidden />
                 <Trans>Merge winner</Trans>
               </Button>
             ) : hasPullRequest ? (
@@ -201,7 +200,7 @@ export function ExperimentCandidateCard(props: {
                 onPress={props.onCreatePr}
               >
                 {props.isCreatingPr ? (
-                  <Loader2 className="size-3.5 animate-spin" />
+                  <PixelLoader size="xs" aria-hidden />
                 ) : (
                   <GitPullRequest className="size-3.5" />
                 )}

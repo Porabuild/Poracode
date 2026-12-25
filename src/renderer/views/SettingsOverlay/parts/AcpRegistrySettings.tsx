@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Input, Tooltip, toast } from "@heroui/react";
+import { Button, Tooltip, toast } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { RefreshCw, Search } from "lucide-react";
 import {
@@ -15,6 +16,7 @@ import { localMachineKey } from "@/shared/machines";
 import { friendlyError } from "@/shared/messages";
 import { isWindows, readBridge } from "@/renderer/bridge";
 import { PixelLoader } from "@/renderer/components/common";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
 import {
   distrosForAgentHost,
@@ -668,9 +670,9 @@ export function AcpRegistryPanel(props: {
       </div>
 
       {error ? (
-        <div className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
+        <InlineAlert tone="danger" className="text-sm">
           {error}
-        </div>
+        </InlineAlert>
       ) : null}
 
       {renderAgentList()}

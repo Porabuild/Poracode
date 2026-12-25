@@ -90,7 +90,7 @@ function WhatsNewBody() {
         <Button variant="ghost" className="text-muted" onPress={viewFullChangelog}>
           <Trans>View full changelog</Trans>
         </Button>
-        <Button variant="tertiary" className="!text-white" onPress={dismiss}>
+        <Button variant="tertiary" onPress={dismiss}>
           <Trans>Got it</Trans>
         </Button>
       </Modal.Footer>

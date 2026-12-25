@@ -69,9 +69,10 @@ function AddProjectForm({
   return (
     <ContentSurface className="flex flex-col gap-2 p-3">
       <Button
+        size="sm"
         variant="ghost"
         fullWidth
-        className={`${COMPACT_INPUT_CLASS} h-auto min-w-0 justify-start gap-2 text-left font-normal`}
+        className={`${COMPACT_INPUT_CLASS} min-w-0 justify-start gap-2 text-left font-normal`}
         aria-label={mode === "folder" ? t`Folder path on the server` : t`Parent folder`}
         isDisabled={!isOnline}
         onPress={() => setPicking(true)}

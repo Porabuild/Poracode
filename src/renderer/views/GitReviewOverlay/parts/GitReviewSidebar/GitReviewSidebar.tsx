@@ -12,7 +12,8 @@ import {
   PanelLeft,
   PanelLeftClose,
 } from "lucide-react";
-import { Button, Modal } from "@heroui/react";
+import { Button, Label, Modal, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type {
   GitBranchInfo,
@@ -958,35 +959,21 @@ export function GitReviewSidebar(props: {
                   </Modal.Header>
                   <Modal.Body className="p-4">
                     <div className="flex flex-col gap-3">
-                      <label
-                        htmlFor="git-add-remote-name"
-                        className="flex flex-col gap-1 text-xs text-muted"
-                      >
-                        <span>
+                      <TextField value={remoteName} onChange={setRemoteName}>
+                        <Label htmlFor="git-add-remote-name">
                           <Trans>Remote name</Trans>
-                        </span>
-                        <input
-                          id="git-add-remote-name"
-                          aria-label={t`Remote name`}
-                          className="h-8 rounded-md form-field px-2 text-xs text-foreground outline-none transition-colors placeholder:text-field-placeholder"
-                          value={remoteName}
-                          onChange={(event) => setRemoteName(event.target.value)}
-                        />
-                      </label>
-                      <label
-                        htmlFor="git-add-remote-url"
-                        className="flex flex-col gap-1 text-xs text-muted"
-                      >
-                        <span>
+                        </Label>
+                        <Input id="git-add-remote-name" aria-label={t`Remote name`} size="sm" />
+                      </TextField>
+                      <TextField value={remoteUrl} onChange={setRemoteUrl}>
+                        <Label htmlFor="git-add-remote-url">
                           <Trans>Remote URL</Trans>
-                        </span>
-                        <input
+                        </Label>
+                        <Input
                           id="git-add-remote-url"
                           aria-label={t`Remote URL`}
-                          className="h-8 rounded-md form-field px-2 text-xs text-foreground outline-none transition-colors placeholder:text-field-placeholder"
+                          size="sm"
                           placeholder="git@github.com:owner/repo.git"
-                          value={remoteUrl}
-                          onChange={(event) => setRemoteUrl(event.target.value)}
                           onKeyDown={(event) => {
                             if (event.key === "Enter") {
                               event.preventDefault();
@@ -994,7 +981,7 @@ export function GitReviewSidebar(props: {
                             }
                           }}
                         />
-                      </label>
+                      </TextField>
                     </div>
                   </Modal.Body>
                   <Modal.Footer>

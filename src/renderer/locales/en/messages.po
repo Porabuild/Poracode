@@ -17448,10 +17448,6 @@ msgstr "Right"
 msgid "Right panel"
 msgstr "Right panel"
 
-#: src/renderer/components/providers/UsageTooltipBody.tsx
-msgid "Right-click to switch ring"
-msgstr "Right-click to switch ring"
-
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "Rocket"
 msgstr "Rocket"

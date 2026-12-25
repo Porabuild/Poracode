@@ -1,5 +1,6 @@
 import { useId, useState, type KeyboardEvent } from "react";
-import { Button, Modal, TextArea } from "@heroui/react";
+import { Button, Modal } from "@heroui/react";
+import { TextArea } from "@/renderer/components/common/TextArea";
 import { useLingui } from "@lingui/react/macro";
 import { plural } from "@lingui/core/macro";
 import { Plus } from "lucide-react";

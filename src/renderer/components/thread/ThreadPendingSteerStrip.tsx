@@ -1,4 +1,5 @@
-import { Loader2, Send, X } from "lucide-react";
+import { Send, X } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { stripCanvasAreaHeaders } from "@/shared/canvasAreaPrompt";
 import type { PendingSteerState } from "@/shared/contracts";
@@ -39,7 +40,7 @@ export function ThreadPendingSteerStrip(props: ThreadPendingSteerStripProps) {
         title={t`Pending steer`}
         countLabel={
           <>
-            <Loader2 className="size-3 animate-spin" />
+            <PixelLoader size="xxs" aria-hidden />
             <Trans>waiting for agent to stop</Trans>
           </>
         }

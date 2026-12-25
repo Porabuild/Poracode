@@ -17448,10 +17448,6 @@ msgstr "Phải"
 msgid "Right panel"
 msgstr "Bảng bên phải"
 
-#: src/renderer/components/providers/UsageTooltipBody.tsx
-msgid "Right-click to switch ring"
-msgstr "Nhấp chuột phải để đổi vòng"
-
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "Rocket"
 msgstr "Tên lửa"

@@ -89,7 +89,8 @@ const dropdownMenuHandlers = vi.hoisted(() => ({
   targetBranch: null as ((keys: Set<string>) => void) | null,
 }));
 
-vi.mock("@heroui/react", () => {
+vi.mock("@heroui/react", async () => {
+  const { createContext, useContext } = await import("react");
   function Button(props: {
     children?: ReactNode | ((state: { isPending: boolean }) => ReactNode);
     className?: string;
@@ -211,18 +212,66 @@ vi.mock("@heroui/react", () => {
     Marks: Wrapper,
   });
 
+  const TextFieldContext = createContext<{
+    value?: string;
+    onChange?: (value: string) => void;
+  } | null>(null);
+
+  function TextField(props: {
+    children?: ReactNode;
+    value?: string;
+    onChange?: (value: string) => void;
+  }) {
+    return (
+      <TextFieldContext.Provider
+        value={{
+          ...(props.value !== undefined ? { value: props.value } : {}),
+          ...(props.onChange ? { onChange: props.onChange } : {}),
+        }}
+      >
+        <div>{props.children}</div>
+      </TextFieldContext.Provider>
+    );
+  }
+
+  function MockInput(props: {
+    id?: string;
+    "aria-label"?: string;
+    placeholder?: string;
+    value?: string;
+    onChange?: (event: React.ChangeEvent<HTMLInputElement>) => void;
+    onKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => void;
+  }) {
+    const ctx = useContext(TextFieldContext);
+    const value = props.value ?? ctx?.value;
+    return (
+      <input
+        id={props.id}
+        aria-label={props["aria-label"]}
+        placeholder={props.placeholder}
+        value={value}
+        onChange={(event) => {
+          props.onChange?.(event);
+          ctx?.onChange?.(event.target.value);
+        }}
+        onKeyDown={props.onKeyDown}
+      />
+    );
+  }
+
   return {
     AlertDialog,
     Modal,
     Popover,
     Slider,
+    TextField,
     Button,
     ButtonGroup,
     Dropdown,
-    Input: (props: { placeholder?: string; value?: string }) => (
-      <input placeholder={props.placeholder} defaultValue={props.value} />
+    Input: MockInput,
+    Label: (props: { children: ReactNode; htmlFor?: string }) => (
+      <label htmlFor={props.htmlFor}>{props.children}</label>
     ),
-    Label: (props: { children: ReactNode }) => <span>{props.children}</span>,
     Link: Button,
     ListBox,
     SearchField,

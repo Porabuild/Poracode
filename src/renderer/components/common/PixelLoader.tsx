@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "@/renderer/i18n/i18n";
 
 // 3×3 pixel grid:
 // 0 1 2
@@ -78,6 +79,12 @@ export interface PixelLoaderProps {
   isAnimated?: boolean;
   className?: string;
   style?: React.CSSProperties;
+  /** Accessible label for standalone loaders. Ignored when `aria-hidden` is true. */
+  "aria-label"?: string;
+  /** Hide from assistive tech when adjacent text already describes the loading state. */
+  "aria-hidden"?: boolean | "true" | "false";
+  /** Accessible role for standalone loaders. Defaults to `"img"`. */
+  role?: "img" | "status";
 }
 
 const MIN_FRAME_MS = 80;
@@ -205,8 +212,10 @@ export function PixelLoader({
   isAnimated = true,
   className,
   style,
+  "aria-label": ariaLabel,
+  "aria-hidden": ariaHidden,
+  role = "img",
 }: PixelLoaderProps) {
-  const { t } = useLingui();
   const [chosen] = useState(pattern ?? SESSION_PATTERN);
   const speedMultiplier = PATTERN_SPEED_MULTIPLIERS[chosen] ?? 1;
   const frameMs = Math.max(MIN_FRAME_MS, Math.round(speed * speedMultiplier));
@@ -237,13 +246,16 @@ export function PixelLoader({
     "--pixel-loader-color": fill,
   } as React.CSSProperties;
 
+  const hidden = ariaHidden === true || ariaHidden === "true";
+
   return (
     <span
       className={mergedClass}
       style={customStyle}
       data-pattern={chosen}
-      aria-label={t`Loading`}
-      role="img"
+      {...(hidden
+        ? { "aria-hidden": true }
+        : { "aria-label": ariaLabel ?? i18n._(msg`Loading`), role })}
     >
       {Array.from({ length: 9 }, (_, i) => (
         <span key={i} className={`poracode-pixel-loader__cell poracode-pixel-loader__cell--${i}`} />

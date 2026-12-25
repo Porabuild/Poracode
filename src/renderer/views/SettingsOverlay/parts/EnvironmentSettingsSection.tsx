@@ -1,7 +1,8 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { InfoTooltip } from "@/renderer/components/common/InfoTooltip";
 import { useEffect, useState, type ReactNode } from "react";
-import { Button, Input, Modal, toast } from "@heroui/react";
+import { Button, Modal, toast } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import {
   Check,
@@ -9,7 +10,6 @@ import {
   Cloud,
   GitBranch,
   Link2,
-  Loader2,
   Pencil,
   Plug,
   PlugZap,
@@ -19,6 +19,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import {
   environmentScopesSatisfied,
   type EnvironmentPublicProjection,
@@ -196,6 +197,7 @@ function EnvironmentForm(props: {
   return (
     <div className="flex flex-col gap-2">
       <Input
+        size="sm"
         className={COMPACT_INPUT_CLASS}
         aria-label={t`Environment name`}
         placeholder={t`Environment name`}
@@ -203,6 +205,7 @@ function EnvironmentForm(props: {
         onChange={(event) => setDraft({ ...draft, label: event.currentTarget.value })}
       />
       <Input
+        size="sm"
         className={COMPACT_INPUT_CLASS}
         aria-label={t`SSH target`}
         placeholder={t`user@host`}
@@ -213,6 +216,7 @@ function EnvironmentForm(props: {
       />
       <div className="flex gap-2">
         <Input
+          size="sm"
           className={COMPACT_INPUT_CLASS}
           aria-label={t`SSH port`}
           placeholder={t`Port`}
@@ -221,6 +225,7 @@ function EnvironmentForm(props: {
           onChange={(event) => setDraft({ ...draft, port: event.currentTarget.value })}
         />
         <Input
+          size="sm"
           className={COMPACT_INPUT_CLASS}
           aria-label={t`Host credential reference`}
           placeholder={t`Host credential reference (optional)`}
@@ -237,7 +242,7 @@ function EnvironmentForm(props: {
           isDisabled={props.busy || !draft.label.trim() || !draft.target.trim()}
           onPress={() => props.onSubmit(draft)}
         >
-          {props.busy ? <Loader2 className="size-4 animate-spin" /> : null}
+          {props.busy ? <PixelLoader size="sm" aria-hidden /> : null}
           {props.submitLabel}
         </Button>
         <Button variant="ghost" size="sm" isDisabled={props.busy} onPress={props.onCancel}>
@@ -595,7 +600,7 @@ export function EnvironmentSettingsSection(props: {
 
       {controller.status === "loading" && controller.environments.length === 0 ? (
         <div className="flex items-center gap-2 text-xs text-muted">
-          <Loader2 className="size-3.5 animate-spin" />
+          <PixelLoader size="xs" aria-hidden />
           <Trans>Loading environments…</Trans>
         </div>
       ) : null}
@@ -746,6 +751,7 @@ export function EnvironmentSettingsSection(props: {
                 </Trans>
               </p>
               <Input
+                size="sm"
                 className={COMPACT_INPUT_CLASS}
                 aria-label={t`Legacy connection id`}
                 placeholder={t`Legacy connection id`}
@@ -810,7 +816,7 @@ function ConfirmDialog(props: {
             <div className="text-xs text-muted">{props.body}</div>
             <div className="flex items-center gap-2">
               <Button variant="danger" size="sm" isDisabled={props.busy} onPress={props.onConfirm}>
-                {props.busy ? <Loader2 className="size-4 animate-spin" /> : null}
+                {props.busy ? <PixelLoader size="sm" aria-hidden /> : null}
                 {props.confirmLabel}
               </Button>
               <Button variant="ghost" size="sm" isDisabled={props.busy} onPress={props.onCancel}>

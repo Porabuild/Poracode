@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Modal, Input, Label, TextField } from "@heroui/react";
+import { Modal, Label, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Button } from "@/renderer/components/common/Button";
 import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
@@ -81,11 +82,16 @@ export function RemoteMcpOauthDialog(props: {
             ) : null}
           </Modal.Body>
           <Modal.Footer>
-            <Button variant="ghost" isDisabled={busy} onPress={props.onClose}>
+            <Button
+              variant="ghost"
+              className="text-muted"
+              isDisabled={busy}
+              onPress={props.onClose}
+            >
               <Trans>Cancel</Trans>
             </Button>
             <Button
-              variant="primary"
+              variant="tertiary"
               isPending={busy}
               isDisabled={!callback.trim()}
               onPress={() => void submit()}

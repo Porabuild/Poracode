@@ -211,12 +211,12 @@ export function WelcomeOverlay() {
                   fullWidth
                   size="lg"
                   variant="tertiary"
-                  className="poracode-welcome-button h-12 justify-center gap-2 !text-white"
+                  className="poracode-welcome-button h-12 justify-center gap-2"
                   onPress={handleAskQuestion}
                 >
                   <MessageSquareText className="size-4" />
                   <Trans>Ask Question</Trans>
-                  <span className="rounded-full bg-white/12 px-1.5 py-0.5 text-[10px] leading-none text-white/90">
+                  <span className="rounded-full bg-foreground/10 px-1.5 py-0.5 text-[10px] leading-none text-foreground/85">
                     <Trans>Home</Trans>
                   </span>
                 </Button>
@@ -225,7 +225,7 @@ export function WelcomeOverlay() {
                     fullWidth
                     size="lg"
                     variant="tertiary"
-                    className="poracode-welcome-button h-12 justify-center gap-2 !text-white"
+                    className="poracode-welcome-button h-12 justify-center gap-2"
                   >
                     <FolderPlus className="size-4" />
                     <Trans>Add Project</Trans>
@@ -237,7 +237,7 @@ export function WelcomeOverlay() {
                 fullWidth
                 size="lg"
                 variant="tertiary"
-                className="poracode-welcome-button h-12 justify-center gap-2 !text-white sm:col-span-2"
+                className="poracode-welcome-button h-12 justify-center gap-2 sm:col-span-2"
                 onPress={handleConnectRemote}
               >
                 <Server className="size-4" />

@@ -8,6 +8,7 @@ import type {
   Project,
 } from "@/shared/contracts";
 import { SidebarButton } from "@/renderer/components/common";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import {
   overlaySidebarColumnClass,
   overlaySidebarSurfaceClass,
@@ -179,9 +180,9 @@ export function GitHubActionsSidebar(props: {
           </nav>
 
           {!props.loading && workflows.length === 0 ? (
-            <p className="px-2 py-8 text-center text-xs text-muted">
+            <EmptyState density="compact">
               <Trans>No active workflows found.</Trans>
-            </p>
+            </EmptyState>
           ) : null}
         </div>
 

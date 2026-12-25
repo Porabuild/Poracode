@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Spinner, Toast, toast as heroToast, type ToastContentValue } from "@heroui/react";
+import { Toast, toast as heroToast, type ToastContentValue } from "@heroui/react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { msg } from "@lingui/core/macro";
 import { Check, Copy } from "lucide-react";
 import { i18n } from "@/renderer/i18n/i18n";
@@ -200,7 +201,7 @@ export function AppToastProvider() {
             ) : null}
             {indicator === null ? null : (
               <Toast.Indicator variant={variant}>
-                {isLoading ? <Spinner color="current" size="sm" /> : indicator}
+                {isLoading ? <PixelLoader size="sm" aria-hidden /> : indicator}
               </Toast.Indicator>
             )}
             <Toast.Content className="lc-toast__content">

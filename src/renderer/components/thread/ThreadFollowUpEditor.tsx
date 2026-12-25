@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { TextArea } from "@heroui/react";
+import { TextArea } from "@/renderer/components/common/TextArea";
 import { useLingui } from "@lingui/react/macro";
 import type { PendingSteerState, PromptSegment } from "@/shared/contracts";
 import { attachmentFileName, inlinePromptSegmentText } from "@/shared/promptContent";

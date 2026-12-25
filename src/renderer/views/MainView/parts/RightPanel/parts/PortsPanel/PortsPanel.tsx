@@ -1,12 +1,12 @@
 import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { Button, Input, toast } from "@heroui/react";
+import { Button, toast } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import {
   Copy,
   Ellipsis,
   ExternalLink,
-  Loader2,
   Network,
   Plug,
   PlugZap,
@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Unplug,
 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { ActivePortForward, DetectedPort } from "@/shared/remote";
 import { isRemoteTransportFailure, RemoteClientError } from "@/shared/remote/client";
 import { friendlyError } from "@/shared/messages";
@@ -68,7 +69,7 @@ function DetectedPortRow(props: {
         isDisabled={props.busy}
         icon={
           props.busy ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin" />
+            <PixelLoader size="xs" aria-hidden />
           ) : (
             <Plug className="size-3.5 shrink-0" />
           )
@@ -91,7 +92,7 @@ function DetectedPortRow(props: {
         ) : null}
       </span>
       <span className="m-thread-row__side">
-        {props.busy ? <Loader2 className="size-4 animate-spin" /> : null}
+        {props.busy ? <PixelLoader size="sm" aria-hidden /> : null}
       </span>
     </button>
   );
@@ -115,7 +116,7 @@ function ActiveForwardRow(props: {
         density="compact"
         icon={
           props.opening ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin" />
+            <PixelLoader size="xs" aria-hidden />
           ) : (
             <PlugZap className="size-3.5 shrink-0" />
           )
@@ -152,7 +153,7 @@ function ActiveForwardRow(props: {
         {...longPressHandlers}
       >
         {props.opening ? (
-          <Loader2 className="size-4 shrink-0 animate-spin text-muted" />
+          <PixelLoader size="sm" className="text-muted" aria-hidden />
         ) : (
           <PlugZap className="size-4 shrink-0 text-muted" />
         )}
@@ -481,7 +482,7 @@ function ForwardedPortsPanel() {
           />
         ) : loading && !loaded ? (
           <EmptyState
-            icon={<Loader2 className="size-5 animate-spin" />}
+            icon={<PixelLoader size="md" aria-hidden />}
             title={<Trans>Looking for dev servers…</Trans>}
           />
         ) : (
@@ -543,7 +544,7 @@ function ForwardedPortsPanel() {
           isDisabled={!canUse || loading}
           onPress={() => load()}
         >
-          {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+          {loading ? <PixelLoader size="sm" aria-hidden /> : <RefreshCw className="size-4" />}
         </MobileCircleButton>
       ) : null}
 

@@ -63,4 +63,17 @@ describe("PixelLoader", () => {
     expect(css).toContain("html[data-app-unfocused]");
     expect(css).toContain("animation-play-state: paused;");
   });
+
+  it("supports custom aria-label, role=status, decorative aria-hidden, and rendering without I18nProvider", () => {
+    const { rerender } = render(<PixelLoader pattern="waveLR" aria-label="Loading runs" />);
+    expect(screen.getByRole("img", { name: "Loading runs" })).toBeInTheDocument();
+
+    rerender(<PixelLoader pattern="waveLR" role="status" aria-label="Host restarting" />);
+    expect(screen.getByRole("status", { name: "Host restarting" })).toBeInTheDocument();
+
+    rerender(<PixelLoader pattern="waveLR" aria-hidden />);
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(document.querySelector(".poracode-pixel-loader")).toHaveAttribute("aria-hidden", "true");
+  });
 });

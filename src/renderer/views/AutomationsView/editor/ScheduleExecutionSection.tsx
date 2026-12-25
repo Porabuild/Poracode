@@ -1,7 +1,9 @@
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { ScheduleFormRow as ExecutionRow, SCHEDULE_CONTROL_WIDTH } from "./ScheduleFormRow";
 import type { ReactNode } from "react";
-import { Disclosure, Input, TextArea, TextField } from "@heroui/react";
+import { Disclosure, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
+import { TextArea } from "@/renderer/components/common/TextArea";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Thread } from "@/shared/contracts";
 import { Select, ToggleSwitch } from "@/renderer/components/common";

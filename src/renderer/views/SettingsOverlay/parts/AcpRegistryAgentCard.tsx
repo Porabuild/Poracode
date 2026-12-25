@@ -240,8 +240,7 @@ export function AcpRegistryAgentCard(props: {
                   ) : null}
                   <Button
                     size="sm"
-                    variant="tertiary"
-                    className="text-danger hover:bg-danger hover:text-white"
+                    variant="danger-soft"
                     isPending={props.isAgentPending}
                     isDisabled={!props.isMachineOnline}
                     onPress={() => props.onRemove(agent.id)}

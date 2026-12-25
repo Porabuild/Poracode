@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Button, TextArea } from "@heroui/react";
+import { Button } from "@heroui/react";
+import { TextArea } from "@/renderer/components/common/TextArea";
 import { DiffView, SplitSide, type DiffFile, type DiffViewProps } from "@git-diff-view/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { parseDraftProjectId } from "@/shared/paneId";

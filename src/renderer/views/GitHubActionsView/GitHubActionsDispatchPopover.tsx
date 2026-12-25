@@ -1,7 +1,9 @@
 import { type ReactNode, useState } from "react";
-import { Button, Checkbox, Description, Input, Label, TextField } from "@heroui/react";
+import { Button, Checkbox, Description, Label, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { ChevronDown, GitBranch, LoaderCircle, Play } from "lucide-react";
+import { ChevronDown, GitBranch, Play } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { GitHubActionsWorkflow, GitHubActionsWorkflowDefinition } from "@/shared/contracts";
 import { BranchSelector, Select } from "@/renderer/components/common";
 import {
@@ -160,7 +162,7 @@ export function GitHubActionsDispatchPopover(props: {
         ) : null}
         {props.isDefinitionLoading ? (
           <div className="flex items-center gap-2 py-5 text-xs text-muted">
-            <LoaderCircle className="size-4 animate-spin" />
+            <PixelLoader size="sm" aria-hidden />
             <Trans>Loading workflow inputs</Trans>
           </div>
         ) : !props.definition ? (
@@ -258,11 +260,7 @@ export function GitHubActionsDispatchPopover(props: {
         >
           {({ isPending }) => (
             <>
-              {isPending ? (
-                <LoaderCircle className="size-4 animate-spin" />
-              ) : (
-                <Play className="size-4" />
-              )}
+              {isPending ? <PixelLoader size="sm" aria-hidden /> : <Play className="size-4" />}
               <Trans>Run</Trans>
             </>
           )}

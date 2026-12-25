@@ -2,7 +2,8 @@ import { sidebarThreadChoices } from "./sidebarChoices";
 import { SIDEBAR_VERSION_MISMATCH, takeOverSidebarConnection } from "./autoConnect";
 import { startSidebarConnection, useSidebarConnection } from "./sidebarConnection";
 import { useEffect, useState } from "react";
-import { Button, Spinner } from "@heroui/react";
+import { Button } from "@heroui/react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { Trans } from "@lingui/react/macro";
 import { isHomeProject } from "@/shared/homeScope";
 import { ChatSidebarHeader } from "./ChatSidebarHeader";
@@ -131,7 +132,7 @@ export function ChatSidebarView() {
                   <ChatSidebarDraft key={`${serverKey}:${draftEpoch}`} projectId={projectId} />
                 ) : (
                   <div className="flex h-full items-center justify-center">
-                    <Spinner size="sm" />
+                    <PixelLoader size="sm" />
                   </div>
                 )}
               </main>

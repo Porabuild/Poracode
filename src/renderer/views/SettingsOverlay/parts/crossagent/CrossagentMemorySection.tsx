@@ -1,6 +1,7 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useState } from "react";
-import { Button, Input, Popover, toast } from "@heroui/react";
+import { Button, Popover, toast } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { Pencil, Plus, Trash2, X } from "lucide-react";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
@@ -204,7 +205,8 @@ function TagEditor(props: {
           <div className="flex items-center gap-2">
             <Input
               aria-label={t`Add tag`}
-              className="flex-1 rounded-md border border-border bg-transparent px-2 py-1 text-xs text-foreground placeholder:text-muted outline-none"
+              size="sm"
+              className="flex-1 text-xs"
               placeholder={t`Add tag...`}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}

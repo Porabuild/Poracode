@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Input, TextField } from "@heroui/react";
+import { Button, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { RotateCw, X } from "lucide-react";
 import { readBridge } from "@/renderer/bridge";

@@ -19,6 +19,7 @@ import {
 } from "@/renderer/components/layout/sidebarChrome";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { SidebarButton } from "@/renderer/components/common";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
 import { isDevApp, isRemoteSession, isWindows } from "@/renderer/bridge";
 import { useSettingsNavigation } from "./settingsNavigation";
@@ -295,7 +296,7 @@ export function SettingsSidebar(props: {
           {query !== "" ? (
             <div className="space-y-0.5">
               {searchRows.length === 0 ? (
-                <p className="px-3 py-6 text-center text-sm text-muted">{t`No results`}</p>
+                <EmptyState density="compact">{t`No results`}</EmptyState>
               ) : (
                 searchRows.map((row) =>
                   row.kind === "section" ? (

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { RefreshCw, Sparkles } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { Button } from "@/renderer/components/common";
 import { buildProviderModelMenuProviders } from "@/renderer/components/thread/buildModelPickerControls";
@@ -296,7 +297,7 @@ function MemorySettingsView(
       ) : memory === undefined ? (
         loadingPairedSettings ? (
           <div role="status" className="flex items-center gap-2 text-xs text-muted">
-            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            <PixelLoader size="xs" aria-hidden="true" />
             <Trans>Loading memory settings…</Trans>
           </div>
         ) : (
@@ -353,9 +354,7 @@ function MemorySettingsView(
                         .finally(() => setUndoing(false));
                     }}
                   >
-                    {undoing ? (
-                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                    ) : null}
+                    {undoing ? <PixelLoader size="xs" aria-hidden="true" /> : null}
                     {undoing ? <Trans>Undoing…</Trans> : <Trans>Undo</Trans>}
                   </Button>
                 ) : null}
@@ -458,7 +457,7 @@ function MemorySettingsView(
                   }}
                 >
                   {dreaming ? (
-                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    <PixelLoader size="xs" aria-hidden="true" />
                   ) : (
                     <Sparkles className="size-3.5" aria-hidden="true" />
                   )}
@@ -470,7 +469,7 @@ function MemorySettingsView(
           {activeProgressText ? (
             <div role="status" aria-live="polite" className="space-y-1.5 pt-0.5">
               <div className="flex items-center gap-2 text-xs text-muted">
-                <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                <PixelLoader size="xs" aria-hidden="true" />
                 <span>{activeProgressText}</span>
               </div>
               {syncProgressFraction !== null ? (

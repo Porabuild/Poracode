@@ -1,4 +1,5 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { memo } from "react";
 import { AlertDialog, Checkbox, Tooltip } from "@heroui/react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
@@ -94,7 +95,7 @@ export const RevertCheckpointDialog = memo(function RevertCheckpointDialog(props
               </ContentSurface>
             ) : null}
             {props.checkpointGuard.hasSharedTree ? (
-              <div className="mt-2 rounded-lg border border-warning-soft-foreground/20 bg-warning-soft/60 px-2.5 py-2 text-xs leading-5 text-warning-soft-foreground">
+              <InlineAlert tone="warning" density="compact" className="mt-2 leading-5">
                 {props.checkpointGuard.sharedThreadCount === 1 ? (
                   <Trans>
                     Another chat uses this same tree. File restore could overwrite that chat&apos;s
@@ -106,12 +107,12 @@ export const RevertCheckpointDialog = memo(function RevertCheckpointDialog(props
                     other="# other chats use this same tree. File restore could overwrite their changes."
                   />
                 )}
-              </div>
+              </InlineAlert>
             ) : null}
             {props.errorMessage ? (
-              <div className="mt-2 rounded-lg border border-danger-soft-foreground/20 bg-danger-soft/60 px-2.5 py-2 text-xs leading-5 text-danger-soft-foreground">
+              <InlineAlert tone="danger" density="compact" className="mt-2 leading-5">
                 {props.errorMessage}
-              </div>
+              </InlineAlert>
             ) : null}
             <div className="mt-2">
               <Checkbox isSelected={props.dontAskAgain} onChange={props.onDontAskAgainChange}>

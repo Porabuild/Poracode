@@ -236,8 +236,7 @@ export function PluginDetail(props: {
               ) : canUninstallPlugin(plugin) ? (
                 <Button
                   size="sm"
-                  variant="tertiary"
-                  className="text-danger transition-colors hover:bg-danger hover:text-white"
+                  variant="danger-soft"
                   onPress={() => void uninstallPlugin(plugin)}
                 >
                   <Trans>Uninstall</Trans>

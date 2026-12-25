@@ -1,5 +1,6 @@
 import { useEffect } from "react";
-import { Button, Spinner, toast } from "@heroui/react";
+import { Button, toast } from "@heroui/react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useLingui } from "@lingui/react/macro";
 import { Download } from "lucide-react";
 import { RemoteClientError } from "@/shared/remote/client";
@@ -74,7 +75,7 @@ export function RemoteHostUpdateDock({ desktopId }: { readonly desktopId: string
         title={title}
         actions={
           isInstalling ? (
-            <Spinner size="sm" color="current" aria-label={title} />
+            <PixelLoader size="sm" role="status" aria-label={title} />
           ) : status?.type === "downloaded" ? (
             <Button size="sm" variant="ghost" isDisabled={busy || !isOnline} onPress={install}>
               {t`Install and restart`}

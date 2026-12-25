@@ -1,6 +1,7 @@
 import { Button, SearchField } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { ChevronRight, CornerLeftUp, File, Folder, House, Loader2 } from "lucide-react";
+import { ChevronRight, CornerLeftUp, File, Folder, House } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { BottomSheet } from "@/renderer/components/common/BottomSheet";
 import { useHostFolderBrowser } from "@/renderer/hooks/useHostFolderBrowser";
 
@@ -60,7 +61,7 @@ export function MobileHostFolderPicker(props: {
         <div className="min-h-0 flex-1 overflow-y-auto">
           {loading ? (
             <div className="flex min-h-40 items-center justify-center gap-2 text-xs text-muted">
-              <Loader2 className="size-4 animate-spin" />
+              <PixelLoader size="sm" aria-hidden />
               <Trans>Loading…</Trans>
             </div>
           ) : error ? (

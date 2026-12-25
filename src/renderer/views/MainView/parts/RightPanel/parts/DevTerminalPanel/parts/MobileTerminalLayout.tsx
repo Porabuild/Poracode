@@ -1,6 +1,7 @@
 import { useRef, type CSSProperties, type ReactNode } from "react";
 import { useLingui } from "@lingui/react/macro";
-import { Loader2, Play, Plus, X } from "lucide-react";
+import { Play, Plus, X } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { TerminalSize } from "@/shared/contracts";
 import { useKeyboardOffset } from "@/renderer/components/mobileComposer/useKeyboardOffset";
 import { useDevTerminalStore, type DevTerminalTab } from "@/renderer/state/devTerminalStore";
@@ -107,10 +108,7 @@ export function MobileTerminalLayout(props: {
                       </span>
                       {tab.runActionId ? (
                         runningTabs[tab.id] ? (
-                          <Loader2
-                            className="size-3 shrink-0 animate-spin text-accent"
-                            aria-hidden
-                          />
+                          <PixelLoader size="xxs" className="text-accent" aria-hidden />
                         ) : (
                           <Play className="size-3 shrink-0 text-accent" aria-hidden />
                         )

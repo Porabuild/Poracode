@@ -1,5 +1,6 @@
 import { Code, Eye, Maximize2, Save, X } from "lucide-react";
-import { Spinner, Tooltip } from "@heroui/react";
+import { Tooltip } from "@heroui/react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { readBridge } from "@/renderer/bridge";
@@ -79,7 +80,7 @@ export function EditorToolbar(props: {
               aria-busy={saving}
               onClick={onSave}
             >
-              {saving ? <Spinner size="sm" /> : <Save className="size-3.5" />}
+              {saving ? <PixelLoader size="xs" aria-hidden /> : <Save className="size-3.5" />}
             </button>
           </Tooltip.Trigger>
           <Tooltip.Content placement="bottom">

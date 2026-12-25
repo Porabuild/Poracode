@@ -1,6 +1,8 @@
 import { AlertTriangle } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { PixelLoader } from "@/renderer/components/common";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { usePrMergeReadiness } from "@/renderer/hooks/usePrMergeReadiness";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { reviewCacheMatchesSource } from "@/renderer/utils/forgeReviews";
@@ -41,21 +43,19 @@ export function SummaryTab() {
   const removal = details?.mergeQueueRemoval;
   const removalBanner =
     removal && !details?.isInMergeQueue ? (
-      <div
-        role="status"
-        className="flex items-center gap-2 rounded-4xl border border-warning/25 bg-warning/[0.08] px-3.5 py-2.5 text-xs font-medium text-warning"
+      <InlineAlert
+        tone="warning"
+        icon={<AlertTriangle className="size-3.5" />}
+        className="font-medium"
       >
-        <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
-        <span>
-          {normalizeMergeQueueRemovalReason(removal.reason) === "checks-failed" ? (
-            <Trans>Removed from merge queue: checks failed</Trans>
-          ) : normalizeMergeQueueRemovalReason(removal.reason) === "merge-conflict" ? (
-            <Trans>Removed from merge queue: merge conflict</Trans>
-          ) : (
-            <Trans>Removed from merge queue</Trans>
-          )}
-        </span>
-      </div>
+        {normalizeMergeQueueRemovalReason(removal.reason) === "checks-failed" ? (
+          <Trans>Removed from merge queue: checks failed</Trans>
+        ) : normalizeMergeQueueRemovalReason(removal.reason) === "merge-conflict" ? (
+          <Trans>Removed from merge queue: merge conflict</Trans>
+        ) : (
+          <Trans>Removed from merge queue</Trans>
+        )}
+      </InlineAlert>
     ) : null;
   const stackSection =
     stack && stack.layers.length > 1 ? (
@@ -87,9 +87,9 @@ export function SummaryTab() {
     return scope.loadError ? (
       <PrLoadError message={scope.loadError} onRetry={scope.reload} />
     ) : scope.contentReady ? (
-      <p className="px-6 py-8 text-center text-xs text-muted/60">
+      <EmptyState>
         <Trans>This pull request could not be loaded.</Trans>
-      </p>
+      </EmptyState>
     ) : (
       <div className={`flex items-center justify-center ${flow ? "min-h-48" : "h-full"}`}>
         <PixelLoader size="md" />

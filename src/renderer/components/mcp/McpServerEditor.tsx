@@ -1,14 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
-import {
-  Description,
-  FieldError,
-  Input,
-  Label,
-  Modal,
-  Tabs,
-  TextArea,
-  TextField,
-} from "@heroui/react";
+import { Description, FieldError, Label, Modal, Tabs, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
+import { TextArea } from "@/renderer/components/common/TextArea";
 import { ChevronDown } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { DEFAULT_MCP_SERVER_TIMEOUT_MS, type McpServer } from "@/shared/contracts";
@@ -417,10 +410,10 @@ export function McpServerEditor(props: {
           </Modal.Body>
 
           <Modal.Footer>
-            <Button variant="ghost" size="sm" onPress={props.onCancel}>
+            <Button variant="ghost" size="sm" className="text-muted" onPress={props.onCancel}>
               <Trans>Cancel</Trans>
             </Button>
-            <Button variant="tertiary" size="sm" className="text-white" onPress={save}>
+            <Button variant="tertiary" size="sm" onPress={save}>
               {props.server ? <Trans>Save</Trans> : <Trans>Add</Trans>}
             </Button>
           </Modal.Footer>

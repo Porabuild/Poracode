@@ -1,4 +1,5 @@
-import { ImageOff, Loader2 } from "lucide-react";
+import { ImageOff } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useLingui } from "@lingui/react/macro";
 import { lightboxBarClass } from "./ImageLightboxChrome";
 
@@ -13,7 +14,7 @@ export function ImageLightboxOriginalStatus({ status }: { status: "loading" | "u
     <span className={`${lightboxBarClass} poracode-image-lightbox__status`} aria-live="polite">
       {status === "loading" ? (
         <>
-          <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+          <PixelLoader size="xs" aria-hidden />
           {t`Loading full resolution…`}
         </>
       ) : (

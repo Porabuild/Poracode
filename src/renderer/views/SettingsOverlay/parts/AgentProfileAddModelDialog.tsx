@@ -2,7 +2,7 @@ import { useRef, useState, type Key, type RefObject } from "react";
 import { Button, Modal, Tabs } from "@heroui/react";
 import { Info } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Input } from "@/renderer/components/common";
+import { Input } from "@/renderer/components/common/Input";
 import type { AgentSettingsHost } from "@/renderer/components/providers/settings/AgentSettingsHostContext";
 import { LOCAL_PROFILE_MODEL_MAX_LENGTH } from "./localModelServer";
 import { OllamaModelDownloadPanel, useOllamaModelDownload } from "./OllamaModelDownloadPanel";
@@ -290,11 +290,16 @@ export function AgentProfileAddModelDialog(props: {
             ) : null}
           </Modal.Body>
           <Modal.Footer>
-            <Button variant="ghost" isDisabled={downloadActive} onPress={close}>
+            <Button
+              variant="ghost"
+              className="text-muted"
+              isDisabled={downloadActive}
+              onPress={close}
+            >
               <Trans>Cancel</Trans>
             </Button>
             <Button
-              variant="primary"
+              variant="tertiary"
               isDisabled={downloadActive || !activeServedId || activeServedTooLong}
               onPress={done}
             >

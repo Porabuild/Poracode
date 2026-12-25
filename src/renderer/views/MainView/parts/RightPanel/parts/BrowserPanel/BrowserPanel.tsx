@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Spinner, Tooltip } from "@heroui/react";
+import { Tooltip } from "@heroui/react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useRendererActionStore } from "@/renderer/state/rendererActionStore";
 import { Trans, useLingui } from "@lingui/react/macro";
 import {
@@ -191,7 +192,11 @@ export function BrowserPanel(props: {
       disabled={movingWindow}
       aria-busy={movingWindow}
     >
-      {movingWindow ? <Spinner size="sm" /> : <PictureInPicture2 className="size-3.5" />}
+      {movingWindow ? (
+        <PixelLoader size="xs" aria-hidden />
+      ) : (
+        <PictureInPicture2 className="size-3.5" />
+      )}
     </button>
   ) : null;
   const toolbar = (
@@ -265,7 +270,11 @@ export function BrowserPanel(props: {
               disabled={movingWindow}
               aria-busy={movingWindow}
             >
-              {movingWindow ? <Spinner size="sm" /> : <PanelRightOpen className="size-3.5" />}
+              {movingWindow ? (
+                <PixelLoader size="xs" aria-hidden />
+              ) : (
+                <PanelRightOpen className="size-3.5" />
+              )}
             </button>
           ) : browserPanelOpen ? (
             <>

@@ -1,5 +1,5 @@
 import { Check, FolderOpen, GitFork, Trash2 } from "lucide-react";
-import { Spinner } from "@heroui/react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useGitReviewActionStore } from "@/renderer/state/gitReviewActionStore";
 import { useLingui } from "@lingui/react/macro";
 import { SidebarButton } from "@/renderer/components/common/SidebarButton";
@@ -66,7 +66,7 @@ export function WorktreeGroupHeader({
       className={`min-w-0 flex-1 truncate font-medium ${props.isDone ? "opacity-50 line-through" : "text-foreground/80"}`}
     >
       {props.worktreeBranch}
-      {gitPending ? <Spinner size="sm" className="ms-1 inline-flex" /> : null}
+      {gitPending ? <PixelLoader size="xxs" className="ms-1 align-middle" aria-hidden /> : null}
     </span>
   );
 

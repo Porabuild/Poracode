@@ -6,13 +6,14 @@ import {
   CircleDot,
   Clock3,
   ExternalLink,
-  LoaderCircle,
   MoreHorizontal,
   RotateCcw,
   Trash2,
   Workflow,
   XCircle,
 } from "lucide-react";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import {
   PR_CHECK_FAILURE_CONCLUSIONS,
   type GitHubActionsJob,
@@ -82,7 +83,7 @@ export function StatusIndicator(props: {
     ) : tone === "danger" ? (
       <XCircle className={iconClass} />
     ) : tone === "accent" ? (
-      <LoaderCircle className={`${iconClass} animate-spin`} />
+      <PixelLoader size="sm" className="text-accent" aria-hidden />
     ) : tone === "warning" ? (
       <Clock3 className={iconClass} />
     ) : (
@@ -114,15 +115,14 @@ export function GitHubActionsRunList(props: {
   if (props.runs.length === 0) {
     return props.loading ? (
       <div className="flex justify-center py-12 text-muted">
-        <LoaderCircle className="size-5 animate-spin" aria-label={t`Loading workflow runs`} />
+        <PixelLoader size="md" aria-label={t`Loading workflow runs`} />
       </div>
     ) : (
-      <div className="py-12 text-center text-muted">
-        <Workflow className="mx-auto mb-3 size-8" />
-        <p className="text-sm font-medium text-foreground">
-          <Trans>No workflow runs found.</Trans>
-        </p>
-      </div>
+      <EmptyState
+        density="spacious"
+        icon={<Workflow className="size-8" />}
+        title={<Trans>No workflow runs found.</Trans>}
+      />
     );
   }
 

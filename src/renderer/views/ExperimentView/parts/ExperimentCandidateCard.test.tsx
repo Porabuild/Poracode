@@ -126,7 +126,7 @@ describe("ExperimentCandidateCard", () => {
     const { rerender } = renderCard({ isCreatingPr: true, isMerging: false });
 
     expect(
-      screen.getByText("Create PR").closest("button")?.querySelector(".animate-spin"),
+      screen.getByText("Create PR").closest("button")?.querySelector(".poracode-pixel-loader"),
     ).not.toBe(null);
 
     rerender(
@@ -150,7 +150,7 @@ describe("ExperimentCandidateCard", () => {
     );
 
     expect(
-      screen.getByText("Merge winner").closest("button")?.querySelector(".animate-spin"),
+      screen.getByText("Merge winner").closest("button")?.querySelector(".poracode-pixel-loader"),
     ).not.toBe(null);
   });
 
@@ -226,7 +226,7 @@ describe("ExperimentCandidateCard", () => {
     expect(
       screen
         .getByRole("button", { name: "Review candidate 1 (GPT-5) changes" })
-        .querySelector(".animate-spin"),
+        .querySelector(".poracode-pixel-loader"),
     ).not.toBe(null);
 
     second.resolve({ insertions: 4_436, deletions: 0, files: 267 });
@@ -234,7 +234,7 @@ describe("ExperimentCandidateCard", () => {
     expect(
       screen
         .getByRole("button", { name: "Review candidate 1 (GPT-5) changes" })
-        .querySelector(".animate-spin"),
+        .querySelector(".poracode-pixel-loader"),
     ).toBe(null);
   });
 

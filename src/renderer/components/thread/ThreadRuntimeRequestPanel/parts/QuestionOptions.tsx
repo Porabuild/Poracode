@@ -1,5 +1,5 @@
 import type { ComponentProps } from "react";
-import { Input } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { useLingui } from "@lingui/react/macro";
 import type { UserInputOption } from "@/shared/contracts";
 import { isQuestionStepEnter } from "../QuestionStepForm";

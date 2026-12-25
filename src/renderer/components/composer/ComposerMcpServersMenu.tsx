@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { ChevronLeft, Loader2, LogIn, Settings2, SlidersHorizontal } from "lucide-react";
+import { ChevronLeft, LogIn, Settings2, SlidersHorizontal } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { Selection } from "@heroui/react";
 import { Dropdown, Label } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -48,7 +49,7 @@ export type ComposerMcpServersMenuProps = {
 /** Spinner while the browser sign-in is in flight. */
 function SignInIcon(props: { busy: boolean }) {
   return props.busy ? (
-    <Loader2 className="size-4 animate-spin text-muted" aria-hidden />
+    <PixelLoader size="sm" className="text-muted" aria-hidden />
   ) : (
     <LogIn className="size-4 text-muted" aria-hidden />
   );

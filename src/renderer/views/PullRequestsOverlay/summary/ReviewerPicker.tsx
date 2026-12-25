@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useState } from "react";
-import { Button, Input, TextField, toast } from "@heroui/react";
+import { Button, TextField, toast } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Plus } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { PrReviewer } from "@/shared/contracts";
