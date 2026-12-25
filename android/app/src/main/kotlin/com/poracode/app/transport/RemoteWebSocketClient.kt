@@ -318,14 +318,7 @@ class RemoteWebSocketClient(
     companion object {
         /** Pin-aware socket client for [endpoint]; the stored fingerprint is read at call time. */
         fun defaultWsClient(endpoint: String?): OkHttpClient {
-            val base = OkHttpClient.Builder()
-                .connectTimeout(RemoteSocketPolicy.CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .readTimeout(0, TimeUnit.MILLISECONDS)
-                .pingInterval(0, TimeUnit.MILLISECONDS)
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .build()
-            return TlsCertPin.clientForEndpoint(endpoint, base)
+            return TlsCertPin.clientForEndpoint(endpoint, RemoteHttpClients.sharedWebSocketClient)
         }
     }
 }

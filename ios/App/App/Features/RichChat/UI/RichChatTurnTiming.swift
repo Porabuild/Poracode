@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import SwiftUI
 
 /// Presentation of existing host timing, matching the PWA selectors. Runtime
@@ -23,24 +24,56 @@ enum RichChatTurnTiming {
     return result
   }
 
+  private struct FormatterCacheKey: Hashable {
+    let localeID: String
+    let timeZoneID: String
+    let style: Int
+  }
+
+  private static let formatterLock = OSAllocatedUnfairLock()
+  private nonisolated(unsafe) static var cachedFormatters: [FormatterCacheKey: DateFormatter] = [:]
+
+  private static func formatter(locale: Locale, timeZone: TimeZone, style: Int) -> DateFormatter {
+    let key = FormatterCacheKey(
+      localeID: locale.identifier,
+      timeZoneID: timeZone.identifier,
+      style: style
+    )
+    if let existing = cachedFormatters[key] { return existing }
+    let formatter = DateFormatter()
+    formatter.locale = locale
+    formatter.timeZone = timeZone
+    switch style {
+    case 0:
+      formatter.setLocalizedDateFormatFromTemplate("jm")
+    case 1:
+      formatter.setLocalizedDateFormatFromTemplate("EEEjm")
+    default:
+      formatter.dateStyle = .short
+      formatter.timeStyle = .short
+    }
+    if cachedFormatters.count > 24 { cachedFormatters.removeAll(keepingCapacity: true) }
+    cachedFormatters[key] = formatter
+    return formatter
+  }
+
   static func messageTimestamp(_ milliseconds: Int64, now: Date = .now,
     locale: Locale = .autoupdatingCurrent, calendar sourceCalendar: Calendar = .autoupdatingCurrent
   ) -> String {
     let date = Date(timeIntervalSince1970: Double(milliseconds) / 1_000)
     let today = sourceCalendar.startOfDay(for: now)
-    let formatter = DateFormatter()
-    formatter.locale = locale
-    formatter.timeZone = sourceCalendar.timeZone
+    let style: Int
     if date >= today {
-      formatter.setLocalizedDateFormatFromTemplate("jm")
+      style = 0
     } else {
       let weekday = sourceCalendar.component(.weekday, from: today)
       let daysSinceMonday = (weekday + 5) % 7
       let monday = sourceCalendar.date(byAdding: .day, value: -daysSinceMonday, to: today) ?? today
-      if date >= monday { formatter.setLocalizedDateFormatFromTemplate("EEEjm") }
-      else { formatter.dateStyle = .short; formatter.timeStyle = .short }
+      style = date >= monday ? 1 : 2
     }
-    return formatter.string(from: date)
+    return formatterLock.withLock {
+      formatter(locale: locale, timeZone: sourceCalendar.timeZone, style: style).string(from: date)
+    }
   }
 
   static func liveStart(thread: RemoteThread?, foregroundIsOpen: Bool?, hasBackgroundWork: Bool) -> Int64? {

@@ -14,8 +14,37 @@ enum RichChatMarkdownBlock: Equatable {
   case quote(String)
 }
 
+final class RichChatValueCache<Value>: @unchecked Sendable {
+  private final class Box: NSObject {
+    let value: Value
+    init(_ value: Value) { self.value = value }
+  }
+
+  private let cache = NSCache<NSString, Box>()
+
+  init(countLimit: Int) {
+    cache.countLimit = countLimit
+  }
+
+  func value(forKey key: String, build: () -> Value) -> Value {
+    let nsKey = key as NSString
+    if let cached = cache.object(forKey: nsKey) {
+      return cached.value
+    }
+    let built = build()
+    cache.setObject(Box(built), forKey: nsKey)
+    return built
+  }
+}
+
 enum RichChatMarkdownParser {
+  private static let cache = RichChatValueCache<[RichChatMarkdownBlock]>(countLimit: 256)
+
   static func parse(_ source: String) -> [RichChatMarkdownBlock] {
+    cache.value(forKey: source) { parseUncached(source) }
+  }
+
+  private static func parseUncached(_ source: String) -> [RichChatMarkdownBlock] {
     let lines = source.replacingOccurrences(of: "\r\n", with: "\n")
       .replacingOccurrences(of: "\r", with: "\n")
       .components(separatedBy: "\n")

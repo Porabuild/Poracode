@@ -39,6 +39,8 @@ struct WorkflowActivityRecord: Equatable, Sendable {
   @ObservationIgnored private var tasks: [WorkflowActivityKey: Task<Void, Never>] = [:]
   @ObservationIgnored private var tokens: [WorkflowActivityKey: UUID] = [:]
   @ObservationIgnored private var terminalReferences: [WorkflowActivityKey: RetiredReference] = [:]
+  @ObservationIgnored private var terminalReferenceOrder: [WorkflowActivityKey] = []
+  private static let maxTerminalReferences = 512
   @ObservationIgnored private var ordinal: UInt64 = 0
   @ObservationIgnored private var paused = false
   private let read: Read
@@ -72,7 +74,9 @@ struct WorkflowActivityRecord: Equatable, Sendable {
     guard isCurrent(owner), let reference = WorkflowRunReference(metadata: metadata) else { return }
     let key = WorkflowActivityKey(thread: owner.thread, itemID: itemID)
     if let retired = terminalReferences[key], retired.owner == owner, retired.reference == reference { return }
-    terminalReferences.removeValue(forKey: key)
+    if terminalReferences.removeValue(forKey: key) != nil {
+      terminalReferenceOrder.removeAll { $0 == key }
+    }
     let summary = metadata.objectValue?["summary"]?.stringValue
       ?? metadata.objectValue?["name"]?.stringValue
     if var existing = records[key], existing.reference == reference, existing.owner == owner {
@@ -106,6 +110,7 @@ struct WorkflowActivityRecord: Equatable, Sendable {
   func retainConnections(_ connections: Set<ClientConnectionID>) {
     for key in Array(records.keys) where !connections.contains(key.thread.connectionID) { remove(key) }
     terminalReferences = terminalReferences.filter { connections.contains($0.key.thread.connectionID) }
+    terminalReferenceOrder.removeAll { !connections.contains($0.thread.connectionID) }
   }
 
   func pause() {
@@ -140,7 +145,14 @@ struct WorkflowActivityRecord: Equatable, Sendable {
         guard run.runId == record.reference.runID else { return true }
         guard WorkflowLivenessPolicy.isLive(run, now: now()) else {
           if [.completed, .failed, .cancelled].contains(run.status) {
+            if terminalReferences[key] == nil {
+              terminalReferenceOrder.append(key)
+            }
             terminalReferences[key] = .init(owner: record.owner, reference: record.reference)
+            if terminalReferenceOrder.count > Self.maxTerminalReferences {
+              let evicted = terminalReferenceOrder.removeFirst()
+              terminalReferences.removeValue(forKey: evicted)
+            }
           }
           remove(key); return false
         }

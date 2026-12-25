@@ -47,6 +47,13 @@ struct HomeMoreSheet: View {
           }
           .disabled(session.homeProjectOptions.isEmpty)
           .accessibilityIdentifier("native-e2e.more.projects")
+          NavigationLink {
+            BrowserMirrorSessionView(session: session, embeddedInNavigationStack: true)
+          } label: {
+            PoracodeActionLabel(BrowserMirrorStrings.title, systemImage: "globe")
+          }
+          .disabled(session.currentBrowserMirrorAccess == nil)
+          .accessibilityIdentifier("native-e2e.more.browser-mirror")
           if let lease = session.currentPortForwardingAccess?.lease {
             NavigationLink {
               PortForwardingSessionView(
@@ -63,23 +70,16 @@ struct HomeMoreSheet: View {
           } label: {
             PoracodeActionLabel(ProjectManagementStrings.notes, systemImage: "note.text")
           }
-          ForEach(preferences.moreEntries) { shortcut in
-            shortcutDestination(shortcut)
-              .accessibilityIdentifier("native-e2e.more.shortcut.\(shortcut.rawValue)")
-          }
           NavigationLink {
             HomeTerminalProjectsView(session: session)
           } label: {
             PoracodeActionLabel(TerminalStrings.title, systemImage: "terminal")
           }
           .accessibilityIdentifier("native-e2e.more.terminal")
-          NavigationLink {
-            BrowserMirrorSessionView(session: session, embeddedInNavigationStack: true)
-          } label: {
-            PoracodeActionLabel(BrowserMirrorStrings.title, systemImage: "globe")
+          ForEach(preferences.moreEntries) { shortcut in
+            shortcutDestination(shortcut)
+              .accessibilityIdentifier("native-e2e.more.shortcut.\(shortcut.rawValue)")
           }
-          .disabled(session.currentBrowserMirrorAccess == nil)
-          .accessibilityIdentifier("native-e2e.more.browser-mirror")
           NavigationLink {
             SettingsMoreIndexView(session: session)
           } label: {

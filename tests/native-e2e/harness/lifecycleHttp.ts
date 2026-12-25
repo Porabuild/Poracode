@@ -231,6 +231,20 @@ export async function handleLifecycleHttp(
     }
     case "thread-history-changes": {
       const history = runtime.lifecycle.history(runtime.ring.seq, threadId);
+      if (runtime.lifecycle.historyChangesSnapshotFallback) {
+        writeValidatedRoute(runtime, res, routeId, {
+          kind: "snapshot",
+          snapshot: {
+            ...history,
+            reads: "bounded-v1",
+            runtimeNextCursor: null,
+            completedTurnsNextCursor: null,
+            runtimeResumeCursor: "hr1.fixture",
+          },
+        });
+        recordRouteFollowUps(runtime, routeId);
+        return true;
+      }
       const afterSeq = typeof input.query.afterSeq === "number" ? input.query.afterSeq : 0;
       const baseSeq = Math.max(
         runtime.ring.seq,

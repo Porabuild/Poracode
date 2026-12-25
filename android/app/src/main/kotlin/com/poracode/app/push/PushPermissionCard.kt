@@ -2,19 +2,22 @@ package com.poracode.app.push
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
-import androidx.compose.material3.FilledTonalButton
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
+import com.poracode.app.ui.theme.PoracodeTheme
 
 @Composable
 fun PushPermissionCard(state: PushUiState, onAction: () -> Unit) {
@@ -41,21 +44,33 @@ fun PushPermissionCard(state: PushUiState, onAction: () -> Unit) {
         )
         PushAvailability.TokenPending, PushAvailability.Available -> return
     }
-    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+    PoracodeCard(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(12.dp),
+    ) {
         Row(
-            Modifier.fillMaxWidth().padding(12.dp),
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(content.first), style = MaterialTheme.typography.titleSmall)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    stringResource(content.first),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = PoracodeTheme.colors.foreground,
+                )
                 Text(
                     stringResource(content.second),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = PoracodeTheme.colors.muted,
                 )
             }
             content.third?.let { label ->
-                FilledTonalButton(onClick = onAction) { Text(stringResource(label)) }
+                PoracodeActionButton(
+                    label = stringResource(label),
+                    variant = PoracodeButtonVariant.Tonal,
+                    onClick = onAction,
+                )
             }
         }
     }

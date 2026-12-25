@@ -38,4 +38,28 @@ internal object RemoteHttpClients {
             .retryOnConnectionFailure(false)
             .build()
     }
+
+    /**
+     * Shared WebSocket client derived from [sharedBaseClient] so it reuses the
+     * single connection pool and dispatcher while disabling read/call timeouts
+     * for long-lived event and terminal streams.
+     */
+    internal val sharedWebSocketClient: OkHttpClient by lazy {
+        sharedBaseClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    internal fun webSocketClientFrom(base: OkHttpClient): OkHttpClient =
+        if (base === sharedBaseClient) {
+            sharedWebSocketClient
+        } else {
+            base.newBuilder()
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .callTimeout(0, TimeUnit.MILLISECONDS)
+                .pingInterval(0, TimeUnit.MILLISECONDS)
+                .build()
+        }
 }

@@ -24,6 +24,13 @@ enum RichChatSyntaxHighlighter {
     "try", "type", "var", "while",
   ]
 
+  private static let attributedCache = RichChatValueCache<AttributedString>(countLimit: 256)
+
+  private static let markdownExpression = try! NSRegularExpression(
+    pattern: #"(?:^\s{0,3}(?:#{1,6}|[-*+]|>)\s+)|(?:`[^`]+`)|(?:\[[^\]]+\]\([^\)]+\))|(?:\*\*[^*]+\*\*)|(?:__[^_]+__)"#,
+    options: [.anchorsMatchLines]
+  )
+
   private static let expression = try! NSRegularExpression(
     pattern:
       #"(?s:/\*.*?\*/)|(?://[^\n]*)|(?:"(?:\\.|[^"\\])*")|(?:'(?:\\.|[^'\\])*')|\b(?:async|await|break|case|catch|class|const|continue|default|do|else|enum|export|extends|false|finally|for|from|func|function|guard|if|import|in|interface|let|nil|null|private|protocol|public|return|static|struct|switch|throw|throws|true|try|type|var|while)\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][A-Za-z0-9_$]*(?=\s*\()"#
@@ -73,12 +80,17 @@ enum RichChatSyntaxHighlighter {
     language: String?,
     colorScheme: ColorScheme
   ) -> AttributedString {
-    tokens(source: source, language: language).reduce(into: AttributedString()) { output, token in
-      var segment = AttributedString(token.text)
-      if let color = color(for: token.kind, colorScheme: colorScheme) {
-        segment.foregroundColor = color
+    let schemeTag = colorScheme == .dark ? "d" : "l"
+    let modeTag = supports(language) ? (isMarkdown(language) ? "m" : "c") : "p"
+    let key = "\(schemeTag):\(modeTag):\(source)"
+    return attributedCache.value(forKey: key) {
+      tokens(source: source, language: language).reduce(into: AttributedString()) { output, token in
+        var segment = AttributedString(token.text)
+        if let color = color(for: token.kind, colorScheme: colorScheme) {
+          segment.foregroundColor = color
+        }
+        output += segment
       }
-      output += segment
     }
   }
 
@@ -96,12 +108,8 @@ enum RichChatSyntaxHighlighter {
   }
 
   private static func markdownTokens(_ source: String) -> [RichChatSyntaxToken] {
-    let expression = try! NSRegularExpression(
-      pattern: #"(?:^\s{0,3}(?:#{1,6}|[-*+]|>)\s+)|(?:`[^`]+`)|(?:\[[^\]]+\]\([^\)]+\))|(?:\*\*[^*]+\*\*)|(?:__[^_]+__)"#,
-      options: [.anchorsMatchLines]
-    )
     let sourceString = source as NSString
-    let matches = expression.matches(
+    let matches = markdownExpression.matches(
       in: source,
       range: NSRange(location: 0, length: sourceString.length)
     )

@@ -50,7 +50,10 @@ internal fun ReleaseNotesPane(
 ) {
     val context = LocalContext.current
     val store = remember(context.applicationContext) {
-        ChangelogStore(File(context.applicationContext.cacheDir, ChangelogStore.CACHE_FILE_NAME))
+        ChangelogStore(
+            cacheFile = File(context.applicationContext.cacheDir, ChangelogStore.CACHE_FILE_NAME),
+            deferCacheLoad = true,
+        )
     }
     val state by store.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()

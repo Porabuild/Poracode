@@ -292,4 +292,6 @@
     <string name="rich_chat_scroll_to_bottom">En alta kaydır</string>
     <string name="rich_chat_copy_link">Bağlantıyı kopyala</string>
     <string name="rich_chat_open_in_browser">Tarayıcıda aç</string>
+    <string name="rich_chat_html_hide">Gizle</string>
+    <string name="rich_chat_downloading_file">%1$s indiriliyor</string>
 </resources>

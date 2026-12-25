@@ -108,7 +108,13 @@ class PoracodeApplication : Application() {
         diagnostics = com.poracode.app.diagnostics.CrashDiagnosticsManager(
             directory = noBackupFilesDir.resolve("diagnostics"),
             enabledStore = com.poracode.app.diagnostics.SharedPreferencesDiagnosticsEnabledStore(this),
-        ).also { it.installHandlers(this) }
+            deferDiskInit = true,
+        ).also { mgr ->
+            mgr.installHandlers(this, ingestHistoricalNow = false)
+            runtimeScope.launch(Dispatchers.IO) {
+                mgr.ingestHistoricalExitReasons(this@PoracodeApplication)
+            }
+        }
         workspaces = HomeWorkspacePreferences(
             SharedPreferencesHomeWorkspaceDocumentStore(this),
         )
@@ -160,6 +166,10 @@ class PoracodeApplication : Application() {
                 java.io.File(cacheDir, "reviews-v1").deleteRecursively()
                 com.poracode.app.session.history.NativeRecentHistoryCache.shared.purgeAll()
                 com.poracode.app.ui.richchat.RichDecodedImageCache.clear()
+                com.poracode.app.ui.richchat.RichMarkdownMemoCache.clear()
+                composerDrafts.clearConnection(id.value)
+                com.poracode.app.ui.sidechat.SideChatSessionStore.clearAll()
+                com.poracode.app.ui.sidechat.SideChatNoteStore.clearAll()
                 richChatComposition.clearCaches()
             },
             remoteNotifications = RemoteUserNotificationPresentationCenter { notification ->
@@ -415,6 +425,7 @@ class PoracodeApplication : Application() {
                 richChatComposition.trimMemory()
             }
             com.poracode.app.ui.richchat.RichDecodedImageCache.clear()
+            com.poracode.app.ui.richchat.RichMarkdownMemoCache.clear()
             com.poracode.app.session.history.NativeRecentHistoryCache.shared.trimMemory()
         }
     }

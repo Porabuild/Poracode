@@ -287,4 +287,6 @@
     <string name="rich_chat_scroll_to_bottom">Прокрутить вниз</string>
     <string name="rich_chat_copy_link">Копировать ссылку</string>
     <string name="rich_chat_open_in_browser">Открыть в браузере</string>
+    <string name="rich_chat_html_hide">Скрыть</string>
+    <string name="rich_chat_downloading_file">Загрузка %1$s</string>
 </resources>

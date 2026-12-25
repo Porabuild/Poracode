@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -116,17 +117,22 @@ fun PoracodeInlineSearchField(
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(PoracodeRadius.chip))
                     .clickable(role = Role.Button, onClick = { onValueChange("") }),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    PoracodeIcons.Close,
-                    contentDescription = stringResource(R.string.clear_search),
-                    modifier = Modifier.size(16.dp),
-                    tint = colors.muted,
-                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(PoracodeRadius.chip)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        PoracodeIcons.Close,
+                        contentDescription = stringResource(R.string.clear_search),
+                        modifier = Modifier.size(16.dp),
+                        tint = colors.muted,
+                    )
+                }
             }
         }
     }
@@ -196,6 +202,7 @@ fun PoracodeDrawerNavItem(
                 role = Role.Button,
                 onClick = onClick,
             )
+            .semantics { this.selected = selected }
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

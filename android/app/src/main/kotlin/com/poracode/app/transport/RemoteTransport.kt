@@ -348,6 +348,16 @@ interface RemoteEventSocket {
 
         fun onMessage(message: RemoteWebSocketServerMessage)
 
+        /**
+         * Delivers a sequenced [RemoteWebSocketServerMessage.Event] and returns
+         * whether it was accepted/applied so [com.poracode.app.transport.ws.WsFrameRouter]
+         * only advances the stream cursor after apply-before-cursor succeeds.
+         */
+        fun onEvent(event: RemoteWebSocketServerMessage.Event): Boolean {
+            onMessage(event)
+            return true
+        }
+
         fun onResyncRequired(reason: String)
 
         fun onSessionExpired(reason: String)

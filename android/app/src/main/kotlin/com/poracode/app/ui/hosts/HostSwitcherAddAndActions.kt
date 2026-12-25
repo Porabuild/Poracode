@@ -14,7 +14,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -128,8 +128,8 @@ internal fun AddHostPanel(
         )
         if (discovery != null) {
             OrDivider()
-            val discoveredHosts by discovery.hosts.collectAsState()
-            val scanning by discovery.scanning.collectAsState()
+            val discoveredHosts by discovery.hosts.collectAsStateWithLifecycle()
+            val scanning by discovery.scanning.collectAsStateWithLifecycle()
             NearbyHostsSection(
                 hosts = discoveredHosts,
                 scanning = scanning,

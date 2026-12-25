@@ -12,15 +12,21 @@
     let mode: BrowserMirrorViewportMode
     let onRetry: () -> Void
     @State private var drag: BrowserMirrorDragState?
+    @State private var decodedPair: (frame: BrowserMirrorFrame, image: UIImage)?
+    @State private var decodedFrameData: Data?
+    @State private var lastScrollSentAt: Date = .distantPast
 
     var body: some View {
+      let currentFrame = projection.phase == .streaming ? controller.frame : nil
+      let awaitingDecode = currentFrame != nil && currentFrame?.jpegData != decodedFrameData
       GeometryReader { geometry in
         ZStack {
           Color.black
-          if projection.phase == .streaming, let frame = controller.frame,
-            let image = UIImage(data: frame.jpegData)
-          {
-            frameContent(image: image, frame: frame, container: geometry.size)
+          if currentFrame != nil, let decoded = decodedPair {
+            frameContent(image: decoded.image, frame: decoded.frame, container: geometry.size)
+          } else if awaitingDecode {
+            ProgressView()
+              .tint(.white)
           } else {
             BrowserMirrorStateOverlay(
               projection: projection,
@@ -30,6 +36,21 @@
             .environment(\.colorScheme, .dark)
           }
         }
+      }
+      .task(id: currentFrame?.jpegData) {
+        guard let frame = currentFrame else {
+          decodedPair = nil
+          decodedFrameData = nil
+          return
+        }
+        let data = frame.jpegData
+        guard data != decodedFrameData else { return }
+        let image = await Task.detached(priority: .userInitiated) {
+          UIImage(data: data)
+        }.value
+        guard !Task.isCancelled else { return }
+        decodedFrameData = data
+        decodedPair = image.map { (frame: frame, image: $0) }
       }
       .clipShape(RoundedRectangle(cornerRadius: 12))
       .padding([.horizontal, .bottom])
@@ -113,6 +134,12 @@
             return
           }
           next.isScrolling = true
+          let now = value.time
+          if now.timeIntervalSince(lastScrollSentAt) < 0.016 {
+            drag = next
+            return
+          }
+          lastScrollSentAt = now
           let previous = next.previous
           next.previous = current
           drag = next

@@ -134,4 +134,25 @@ final class GitSummaryResolutionTests: XCTestCase {
     // No thread row at all also misses.
     XCTAssertNil(state.gitSummary(forThread: "t1", thread: nil))
   }
+
+  func testCachedTargetIndexUpdatesCleanlyAcrossGitStateRevisions() throws {
+    var state = HostReplayState()
+    let t = thread(id: "t1", projectId: "p", worktreePath: "/w")
+    XCTAssertNil(state.gitSummary(forThread: "t1", thread: t))
+
+    state.gitState = try gitState([
+      "k": targetState(projectId: "p", worktreePath: "/w", branch: "feat/a", insertions: 4, deletions: 2)
+    ])
+    XCTAssertEqual(state.gitSummary(forThread: "t1", thread: t)?.branch, "feat/a")
+    XCTAssertEqual(state.gitSummary(forThread: "t1", thread: t)?.totalInsertions, 4)
+
+    state.gitState = try gitState([
+      "k": targetState(projectId: "p", worktreePath: "/w", branch: "feat/b", insertions: 9, deletions: 1)
+    ])
+    XCTAssertEqual(state.gitSummary(forThread: "t1", thread: t)?.branch, "feat/b")
+    XCTAssertEqual(state.gitSummary(forThread: "t1", thread: t)?.totalInsertions, 9)
+
+    state.gitState = .empty
+    XCTAssertNil(state.gitSummary(forThread: "t1", thread: t))
+  }
 }

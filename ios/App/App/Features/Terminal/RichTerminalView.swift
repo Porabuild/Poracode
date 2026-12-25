@@ -1,6 +1,61 @@
 import SwiftUI
 import UIKit
 
+@MainActor
+final class RichTerminalInputDraftCache {
+  static let shared = RichTerminalInputDraftCache()
+  private struct Entry {
+    var text: String
+    var generation: String?
+  }
+  private var drafts: [String: Entry] = [:]
+  private var order: [String] = []
+  private let maxEntries = 64
+
+  func draft(for terminalID: String) -> String { drafts[terminalID]?.text ?? "" }
+
+  func generation(for terminalID: String) -> String? { drafts[terminalID]?.generation }
+
+  func set(_ value: String, for terminalID: String, generation: String? = nil) {
+    if value.isEmpty {
+      drafts.removeValue(forKey: terminalID)
+      order.removeAll { $0 == terminalID }
+    } else {
+      let existingGen = drafts[terminalID]?.generation
+      drafts[terminalID] = Entry(text: value, generation: generation ?? existingGen)
+      order.removeAll { $0 == terminalID }
+      order.append(terminalID)
+      while order.count > maxEntries {
+        let evicted = order.removeFirst()
+        drafts.removeValue(forKey: evicted)
+      }
+    }
+  }
+
+  /// Updates the tracked generation for an active draft and returns `true` when
+  /// the draft should be cleared because a new PTY generation replaced an older one.
+  func handleGenerationChange(
+    for terminalID: String,
+    previous: String?,
+    current: String?
+  ) -> Bool {
+    guard let current else { return false }
+    if let previous, previous != current {
+      set("", for: terminalID)
+      return true
+    }
+    if var entry = drafts[terminalID] {
+      if let recorded = entry.generation, recorded != current {
+        set("", for: terminalID)
+        return true
+      }
+      entry.generation = current
+      drafts[terminalID] = entry
+    }
+    return false
+  }
+}
+
 struct RichTerminalView: View {
   let controller: RichChatTerminalController
   let terminalID: String
@@ -32,6 +87,7 @@ struct RichTerminalView: View {
     self.controller = controller
     self.terminalID = terminalID
     self.canOperate = canOperate
+    _input = State(initialValue: RichTerminalInputDraftCache.shared.draft(for: terminalID))
     _storedTextSize = AppStorage(
       wrappedValue: textSizeRole.initialValue(),
       textSizeRole.storageKey
@@ -80,8 +136,29 @@ struct RichTerminalView: View {
     .onChange(of: controller.state.lifecycle) { _, lifecycle in
       if lifecycle == .watching { scheduleResize(for: outputBounds, font: font, force: true) }
     }
-    .onChange(of: controller.state.cursor?.generation) { _, _ in input = "" }
-    .onChange(of: controller.state.streamBoundaryRevision) { _, _ in input = "" }
+    .onChange(of: input) { _, next in
+      RichTerminalInputDraftCache.shared.set(
+        next,
+        for: terminalID,
+        generation: controller.state.cursor?.generation
+      )
+    }
+    .onChange(of: terminalID) { _, nextID in
+      input = RichTerminalInputDraftCache.shared.draft(for: nextID)
+    }
+    .onChange(of: controller.state.cursor?.generation) { previous, current in
+      if RichTerminalInputDraftCache.shared.handleGenerationChange(
+        for: terminalID,
+        previous: previous,
+        current: current
+      ) {
+        input = ""
+      }
+    }
+    .onChange(of: controller.state.streamBoundaryRevision) { _, _ in
+      input = ""
+      RichTerminalInputDraftCache.shared.set("", for: terminalID)
+    }
     .background(terminalBackground.ignoresSafeArea())
     .confirmationDialog(
       TerminalStrings.closeTitle,

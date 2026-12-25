@@ -235,14 +235,14 @@ private fun CheckpointRow(
             Row(
                 Modifier
                     .fillMaxSize()
-                    .background(colors.accentSoft)
+                    .background(colors.default)
                     .padding(horizontal = 20.dp)
                     .semantics { contentDescription = restoreLabel },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(PoracodeIcons.History, contentDescription = null, tint = colors.accent)
-                Text(restoreLabel, color = colors.accent, style = PoracodeTextStyles.rowTitle)
+                Icon(PoracodeIcons.History, contentDescription = null, tint = colors.foreground)
+                Text(restoreLabel, color = colors.foreground, style = PoracodeTextStyles.rowTitle)
             }
         },
     ) {

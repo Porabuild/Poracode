@@ -58,6 +58,11 @@ internal object SideChatSessionStore {
     fun sessionFor(parentThreadId: String): SideChatThreadSession =
         sessions.getOrPut(parentThreadId) { SideChatThreadSession(parentThreadId) }
 
+    fun clearAll() {
+        sessions.values.forEach { it.reset() }
+        sessions.clear()
+    }
+
     fun seedQuestion(parentThreadId: String, excerpt: String) {
         val cleaned = excerpt.trim()
         if (cleaned.isEmpty()) return
@@ -171,7 +176,10 @@ internal object SideChatSessionStore {
             session.messages.clear()
             session.messages.addAll(projected)
         }
-        session.running.value = snapshot.thread.status in setOf("running", "launching", "waiting")
+        session.running.value =
+            com.poracode.app.protocol.git.GitInterestPolicy.isThreadTurnActive(snapshot.thread.status) ||
+                snapshot.thread.status == "running" ||
+                projected.any { it.streaming }
     }
 }
 
@@ -181,6 +189,10 @@ internal object SideChatNoteStore {
 
     fun notesFor(threadId: String): SnapshotStateList<SideChatNote> =
         byThread.getOrPut(threadId) { mutableStateListOf() }
+
+    fun clearAll() {
+        byThread.clear()
+    }
 
     fun add(threadId: String, prompt: String): SideChatNote? {
         val normalized = prompt.trim()

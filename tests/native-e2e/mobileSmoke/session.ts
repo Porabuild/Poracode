@@ -109,6 +109,9 @@ export async function startMobileSmokeSession(
     if (stage.clearFaults) {
       harness.lab.clearFault();
     }
+    if (stage.id !== "terminal" && activeStageId === "terminal") {
+      harness.lab.lifecycle.prepareGuiThread();
+    }
     if (stage.seedMultihost) {
       await harness.scenario.execute({ type: "seed-multihost-collision" });
     }
@@ -120,6 +123,11 @@ export async function startMobileSmokeSession(
     }
     for (const checkpoint of stage.checkpoints ?? []) {
       harness.lab.applyCheckpoint(checkpoint, { persist: false });
+    }
+    if (stage.id !== "base" || activeStageId !== "init") {
+      // Return a contract-valid snapshot fallback on thread-history-changes so
+      // clients holding a warm runtimeResumeCursor load newly seeded stage items.
+      harness.lab.lifecycle.historyChangesSnapshotFallback = true;
     }
     for (const fault of stage.faults ?? []) {
       harness.lab.activateFaultFixture(fault, { persist: false });

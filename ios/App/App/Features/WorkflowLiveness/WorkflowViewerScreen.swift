@@ -46,6 +46,7 @@ struct WorkflowViewerScreen: View {
       }
       .toolbar { close }
     }
+    .tint(Color.primary)
     .navigationSplitViewStyle(.balanced)
     .task(id: Work(target: headings.target, input: input,
       active: scenePhase == .active, authorized: context.owns(input.owner), reference: currentReference, retry: retry)) {

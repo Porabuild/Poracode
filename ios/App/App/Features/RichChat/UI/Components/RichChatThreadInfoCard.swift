@@ -289,7 +289,7 @@ private struct RichChatCopyValueButton: View {
             .foregroundStyle(.secondary)
         }
       }
-      .frame(width: 24, height: 24)
+      .frame(minWidth: 44, minHeight: 44)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

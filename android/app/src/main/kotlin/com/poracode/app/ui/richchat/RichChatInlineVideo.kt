@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -28,7 +27,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,20 +67,23 @@ internal fun RichChatInlineVideoCard(
 
     DisposableEffect(ownerKey) {
         onDispose {
-            downloaded?.directory?.deleteRecursively()
+            val dir = downloaded?.directory
             downloaded = null
+            if (dir != null) {
+                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                    runCatching { dir.deleteRecursively() }
+                }
+            }
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.surface),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    com.poracode.app.ui.components.PoracodeCard(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
     ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val localFile = downloaded?.file
-        if (localFile != null && localFile.exists()) {
+        if (localFile != null) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -96,12 +97,19 @@ internal fun RichChatInlineVideoCard(
                             val controller = MediaController(ctx)
                             controller.setAnchorView(this)
                             setMediaController(controller)
+                            setOnErrorListener { _, _, _ ->
+                                failed = true
+                                true
+                            }
                             setVideoURI(Uri.fromFile(localFile))
                             setOnPreparedListener { mp ->
                                 mp.isLooping = false
                                 start()
                             }
                         }
+                    },
+                    onRelease = { view ->
+                        runCatching { view.stopPlayback() }
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 320.dp),
                 )
@@ -115,7 +123,7 @@ internal fun RichChatInlineVideoCard(
             Icon(
                 PoracodeIcons.PlayCircleOutline,
                 contentDescription = null,
-                tint = colors.accent,
+                tint = colors.muted,
                 modifier = Modifier.size(20.dp),
             )
             Column(Modifier.weight(1f)) {
@@ -179,6 +187,7 @@ internal fun RichChatInlineVideoCard(
                     },
                 )
             }
+        }
         }
     }
 }

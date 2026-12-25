@@ -63,6 +63,7 @@ class CrashDiagnosticsManager(
     private val enabledStore: DiagnosticsEnabledStore,
     private val buildEnabled: Boolean = CRASH_DIAGNOSTICS_BUILD_ENABLED,
     private val nowEpochMs: () -> Long = { System.currentTimeMillis() },
+    deferDiskInit: Boolean = false,
 ) {
     private val json = Json { prettyPrint = true; encodeDefaults = true; ignoreUnknownKeys = true }
     private val _enabled = MutableStateFlow(buildEnabled && enabledStore.isEnabled())
@@ -71,8 +72,10 @@ class CrashDiagnosticsManager(
     val reports: StateFlow<List<ScrubbedCrashReport>> = _reports.asStateFlow()
 
     init {
-        directory.mkdirs()
-        reload()
+        if (!deferDiskInit) {
+            directory.mkdirs()
+            reload()
+        }
     }
 
     fun setCaptureEnabled(enabled: Boolean) {
@@ -84,9 +87,9 @@ class CrashDiagnosticsManager(
         }
     }
 
-    fun installHandlers(context: Context) {
+    fun installHandlers(context: Context, ingestHistoricalNow: Boolean = true) {
         if (!buildEnabled || !_enabled.value) return
-        ingestHistoricalExitReasons(context)
+        if (ingestHistoricalNow) ingestHistoricalExitReasons(context)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             if (_enabled.value) {
@@ -96,13 +99,20 @@ class CrashDiagnosticsManager(
         }
     }
 
+    @Volatile
+    private var loadedOnce = false
+
+    @Synchronized
     fun ingestHistoricalExitReasons(context: Context) {
         if (!buildEnabled || !_enabled.value) return
+        directory.mkdirs()
+        if (!loadedOnce) reload()
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
         val reasons = runCatching {
             am.getHistoricalProcessExitReasons(context.packageName, 0, MAX_REPORTS)
         }.getOrDefault(emptyList())
         val existingTimestamps = _reports.value.map { it.timestampEpochMs }.toSet()
+        var wroteAny = false
         reasons.forEach { info ->
             if (info.timestamp in existingTimestamps) return@forEach
             // Never read `info.description` or `info.traceInputStream` (policy forbids free-text descriptions/traces).
@@ -120,8 +130,10 @@ class CrashDiagnosticsManager(
                 pssKb = info.pss,
                 rssKb = info.rss,
             )
-            record(report)
+            writeReport(report)
+            wroteAny = true
         }
+        if (wroteAny) reload()
     }
 
     fun fromThrowable(throwable: Throwable): ScrubbedCrashReport {
@@ -150,13 +162,18 @@ class CrashDiagnosticsManager(
     fun record(report: ScrubbedCrashReport) {
         if (!buildEnabled || !_enabled.value) return
         directory.mkdirs()
+        writeReport(report)
+        reload()
+    }
+
+    private fun writeReport(report: ScrubbedCrashReport) {
         val file = File(directory, "${report.timestampEpochMs}-${report.id}.json")
         runCatching { file.writeText(json.encodeToString(report), Charsets.UTF_8) }
-        reload()
     }
 
     @Synchronized
     fun reload() {
+        loadedOnce = true
         val cutoff = nowEpochMs() - MAX_AGE_MS
         val files = directory.listFiles { f -> f.isFile && f.extension == "json" }.orEmpty()
         val parsed = mutableListOf<Pair<File, ScrubbedCrashReport>>()

@@ -58,7 +58,11 @@ private struct ThreadRenameSheetModifier: ViewModifier {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) {
-            Button(ThreadLifecycleStrings.cancel, systemImage: "xmark") { intent = nil }
+            PoracodeToolbarIconButton(
+              title: ThreadLifecycleStrings.cancel,
+              systemImage: "xmark",
+              color: .primary
+            ) { intent = nil }
           }
           ToolbarItem(placement: .confirmationAction) {
             Button(ThreadLifecycleStrings.rename, systemImage: "checkmark", action: commit)

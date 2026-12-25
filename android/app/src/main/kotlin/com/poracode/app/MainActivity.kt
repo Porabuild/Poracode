@@ -97,7 +97,11 @@ class MainActivity : ComponentActivity() {
                 onConfirmPushRoute = app.push::confirmPendingRoute,
                 onCancelPushRoute = app.push::cancelPendingRoute,
                 openExternalUrl = { url ->
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    val parsed = runCatching { Uri.parse(url) }.getOrNull()
+                    val scheme = parsed?.scheme?.lowercase()
+                    if (parsed != null && scheme in setOf("http", "https", "mailto")) {
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, parsed)) }
+                    }
                 },
                 onThemeDarkChanged = ::updateSystemBarAppearance,
             )

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BACKGROUND_TASK_STAGES } from "./harness/backgroundTaskLab.ts";
+import { FIXTURE_THREAD_ID } from "./harness/labFixtures.ts";
 import {
   CHECKPOINT_FIXTURE_IDS,
   FAULT_FIXTURE_IDS,
@@ -130,6 +131,67 @@ describe("mobile manual smoke harness (PWA source -> iOS & Android)", () => {
 
     const resetStage = await session.resetToBase();
     expect(resetStage.id).toBe("base");
+  });
+
+  it("returns a contract-valid snapshot fallback from thread-history-changes after stage switches", async () => {
+    const urls = session.mintPairingUrls("primary");
+    const token = new URLSearchParams(new URL(urls.iosUrl).hash.slice(1)).get("token")!;
+    const authRes = await fetch(`${session.httpBaseUrl}oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        grantType: "pairing-token",
+        credential: token,
+        client: { label: "mobile-smoke-snapshot-test", deviceType: "mobile" },
+      }),
+    });
+    expect(authRes.status).toBe(200);
+    const { accessToken } = (await authRes.json()) as { accessToken: string };
+
+    await session.applyStage("table");
+    const changesRes = await fetch(
+      `${session.httpBaseUrl}api/threads/${FIXTURE_THREAD_ID}/history/changes?reads=bounded-v1&notices=v1&cursor=hr1.fixture`,
+      { headers: { authorization: `Bearer ${accessToken}` } },
+    );
+    expect(changesRes.status).toBe(200);
+    const body = (await changesRes.json()) as {
+      kind?: string;
+      snapshot?: { reads?: string; runtimeItems?: unknown[] };
+    };
+    expect(body.kind).toBe("snapshot");
+    expect(body.snapshot?.reads).toBe("bounded-v1");
+    expect(Array.isArray(body.snapshot?.runtimeItems)).toBe(true);
+    expect((body.snapshot?.runtimeItems ?? []).length).toBeGreaterThan(0);
+
+    const repoRes = await fetch(`${session.httpBaseUrl}api/git/call`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        procedure: "listProjectRepositories",
+        payload: { projectId: "project-fixture-001" },
+      }),
+    });
+    expect(repoRes.status).toBe(200);
+    const repoBody = (await repoRes.json()) as {
+      result?: { projectId?: string; layout?: string };
+    };
+    expect(repoBody.result?.projectId).toBe("project-fixture-001");
+    expect(repoBody.result?.layout).toBe("single");
+
+    await session.applyStage("terminal");
+    await session.applyStage("workflow");
+    const wfHistoryRes = await fetch(
+      `${session.httpBaseUrl}api/threads/${FIXTURE_THREAD_ID}/history?reads=bounded-v1&notices=v1`,
+      { headers: { authorization: `Bearer ${accessToken}` } },
+    );
+    expect(wfHistoryRes.status).toBe(200);
+    const wfHistory = (await wfHistoryRes.json()) as { thread?: { presentationMode?: string } };
+    expect(wfHistory.thread?.presentationMode).toBe("gui");
+
+    await session.resetToBase();
   });
 
   it("builds deterministic platform pairing URLs", () => {

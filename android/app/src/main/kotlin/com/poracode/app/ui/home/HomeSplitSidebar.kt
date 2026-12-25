@@ -103,9 +103,10 @@ internal fun HomeSplitSidebar(
     val hostOnline = state.socketState == RemoteWebSocketClient.ConnectionState.Online
     val isOffline = state.hostCatalog.hosts.isNotEmpty() && !hostOnline
     val isSearching = searchText.isNotBlank()
-    val apiClientProvider: suspend () -> com.poracode.app.transport.RemoteApiClient? = {
-        settingsComposition.createBoundApiClient()
-    }
+    val apiClientProvider: suspend () -> com.poracode.app.transport.RemoteApiClient? =
+        androidx.compose.runtime.remember(settingsComposition) {
+            { settingsComposition.createBoundApiClient() }
+        }
     val messageSearchState = rememberInlineMessageSearch(
         query = searchText,
         enabled = isSearching && state.canSessionRead,
@@ -211,6 +212,9 @@ internal fun HomeSplitSidebar(
         val showThreadRows = !isSearching ||
             searchTab == HomeSearchTab.All ||
             searchTab == HomeSearchTab.Threads
+        val gapEntryId = androidx.compose.runtime.remember(activeEntries) {
+            HomeThreadListPresentation.pinnedGapEntryId(activeEntries)
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 activeEntries.isNotEmpty() || doneCount > 0 || isSearching -> LazyColumn(
@@ -238,8 +242,11 @@ internal fun HomeSplitSidebar(
                         )
                     }
                     if (showThreadRows) {
-                        val gapEntryId = HomeThreadListPresentation.pinnedGapEntryId(activeEntries)
-                        items(activeEntries, key = { it.id }) { entry ->
+                        items(
+                            items = activeEntries,
+                            key = { it.id },
+                            contentType = { "sidebar-thread" },
+                        ) { entry ->
                             if (entry.id == gapEntryId) PinnedThreadsGap()
                             SplitSidebarEntryRow(
                                 entry = entry,
@@ -259,7 +266,7 @@ internal fun HomeSplitSidebar(
                             )
                         }
                         if (doneCount > 0) {
-                            item(key = "done-header") {
+                            item(key = "done-header", contentType = "done-header") {
                                 DoneSectionDisclosureHeader(
                                     count = doneCount,
                                     expanded = doneExpanded,
@@ -267,7 +274,11 @@ internal fun HomeSplitSidebar(
                                 )
                             }
                             if (doneExpanded) {
-                                items(doneEntries, key = { "done:${it.id}" }) { entry ->
+                                items(
+                                    items = doneEntries,
+                                    key = { "done:${it.id}" },
+                                    contentType = { "sidebar-done-thread" },
+                                ) { entry ->
                                     SplitSidebarEntryRow(
                                         entry = entry,
                                         selectedThreadId = selectedThreadId,

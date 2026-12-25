@@ -115,7 +115,7 @@ actor RemoteWebSocketClient {
         connectTask?.cancel()
         connectTask = nil
         tearDownSocket()
-        Task { await publish(.idle) }
+        schedulePublish(.idle, generation: generationGate.generation)
     }
 
     func suspendForBackground() {
@@ -136,10 +136,7 @@ actor RemoteWebSocketClient {
         connectTask = nil
         tearDownSocket()
         readyReceived = false
-        Task {
-            guard suspended, !stopped else { return }
-            await publish(.suspended)
-        }
+        schedulePublish(.suspended, generation: generationGate.generation, requireSuspended: true)
     }
 
     func resumeFromForeground() {
@@ -192,7 +189,35 @@ actor RemoteWebSocketClient {
         connectTask = nil
         tearDownSocket()
         readyReceived = false
-        Task { await publish(.reconnecting) }
+        schedulePublish(.reconnecting, generation: generationGate.generation, requireResyncSuspended: true)
+    }
+
+    private func schedulePublish(
+        _ state: ConnectionState,
+        generation gen: Int,
+        requireSuspended: Bool = false,
+        requireResyncSuspended: Bool = false
+    ) {
+        Task { [weak self] in
+            await self?.publishIfCurrent(
+                state,
+                generation: gen,
+                requireSuspended: requireSuspended,
+                requireResyncSuspended: requireResyncSuspended
+            )
+        }
+    }
+
+    private func publishIfCurrent(
+        _ state: ConnectionState,
+        generation gen: Int,
+        requireSuspended: Bool,
+        requireResyncSuspended: Bool
+    ) async {
+        guard generationGate.isCurrent(gen) else { return }
+        if requireSuspended, (!suspended || stopped) { return }
+        if requireResyncSuspended, (!resyncSuspended || stopped) { return }
+        await publish(state)
     }
 
     /// After a successful authoritative refresh: replace the cursor exactly (may

@@ -157,7 +157,11 @@ struct OnboardingView: View {
           .navigationBarTitleDisplayMode(.inline)
           .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-              Button(HostStrings.cancel, systemImage: "xmark") { isShowingOtherWays = false }
+              PoracodeToolbarIconButton(
+                title: HostStrings.cancel,
+                systemImage: "xmark",
+                color: .primary
+              ) { isShowingOtherWays = false }
                 .disabled(isSubmitting)
                 .accessibilityIdentifier("native-e2e.pair.other-ways.close")
             }

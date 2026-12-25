@@ -27,13 +27,10 @@ import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTheme
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * mDNS pairing discovery (V5 plan item P4). The desktop advertises
@@ -85,7 +82,6 @@ object PoracodeServiceRecords {
  */
 class PoracodeNsdDiscovery(context: Context) {
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableHosts = MutableStateFlow<List<DiscoveredPoracodeHost>>(emptyList())
     private val mutableScanning = MutableStateFlow(false)
 
@@ -126,8 +122,8 @@ class PoracodeNsdDiscovery(context: Context) {
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 unregisterServiceCallback(serviceInfo.serviceName)
-                mutableHosts.value = mutableHosts.value.filterNot {
-                    it.serviceName == serviceInfo.serviceName
+                mutableHosts.update { current ->
+                    current.filterNot { it.serviceName == serviceInfo.serviceName }
                 }
             }
         }
@@ -179,14 +175,15 @@ class PoracodeNsdDiscovery(context: Context) {
                     port = info.port,
                     tlsFingerprint = PoracodeServiceRecords.tlsFingerprint(attributes),
                 )
-                val next = mutableHosts.value
-                    .filterNot { it.serviceName == resolved.serviceName } + resolved
-                mutableHosts.value = next.sortedBy { it.serviceName }
+                mutableHosts.update { current ->
+                    (current.filterNot { it.serviceName == resolved.serviceName } + resolved)
+                        .sortedBy { it.serviceName }
+                }
             }
 
             override fun onServiceLost() {
                 synchronized(serviceInfoLock) { serviceInfoCallbacks.remove(name) }
-                mutableHosts.value = mutableHosts.value.filterNot { it.serviceName == name }
+                mutableHosts.update { current -> current.filterNot { it.serviceName == name } }
             }
 
             override fun onServiceInfoCallbackUnregistered() {
@@ -250,7 +247,7 @@ internal fun NearbyHostsSection(
                 PoracodeIcons.Wifi,
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = PoracodeTheme.colors.muted,
             )
             Text(
                 stringResource(R.string.discover_hosts_title),
@@ -296,7 +293,7 @@ internal fun NearbyHostsSection(
                                 PoracodeIcons.Dns,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = PoracodeTheme.colors.muted,
                             )
                             Column(
                                 modifier = Modifier.weight(1f),

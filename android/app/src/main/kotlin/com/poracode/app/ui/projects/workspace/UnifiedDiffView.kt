@@ -23,6 +23,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,9 +32,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,7 +45,12 @@ import com.poracode.app.R
 import com.poracode.app.ui.components.EmptyStateView
 import com.poracode.app.ui.components.PoracodeBannerTone
 import com.poracode.app.ui.components.PoracodeStatusBanner
+import com.poracode.app.ui.theme.LocalTerminalFontFamily
 import com.poracode.app.ui.theme.PoracodeTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private const val SYNC_DIFF_PARSE_THRESHOLD = 8_192
 
 private val GUTTER_COLUMN_WIDTH = 34.dp
 private val GUTTER_TOTAL_WIDTH = 76.dp
@@ -54,6 +61,17 @@ private val GUTTER_TOTAL_WIDTH = 76.dp
  * scrolling the code viewport with a uniform computed width so rows never thrash [ScrollState]
  * maxValue or clip long lines, and paints full-width semantic addition/deletion/hunk backgrounds.
  */
+private data class ParsedDiffBundle(
+    val document: GitDiffDocument,
+    val lineNumbers: List<DiffLineNumber>,
+    val maxChars: Int,
+)
+
+internal fun parseUnifiedDiffBundle(diff: String): Triple<GitDiffDocument, List<DiffLineNumber>, Int> {
+    val doc = parseGitDiff(diff)
+    return Triple(doc, computeDiffLineNumbers(doc.lines), doc.lines.maxOfOrNull { it.text.length } ?: 0)
+}
+
 @Composable
 internal fun UnifiedDiffView(
     title: String,
@@ -66,16 +84,35 @@ internal fun UnifiedDiffView(
     bottomClearance: Dp = WorkspaceBottomBarClearance,
 ) {
     val colors = PoracodeTheme.colors
-    val document = remember(diff) { parseGitDiff(diff) }
-    if (document.lines.all { it.text.isBlank() }) {
+    val syncParsed = remember(diff) {
+        if (diff.length <= SYNC_DIFF_PARSE_THRESHOLD) {
+            val (doc, nums, max) = parseUnifiedDiffBundle(diff)
+            ParsedDiffBundle(doc, nums, max)
+        } else {
+            null
+        }
+    }
+    val asyncParsed by produceState<ParsedDiffBundle?>(initialValue = null, diff) {
+        value = if (diff.length > SYNC_DIFF_PARSE_THRESHOLD) {
+            withContext(Dispatchers.Default) {
+                val (doc, nums, max) = parseUnifiedDiffBundle(diff)
+                ParsedDiffBundle(doc, nums, max)
+            }
+        } else {
+            null
+        }
+    }
+    val parsed = syncParsed ?: asyncParsed
+    val document = parsed?.document ?: GitDiffDocument(emptyList(), truncated = false)
+    val lineNumbers = parsed?.lineNumbers ?: emptyList()
+    val maxChars = parsed?.maxChars ?: 0
+    if (parsed != null && document.lines.all { it.text.isBlank() }) {
         EmptyStateView(title, emptyMessage, modifier)
         return
     }
-    val lineNumbers = remember(document) { computeDiffLineNumbers(document.lines) }
     val language = remember(path) { resolveDiffSyntaxLanguage(path) }
-    val maxChars = remember(document) { document.lines.maxOfOrNull { it.text.length } ?: 0 }
     val horizontal = rememberScrollState()
-    val codeStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+    val codeStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = LocalTerminalFontFamily.current)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val charWidthPx = remember(codeStyle, density) {
@@ -107,7 +144,11 @@ internal fun UnifiedDiffView(
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomClearance),
             ) {
-                items(document.lines.size) { index ->
+                items(
+                    count = document.lines.size,
+                    key = { index -> index },
+                    contentType = { index -> document.lines[index].kind.name },
+                ) { index ->
                     val line = document.lines[index]
                     val numbers = lineNumbers[index]
                     val lineBg = diffLineBackground(line.kind)
@@ -119,7 +160,7 @@ internal fun UnifiedDiffView(
                         .background(lineBg)
                         .let { base ->
                             if (onSelectLine != null && targetLine != null && line.kind != GitDiffLineKind.Header) {
-                                base.clickable { onSelectLine(targetLine, isOldOnly, line.text) }
+                                base.clickable(role = Role.Button) { onSelectLine(targetLine, isOldOnly, line.text) }
                             } else {
                                 base
                             }
@@ -206,22 +247,24 @@ private fun DiffLineText(
     val displayText = line.text.ifEmpty { " " }
     val diffColor = diffLineColor(line.kind)
     if (line.kind == GitDiffLineKind.Context && language != null) {
-        val tokens = remember(displayText, language) { tokenizeDiffLine(displayText, language) }
         val keywordColor = colors.foreground
         val stringColor = colors.muted
         val numberColor = colors.muted
         val commentColor = colors.muted.copy(alpha = 0.8f)
-        val annotated = buildAnnotatedString {
-            for (token in tokens) {
-                val color = when (token.kind) {
-                    DiffTokenKind.Keyword -> keywordColor
-                    DiffTokenKind.StringLiteral -> stringColor
-                    DiffTokenKind.Number -> numberColor
-                    DiffTokenKind.Comment -> commentColor
-                    DiffTokenKind.Plain -> diffColor
-                }
-                withStyle(SpanStyle(color = color)) {
-                    append(token.text)
+        val annotated = remember(displayText, language, diffColor, keywordColor, stringColor) {
+            val tokens = tokenizeDiffLine(displayText, language)
+            buildAnnotatedString {
+                for (token in tokens) {
+                    val color = when (token.kind) {
+                        DiffTokenKind.Keyword -> keywordColor
+                        DiffTokenKind.StringLiteral -> stringColor
+                        DiffTokenKind.Number -> numberColor
+                        DiffTokenKind.Comment -> commentColor
+                        DiffTokenKind.Plain -> diffColor
+                    }
+                    withStyle(SpanStyle(color = color)) {
+                        append(token.text)
+                    }
                 }
             }
         }

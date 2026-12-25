@@ -72,29 +72,39 @@ class SessionEventRouter(
     private var lastSeededSnapshotSeq: Int? = null
     private val notificationReplay = RemoteNotificationReplayGate()
     fun handleServerMessage(message: RemoteWebSocketServerMessage) {
+        handleServerMessageApplied(message)
+    }
+
+    /**
+     * Routes [message] and returns `true` only when a sequenced event was
+     * accepted/applied so the socket cursor never advances past dropped or
+     * rejected frames.
+     */
+    fun handleServerMessageApplied(message: RemoteWebSocketServerMessage): Boolean {
         seedFromLatestSnapshotIfNeeded()
         if (!allowsLiveEvents()) {
             if (message is RemoteWebSocketServerMessage.ResyncRequired) {
                 setLastSeenSeq(message.seq)
             }
-            return
+            return false
         }
         when (message) {
             is RemoteWebSocketServerMessage.Ready -> {
                 notificationReplay.noteReady(message.seq)
                 invalidateSchedules()
+                return true
             }
             is RemoteWebSocketServerMessage.Event -> {
                 val notification = try {
                     RemoteUserNotificationEvent.decodeIfPresent(message.event)
                 } catch (_: Exception) {
-                    return
+                    return false
                 }
                 if (notification != null) {
                     richChatEventSink(message.seq, message.event)
                     presentRemoteNotification(notification, notificationReplay.isReplay(message.seq))
                     setLastSeenSeq(message.seq)
-                    return
+                    return true
                 }
                 // The seven sequenced replay transitions own strict
                 // apply-before-cursor semantics: apply transactionally first,
@@ -107,8 +117,9 @@ class SessionEventRouter(
                         onReplaySideEffects(replayOutcome, message.seq)
                         richChatEventSink(message.seq, message.event)
                         setLastSeenSeq(message.seq)
+                        return true
                     }
-                    return
+                    return false
                 }
                 richChatEventSink(message.seq, message.event)
                 val openId = state().openThreadId
@@ -135,27 +146,29 @@ class SessionEventRouter(
                                 ThreadHydrationCoordinator.BufferResult.Overflow
                             ) {
                                 requestResync("hydration_buffer_overflow")
-                                return
+                                return false
                             }
                             if (RuntimeEventReducer.shouldRefreshShell(message.event)) {
                                 scheduleShellRefresh()
                             }
                             setLastSeenSeq(message.seq)
-                            return
+                            return true
                         }
                     }
                 }
                 applyLiveEvent(message.event, message.seq.toLong())
                 setLastSeenSeq(message.seq)
+                return true
             }
             is RemoteWebSocketServerMessage.ResyncRequired -> {
                 invalidateSchedules()
                 setLastSeenSeq(message.seq)
+                return true
             }
             is RemoteWebSocketServerMessage.Pong,
             is RemoteWebSocketServerMessage.TerminalOutput,
             is RemoteWebSocketServerMessage.Unknown,
-            -> Unit
+            -> return true
         }
     }
 

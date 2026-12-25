@@ -41,7 +41,6 @@ struct PoracodeApp: App {
 
   init() {
     GeneratedRemoteV3Contract.assertCompatibility()
-    _ = CrashDiagnosticsStore.shared
   }
 
   var body: some Scene {
@@ -50,6 +49,7 @@ struct PoracodeApp: App {
         NativeCommandSceneRoot(session: session)
       }
       .task {
+        CrashDiagnosticsStore.shared.startIfNeeded()
         NotificationIngress.shared.attach(session: session)
         await NotificationPermissionController.shared.refreshAndRegisterIfUsable()
         await session.bootstrap()
@@ -144,6 +144,7 @@ private struct PendingPairingConsentSheet: View {
       .frame(maxWidth: 560)
       .frame(maxWidth: .infinity)
     }
+    .tint(Color.primary)
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
   }

@@ -12,25 +12,34 @@ import com.poracode.app.model.RemoteGitSummary
  * keeps JSON decoding off the composition path.
  */
 class GitSummaryIndexCache {
-    private var source: GitStateSnapshot? = null
-    private var index: Map<GitSummaryTargetKey, RemoteGitSummary> = emptyMap()
-    private var remoteUrls: Map<String, String> = emptyMap()
+    private data class SnapshotIndex(
+        val source: GitStateSnapshot,
+        val index: Map<GitSummaryTargetKey, RemoteGitSummary>,
+        val remoteUrls: Map<String, String>,
+    )
 
-    fun indexFor(snapshot: GitStateSnapshot): Map<GitSummaryTargetKey, RemoteGitSummary> {
-        refresh(snapshot)
-        return index
-    }
+    @Volatile
+    private var cached: SnapshotIndex? = null
 
-    fun remoteUrlsFor(snapshot: GitStateSnapshot): Map<String, String> {
-        refresh(snapshot)
-        return remoteUrls
-    }
+    fun indexFor(snapshot: GitStateSnapshot): Map<GitSummaryTargetKey, RemoteGitSummary> =
+        snapshotIndexFor(snapshot).index
 
-    private fun refresh(snapshot: GitStateSnapshot) {
-        if (snapshot !== source) {
-            source = snapshot
-            index = GitStateJsonAdapter.decodeTargetSummaries(snapshot)
-            remoteUrls = GitStateJsonAdapter.decodeProjectRemoteUrls(snapshot)
+    fun remoteUrlsFor(snapshot: GitStateSnapshot): Map<String, String> =
+        snapshotIndexFor(snapshot).remoteUrls
+
+    private fun snapshotIndexFor(snapshot: GitStateSnapshot): SnapshotIndex {
+        cached?.let { current ->
+            if (current.source === snapshot) return current
+        }
+        return synchronized(this) {
+            cached?.let { current ->
+                if (current.source === snapshot) return@synchronized current
+            }
+            SnapshotIndex(
+                source = snapshot,
+                index = GitStateJsonAdapter.decodeTargetSummaries(snapshot),
+                remoteUrls = GitStateJsonAdapter.decodeProjectRemoteUrls(snapshot),
+            ).also { cached = it }
         }
     }
 }

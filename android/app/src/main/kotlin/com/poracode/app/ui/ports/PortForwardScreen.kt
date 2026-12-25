@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -119,9 +121,15 @@ fun PortForwardScreen(
             }
         },
     ) { padding ->
-        PoracodeHazeHost { backdrop ->
-            BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-                val isExpanded = maxWidth >= 840.dp
+        val fontScale = LocalDensity.current.fontScale
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .consumeWindowInsets(padding),
+        ) {
+            val isExpanded = maxWidth >= 840.dp && fontScale < 1.5f
+            PoracodeHazeHost(enabled = !isExpanded) { backdrop ->
                 PoracodeCenteredDetail(maxWidth = 720.dp) {
                     LazyColumn(
                         modifier = Modifier
@@ -192,7 +200,11 @@ fun PortForwardScreen(
                         if (state.forwards.isEmpty()) {
                             item { EmptyText(stringResource(R.string.ports_no_active)) }
                         } else {
-                            items(state.forwards, key = ActivePortForward::id) { forward ->
+                            items(
+                                items = state.forwards,
+                                key = ActivePortForward::id,
+                                contentType = { "active-forward" },
+                            ) { forward ->
                                 ActiveForwardRow(
                                     forward = forward,
                                     busy = forward.id in state.busyForwardIds,
@@ -212,7 +224,11 @@ fun PortForwardScreen(
                         if (visibleDetected.isEmpty()) {
                             item { EmptyText(stringResource(R.string.ports_no_detected)) }
                         } else {
-                            items(visibleDetected, key = { "detected-${it.port}" }) { detected ->
+                            items(
+                                items = visibleDetected,
+                                key = { "detected-${it.port}" },
+                                contentType = { "detected-port" },
+                            ) { detected ->
                                 DetectedPortRow(
                                     port = detected,
                                     enabled = !state.starting,
@@ -243,7 +259,8 @@ fun PortForwardScreen(
                         },
                     )
                 }
-                if (showStart) {
+            }
+            if (showStart) {
                     PoracodeSheet(
                         onDismissRequest = { showStart = false },
                         title = stringResource(R.string.ports_forward_a_port),
@@ -277,7 +294,6 @@ fun PortForwardScreen(
                         }
                     }
                 }
-            }
         }
     }
 

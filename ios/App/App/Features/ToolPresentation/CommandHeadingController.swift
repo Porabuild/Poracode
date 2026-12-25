@@ -58,11 +58,19 @@ import Observation
           let records = try await self.gateway.loadRichRuntimeItemHeadings(target: target, requests: batch)
           guard !Task.isCancelled, self.revision == revision, self.scope.target == target, self.canRead else { break }
           let requested = Set(batch), current = Set(self.wanted)
+          var nextHeadings = self.headings
+          var totalBytes = nextHeadings.values.reduce(0) { $0 + $1.heading.storageBytes }
+          var mutated = false
           for record in records where requested.contains(record.request) && current.contains(record.request) {
-            let otherBytes = self.headings.values.filter { $0.request.itemID != record.request.itemID }
-              .reduce(0) { $0 + $1.heading.storageBytes }
-            guard otherBytes + record.heading.storageBytes <= 2 * 1024 * 1024 else { continue }
-            self.headings[record.request.itemID] = record
+            let previousBytes = nextHeadings[record.request.itemID]?.heading.storageBytes ?? 0
+            let candidateTotal = totalBytes - previousBytes + record.heading.storageBytes
+            guard candidateTotal <= 2 * 1024 * 1024 else { continue }
+            nextHeadings[record.request.itemID] = record
+            totalBytes = candidateTotal
+            mutated = true
+          }
+          if mutated {
+            self.headings = nextHeadings
           }
         } catch { break } // Optional read: keep the canonical fallback; never retry in a loop.
       }

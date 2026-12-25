@@ -1,16 +1,13 @@
 package com.poracode.app.ui.richchat
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -20,20 +17,26 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.poracode.app.R
 import com.poracode.app.chat.RichChatFilePolicy
 import com.poracode.app.chat.RichChatFileRef
 import com.poracode.app.chat.RichHtmlVisualPresentation
 import com.poracode.app.chat.RichInlineVisualParser
 import com.poracode.app.session.richchat.RichChatOperationResult
+import com.poracode.app.ui.components.PoracodeActionButton
+import com.poracode.app.ui.components.PoracodeButtonVariant
+import com.poracode.app.ui.components.PoracodeCard
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val MAX_HTML_PREVIEW_BYTES = 2 * 1024 * 1024
 
 internal fun isHtmlFileRef(ref: RichChatFileRef): Boolean {
     val ext = ref.fileName.substringAfterLast('.', "").lowercase()
@@ -51,24 +54,22 @@ internal fun RichChatHtmlFilePreviewCard(
     val actions = LocalRichChatFileActions.current
     val scope = rememberCoroutineScope()
     val colors = PoracodeTheme.colors
-    var loading by remember(ref.path) { mutableStateOf(false) }
-    var expanded by remember(ref.path) { mutableStateOf(false) }
-    var htmlContent by remember(ref.path) { mutableStateOf<String?>(null) }
+    val ownerKey = "${actions?.controller.hashCode()}:${actions?.threadKey}:${ref.path}"
+    var loading by remember(ownerKey) { mutableStateOf(false) }
+    var expanded by remember(ownerKey) { mutableStateOf(false) }
+    var htmlContent by remember(ownerKey) { mutableStateOf<String?>(null) }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.surface)
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    PoracodeCard(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(10.dp),
     ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(PoracodeIcons.Public, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+            Icon(PoracodeIcons.Public, contentDescription = null, tint = colors.muted, modifier = Modifier.size(18.dp))
             Text(
                 ref.fileName,
                 style = PoracodeTextStyles.rowTitle,
@@ -78,9 +79,13 @@ internal fun RichChatHtmlFilePreviewCard(
                 modifier = Modifier.weight(1f),
             )
             if (loading) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.muted)
             } else if (actions != null) {
-                OutlinedButton(
+                PoracodeActionButton(
+                    label = stringResource(
+                        if (expanded) R.string.rich_chat_html_hide else R.string.rich_chat_html_visual_preview,
+                    ),
+                    variant = PoracodeButtonVariant.Outlined,
                     onClick = {
                         if (expanded) {
                             expanded = false
@@ -88,7 +93,7 @@ internal fun RichChatHtmlFilePreviewCard(
                             expanded = true
                         } else {
                             val access = runCatching { RichChatFilePolicy.resolve(ref.path, actions.location) }.getOrNull()
-                                ?: return@OutlinedButton
+                                ?: return@PoracodeActionButton
                             loading = true
                             scope.launch {
                                 val result = actions.controller.downloadFile(
@@ -99,7 +104,10 @@ internal fun RichChatHtmlFilePreviewCard(
                                 )
                                 if (result is RichChatOperationResult.Success) {
                                     val content = withContext(Dispatchers.IO) {
-                                        runCatching { result.value.file.readText(Charsets.UTF_8) }.getOrNull().also {
+                                        runCatching {
+                                            val f = result.value.file
+                                            if (f.length() <= MAX_HTML_PREVIEW_BYTES) f.readText(Charsets.UTF_8) else null
+                                        }.getOrNull().also {
                                             result.value.directory.deleteRecursively()
                                         }
                                     }
@@ -112,9 +120,7 @@ internal fun RichChatHtmlFilePreviewCard(
                             }
                         }
                     },
-                ) {
-                    Text(if (expanded) "Hide" else "Preview")
-                }
+                )
             }
         }
         val html = htmlContent
@@ -128,6 +134,7 @@ internal fun RichChatHtmlFilePreviewCard(
                     limited = false,
                 ),
             )
+        }
         }
     }
 }

@@ -292,4 +292,6 @@
     <string name="rich_chat_scroll_to_bottom">Cuộn xuống cuối</string>
     <string name="rich_chat_copy_link">Sao chép liên kết</string>
     <string name="rich_chat_open_in_browser">Mở trong trình duyệt</string>
+    <string name="rich_chat_html_hide">Ẩn</string>
+    <string name="rich_chat_downloading_file">Đang tải xuống %1$s</string>
 </resources>

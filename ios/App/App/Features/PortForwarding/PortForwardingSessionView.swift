@@ -53,6 +53,7 @@ struct PortForwardingSessionView: View {
         NavigationStack {
           content
         }
+        .tint(Color.primary)
       }
     }
     .task(id: activation) {

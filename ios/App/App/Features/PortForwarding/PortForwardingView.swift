@@ -188,8 +188,9 @@ struct PortForwardingView: View {
           .padding(10)
           .poracodeGlassBackground(in: Capsule())
           .padding()
-          .task {
+          .task(id: copiedForwardID) {
             try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
             copiedForwardID = nil
           }
       }
@@ -289,7 +290,7 @@ struct PortForwardingView: View {
     .buttonStyle(.plain)
     .disabled(!row.canStart || row.isBusy)
     .accessibilityLabel(PortForwardingStrings.start)
-    .accessibilityValue(row.title)
+    .accessibilityValue(row.subtitle.map { "\(row.title), \($0)" } ?? row.title)
     .accessibilityIdentifier("port-forwarding.start.\(row.id)")
   }
 

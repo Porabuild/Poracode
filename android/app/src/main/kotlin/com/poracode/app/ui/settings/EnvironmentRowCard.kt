@@ -4,7 +4,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -13,7 +12,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -24,7 +22,6 @@ import com.poracode.app.model.RemoteEnvironmentProjection
 import com.poracode.app.session.environments.EnvironmentManagementController
 import com.poracode.app.session.environments.EnvironmentManagementController.EnvironmentUiState
 import com.poracode.app.ui.components.PoracodeCard
-import com.poracode.app.ui.components.PoracodeIconButton
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.components.PoracodeSheetAction
 import com.poracode.app.ui.components.PoracodeSheetDivider
@@ -49,6 +46,7 @@ internal fun EnvironmentRowCard(
     val localConnectionId = state.localRecordFor(environment.environmentId)
     val hasActions = state.access.canUse || localConnectionId != null || state.access.canManage
 
+    val colors = com.poracode.app.ui.theme.PoracodeTheme.colors
     PoracodeCard(
         modifier = Modifier
             .testTag("environment_row_${environment.environmentId}")
@@ -60,42 +58,28 @@ internal fun EnvironmentRowCard(
                 onLongClick = { sheetOpen = true },
             ),
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(environment.label, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    environment.target + (environment.port?.let { ":$it" } ?: ""),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    stringResource(R.string.environments_mode_host_owned) + " · " +
-                        environmentStateText(environment) + " · " + trustStateText(environment),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val child = environment.childIdentity?.desktopId
-                Text(
-                    if (child != null) {
-                        stringResource(R.string.environments_child_label, child)
-                    } else {
-                        stringResource(R.string.environments_child_unverified)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (hasActions) {
-                PoracodeIconButton(
-                    icon = PoracodeIcons.MoreVert,
-                    contentDescription = moreLabel,
-                    onClick = { sheetOpen = true },
-                    enabled = !busy,
-                )
-            }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(environment.label, style = MaterialTheme.typography.titleMedium)
+            Text(
+                environment.target + (environment.port?.let { ":$it" } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                stringResource(R.string.environments_mode_host_owned) + " · " +
+                    environmentStateText(environment) + " · " + trustStateText(environment),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+            )
+            val child = environment.childIdentity?.desktopId
+            Text(
+                if (child != null) {
+                    stringResource(R.string.environments_child_label, child)
+                } else {
+                    stringResource(R.string.environments_child_unverified)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+            )
         }
     }
 

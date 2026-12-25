@@ -43,6 +43,7 @@ import com.poracode.app.ui.components.PoracodeStatusBanner
 import com.poracode.app.ui.components.PoracodeTextField
 import com.poracode.app.ui.richchat.RichMarkdownView
 import com.poracode.app.ui.theme.PoracodeIcons
+import kotlinx.coroutines.flow.first
 import com.poracode.app.ui.theme.PoracodeTheme
 
 @Composable
@@ -235,9 +236,22 @@ private fun TextFileEditor(
         }
         HorizontalDivider(color = colors.hairlineSoft)
         if (finding) {
-            val matchCount = remember(draft, findQuery) {
-                if (findQuery.isEmpty()) 0
-                else Regex(Regex.escape(findQuery), RegexOption.IGNORE_CASE).findAll(draft).count()
+            val matchCount by androidx.compose.runtime.produceState(0, draft, findQuery) {
+                value = if (findQuery.isEmpty()) {
+                    0
+                } else {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        var count = 0
+                        var idx = 0
+                        while (idx <= draft.length - findQuery.length) {
+                            val hit = draft.indexOf(findQuery, idx, ignoreCase = true)
+                            if (hit < 0) break
+                            count++
+                            idx = hit + findQuery.length
+                        }
+                        count
+                    }
+                }
             }
             EditorFindReplaceBar(
                 query = findQuery,
@@ -319,11 +333,18 @@ private fun TextFileEditor(
         } else {
             val lineRange = remember(draft, selectedLine) { lineCharacterRange(draft, selectedLine) }
             val scrollState = rememberScrollState()
-            LaunchedEffect(file.path, selectedLine, scrollState.maxValue) {
-                if (selectedLine != null && selectedLine > 1 && scrollState.maxValue > 0) {
-                    val totalLines = draft.count { it == '\n' }.coerceAtLeast(1)
-                    val fraction = ((selectedLine - 1).toFloat() / totalLines.toFloat()).coerceIn(0f, 1f)
-                    scrollState.scrollTo((scrollState.maxValue * fraction).toInt())
+            val latestDraft = androidx.compose.runtime.rememberUpdatedState(draft)
+            androidx.compose.runtime.LaunchedEffect(file.path, selectedLine) {
+                if (selectedLine != null && selectedLine > 1) {
+                    val maxVal = kotlinx.coroutines.withTimeoutOrNull(300L) {
+                        androidx.compose.runtime.snapshotFlow { scrollState.maxValue }
+                            .first { it > 0 }
+                    } ?: scrollState.maxValue
+                    if (maxVal > 0) {
+                        val totalLines = latestDraft.value.count { it == '\n' }.coerceAtLeast(1)
+                        val fraction = ((selectedLine - 1).toFloat() / totalLines.toFloat()).coerceIn(0f, 1f)
+                        scrollState.scrollTo((maxVal * fraction).toInt())
+                    }
                 }
             }
             if (selectedLine != null && lineRange != null) {
@@ -350,7 +371,7 @@ private fun TextFileEditor(
                 enabled = canWrite && !saving,
                 label = { Text(stringResource(R.string.workspace_editor_label)) },
                 textStyle = TextStyle(
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = com.poracode.app.ui.theme.LocalTerminalFontFamily.current,
                     color = colors.foreground,
                 ),
             )

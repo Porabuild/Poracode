@@ -37,6 +37,7 @@
           NavigationStack {
             content
           }
+          .tint(Color.primary)
         }
       }
       .task { await composition.activate() }
@@ -77,7 +78,11 @@
           .toolbar {
             if !embeddedInNavigationStack {
               ToolbarItem(placement: .cancellationAction) {
-                Button(BrowserMirrorStrings.dismiss, systemImage: "xmark") { dismiss() }
+                PoracodeToolbarIconButton(
+                  title: BrowserMirrorStrings.dismiss,
+                  systemImage: "xmark",
+                  color: .primary
+                ) { dismiss() }
               }
             }
             ToolbarItemGroup(placement: .primaryAction) {

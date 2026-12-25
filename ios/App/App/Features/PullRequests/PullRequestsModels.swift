@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// One pull-request row on the top-level Pull requests page, combining the
 /// wire summary with the project it came from.
@@ -17,10 +18,22 @@ struct PullRequestsEntry: Identifiable, Equatable, Sendable {
     summary.updatedAt.flatMap { PullRequestsEntry.parseDate($0) }
   }
 
+  private static let isoLock = OSAllocatedUnfairLock()
+  private nonisolated(unsafe) static let isoFractional: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return f
+  }()
+  private nonisolated(unsafe) static let isoStandard: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime]
+    return f
+  }()
+
   private static func parseDate(_ value: String) -> Date? {
-    let fractional = ISO8601DateFormatter()
-    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    isoLock.withLock {
+      isoFractional.date(from: value) ?? isoStandard.date(from: value)
+    }
   }
 }
 

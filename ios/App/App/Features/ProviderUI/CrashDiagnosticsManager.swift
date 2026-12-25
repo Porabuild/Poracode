@@ -31,8 +31,8 @@ struct ScrubbedCrashReport: Codable, Identifiable, Equatable, Sendable {
 @Observable
 final class CrashDiagnosticsStore: NSObject {
   static let shared = CrashDiagnosticsStore()
-  static let maxReports = 20
-  static let maxAgeDays = 30
+  nonisolated static let maxReports = 20
+  nonisolated static let maxAgeDays = 30
   private static let enabledKey = "poracode.crash-diagnostics.enabled.v1"
 
   private(set) var reports: [ScrubbedCrashReport] = []
@@ -49,6 +49,9 @@ final class CrashDiagnosticsStore: NSObject {
   }
 
   private let directoryURL: URL
+  @ObservationIgnored private var started = false
+  @ObservationIgnored private var loadRevision: UInt64 = 0
+  @ObservationIgnored private var reloadTask: Task<Void, Never>?
 
   override init() {
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -60,27 +63,80 @@ final class CrashDiagnosticsStore: NSObject {
       self.captureEnabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
     }
     super.init()
-    ensurePrivateNoBackupDirectory()
-    reloadReports()
+  }
+
+  func startIfNeeded() {
+    guard !started else { return }
+    started = true
     if captureEnabled {
       registerSubscriberIfAllowed()
+    }
+    reloadReportsAsync()
+  }
+
+  func reloadReportsAsync() {
+    reloadTask?.cancel()
+    loadRevision &+= 1
+    let revision = loadRevision
+    let dir = directoryURL
+    reloadTask = Task.detached(priority: .utility) { [weak self] in
+      let loaded = Self.pruneAndLoadReports(in: dir)
+      await MainActor.run {
+        guard let self, !Task.isCancelled, self.loadRevision == revision, self.captureEnabled else {
+          return
+        }
+        self.reports = loaded
+      }
     }
   }
 
   func reloadReports() {
-    pruneExpiredAndExcess()
-    let files = (try? FileManager.default.contentsOfDirectory(
-      at: directoryURL,
-      includingPropertiesForKeys: nil
-    ))?.filter { $0.pathExtension == "json" } ?? []
+    reloadTask?.cancel()
+    reloadTask = nil
+    loadRevision &+= 1
+    reports = Self.pruneAndLoadReports(in: directoryURL)
+  }
+
+  private nonisolated static func ensurePrivateNoBackupDirectory(at directoryURL: URL) {
+    try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+    var mutableURL = directoryURL
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? mutableURL.setResourceValues(values)
+  }
+
+  private nonisolated static func pruneAndLoadReports(in directoryURL: URL) -> [ScrubbedCrashReport] {
+    ensurePrivateNoBackupDirectory(at: directoryURL)
+
+    let cutoffMs = Int64((Date().timeIntervalSince1970 - Double(maxAgeDays * 86_400)) * 1000)
+    let files = (try? FileManager.default.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil))?
+      .filter { $0.pathExtension == "json" } ?? []
     let decoder = JSONDecoder()
-    reports = files.compactMap { url in
-      guard let data = try? Data(contentsOf: url) else { return nil }
-      return try? decoder.decode(ScrubbedCrashReport.self, from: data)
-    }.sorted { $0.timestampEpochMs > $1.timestampEpochMs }
+    var valid: [(url: URL, report: ScrubbedCrashReport)] = []
+    for file in files {
+      if let data = try? Data(contentsOf: file),
+        let parsed = try? decoder.decode(ScrubbedCrashReport.self, from: data),
+        parsed.timestampEpochMs >= cutoffMs
+      {
+        valid.append((file, parsed))
+      } else {
+        try? FileManager.default.removeItem(at: file)
+      }
+    }
+    valid.sort { $0.report.timestampEpochMs > $1.report.timestampEpochMs }
+    if valid.count > maxReports {
+      for excess in valid.dropFirst(maxReports) {
+        try? FileManager.default.removeItem(at: excess.url)
+      }
+      valid = Array(valid.prefix(maxReports))
+    }
+    return valid.map(\.report)
   }
 
   func deleteAllReports() {
+    reloadTask?.cancel()
+    reloadTask = nil
+    loadRevision &+= 1
     let files = (try? FileManager.default.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil)) ?? []
     for file in files { try? FileManager.default.removeItem(at: file) }
     reports = []
@@ -97,44 +153,12 @@ final class CrashDiagnosticsStore: NSObject {
 
   func record(_ report: ScrubbedCrashReport) {
     guard captureEnabled else { return }
-    ensurePrivateNoBackupDirectory()
+    Self.ensurePrivateNoBackupDirectory(at: directoryURL)
     let url = directoryURL.appendingPathComponent("\(report.timestampEpochMs)-\(report.id).json")
     if let data = try? JSONEncoder().encode(report) {
       try? data.write(to: url, options: [.atomic])
     }
     reloadReports()
-  }
-
-  private func ensurePrivateNoBackupDirectory() {
-    try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-    var mutableURL = directoryURL
-    var values = URLResourceValues()
-    values.isExcludedFromBackup = true
-    try? mutableURL.setResourceValues(values)
-  }
-
-  private func pruneExpiredAndExcess() {
-    let cutoffMs = Int64((Date().timeIntervalSince1970 - Double(Self.maxAgeDays * 86_400)) * 1000)
-    let files = (try? FileManager.default.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil))?
-      .filter { $0.pathExtension == "json" } ?? []
-    let decoder = JSONDecoder()
-    var valid: [(url: URL, timestamp: Int64)] = []
-    for file in files {
-      if let data = try? Data(contentsOf: file),
-        let parsed = try? decoder.decode(ScrubbedCrashReport.self, from: data),
-        parsed.timestampEpochMs >= cutoffMs
-      {
-        valid.append((file, parsed.timestampEpochMs))
-      } else {
-        try? FileManager.default.removeItem(at: file)
-      }
-    }
-    valid.sort { $0.timestamp > $1.timestamp }
-    if valid.count > Self.maxReports {
-      for excess in valid.dropFirst(Self.maxReports) {
-        try? FileManager.default.removeItem(at: excess.url)
-      }
-    }
   }
 
   private func registerSubscriberIfAllowed() {

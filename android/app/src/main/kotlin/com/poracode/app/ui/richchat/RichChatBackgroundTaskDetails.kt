@@ -147,7 +147,7 @@ internal fun RichChatBackgroundTaskDetailsSheet(
                     } else {
                         Text(label, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                     }
-                    Text(typeLabel, style = MaterialTheme.typography.labelSmall, color = colors.accent)
+                    Text(typeLabel, style = MaterialTheme.typography.labelSmall, color = colors.muted)
                 }
                 PoracodeIconButton(
                     icon = PoracodeIcons.Close,
@@ -227,7 +227,7 @@ internal fun RichChatBackgroundTaskDetailsSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.muted)
                         Text(
                             stringResource(R.string.rich_chat_background_task_output_loading),
                             style = MaterialTheme.typography.bodySmall,

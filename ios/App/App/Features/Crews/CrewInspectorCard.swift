@@ -45,7 +45,7 @@ struct CrewInspectorCard: View {
           Button(action: openCrew) {
             Label(CrewStrings.edit, systemImage: "pencil")
               .labelStyle(.iconOnly)
-              .frame(minWidth: 32, minHeight: 32)
+              .frame(minWidth: 40, minHeight: 36)
               .contentShape(Rectangle())
           }
           .poracodeSurfaceButtonStyle()

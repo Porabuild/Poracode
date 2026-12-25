@@ -90,7 +90,10 @@ struct HostSwitcherView: View {
                 addHostToolbarItem
             }
         } else {
-            list.toolbar { addHostToolbarItem }
+            list.toolbar {
+                ToolbarItem(placement: .bottomBar) { Spacer() }
+                addHostToolbarItem
+            }
         }
     }
 
@@ -329,6 +332,7 @@ enum HostConnectionStatus: Equatable {
 
 /// Toolbar control that presents the host switcher. Secrets never appear here.
 struct HostSwitcherEntry: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var session: AppSession
     @State private var showSwitcher = false
 
@@ -336,10 +340,11 @@ struct HostSwitcherEntry: View {
         Button {
             showSwitcher = true
         } label: {
-            Label(
-                session.profile?.label ?? HostStrings.switcherTitle,
-                systemImage: "desktopcomputer"
-            )
+            Label {
+                Text(session.profile?.label ?? HostStrings.switcherTitle)
+            } icon: {
+                Image.poracodeToolbarSymbol("desktopcomputer", colorScheme: colorScheme)
+            }
         }
         .accessibilityLabel(HostStrings.switcherAccessibility)
         .accessibilityValue(session.profile?.label ?? HostStrings.switcherTitle)

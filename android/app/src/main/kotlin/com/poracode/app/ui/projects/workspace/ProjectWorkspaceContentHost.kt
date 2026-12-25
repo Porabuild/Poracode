@@ -2,6 +2,7 @@ package com.poracode.app.ui.projects.workspace
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -329,7 +330,12 @@ internal fun ProjectWorkspaceContentHost(
                 },
             ) { padding ->
                 PoracodeHazeHost { backdrop ->
-                    Box(Modifier.fillMaxSize().padding(padding)) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(padding)
+                            .consumeWindowInsets(padding),
+                    ) {
                         Column(Modifier.fillMaxSize().then(backdrop)) {
                             statusBanners()
                             if (compactShowsDetail) {

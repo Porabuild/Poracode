@@ -287,4 +287,6 @@
     <string name="rich_chat_scroll_to_bottom">滚动到底部</string>
     <string name="rich_chat_copy_link">复制链接</string>
     <string name="rich_chat_open_in_browser">在浏览器中打开</string>
+    <string name="rich_chat_html_hide">隐藏</string>
+    <string name="rich_chat_downloading_file">正在下载 %1$s</string>
 </resources>

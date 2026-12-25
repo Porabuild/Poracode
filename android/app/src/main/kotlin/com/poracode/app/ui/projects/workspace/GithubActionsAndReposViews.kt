@@ -130,7 +130,7 @@ internal fun GithubActionsList(
                         contentDescription = stringResource(
                             if (pinned) R.string.workspace_workflow_unpin else R.string.workspace_workflow_pin,
                         ),
-                        tint = if (pinned) colors.accent else colors.muted,
+                        tint = if (pinned) colors.foreground else colors.muted,
                         onClick = { togglePin(workflow.id) },
                     )
                 }

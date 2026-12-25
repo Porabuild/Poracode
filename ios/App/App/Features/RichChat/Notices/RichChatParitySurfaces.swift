@@ -199,7 +199,7 @@ struct RichChatStickyPromptHeaderButton: View {
         .fixedSize()
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      .frame(minHeight: 36)
+      .frame(minHeight: 44)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -316,6 +316,7 @@ struct RichChatAgentVisionSheet: View {
   var isActiveHost: Bool = true
   @Environment(\.scenePhase) private var scenePhase
   @State private var snapshot: AgentVisionSnapshot?
+  @State private var decodedImage: UIImage?
   @State private var paused = false
 
   private var pollGate: String {
@@ -329,7 +330,7 @@ struct RichChatAgentVisionSheet: View {
       presentation: .page
     ) {
       VStack(spacing: 12) {
-        if let data = snapshot?.imageData, let image = UIImage(data: data) {
+        if let image = decodedImage {
           Image(uiImage: image)
             .resizable()
             .scaledToFit()
@@ -362,7 +363,13 @@ struct RichChatAgentVisionSheet: View {
         guard let api, !paused, scenePhase == .active, isActiveHost else { return }
         while !Task.isCancelled {
           if let next = await AgentVisionWire.fetch(threadId: threadId, api: api) {
+            let imageData = next.imageData
+            let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+              imageData.flatMap { UIImage(data: $0) }
+            }.value
+            guard !Task.isCancelled else { break }
             snapshot = next
+            decodedImage = decoded
           }
           try? await Task.sleep(nanoseconds: 1_500_000_000)
         }

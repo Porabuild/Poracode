@@ -11,6 +11,7 @@ struct ThreadWorkspaceBar: View {
   let workspaceLocation: ProjectLocation
   let summary: GitThreadSummary?
   @State private var showingLinkedPrs = false
+  @State private var unlinkError: String?
 
   var body: some View {
     HStack(spacing: 0) {
@@ -121,6 +122,17 @@ struct ThreadWorkspaceBar: View {
     .sheet(isPresented: $showingLinkedPrs) {
       NavigationStack {
         List {
+          if let unlinkError {
+            Section {
+              PoracodeNoticeBanner(
+                message: unlinkError,
+                tone: .error,
+                onDismiss: { self.unlinkError = nil }
+              )
+              .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+              .listRowBackground(Color.clear)
+            }
+          }
           ForEach(linkedPullRequests) { link in
             HStack(spacing: 10) {
               let isQueued = link.isInMergeQueue == true && (link.state ?? "open") == "open" && link.isDraft != true
@@ -146,27 +158,46 @@ struct ThreadWorkspaceBar: View {
                   .font(.caption.monospacedDigit())
                   .foregroundStyle(.secondary)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
-              Spacer()
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
               Button(role: .destructive) {
                 Task { await unlink(link) }
               } label: {
-                Image(systemName: "link.badge.minus")
+                Label(PullRequestsStrings.unlinkFromThread, systemImage: "link.badge.minus")
               }
-              .buttonStyle(.borderless)
-              .accessibilityLabel(PullRequestsStrings.unlinkFromThread)
+            }
+            .contextMenu {
+              Button(role: .destructive) {
+                Task { await unlink(link) }
+              } label: {
+                Label(PullRequestsStrings.unlinkFromThread, systemImage: "link.badge.minus")
+              }
+            }
+            .accessibilityActions {
+              Button(PullRequestsStrings.unlinkFromThread) {
+                Task { await unlink(link) }
+              }
             }
           }
         }
+        .poracodeGroupedListTheme()
         .navigationTitle(PullRequestsStrings.linkedPullRequests)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) {
-            Button(GitHubOperationsStrings.cancel) { showingLinkedPrs = false }
+            PoracodeToolbarIconButton(
+              title: GitHubOperationsStrings.cancel,
+              systemImage: "xmark",
+              color: .primary
+            ) { showingLinkedPrs = false }
           }
         }
       }
+      .tint(Color.primary)
     }
   }
 
@@ -212,12 +243,17 @@ struct ThreadWorkspaceBar: View {
 
   private func unlink(_ link: RemoteThreadPullRequestLink) async {
     guard let target = session.threadLifecycleTarget(threadID: thread.id) else { return }
+    unlinkError = nil
     let controller = session.makeThreadLifecycleController()
+    controller.activate(target)
     await controller.unlinkPullRequest(
       projectID: link.projectId,
       repository: link.repository,
       prNumber: link.number,
       target: target
     )
+    if case .failed(_, let failure) = controller.lastOutcome {
+      unlinkError = ThreadLifecycleStrings.failureMessage(failure)
+    }
   }
 }

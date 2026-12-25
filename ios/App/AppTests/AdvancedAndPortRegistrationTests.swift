@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import os
 import XCTest
 
 @testable import App
@@ -918,6 +920,87 @@ final class AdvancedAndPortRegistrationTests: XCTestCase {
       }
       XCTAssertNotNil(preset.dark.sidebarRowActiveHex, "\(preset.id) dark missing sidebarRowActiveHex")
     }
+  }
+
+  @MainActor
+  func testSessionRuntimeStateIsolatesLastSeenSeqFromPhaseObservation() {
+    let state = SessionRuntimeState()
+    let phaseChanged = OSAllocatedUnfairLock(initialState: false)
+    withObservationTracking {
+      _ = state.phase
+    } onChange: {
+      phaseChanged.withLock { $0 = true }
+    }
+    state.lastSeenSeq = 42
+    XCTAssertFalse(
+      phaseChanged.withLock { $0 },
+      "Mutating lastSeenSeq must not invalidate phase observers"
+    )
+
+    state.phase = .ready
+    XCTAssertTrue(
+      phaseChanged.withLock { $0 },
+      "Mutating phase must notify phase observers"
+    )
+
+    let workGenChanged = OSAllocatedUnfairLock(initialState: false)
+    withObservationTracking {
+      _ = state.workGeneration
+    } onChange: {
+      workGenChanged.withLock { $0 = true }
+    }
+    state.lastSeenSeq = 43
+    XCTAssertFalse(workGenChanged.withLock { $0 })
+    state.operationOwner.bumpWorkGeneration()
+    XCTAssertTrue(
+      workGenChanged.withLock { $0 },
+      "Mutating operationOwner.workGeneration must notify lease observers"
+    )
+
+    let bgChanged = OSAllocatedUnfairLock(initialState: false)
+    withObservationTracking {
+      _ = state.liveLifecycle.isInBackground
+    } onChange: {
+      bgChanged.withLock { $0 = true }
+    }
+    state.liveLifecycle.noteEnteredBackground(sessionExpired: false, resyncPending: false)
+    XCTAssertTrue(
+      bgChanged.withLock { $0 },
+      "Mutating liveLifecycle.isInBackground must notify foreground/background observers"
+    )
+  }
+
+  func testAuditLayoutAndPresentationInvariants() throws {
+    let more = try Self.source("App/Features/Home/HomeMoreSheet.swift")
+    let browserIdx = try XCTUnwrap(more.range(of: "BrowserMirrorSessionView(")?.lowerBound)
+    let portsIdx = try XCTUnwrap(more.range(of: "PortForwardingSessionView(")?.lowerBound)
+    let notesIdx = try XCTUnwrap(more.range(of: "ProjectNotesPageView(")?.lowerBound)
+    let terminalIdx = try XCTUnwrap(more.range(of: "HomeTerminalProjectsView(")?.lowerBound)
+    let shortcutsIdx = try XCTUnwrap(more.range(of: "preferences.moreEntries")?.lowerBound)
+    let settingsIdx = try XCTUnwrap(more.range(of: "SettingsMoreIndexView(")?.lowerBound)
+    XCTAssertLessThan(browserIdx, portsIdx)
+    XCTAssertLessThan(portsIdx, notesIdx)
+    XCTAssertLessThan(notesIdx, terminalIdx)
+    XCTAssertLessThan(terminalIdx, shortcutsIdx)
+    XCTAssertLessThan(shortcutsIdx, settingsIdx)
+
+    let layout = try Self.source("App/Features/RichChat/UI/Components/RichChatResponsiveLayout.swift")
+    XCTAssertTrue(layout.contains("hasMountedInspector"))
+
+    let menu = try Self.source("App/Features/Threads/ThreadDetailActionMenu.swift")
+    XCTAssertTrue(menu.contains("struct ThreadDetailActionMenuPresentation: ViewModifier"))
+
+    let workspaceBar = try Self.source("App/Features/Threads/ThreadWorkspaceBar.swift")
+    XCTAssertTrue(workspaceBar.contains("controller.activate(target)"))
+
+    let activity = try Self.source("PoracodeActivities/DesktopSessionLiveActivity.swift")
+    XCTAssertTrue(activity.contains(".widgetURL("))
+
+    let localizableKeys = try Self.keys("App/Resources/Localizable.xcstrings")
+    XCTAssertTrue(localizableKeys.contains("onboarding.error.sessionExpired"))
+    XCTAssertTrue(localizableKeys.contains("onboarding.error.sessionExpiredWithReason"))
+    XCTAssertFalse(OnboardingStrings.sessionExpiredMessage(reason: "").isEmpty)
+    XCTAssertTrue(OnboardingStrings.sessionExpiredMessage(reason: "Token revoked").contains("Token revoked"))
   }
 
   // MARK: - Helpers

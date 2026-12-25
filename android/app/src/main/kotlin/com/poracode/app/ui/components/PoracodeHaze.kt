@@ -32,7 +32,14 @@ val LocalPoracodeHazeState = compositionLocalOf<HazeState?> { null }
  * can ignore the modifier.
  */
 @Composable
-fun PoracodeHazeHost(content: @Composable (backdrop: Modifier) -> Unit) {
+fun PoracodeHazeHost(
+    enabled: Boolean = true,
+    content: @Composable (backdrop: Modifier) -> Unit,
+) {
+    if (!enabled) {
+        content(Modifier)
+        return
+    }
     val hazeState = rememberHazeState()
     CompositionLocalProvider(LocalPoracodeHazeState provides hazeState) {
         content(Modifier.hazeSource(hazeState))

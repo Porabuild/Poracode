@@ -30,6 +30,8 @@ import com.poracode.app.session.richchat.RichChatOperationResult
 import com.poracode.app.session.richchat.RichChatSessionRuntime
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 /** Thread gallery image list supplied by [RichTimelineView] for lightbox navigation. */
@@ -137,9 +139,21 @@ fun RichRemoteImage(
     modifier: Modifier = Modifier,
     onOpenLightbox: ((Bitmap) -> Unit)? = null,
 ) {
-    val chatState by runtime.chat.state.collectAsStateWithLifecycle()
-    val selection = chatState.selection
-    val hostKey = selection?.host?.key
+    val imageSignalFlow = remember(runtime) {
+        runtime.chat.state
+            .map { s ->
+                Triple(s.selection?.host?.key, s.selection?.generation, s.needsAuthoritativeRefresh)
+            }
+            .distinctUntilChanged()
+    }
+    val initialSignal = remember(runtime) {
+        val s = runtime.chat.state.value
+        Triple(s.selection?.host?.key, s.selection?.generation, s.needsAuthoritativeRefresh)
+    }
+    val imageSignal by imageSignalFlow.collectAsStateWithLifecycle(initialValue = initialSignal)
+    val hostKey = imageSignal.first
+    val selectionGen = imageSignal.second
+    val needsRefresh = imageSignal.third
     val gallery = LocalRichChatImageGallery.current
     val cacheKey = remember(source, hostKey) { imageCacheKey(hostKey, source, "card") }
     var lightboxOpen by remember(source, hostKey) { mutableStateOf(false) }
@@ -148,8 +162,8 @@ fun RichRemoteImage(
         RichDecodedImageCache.get(cacheKey)?.let(RichImageLoadState::Loaded) ?: RichImageLoadState.Loading,
         source,
         hostKey,
-        selection?.generation,
-        chatState.needsAuthoritativeRefresh,
+        selectionGen,
+        needsRefresh,
     ) {
         RichDecodedImageCache.get(cacheKey)?.let { cached ->
             value = RichImageLoadState.Loaded(cached)
@@ -183,13 +197,17 @@ fun RichRemoteImage(
         )
     }
 
+    val openImageLabel = stringResource(R.string.rich_chat_image_description)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 80.dp, max = 360.dp)
             .then(
                 if (loadedBitmap != null) {
-                    Modifier.clickable {
+                    Modifier.clickable(
+                        role = androidx.compose.ui.semantics.Role.Button,
+                        onClickLabel = openImageLabel,
+                    ) {
                         if (onOpenLightbox != null) onOpenLightbox(loadedBitmap) else lightboxOpen = true
                     }
                 } else {
@@ -203,7 +221,7 @@ fun RichRemoteImage(
             RichImageLoadState.Unavailable -> Text(
                 stringResource(R.string.rich_chat_image_unavailable),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = com.poracode.app.ui.theme.PoracodeTheme.colors.muted,
             )
             is RichImageLoadState.Loaded -> Image(
                 bitmap = image.bitmap.asImageBitmap(),
@@ -220,7 +238,7 @@ internal suspend fun fetchImageBytes(
     runtime: RichChatSessionRuntime,
     variant: String?,
 ): ByteArray? = when (source) {
-    is RichImageSource.Inline -> inlineBytes(source.value)
+    is RichImageSource.Inline -> withContext(Dispatchers.Default) { inlineBytes(source.value) }
     is RichImageSource.Local -> when (val result = runtime.media.loadLocalImage(source.path, variant = variant)) {
         is RichChatOperationResult.Success -> result.value.bytes
         else -> null

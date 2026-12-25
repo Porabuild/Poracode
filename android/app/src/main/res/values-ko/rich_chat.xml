@@ -287,4 +287,6 @@
     <string name="rich_chat_scroll_to_bottom">맨 아래로 스크롤</string>
     <string name="rich_chat_copy_link">링크 복사</string>
     <string name="rich_chat_open_in_browser">브라우저에서 열기</string>
+    <string name="rich_chat_html_hide">숨기기</string>
+    <string name="rich_chat_downloading_file">%1$s 다운로드 중</string>
 </resources>

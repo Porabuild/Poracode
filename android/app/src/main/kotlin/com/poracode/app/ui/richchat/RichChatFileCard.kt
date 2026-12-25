@@ -173,12 +173,13 @@ internal fun RichChatFileCard(ref: RichChatFileRef, modifier: Modifier = Modifie
             modifier = Modifier.weight(1f),
         )
         if (pending) {
+            val downloadingCd = stringResource(R.string.rich_chat_downloading_file, ref.fileName)
             Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(
                     modifier = Modifier
                         .size(16.dp)
                         .semantics {
-                            contentDescription = "Downloading ${ref.fileName}"
+                            contentDescription = downloadingCd
                         },
                     strokeWidth = 2.dp,
                     color = colors.muted,

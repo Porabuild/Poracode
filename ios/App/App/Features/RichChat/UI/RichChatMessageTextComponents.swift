@@ -30,7 +30,7 @@ struct RichChatMessageText: View {
           Image(systemName: expanded ? "chevron.up" : "chevron.down")
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
-            .frame(width: 28, height: 24)
+            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -103,6 +103,9 @@ private struct RichChatCollapsedTextHeightPreference: PreferenceKey {
 
 @MainActor
 enum RichChatAttributedText {
+  private static let presentationCache = RichChatValueCache<AttributedString>(countLimit: 512)
+  private static let linksCache = RichChatValueCache<[URL]>(countLimit: 512)
+
   private static let linkDetector = try? NSDataDetector(
     types: NSTextCheckingResult.CheckingType.link.rawValue
   )
@@ -123,78 +126,87 @@ enum RichChatAttributedText {
     projectLocation: ProjectLocation? = nil,
     allowsVideoLinks: Bool = false
   ) -> AttributedString {
-    var result = inlineMarkdown(source)
+    let locationTag = projectLocation.map {
+      "\($0.kind.rawValue):\($0.path.count):\($0.path):\($0.distro ?? "")"
+    } ?? ""
+    let cacheKey = "\(allowsVideoLinks ? "1" : "0"):\(locationTag.count):\(locationTag):\(source)"
+    return presentationCache.value(forKey: cacheKey) {
+      var result = inlineMarkdown(source)
 
-    let matches = linkDetector?.matches(
-      in: source,
-      options: [],
-      range: NSRange(source.startIndex..., in: source)
-    ) ?? []
-    let rendered = String(result.characters)
-    for match in matches {
-      guard let url = match.url,
-        let sourceRange = Range(match.range, in: source)
-      else { continue }
-      let visibleURL = String(source[sourceRange])
-      var searchStart = rendered.startIndex
-      while searchStart < rendered.endIndex,
-        let renderedRange = rendered[searchStart...].range(of: visibleURL)
-      {
-        guard
-          let lower = AttributedString.Index(renderedRange.lowerBound, within: result),
-          let upper = AttributedString.Index(renderedRange.upperBound, within: result)
-        else { break }
-        result[lower..<upper].link = url
-        searchStart = renderedRange.upperBound
-      }
-    }
-    let resolvesVideos = allowsVideoLinks || projectLocation != nil
-    guard projectLocation != nil || resolvesVideos else { return result }
-    for run in Array(result.runs) {
-      let target = projectLocation.flatMap { location -> ProjectWorkspaceFileTarget? in
-        if let link = run.link {
-          return RichChatProjectFileLink.target(link.relativeString, in: location, markdown: true)
-        } else if run.inlinePresentationIntent?.contains(.code) == true {
-          return RichChatProjectFileLink.target(
-            String(result[run.range].characters), in: location, markdown: false)
-        } else {
-          return nil
-        }
-      }
-      if let target, let url = RichChatProjectFileLink.url(for: target) {
-        result[run.range].link = url
-        continue
-      }
-      if let link = run.link {
-        if resolvesVideos,
-          let videoURL = RichChatVideoPresentation.inlineVideoURL(
-            for: link.relativeString, markdown: true)
+      let matches = linkDetector?.matches(
+        in: source,
+        options: [],
+        range: NSRange(source.startIndex..., in: source)
+      ) ?? []
+      let rendered = String(result.characters)
+      for match in matches {
+        guard let url = match.url,
+          let sourceRange = Range(match.range, in: source)
+        else { continue }
+        let visibleURL = String(source[sourceRange])
+        var searchStart = rendered.startIndex
+        while searchStart < rendered.endIndex,
+          let renderedRange = rendered[searchStart...].range(of: visibleURL)
         {
-          result[run.range].link = videoURL
-        } else if !RichChatProjectFileLink.isExternal(link) {
-          result[run.range].link = nil
-        }
-      } else if resolvesVideos, run.inlinePresentationIntent?.contains(.code) == true {
-        let code = String(result[run.range].characters)
-        if let videoURL = RichChatVideoPresentation.inlineVideoURL(for: code, markdown: false) {
-          result[run.range].link = videoURL
+          guard
+            let lower = AttributedString.Index(renderedRange.lowerBound, within: result),
+            let upper = AttributedString.Index(renderedRange.upperBound, within: result)
+          else { break }
+          result[lower..<upper].link = url
+          searchStart = renderedRange.upperBound
         }
       }
+      let resolvesVideos = allowsVideoLinks || projectLocation != nil
+      if projectLocation != nil || resolvesVideos {
+        for run in Array(result.runs) {
+          let target = projectLocation.flatMap { location -> ProjectWorkspaceFileTarget? in
+            if let link = run.link {
+              return RichChatProjectFileLink.target(link.relativeString, in: location, markdown: true)
+            } else if run.inlinePresentationIntent?.contains(.code) == true {
+              return RichChatProjectFileLink.target(
+                String(result[run.range].characters), in: location, markdown: false)
+            } else {
+              return nil
+            }
+          }
+          if let target, let url = RichChatProjectFileLink.url(for: target) {
+            result[run.range].link = url
+            continue
+          }
+          if let link = run.link {
+            if resolvesVideos,
+              let videoURL = RichChatVideoPresentation.inlineVideoURL(
+                for: link.relativeString, markdown: true)
+            {
+              result[run.range].link = videoURL
+            } else if !RichChatProjectFileLink.isExternal(link) {
+              result[run.range].link = nil
+            }
+          } else if resolvesVideos, run.inlinePresentationIntent?.contains(.code) == true {
+            let code = String(result[run.range].characters)
+            if let videoURL = RichChatVideoPresentation.inlineVideoURL(for: code, markdown: false) {
+              result[run.range].link = videoURL
+            }
+          }
+        }
+      }
+      return result
     }
-    return result
   }
 
   static func externalLinks(in source: String) -> [URL] {
-    let attributed = presentation(source)
-    var links: [URL] = []
-    var seen = Set<String>()
-    for run in attributed.runs {
-      guard let link = run.link, let scheme = link.scheme?.lowercased(),
-        scheme == "http" || scheme == "https", seen.insert(link.absoluteString).inserted
-      else { continue }
-      links.append(link)
+    linksCache.value(forKey: source) {
+      let attributed = presentation(source)
+      var links: [URL] = []
+      var seen = Set<String>()
+      for run in attributed.runs {
+        guard let link = run.link, let scheme = link.scheme?.lowercased(),
+          scheme == "http" || scheme == "https", seen.insert(link.absoluteString).inserted
+        else { continue }
+        links.append(link)
+      }
+      return links
     }
-    return links
   }
 
   static func standaloneSourceReference(
