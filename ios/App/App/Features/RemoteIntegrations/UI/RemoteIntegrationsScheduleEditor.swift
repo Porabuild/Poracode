@@ -8,6 +8,8 @@ struct RemoteIntegrationsScheduleEditor: View {
   let agents: [AgentStatusRecord]
   let controller: RemoteIntegrationsSchedulesController
   let threads: [RemoteThread]
+  /// Whether the host can run shell commands and stop at an end date.
+  let supportsOptions: Bool
 
   @State private var draft: RemoteIntegrationsScheduleDraft
   @State private var confirmingSave = false
@@ -18,7 +20,7 @@ struct RemoteIntegrationsScheduleEditor: View {
   }
 
   private var canSave: Bool {
-    draft.isValid && draft.automation.completionIsAvailable(supported: supportsCompletionCheck)
+    draft.isValid && !draft.endHasPassed() && draft.automation.completionIsAvailable(supported: supportsCompletionCheck)
   }
 
   init(
@@ -26,21 +28,23 @@ struct RemoteIntegrationsScheduleEditor: View {
     projects: [RemoteIntegrationsProjectOption],
     agents: [AgentStatusRecord],
     controller: RemoteIntegrationsSchedulesController,
-    threads: [RemoteThread] = []
+    threads: [RemoteThread] = [],
+    supportsOptions: Bool = false
   ) {
     self.target = target
     self.projects = projects
     self.agents = RemoteIntegrationsScheduleAgentCatalog.available(agents)
     self.controller = controller
     self.threads = threads
-    switch target {
-    case .create:
-      var value = RemoteIntegrationsScheduleDraft()
+    self.supportsOptions = supportsOptions
+    var value = RemoteIntegrationsScheduleDraft()
+    if case .edit(let task) = target { value = RemoteIntegrationsScheduleDraft(task) }
+    if value.model.isEmpty {
+      // A new automation, or a saved command that has never had an agent.
       RemoteIntegrationsScheduleAgentCatalog.selectDefault(in: &value, agents: self.agents)
-      _draft = State(initialValue: value)
-    case .edit(let task):
-      _draft = State(initialValue: RemoteIntegrationsScheduleDraft(task))
     }
+    if case .create = target, supportsOptions, self.agents.isEmpty { value.automation.action = "shell" }
+    _draft = State(initialValue: value)
   }
 
   var body: some View {
@@ -59,59 +63,32 @@ struct RemoteIntegrationsScheduleEditor: View {
           }
         }
 
-        Section(RemoteIntegrationsStrings.prompt) {
-          TextEditor(text: $draft.prompt)
-            .frame(minHeight: 120)
-            .privacySensitive()
+        if supportsOptions {
+          Section(RemoteAutomationsStrings.action) {
+            RemoteIntegrationsActionPicker(draft: $draft.automation)
+          }
         }
 
-        Section(RemoteIntegrationsStrings.configuration) {
-          if agents.isEmpty {
-            TextField(RemoteIntegrationsStrings.agent, text: $draft.agentKind)
+        if draft.automation.isShell {
+          Section {
+            TextEditor(text: $draft.command)
+              .font(.body.monospaced())
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
-          } else {
-            Picker(RemoteIntegrationsStrings.agent, selection: $draft.agentKind) {
-              ForEach(agentOptions) { option in Text(option.label).tag(option.id) }
-            }
-            .onChange(of: draft.agentKind) { _, agentKind in
-              RemoteIntegrationsScheduleAgentCatalog.selectAgent(
-                agentKind,
-                in: &draft,
-                agents: agents
-              )
-            }
+              .frame(minHeight: 120)
+              .privacySensitive()
+          } header: {
+            Text(RemoteAutomationsStrings.command)
+          } footer: {
+            Text(RemoteAutomationsStrings.commandNote)
           }
-
-          if modelOptions.isEmpty {
-            TextField(RemoteIntegrationsStrings.model, text: $draft.model)
-              .textInputAutocapitalization(.never)
-              .autocorrectionDisabled()
-          } else {
-            Picker(RemoteIntegrationsStrings.model, selection: $draft.model) {
-              ForEach(modelOptions) { option in Text(option.label).tag(option.id) }
-            }
-            .onChange(of: draft.model) { _, model in
-              RemoteIntegrationsScheduleAgentCatalog.selectModel(
-                model,
-                in: &draft,
-                agents: agents
-              )
-            }
+        } else {
+          Section(RemoteIntegrationsStrings.prompt) {
+            TextEditor(text: $draft.prompt)
+              .frame(minHeight: 120)
+              .privacySensitive()
           }
-
-          if effortOptions.isEmpty {
-            TextField(RemoteIntegrationsStrings.effort, text: $draft.effort)
-              .textInputAutocapitalization(.never)
-              .autocorrectionDisabled()
-          } else {
-            Picker(RemoteIntegrationsStrings.effort, selection: $draft.effort) {
-              Text(HomeStrings.auto).tag("")
-              ForEach(effortOptions) { option in Text(option.label).tag(option.id) }
-            }
-          }
-          Toggle(RemoteIntegrationsStrings.fastMode, isOn: $draft.fast)
-            .poracodeSwitchStyle()
+          agentSection
         }
 
         Section(RemoteIntegrationsStrings.recurrence) {
@@ -123,6 +100,9 @@ struct RemoteIntegrationsScheduleEditor: View {
             Text(RemoteAutomationsStrings.cron).tag(RemoteIntegrationsRecurrenceKind.cron)
           }
           recurrenceControls
+          if supportsOptions, draft.recurrenceKind != .once {
+            RemoteIntegrationsEndDateControls(draft: $draft.automation)
+          }
         }
 
         RemoteIntegrationsAutomationControls(draft: $draft.automation, supportsCompletionCheck: supportsCompletionCheck, targets: threads.filter {
@@ -132,7 +112,8 @@ struct RemoteIntegrationsScheduleEditor: View {
         if showValidationError && !canSave {
           Section {
             Label(
-              RemoteIntegrationsStrings.invalidFields,
+              draft.endHasPassed()
+                ? RemoteAutomationsStrings.endPassed : RemoteIntegrationsStrings.invalidFields,
               systemImage: "exclamationmark.triangle"
             )
             .foregroundStyle(.red)
@@ -166,6 +147,57 @@ struct RemoteIntegrationsScheduleEditor: View {
       }
     }
     .tint(Color.primary)
+  }
+
+  private var agentSection: some View {
+    Section(RemoteIntegrationsStrings.configuration) {
+      if agents.isEmpty {
+        TextField(RemoteIntegrationsStrings.agent, text: $draft.agentKind)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+      } else {
+        Picker(RemoteIntegrationsStrings.agent, selection: $draft.agentKind) {
+          ForEach(agentOptions) { option in Text(option.label).tag(option.id) }
+        }
+        .onChange(of: draft.agentKind) { _, agentKind in
+          RemoteIntegrationsScheduleAgentCatalog.selectAgent(
+            agentKind,
+            in: &draft,
+            agents: agents
+          )
+        }
+      }
+
+      if modelOptions.isEmpty {
+        TextField(RemoteIntegrationsStrings.model, text: $draft.model)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+      } else {
+        Picker(RemoteIntegrationsStrings.model, selection: $draft.model) {
+          ForEach(modelOptions) { option in Text(option.label).tag(option.id) }
+        }
+        .onChange(of: draft.model) { _, model in
+          RemoteIntegrationsScheduleAgentCatalog.selectModel(
+            model,
+            in: &draft,
+            agents: agents
+          )
+        }
+      }
+
+      if effortOptions.isEmpty {
+        TextField(RemoteIntegrationsStrings.effort, text: $draft.effort)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+      } else {
+        Picker(RemoteIntegrationsStrings.effort, selection: $draft.effort) {
+          Text(HomeStrings.auto).tag("")
+          ForEach(effortOptions) { option in Text(option.label).tag(option.id) }
+        }
+      }
+      Toggle(RemoteIntegrationsStrings.fastMode, isOn: $draft.fast)
+        .poracodeSwitchStyle()
+    }
   }
 
   @ViewBuilder

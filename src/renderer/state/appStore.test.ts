@@ -882,10 +882,6 @@ describe("appStore runtime config sync", () => {
   it.each([
     ["Home", (state: AppStoreState, _projectId: string, _threadId: string) => state.openHome()],
     [
-      "Schedules",
-      (state: AppStoreState, _projectId: string, _threadId: string) => state.openSchedules(),
-    ],
-    [
       "draft",
       (state: AppStoreState, projectId: string, _threadId: string) => state.openDraft(projectId),
     ],
@@ -1286,12 +1282,12 @@ describe("appStore runtime config sync", () => {
     expect(useAppStore.getState().view).toEqual({ kind: "thread", panes: [visible.id] });
   });
 
-  it("opens schedules as a main view", () => {
+  it("opens schedules as an overlay that keeps the current view", () => {
+    const { view } = useAppStore.getState();
     useAppStore.getState().openSchedules();
-    expect(useAppStore.getState().view).toEqual({ kind: "schedules" });
-
-    useAppStore.getState().openHome();
-    expect(useAppStore.getState().view).toEqual({ kind: "home" });
+    expect(usePanelStore.getState().automationsOverlayOpen).toBe(true);
+    expect(useAppStore.getState().view).toEqual(view);
+    usePanelStore.getState().closeAutomationsOverlay();
   });
 
   it("opens pull requests as a main view", () => {

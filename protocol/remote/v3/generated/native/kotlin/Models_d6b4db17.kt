@@ -195,6 +195,12 @@ data class RouteautomationsU2DSnapshotQuery_8cdebfa85e(
 }
 
 @Serializable
+enum class RouteautomationsU2DSnapshotResponseU2DRunsU2DItemU2DAutomationSnapshotU2DAction_51c4681f2d {
+    @SerialName("agent") AGENT,
+    @SerialName("shell") SHELL,
+}
+
+@Serializable
 enum class RouteautomationsU2DSnapshotResponseU2DRunsU2DItemU2DAutomationSnapshotU2DCompletionPolicyU2DOptionU2D1U2DKind_c028422c57 {
     @SerialName("none") NONE,
 }
@@ -254,6 +260,8 @@ sealed interface RouteautomationsU2DSnapshotResponseU2DRunsU2DItemU2DAutomationS
         }
     }
 }
+
+typealias RouteautomationsU2DSnapshotResponseU2DRunsU2DItemU2DAutomationSnapshotU2DEndsAt_595da89b21 = String?
 
 typealias RouteautomationsU2DSnapshotResponseU2DRunsU2DItemU2DAutomationSnapshotU2DMaxIterations_e82ae39cda = Long?
 

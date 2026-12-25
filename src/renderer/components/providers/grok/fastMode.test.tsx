@@ -16,7 +16,7 @@ import {
 import { formatModelConfigLabel, resolveModelLabel } from "../modelDisplay";
 import { buildControls } from "../../thread/buildModelPickerControls";
 import { resolveProviderDraftConfig } from "../../thread/threadDraftViewHelpers";
-import { taskScheduleDraft } from "@/renderer/views/SchedulesView/scheduleDraft";
+import { taskScheduleDraft } from "@/renderer/views/AutomationsView/model/scheduleDraft";
 import "./index";
 
 vi.mock("@/renderer/adaptiveLayout", () => ({ useCompactLayout: () => false }));

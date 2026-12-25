@@ -188,6 +188,84 @@ final class ThreadLifecycleControllerTests: XCTestCase {
     XCTAssertEqual(controller.lastStartedThreadID, "thread-1")
   }
 
+  func testLinkedWorktreeThreadIDsIncludesArchivedSiblingsAndNormalizesPaths() {
+    func thread(_ id: String, projectID: String, worktreePath: String?, archived: Bool = false)
+      -> RemoteThread
+    {
+      RemoteThread(
+        id: id,
+        projectId: projectID,
+        title: id,
+        agentKind: "codex",
+        config: ThreadConfig(model: "model"),
+        status: "inactive",
+        attention: "none",
+        worktreePath: worktreePath,
+        archived: archived,
+        createdAt: "2026-08-01T00:00:00.000Z",
+        updatedAt: "2026-08-01T00:00:00.000Z"
+      )
+    }
+
+    let threads = [
+      thread("t1", projectID: "p-win", worktreePath: "C:\\Repo\\WT\\"),
+      thread("t-archived", projectID: "p-win", worktreePath: "c:/repo/wt", archived: true),
+      thread("t-other", projectID: "p-other", worktreePath: "C:\\Repo\\WT", archived: true),
+      thread("t-posix", projectID: "p-posix", worktreePath: "/repo/WT/"),
+      thread("t-posix-lower", projectID: "p-posix", worktreePath: "/repo/wt", archived: true),
+    ]
+
+    XCTAssertEqual(
+      ProjectThreadsView.linkedWorktreeThreadIDs(
+        in: threads,
+        projectID: "p-win",
+        worktreePath: "C:\\repo\\wt",
+        caseInsensitive: true,
+        seedIDs: ["t1"]
+      ),
+      ["t1", "t-archived"]
+    )
+    XCTAssertEqual(
+      ProjectThreadsView.linkedWorktreeThreadIDs(
+        in: threads,
+        projectID: "p-posix",
+        worktreePath: "/repo/WT",
+        caseInsensitive: false
+      ),
+      ["t-posix"]
+    )
+  }
+
+  func testWorktreeGroupDestructivePresentationDisclosesWorktreeAndThreadCount() {
+    let target = ThreadLifecycleTestValues.target()
+    let one = ThreadLifecycleDestructiveIntent.deleteWorktreeGroup(
+      target: target,
+      projectID: "p1",
+      worktreePath: "/wt/a",
+      threadIDs: ["t1"]
+    )
+    let three = ThreadLifecycleDestructiveIntent.deleteWorktreeGroup(
+      target: target,
+      projectID: "p1",
+      worktreePath: "/wt/a",
+      threadIDs: ["t1", "t2", "t-archived"]
+    )
+
+    XCTAssertEqual(
+      ThreadLifecycleDestructivePresentation.title(three),
+      ThreadLifecycleStrings.deleteWorktreeConfirmation
+    )
+    XCTAssertEqual(
+      ThreadLifecycleDestructivePresentation.message(one),
+      ThreadLifecycleStrings.deleteWorktreeMessage(threadCount: 1)
+    )
+    XCTAssertEqual(
+      ThreadLifecycleDestructivePresentation.message(three),
+      ThreadLifecycleStrings.deleteWorktreeMessage(threadCount: 3)
+    )
+    XCTAssertNil(ThreadLifecycleDestructivePresentation.message(.delete(target: target)))
+  }
+
   private func makeController(
     api: any ThreadLifecycleRemoteAPI,
     refresh: ThreadLifecycleRefreshSpy? = nil,

@@ -133,6 +133,20 @@ Those hosts also stored a run `result` of only `version`, `unread` and
 `archivedAt` from the moment the run started. The run reader completes such a
 row from its status (a running one reads as no result), so no rows are rewritten.
 
+`automation.action` (`agent`/`shell`) and `automation.endsAt` are optional keys
+inside the existing version 1 `automation` JSON, so saved rows need no migration
+and protocol 17 stays. Hosts advertise `capabilities.automationOptions` v1 and
+clients hide both controls without it, because an older host drops the keys. An
+update that omits a key keeps the saved value, which protects automations edited
+by an older client. A shell row carries the agent kind `shell`, which no provider
+has: after a downgrade its launch fails instead of prompting an agent with the
+command.
+
+The shared event stream carries `schedule-upserted`, `schedule-deleted` and
+`schedule-run-updated`; the client copy of an upsert holds only the schedule id.
+Every shipped client already handles these types and ignores unknown ones, so
+they need no capability.
+
 Early native hosts could save a Windows project path with the `\\?\` prefix that
 `canonicalize` returns. `repair_project_paths` removes it from drive and UNC
 paths in `projects.location_path` at the same point. Ids and threads stay, a row
@@ -775,7 +789,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Mirrored copies / consumers: Optional lenient `deviceWorkspace.livePreview`, enumerated `/preview/v1` HTTP routes (including POST `close`), feature-only input/credit WS channels, shared client and generated/native contracts
   - Old artifacts: Snapshot-v1 readers strip the optional field. Each open/reconnect binds host generation, thread, principal, lease, preview ID and channel; a stale close cannot retire a replacement. Remote14/strict host-control2 and global media framing stay unchanged.
 - **Device Hub deployed artifact**
-  - Version constant: `src/shared/deviceHubArtifact.ts` `DEVICE_HUB_ARTIFACT_VERSION` (3), `DEVICE_HUB_CLIENT_ADAPTER_VERSION` (3); `native/hostd/src/device_workspace/artifact.rs` (checks both)
+  - Version constant: `src/shared/deviceHubArtifact.ts` `DEVICE_HUB_ARTIFACT_VERSION` (3), `DEVICE_HUB_CLIENT_ADAPTER_VERSION` (3); `native/hostd/src/device_workspace/artifact.rs` (checks both, and the platform, arch and ABIs in `DEVICE_HUB_QUALIFIED_TARGETS`)
   - Mirrored copies / consumers: `scripts/prepare-device-hub.mjs`, isolated Hub0.23.2 frozen package lock, public client1.12.2 maintained package patch, native-patch1 module/receipt, bootstrap, package/source/patch/scrcpy hashes and platform/runtime-ABI qualification
   - Old artifacts: Missing, pre-adapter, future, modified or unqualified artifacts cannot advertise live preview. Runtime never installs, downloads or compiles helpers. Native qualification is platform/ABI-specific.
 - **Remote bounded reads and notices**

@@ -62,4 +62,15 @@
     <string name="automations_run_again">Erneut ausführen</string>
     <string name="automations_all">Alle</string>
     <string name="automations_completion_unavailable">Dieser Agent kann keine Abschlussprüfungen ausführen. Wähle einen anderen Agenten oder entferne die Stoppbedingung.</string>
+    <string name="automations_action">Aktion</string>
+    <string name="automations_shell_command">Shell-Befehl</string>
+    <string name="automations_command">Befehl</string>
+    <string name="automations_command_note">Wird im Projektordner ohne Rückfrage ausgeführt.</string>
+    <string name="automations_ends">Endet</string>
+    <string name="automations_ends_value">Endet am %1$s</string>
+    <string name="automations_never">Nie</string>
+    <string name="automations_end_passed">Wähle ein Enddatum, das noch nicht vergangen ist.</string>
+    <string name="automations_command_failed">Der Befehl ist fehlgeschlagen.</string>
+    <string name="automations_command_stopped">Der Befehl wurde gestoppt.</string>
+    <string name="automations_command_no_output">Der Befehl hat nichts ausgegeben.</string>
 </resources>

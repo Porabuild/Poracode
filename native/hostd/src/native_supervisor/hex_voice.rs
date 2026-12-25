@@ -13,6 +13,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -25,7 +26,7 @@ use uuid::Uuid;
 
 pub(super) mod lifecycle;
 
-use self::lifecycle::DaemonSlot;
+use self::lifecycle::{DaemonSlot, Preload};
 use super::binary_exec;
 use super::detection::binary::{invalidate_binary_caches, resolve_binary};
 use super::detection_usage::{
@@ -383,16 +384,13 @@ impl HexEngineInstaller {
         Some(exe)
     }
 
-    fn external_executable(&self, search_path_override: Option<&[PathBuf]>) -> Option<PathBuf> {
-        if let Ok(explicit) = env::var(HEX_ENV_EXECUTABLE) {
-            let trimmed = explicit.trim();
-            if !trimmed.is_empty() {
-                let candidate = PathBuf::from(trimmed);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
+    /// The engine whoever runs the host chose for it.
+    fn explicit_executable() -> Option<PathBuf> {
+        let candidate = PathBuf::from(env::var(HEX_ENV_EXECUTABLE).ok()?.trim());
+        (candidate.is_absolute() && candidate.is_file()).then_some(candidate)
+    }
+
+    fn path_executable(search_path_override: Option<&[PathBuf]>) -> Option<PathBuf> {
         if let Some(dirs) = search_path_override {
             super::detection::binary::resolve_binary_with_search("hex", Some(dirs))
         } else {
@@ -401,8 +399,9 @@ impl HexEngineInstaller {
     }
 
     fn active_executable(&self, search_path_override: Option<&[PathBuf]>) -> Option<PathBuf> {
-        self.external_executable(search_path_override)
+        Self::explicit_executable()
             .or_else(|| self.managed_executable())
+            .or_else(|| Self::path_executable(search_path_override))
     }
 
     fn snapshot(&self, search_path_override: Option<&[PathBuf]>) -> Value {
@@ -421,12 +420,14 @@ impl HexEngineInstaller {
             }
             return Value::Object(obj);
         }
-        if let Some(ext) = self.external_executable(search_path_override) {
-            let _ = ext;
+        let managed = self.managed_executable();
+        if Self::explicit_executable().is_some()
+            || (managed.is_none() && Self::path_executable(search_path_override).is_some())
+        {
             return json!({
                 "state": "installed",
                 "source": "external",
-                "version": HEX_ENGINE_VERSION,
+                "version": Value::Null,
                 "availableVersion": HEX_ENGINE_VERSION,
                 "downloadBytes": download_bytes,
             });
@@ -443,7 +444,6 @@ impl HexEngineInstaller {
                 "error": "incompatible",
             });
         }
-        let managed = self.managed_executable();
         if let (Some(inst), Some(_), Some(err)) = (&active, &managed, compat_err) {
             let engine_state = if inst.version == HEX_ENGINE_VERSION {
                 "unsupported"
@@ -617,6 +617,15 @@ impl HexEngineInstaller {
     }
 }
 
+/// A new engine that cannot answer is the wrong engine, unless it was only slow
+/// or refused by the system.
+fn probe_code(code: &'static str) -> &'static str {
+    match code {
+        "timeout" | "permission_denied" => code,
+        _ => "incompatible",
+    }
+}
+
 fn run_hex_install(
     managed_dir: &Path,
     asset: &'static HexEngineAsset,
@@ -724,10 +733,10 @@ fn run_hex_install(
         let _ = fs::write(stage_dir.join("LICENSE-MIT.txt"), HEX_MIT_NOTICE);
 
         // Probe the newly unpacked binary by starting `hex service --embedded` + `GET /models`.
-        let client = HexDaemonClient::spawn(&target_exe).map_err(|_| "incompatible")?;
+        let client = HexDaemonClient::spawn(&target_exe).map_err(probe_code)?;
         let probe_res = client.list_models(Some("en"));
         client.shutdown();
-        probe_res.map_err(|_| "incompatible")?;
+        probe_res.map_err(probe_code)?;
 
         let release_id = format!("{HEX_ENGINE_VERSION}-{}", Uuid::new_v4());
         let promoted = releases_dir.join(&release_id);
@@ -769,6 +778,24 @@ fn run_hex_install(
 
 // ── Loopback Hex Daemon Client (`hex service --embedded`, API v2) ─────────
 
+/// A request that failed says why in a code the client can show.
+fn request_code(error: &ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::Timeout(_) => "timeout",
+        ureq::Error::Io(error) => read_code(error),
+        _ => "failed",
+    }
+}
+
+fn read_code(error: &std::io::Error) -> &'static str {
+    let timed_out = error.kind() == std::io::ErrorKind::TimedOut
+        || matches!(
+            error.get_ref().and_then(|inner| inner.downcast_ref()),
+            Some(ureq::Error::Timeout(_))
+        );
+    if timed_out { "timeout" } else { "failed" }
+}
+
 pub(super) struct HexDaemonClient {
     executable: PathBuf,
     base_url: String,
@@ -780,19 +807,17 @@ pub(super) struct HexDaemonClient {
 }
 
 impl HexDaemonClient {
-    pub(super) fn spawn(executable: &Path) -> Result<Self, String> {
+    pub(super) fn spawn(executable: &Path) -> Result<Self, &'static str> {
         let mut cmd = command_for_hex(executable, &["service".to_owned(), "--embedded".to_owned()]);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed starting hex daemon: {e}"))?;
+        let mut child = cmd.spawn().map_err(install_io_code)?;
         let stdin = child.stdin.take();
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Missing hex stdout pipe".to_owned());
+            return Err("unavailable");
         };
 
         let (tx, rx) = std::sync::mpsc::channel();
@@ -811,24 +836,24 @@ impl HexDaemonClient {
 
         let line = match rx.recv_timeout(STARTUP_TIMEOUT) {
             Ok(Ok(l)) => l,
-            Ok(Err(e)) => {
+            Ok(Err(_)) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("HEX startup read error: {e}"));
+                return Err("unavailable");
             }
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("HEX startup timed out".to_owned());
+                return Err("timeout");
             }
         };
 
         let endpoint = match parse_handshake_line(line.trim(), Some(child.id())) {
             Ok(endpoint) => endpoint,
-            Err(error) => {
+            Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(error);
+                return Err("incompatible");
             }
         };
         let http_agent: ureq::Agent = ureq::Agent::config_builder()
@@ -877,7 +902,7 @@ impl HexDaemonClient {
         }
     }
 
-    pub(super) fn list_models(&self, language: Option<&str>) -> Result<Vec<Value>, String> {
+    pub(super) fn list_models(&self, language: Option<&str>) -> Result<Vec<Value>, &'static str> {
         let path = match language.filter(|s| !s.is_empty()) {
             Some(lang) => {
                 let enc: String = form_urlencoded::byte_serialize(lang.as_bytes()).collect();
@@ -892,21 +917,19 @@ impl HexDaemonClient {
             .header("Authorization", &format!("Bearer {}", self.token))
             .header("Accept", "application/json")
             .call()
-            .map_err(|e| format!("HEX /models failed: {e}"))?;
+            .map_err(|e| request_code(&e))?;
         let status = resp.status().as_u16();
         let mut raw = Vec::new();
         resp.into_body()
             .as_reader()
             .take(4 * 1024 * 1024)
             .read_to_end(&mut raw)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| read_code(&e))?;
         if status >= 400 {
-            return Err(format!("HEX /models HTTP {status}"));
+            return Err("failed");
         }
-        let parsed: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-        let arr = parsed
-            .as_array()
-            .ok_or_else(|| "HEX returned invalid model catalog".to_owned())?;
+        let parsed: Value = serde_json::from_slice(&raw).map_err(|_| "failed")?;
+        let arr = parsed.as_array().ok_or("failed")?;
         Ok(arr
             .iter()
             .filter(|m| {
@@ -924,7 +947,7 @@ impl HexDaemonClient {
         language: Option<&str>,
         mut on_progress: impl FnMut(u8),
         cancel: Option<&AtomicBool>,
-    ) -> Result<(), String> {
+    ) -> Result<(), &'static str> {
         let enc_id: String = form_urlencoded::byte_serialize(model_id.as_bytes()).collect();
         let path = match language.filter(|s| !s.is_empty()) {
             Some(lang) => {
@@ -943,10 +966,10 @@ impl HexDaemonClient {
             .header("Authorization", &format!("Bearer {}", self.token))
             .header("Accept", "text/event-stream")
             .send(&[] as &[u8])
-            .map_err(|e| format!("HEX prepare failed: {e}"))?;
+            .map_err(|e| request_code(&e))?;
         let status = resp.status().as_u16();
         if status >= 400 {
-            return Err(format!("HEX prepare HTTP {status}"));
+            return Err("failed");
         }
 
         let mut reader = BufReader::new(resp.into_body().into_reader());
@@ -955,18 +978,18 @@ impl HexDaemonClient {
         let mut completed = false;
         loop {
             if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
-                return Err("cancelled".to_owned());
+                return Err("cancelled");
             }
             line.clear();
             let n = reader
                 .by_ref()
                 .take(MAX_SSE_LINE_BYTES as u64)
                 .read_line(&mut line)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| read_code(&e))?;
             if n == 0 {
                 if !data_buf.is_empty() {
                     let payload = data_buf.join("\n");
-                    if parse_prepare_sse_data(&payload, &mut on_progress)? {
+                    if parse_prepare_sse_data(&payload, &mut on_progress).map_err(|_| "failed")? {
                         completed = true;
                     }
                 }
@@ -977,7 +1000,7 @@ impl HexDaemonClient {
                 if !data_buf.is_empty() {
                     let payload = data_buf.join("\n");
                     data_buf.clear();
-                    if parse_prepare_sse_data(&payload, &mut on_progress)? {
+                    if parse_prepare_sse_data(&payload, &mut on_progress).map_err(|_| "failed")? {
                         completed = true;
                         break;
                     }
@@ -989,7 +1012,7 @@ impl HexDaemonClient {
             }
         }
         if !completed {
-            return Err("HEX model preparation ended without completion".to_owned());
+            return Err("failed");
         }
         on_progress(100);
         Ok(())
@@ -1000,7 +1023,7 @@ impl HexDaemonClient {
         model_id: &str,
         language: Option<&str>,
         wav_bytes: &[u8],
-    ) -> Result<String, String> {
+    ) -> Result<String, &'static str> {
         let mut query = form_urlencoded::Serializer::new(String::new());
         query.append_pair("model", model_id);
         if let Some(lang) = language.filter(|s| !s.is_empty()) {
@@ -1025,21 +1048,19 @@ impl HexDaemonClient {
             .header("Content-Type", "audio/wav")
             .header("Accept", "application/json")
             .send(wav_bytes)
-            .map_err(|e| format!("HEX transcribe failed: {e}"))?;
+            .map_err(|e| request_code(&e))?;
         let status = resp.status().as_u16();
         let mut raw = Vec::new();
         resp.into_body()
             .as_reader()
             .take(4 * 1024 * 1024)
             .read_to_end(&mut raw)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| read_code(&e))?;
         if status >= 400 {
-            return Err(format!("HEX transcribe HTTP {status}"));
+            return Err("failed");
         }
-        let parsed: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-        let transcript = parsed["transcript"]
-            .as_str()
-            .ok_or_else(|| "HEX transcription missing transcript string".to_owned())?;
+        let parsed: Value = serde_json::from_slice(&raw).map_err(|_| "failed")?;
+        let transcript = parsed["transcript"].as_str().ok_or("failed")?;
         Ok(transcript.to_owned())
     }
 
@@ -1147,6 +1168,27 @@ fn parse_prepare_sse_data(payload: &str, on_progress: &mut dyn FnMut(u8)) -> Res
     }
 }
 
+/// Settings names the machine that hears the recordings.
+fn host_name() -> String {
+    #[cfg(unix)]
+    {
+        let mut name = [0u8; 256];
+        // SAFETY: the buffer is writable for exactly the supplied size.
+        if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } == 0
+            && let Some(name) = std::ffi::CStr::from_bytes_until_nul(&name)
+                .ok()
+                .and_then(|name| name.to_str().ok())
+                .filter(|name| !name.is_empty())
+        {
+            return name.to_owned();
+        }
+    }
+    env::var("COMPUTERNAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "localhost".to_owned())
+}
+
 // ── Runtime Coordinator owned by DetectionUsageService ────────────────────
 
 pub(super) struct HexVoiceRuntime {
@@ -1154,6 +1196,8 @@ pub(super) struct HexVoiceRuntime {
     daemon: Arc<Mutex<DaemonSlot>>,
     job_cv: Arc<Condvar>,
     cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    /// The model load a recording started, for its transcription to join.
+    preload: Mutex<Option<Preload>>,
     /// The latest preparation's job id.
     preparation: Mutex<Option<String>>,
     listing: AtomicUsize,
@@ -1200,6 +1244,7 @@ impl HexVoiceRuntime {
             daemon: Arc::default(),
             job_cv: Arc::new(Condvar::new()),
             cancellations: Arc::new(Mutex::new(HashMap::new())),
+            preload: Mutex::new(None),
             preparation: Mutex::new(None),
             listing: AtomicUsize::new(0),
             #[cfg(test)]
@@ -1257,7 +1302,7 @@ impl HexVoiceRuntime {
             slot.client = Some(Arc::clone(&client));
             return Ok(client);
         }
-        let client = Arc::new(HexDaemonClient::spawn(&exe).map_err(|_| "unavailable")?);
+        let client = Arc::new(HexDaemonClient::spawn(&exe)?);
         slot.client = Some(Arc::clone(&client));
         Ok(client)
     }
@@ -1288,7 +1333,7 @@ impl HexVoiceRuntime {
             "setup" => Ok(json!({
                 "kind": "setup",
                 "setup": {
-                    "hostName": "localhost",
+                    "hostName": host_name(),
                     "platform": crate::platform_name(),
                     "arch": crate::arch_name(),
                     "engine": self.installer.snapshot(search_path_override),
@@ -1323,11 +1368,16 @@ impl HexVoiceRuntime {
                     .map(|daemon| daemon.list_models(Some(lang)));
                 self.listing.fetch_sub(1, Ordering::AcqRel);
                 match listed {
-                    Err(_) => Ok(json!({ "kind": "catalog", "models": [] })),
+                    Err(code) => Ok(json!({ "kind": "error", "code": code })),
                     Ok(Ok(models)) => Ok(json!({ "kind": "catalog", "models": models })),
-                    Ok(Err(_)) => {
+                    Ok(Err(code)) => {
                         self.close_daemon();
-                        Ok(json!({ "kind": "error", "code": "unavailable" }))
+                        let code = if code == "failed" {
+                            "unavailable"
+                        } else {
+                            code
+                        };
+                        Ok(json!({ "kind": "error", "code": code }))
                     }
                 }
             }
@@ -1377,6 +1427,7 @@ impl HexVoiceRuntime {
                 let id = params["id"].as_str().unwrap_or("");
                 let now = now_ms();
                 let mut should_trim = false;
+                let mut refusal = "unavailable";
                 type AsyncFinishWork = (String, String, String, Vec<u8>, Arc<HexDaemonClient>);
                 let async_work: Option<AsyncFinishWork> = {
                     let mut map = jobs.lock().unwrap_or_else(|p| p.into_inner());
@@ -1424,6 +1475,7 @@ impl HexVoiceRuntime {
                             ))
                         }
                         Err(code) => {
+                            refusal = code;
                             job.phase = "error".to_owned();
                             job.error = Some(code.to_owned());
                             job.updated_at_ms = now;
@@ -1437,10 +1489,18 @@ impl HexVoiceRuntime {
                     crate::allocator::trim_memory();
                 }
                 let Some((job_id, model, language, wav_bytes, daemon)) = async_work else {
-                    return Ok(json!({ "kind": "error", "code": "unavailable" }));
+                    return Ok(json!({ "kind": "error", "code": refusal }));
                 };
 
-                let Some(cancellation) = self.register_cancellation(&job_id) else {
+                let (preload, cancellation) = match self.take_preload(&job_id) {
+                    // A helper replaced since then has nothing loaded.
+                    Some(preload) => (
+                        Arc::ptr_eq(&preload.daemon, &daemon).then_some(preload.loaded),
+                        Some(preload.cancellation),
+                    ),
+                    None => (None, self.register_cancellation(&job_id)),
+                };
+                let Some(cancellation) = cancellation else {
                     let mut map = jobs.lock().unwrap_or_else(|p| p.into_inner());
                     if let Some(job) = map.get_mut(&job_id)
                         && !job.cancelled
@@ -1469,11 +1529,14 @@ impl HexVoiceRuntime {
                         run_transcription_job(
                             jobs_arc,
                             cv_arc,
-                            model,
-                            language,
-                            wav_bytes,
-                            daemon,
-                            cancellation,
+                            Transcription {
+                                model,
+                                language,
+                                wav_bytes,
+                                daemon,
+                                preload,
+                                cancellation,
+                            },
                         );
                     });
                 if spawned.is_err() {
@@ -1591,31 +1654,56 @@ fn format_job_response(job: &HexVoiceJob) -> Value {
     json!({ "kind": "job", "job": Value::Object(obj) })
 }
 
-fn run_transcription_job(
-    jobs: Arc<Mutex<HashMap<String, HexVoiceJob>>>,
-    cv_arc: Arc<Condvar>,
+/// One finished recording and what is needed to transcribe it.
+struct Transcription {
     model: String,
     language: String,
     wav_bytes: Vec<u8>,
     daemon: Arc<HexDaemonClient>,
+    /// The load the recording started, if this helper is still doing it.
+    preload: Option<Receiver<Result<(), &'static str>>>,
     cancellation: CancellationRegistration,
+}
+
+fn run_transcription_job(
+    jobs: Arc<Mutex<HashMap<String, HexVoiceJob>>>,
+    cv_arc: Arc<Condvar>,
+    transcription: Transcription,
 ) {
+    let Transcription {
+        model,
+        language,
+        wav_bytes,
+        daemon,
+        preload,
+        cancellation,
+    } = transcription;
     let job_id = cancellation.id.as_str();
-    let prep_res = daemon.prepare_model(
-        &model,
-        Some(&language),
-        |pct| {
-            if let Ok(mut map) = jobs.lock()
-                && let Some(job) = map.get_mut(job_id)
-                && !job.cancelled
-            {
-                job.progress = Some(pct);
-                job.updated_at_ms = now_ms();
-            }
+    let prepare = || {
+        daemon.prepare_model(
+            &model,
+            Some(&language),
+            |pct| {
+                if let Ok(mut map) = jobs.lock()
+                    && let Some(job) = map.get_mut(job_id)
+                    && !job.cancelled
+                {
+                    job.progress = Some(pct);
+                    job.updated_at_ms = now_ms();
+                }
+            },
+            Some(&cancellation.flag),
+        )
+    };
+    let prep_res = match preload {
+        Some(loaded) => match loaded.recv_timeout(INFERENCE_TIMEOUT) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err("timeout"),
+            Err(RecvTimeoutError::Disconnected) => Err("failed"),
         },
-        Some(&cancellation.flag),
-    );
-    if let Err(err) = prep_res {
+        None => prepare(),
+    };
+    if let Err(code) = prep_res {
         drop(wav_bytes);
         crate::allocator::trim_memory();
         daemon.shutdown();
@@ -1624,11 +1712,7 @@ fn run_transcription_job(
             && !job.cancelled
         {
             job.phase = "error".to_owned();
-            job.error = Some(if err == "cancelled" {
-                "cancelled".to_owned()
-            } else {
-                "unavailable".to_owned()
-            });
+            job.error = Some(code.to_owned());
             job.updated_at_ms = now_ms();
         }
         cv_arc.notify_all();
@@ -1673,9 +1757,9 @@ fn run_transcription_job(
                 job.progress = Some(100);
                 job.transcript = Some(transcript);
             }
-            Err(_) => {
+            Err(code) => {
                 job.phase = "error".to_owned();
-                job.error = Some("unavailable".to_owned());
+                job.error = Some(code.to_owned());
             }
         }
         job.updated_at_ms = now_ms();
@@ -1880,11 +1964,14 @@ mod tests {
             run_transcription_job(
                 worker_jobs,
                 cv,
-                "base".to_owned(),
-                "en".to_owned(),
-                b"RIFFdemo".to_vec(),
-                daemon,
-                cancellation,
+                Transcription {
+                    model: "base".to_owned(),
+                    language: "en".to_owned(),
+                    wav_bytes: b"RIFFdemo".to_vec(),
+                    daemon,
+                    preload: None,
+                    cancellation,
+                },
             );
         });
         requested_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -2002,5 +2089,105 @@ mod tests {
         assert_eq!(text, "hello from hex");
 
         srv.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    fn script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_engine_the_user_installed_wins_over_a_hex_on_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path_dir = dir.path().join("bin");
+        script(&path_dir.join("hex"), "exit 1");
+        let search = [path_dir.clone()];
+        let installer = HexEngineInstaller::new(dir.path().join("hex-voice"));
+        let external = installer.snapshot(Some(&search));
+        assert_eq!(external["source"], "external");
+        assert!(external["version"].is_null(), "its version is not known");
+
+        let release = format!("{HEX_ENGINE_VERSION}-{}", Uuid::new_v4());
+        let managed = installer
+            .managed_dir
+            .join("releases")
+            .join(&release)
+            .join(executable_relative_path(installer.platform));
+        script(&managed, "exit 1");
+        let record = json!({
+            "schemaVersion": 1, "release": release, "version": HEX_ENGINE_VERSION,
+            "platform": installer.platform, "arch": installer.arch,
+        });
+        fs::write(
+            installer.managed_dir.join("active.json"),
+            record.to_string(),
+        )
+        .unwrap();
+        assert_eq!(installer.active_executable(Some(&search)), Some(managed));
+        assert_eq!(installer.snapshot(Some(&search))["source"], "managed");
+    }
+
+    #[test]
+    fn setup_names_the_host_that_processes_recordings() {
+        let runtime = HexVoiceRuntime::new(Path::new("unused"));
+        let setup = runtime
+            .handle(&json!({ "action": "setup" }), &Arc::default(), Some(&[]))
+            .unwrap();
+        let name = setup["setup"]["hostName"].as_str().unwrap();
+        assert!(!name.is_empty());
+        #[cfg(unix)]
+        {
+            let reported = Command::new("uname").arg("-n").output().unwrap().stdout;
+            assert_eq!(name, String::from_utf8_lossy(&reported).trim());
+        }
+    }
+
+    #[test]
+    fn listing_models_without_an_engine_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = HexVoiceRuntime::new(dir.path());
+        let listed = runtime
+            .handle(
+                &json!({ "action": "list", "language": "en" }),
+                &Arc::default(),
+                Some(&[]),
+            )
+            .unwrap();
+        assert_eq!(listed, json!({ "kind": "error", "code": "unavailable" }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_engine_that_does_not_start_is_told_apart_from_a_missing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        script(
+            &bin.join("hex"),
+            "echo '{\"apiVersion\":\"1\",\"type\":\"ready\"}'",
+        );
+        let runtime = HexVoiceRuntime::new(dir.path());
+        let listed = runtime
+            .handle(
+                &json!({ "action": "list", "language": "en" }),
+                &Arc::default(),
+                Some(&[bin]),
+            )
+            .unwrap();
+        assert_eq!(listed["code"], "incompatible", "{listed}");
+    }
+
+    #[test]
+    fn a_silent_helper_is_a_timeout_not_a_missing_engine() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = HexDaemonClient::from_mock_endpoint_bounded(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "token".to_owned(),
+            Duration::from_millis(50),
+        );
+        assert_eq!(client.list_models(Some("en")), Err("timeout"));
     }
 }

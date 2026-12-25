@@ -15,15 +15,17 @@ export function isExactUuid(value: string): boolean {
 
 /** One hardware-key token: a single lowercase ASCII letter or a comma. */
 export function isSimulatorKey(value: unknown): value is string {
-  return typeof value === "string" && (value === "," || /^[a-z]$/.test(value));
+  return typeof value === "string" && (value === "," || /^[a-z`\t]$/.test(value));
 }
 
 /**
  * USB HID keyboard usages live in the driver. The HTTP layer validates the
  * token; the driver alone turns it into an integer so no caller argv can ever
- * reach the idb process (a-z -> 4..29, ',' -> 54).
+ * reach the idb process (a-z -> 4..29, tab -> 43, '`' -> 53, ',' -> 54).
  */
 export function simulatorKeyToHidUsage(key: string): number {
+  if (key === "\t") return 43;
+  if (key === "`") return 53;
   if (key === ",") return 54;
   if (/^[a-z]$/.test(key)) return key.charCodeAt(0) - "a".charCodeAt(0) + 4;
   throw new Error("Unsupported simulator key.");
@@ -40,7 +42,8 @@ export interface IosSimulatorKeyboardOptions {
 }
 
 export interface IosSimulatorKeyboard {
-  readonly pressSimulatorKey: (key: string, shift: boolean) => Promise<void>;
+  /** Holds Command, or Control instead when `control` is set. */
+  readonly pressSimulatorKey: (key: string, shift: boolean, control: boolean) => Promise<void>;
 }
 
 const HANDSHAKE_LIMIT_BYTES = 64_000;
@@ -225,8 +228,12 @@ export async function startIosSimulatorKeyboard(
     }
   }
 
-  const pressSimulatorKey = async (key: string, shift: boolean): Promise<void> => {
-    if (!isSimulatorKey(key) || typeof shift !== "boolean") {
+  const pressSimulatorKey = async (
+    key: string,
+    shift: boolean,
+    control: boolean,
+  ): Promise<void> => {
+    if (!isSimulatorKey(key) || typeof shift !== "boolean" || typeof control !== "boolean") {
       throw new Error("Invalid simulator key request.");
     }
     const usage = simulatorKeyToHidUsage(key);
@@ -239,7 +246,7 @@ export async function startIosSimulatorKeyboard(
         "ui",
         "key",
         String(usage),
-        "--command",
+        control ? "--control" : "--command",
         ...(shift ? ["--shift"] : []),
       ],
       options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,

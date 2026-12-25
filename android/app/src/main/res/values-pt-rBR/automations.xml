@@ -62,4 +62,15 @@
     <string name="automations_run_again">Executar novamente</string>
     <string name="automations_all">Tudo</string>
     <string name="automations_completion_unavailable">Este agente não pode verificar a conclusão. Escolha outro agente ou remova a condição de parada.</string>
+    <string name="automations_action">Ação</string>
+    <string name="automations_shell_command">Comando do shell</string>
+    <string name="automations_command">Comando</string>
+    <string name="automations_command_note">É executado na pasta do projeto sem pedir aprovação.</string>
+    <string name="automations_ends">Termina</string>
+    <string name="automations_ends_value">Termina em %1$s</string>
+    <string name="automations_never">Nunca</string>
+    <string name="automations_end_passed">Escolha uma data de término que ainda não passou.</string>
+    <string name="automations_command_failed">O comando falhou.</string>
+    <string name="automations_command_stopped">O comando foi interrompido.</string>
+    <string name="automations_command_no_output">O comando não exibiu nenhuma saída.</string>
 </resources>

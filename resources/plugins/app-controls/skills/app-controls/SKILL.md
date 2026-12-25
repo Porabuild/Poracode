@@ -9,6 +9,7 @@ Use Poracode's `poracode` MCP when the task is about the running app rather than
 
 Hot-path tools (`get_current_thread`, `list_threads`, `get_thread`, `read_thread`, `create_thread`, `send_to_thread`, `wait_for_thread`, `update_thread`, `stop_thread`, `list_terminals`, `read_terminal`, `list_projects`, `search`, `git_status`, `git_diff`, `git_stage`, `git_commit`, `git_sync`, `gh_list_prs`, `gh_get_pr`) are advertised directly. Every other operation named below is **not** a bare top-level tool: call `poracode_discover` (by `domain`, `query`, or `operations`) to inspect names and input schemas, then pass that operation name as `operation` to `poracode_read({ operation, params })` (read-only) or `poracode_run({ operation, params })` (mutating).
 
+The app calls schedules "Automations"; the operations keep their `schedule` names.
 Schedule results are persistent: use `list_schedule_run_inbox` with `filter`, optional
 `search`, and a `cursor` from the last row (`startedAt|id`) to review older results.
 Use `mark_schedule_run_read`, `mark_schedule_run_unread`, `archive_schedule_run`,
@@ -18,7 +19,12 @@ pending retry delays; a thread cannot cancel its own active run.
 bounded retries, missed-run handling, run limits, and an optional completion
 condition. Pass `projectId` to choose the target or `null` for Home and pass
 `config` for the complete model selection. Heartbeats require a same-project,
-same-agent GUI conversation. Use `pr_watch` for PR-watch configuration and
+same-agent GUI conversation. Set `automation.action` to `shell` to run `prompt`
+as a command in the project folder instead of prompting an agent; omit
+`agentKind` and `config`. Commands run without approval, so show the user the
+exact command and confirm it before saving. Set `automation.endsAt` to stop
+scheduled runs after a time, or to `null` to remove the end. Omitting either
+field on an update keeps the saved value. Use `pr_watch` for PR-watch configuration and
 `github_actions` for workflows and runs. Confirm with the user before enabling
 automated fixes or merging, or changing a workflow run.
 

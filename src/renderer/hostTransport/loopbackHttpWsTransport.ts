@@ -124,7 +124,18 @@ const managedLoopback: {
   intake: DesktopLoopbackIntake | null;
   discoveryTimer: ReturnType<typeof setTimeout> | null;
   discoveryRetryAttempt: number;
-} = { transport: null, intake: null, discoveryTimer: null, discoveryRetryAttempt: 0 };
+  /** Replaces the current leg through a fresh bootstrap. */
+  recoverIntake: (() => void) | null;
+  /** The host reported a restart while the leg still looked alive. */
+  hostReset: boolean;
+} = {
+  transport: null,
+  intake: null,
+  discoveryTimer: null,
+  discoveryRetryAttempt: 0,
+  recoverIntake: null,
+  hostReset: false,
+};
 const intakeStartup = new LoopbackIntakeStartup(notifyManagedLoopbackStartupChanged);
 
 /** Test seams for the wiring-created intake (real-server loopback tests drive
@@ -630,6 +641,17 @@ export function retryManagedParentDescriptor(): void {
   void resolveManagedParentDescriptor(activation);
 }
 
+/**
+ * A restarted host listens on a new port, so retrying the old one only spends
+ * the local budget. A supervisor-only reset keeps the socket: act on the reset
+ * once the leg is down, whichever the window hears about first.
+ */
+function noteManagedHostReset(): void {
+  if (!managedLoopback.intake) return;
+  if (managedLoopback.intake.isActive()) managedLoopback.hostReset = true;
+  else managedLoopback.recoverIntake?.();
+}
+
 export function attachManagedLoopbackPreload(transport: PreloadIpcTransport): void {
   if (managedLoopback.transport && managedLoopback.transport !== transport) {
     managedLoopback.discoveryRetryAttempt = 0;
@@ -641,6 +663,9 @@ export function attachManagedLoopbackPreload(transport: PreloadIpcTransport): vo
     notifyManagedLoopbackStartupChanged();
   }
   managedLoopback.transport = transport;
+  transport.onHostReset = () => {
+    if (managedLoopback.transport === transport) noteManagedHostReset();
+  };
 }
 
 /**
@@ -938,6 +963,12 @@ async function startOwnedDesktopLoopbackIntake(isCurrentStartup: () => boolean):
         // transport-class failures locally with the shared policy, and only a
         // rejected credential or an exhausted local budget calls back into
         // `recoverIntake` for a fresh bootstrap.
+        if (managedLoopback.hostReset) {
+          // After the intake finishes closing: recovery disposes it.
+          queueMicrotask(() => {
+            if (isCurrentIntake()) recoverIntake();
+          });
+        }
       }
     },
     onTerminalReady: (send) => {
@@ -999,6 +1030,8 @@ async function startOwnedDesktopLoopbackIntake(isCurrentStartup: () => boolean):
     },
   });
   managedLoopback.intake = intake;
+  managedLoopback.recoverIntake = recoverIntake;
+  managedLoopback.hostReset = false;
   // A4: activation failure is not terminal. The intake owns its bounded local
   // retry (and reports credential exhaustion / recovery exhaustion through
   // `recoverIntake`), so the wiring does not dispose it here.

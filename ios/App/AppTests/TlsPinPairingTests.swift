@@ -344,7 +344,9 @@ final class PinningHTTPSServer: @unchecked Sendable {
         }
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, secIdentity)
         let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        let listener = try NWListener(using: parameters, on: .any)
+        // On a wildcard address another process could take this port on loopback.
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
         self.listener = listener
         listener.newConnectionHandler = { [weak self] connection in
             self?.serve(connection)

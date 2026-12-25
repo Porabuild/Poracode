@@ -4,6 +4,8 @@
 pub mod acp_probe;
 pub mod binary;
 pub mod capabilities;
+#[cfg(unix)]
+pub(super) mod live_probes;
 pub mod probe_scope;
 pub mod providers;
 pub mod status_cache;

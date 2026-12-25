@@ -24,6 +24,7 @@ fn failed_delivery_worker_closes_socket_and_unsubscribes() {
         wake: None,
         deflate_encoder: None,
         desktop_internal: false,
+        local_admin: false,
         notice_gate: NoticeGate::new(true, None),
         catalog_changes_bounded: false,
         events_sent_seq: 0,
@@ -82,6 +83,7 @@ fn loopback_outbound() -> (TcpStream, WsOutbound) {
         wake: None,
         deflate_encoder: None,
         desktop_internal: false,
+        local_admin: false,
         notice_gate: NoticeGate::new(true, None),
         catalog_changes_bounded: false,
         events_sent_seq: 0,
@@ -407,6 +409,19 @@ fn settings_events_are_redacted_for_websocket_delivery() {
     let (projected, _) = out.filter_outbound_event(&event).expect("event");
     assert!(projected.get("value").is_none());
     assert_eq!(projected["subject"], event["subject"]);
+
+    // Schedule rows hold prompts and commands; every client gets only the id.
+    for event in [
+        json!({"type":"schedule-upserted", "schedule":{"id":"s1", "prompt":"private"}}),
+        json!({"type":"schedule-deleted", "scheduleId":"s1"}),
+        json!({"type":"schedule-run-updated", "scheduleId":"s1", "threadId":"private"}),
+    ] {
+        for desktop in [false, true] {
+            out.desktop_internal = desktop;
+            let (projected, _) = out.filter_outbound_event(&event).expect("event");
+            assert_eq!(projected, json!({"type":event["type"], "scheduleId":"s1"}));
+        }
+    }
 }
 
 #[test]
@@ -1775,6 +1790,7 @@ fn outbound_buffer_reclaims_capacity_after_large_burst() {
         wake: None,
         deflate_encoder: None,
         desktop_internal: false,
+        local_admin: false,
         notice_gate: NoticeGate::new(true, None),
         catalog_changes_bounded: false,
         events_sent_seq: 0,
@@ -1930,6 +1946,7 @@ fn read_only_scope_ignores_terminal_input_without_bypassing_validation() {
         wake: None,
         deflate_encoder: None,
         desktop_internal: false,
+        local_admin: false,
         notice_gate: NoticeGate::new(true, None),
         catalog_changes_bounded: false,
         events_sent_seq: 0,

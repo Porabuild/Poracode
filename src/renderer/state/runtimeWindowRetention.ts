@@ -11,10 +11,13 @@ import { selectRetainedThreadPlanControlIds } from "../components/thread/threadT
 import { useAppStore } from "./appStore";
 import type { RuntimeChatItem } from "./slices/runtimeEventSlice";
 import type { AppStoreState } from "./slices/shared";
+import { compactRuntimeItemsForHydration } from "./runtimeHistoryCompaction";
+import { indexTrimmedRuntimeItems } from "./threadHistoryIndexStore";
 import { useWorkflowRunStore } from "./workflowRunStore";
 import {
   forgetRuntimeHistoryBoundary,
   isRuntimeHistoryAnchor,
+  notifyRuntimeHistoryBoundaryChanged,
   observeRuntimeHistoryGoalEra,
   runtimeHistoryBoundary,
 } from "./runtimeHistoryBoundary";
@@ -372,7 +375,14 @@ export function boundThreadRuntimeWindows(threadIds: readonly string[]): void {
       if (removedOrdinaryAnchor) {
         boundary.needsRebase = true;
         boundary.scan = null;
+        notifyRuntimeHistoryBoundaryChanged();
       }
+      indexTrimmedRuntimeItems(
+        threadId,
+        compactRuntimeItemsForHydration(
+          itemIds.flatMap((id) => (removedIds.has(id) && items[id] ? [items[id]] : [])),
+        ),
+      );
       // Drop every non-kept run, from the end so earlier indices stay valid.
       // The old contiguous suffix trim left completed interior rows pinned
       // for as long as a sub-agent or workflow kept running.

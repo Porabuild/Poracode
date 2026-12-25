@@ -951,7 +951,7 @@ pub fn run_command_with_timeout(
 }
 
 fn wait_child_output(cmd: Command, timeout: Duration) -> CommandOutput {
-    match super::super::binary_exec::run_command_with_timeout(cmd, timeout) {
+    match super::super::binary_exec::run_probe_command(cmd, timeout) {
         Ok(output) => CommandOutput {
             ok: output.status.success(),
             status_code: output.status.code(),
@@ -974,6 +974,8 @@ pub(crate) struct InteractiveProbe<T> {
     child: Child,
     #[cfg(windows)]
     job: super::super::binary_exec::probe_job::Job,
+    #[cfg(unix)]
+    lease: Option<super::live_probes::ProbeLease>,
     reader: Option<std::thread::JoinHandle<()>>,
     writer: Option<std::thread::JoinHandle<()>>,
 }
@@ -999,6 +1001,8 @@ impl<T> Drop for InteractiveProbe<T> {
                 libc::killpg(pgid, libc::SIGKILL);
             }
         }
+        #[cfg(unix)]
+        self.lease.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
         if let Some(writer) = self.writer.take() {
@@ -1033,9 +1037,16 @@ pub(crate) fn spawn_interactive_probe<T: Send + 'static>(
         child,
         #[cfg(windows)]
         job,
+        #[cfg(unix)]
+        lease: None,
         reader: None,
         writer: None,
     };
+    #[cfg(unix)]
+    {
+        // Refused while the host exits: dropping the probe stops its processes.
+        probe.lease = Some(super::live_probes::lease(probe.child.id())?);
+    }
     if let Some(mut stdin) = probe.child.stdin.take() {
         // Keep the response deadline enforceable even when a peer stops reading.
         // The largest initialization burst contains six requests.

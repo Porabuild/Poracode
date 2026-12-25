@@ -321,38 +321,39 @@ it.each(["managed", "browser", "attached Electron"] as const)(
     mountLightbox();
     act(() => openThreadGallery(collection.result.current.images, inline, 0, threadId));
     expect(screen.getByText("66 / 66")).toBeInTheDocument();
-    // Opening prefetches the pending neighbor (ref-64). A ref this small has no separate card,
-    // so its prefetch is its original; the seeded cards stay at 64.
+    /** The open image paints the original bytes of `ref-<id>`, whatever order they arrived in. */
+    const expectOriginal = async (id: number) => {
+      const src = screen.getByRole("img").getAttribute("src") ?? "";
+      const blob =
+        createObjectUrl.mock.calls[Number(src.match(/^blob:managed-image-(\d+)$/)?.[1]) - 1]?.[0];
+      expect(blob && [...new Uint8Array(await blob.arrayBuffer())]).toEqual([id, 0]);
+    };
+    // Opening loads the six nearest strip tiles (ref-59 to ref-64). The next six are speculative
+    // and never displace a full cache. Refs this small have no separate card, so a tile's card is
+    // its original; the seeded cards stay at 64.
+    await waitFor(() => expect(fetchedPaths(activation.client, "original")).toHaveLength(6));
     expect(fetchedPaths(activation.client, "card")).toHaveLength(64);
-    expect(fetchedPaths(activation.client, "original")).toHaveLength(1);
-    expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(65);
     for (let index = 0; index < 65; index++) {
       fireEvent.keyDown(window, { key: "ArrowLeft" });
       expect(screen.getByText(`${65 - index} / 66`)).toBeInTheDocument();
-      await waitFor(() =>
-        expect(screen.getByRole("img")).toHaveAttribute("src", `blob:managed-image-${65 + index}`),
-      );
+      await waitFor(() => expectOriginal(64 - index));
     }
     // The earliest image has nothing before it: ArrowLeft stops instead of wrapping to the last.
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     expect(screen.getByText("1 / 66")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Previous image" })).toBeDisabled();
-    // Each of the 65 pending originals was fetched once on the way (ref-64 already at open).
+    // Each of the 65 pending originals was fetched once on the way (six already at open).
     expect(fetchedPaths(activation.client, "original")).toHaveLength(65);
     fireEvent.click(screen.getByRole("button", { name: "Open image 66 of 66" }));
     expect(screen.getByRole("img")).toHaveAttribute("src", inline);
-    // The full cache evicted ref-64 meanwhile, so it reloads as the first image's neighbor.
-    expect(fetchedPaths(activation.client, "original")).toHaveLength(66);
+    // The full cache evicted the six nearest tiles meanwhile, so each reloads once.
+    await waitFor(() => expect(fetchedPaths(activation.client, "original")).toHaveLength(71));
     fireEvent.keyDown(window, { key: "ArrowLeft" });
-    await waitFor(() =>
-      expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-130"),
-    );
+    await waitFor(() => expectOriginal(64));
     expect(screen.getByText("65 / 66")).toBeInTheDocument();
-    // Selecting ref-64 reuses its reloaded original; its neighbor ref-63, also evicted, reloads
-    // too. Totals: 64 seeded cards + 65 originals walked + ref-64 and ref-63 reloaded.
+    // Selecting ref-64 reuses its reloaded original; only ref-58, newly in range, reloads.
+    await waitFor(() => expect(fetchedPaths(activation.client, "original")).toHaveLength(72));
     expect(fetchedPaths(activation.client, "card")).toHaveLength(64);
-    expect(fetchedPaths(activation.client, "original")).toHaveLength(67);
-    expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(131);
     expect(document.querySelector("[data-images-bubble]")).toHaveTextContent("66");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();

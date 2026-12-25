@@ -62,4 +62,15 @@
     <string name="automations_run_again">Chạy lại</string>
     <string name="automations_all">Tất cả</string>
     <string name="automations_completion_unavailable">Tác nhân này không thể kiểm tra hoàn tất. Chọn tác nhân khác hoặc xóa điều kiện dừng.</string>
+    <string name="automations_action">Hành động</string>
+    <string name="automations_shell_command">Lệnh shell</string>
+    <string name="automations_command">Lệnh</string>
+    <string name="automations_command_note">Chạy trong thư mục dự án mà không hỏi phê duyệt.</string>
+    <string name="automations_ends">Kết thúc</string>
+    <string name="automations_ends_value">Kết thúc %1$s</string>
+    <string name="automations_never">Không bao giờ</string>
+    <string name="automations_end_passed">Chọn ngày kết thúc chưa qua.</string>
+    <string name="automations_command_failed">Lệnh thất bại.</string>
+    <string name="automations_command_stopped">Lệnh đã bị dừng.</string>
+    <string name="automations_command_no_output">Lệnh không in ra gì.</string>
 </resources>

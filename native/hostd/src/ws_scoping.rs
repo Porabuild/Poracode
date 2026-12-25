@@ -75,7 +75,7 @@ const MAX_SAFE_INTEGER_U64: u64 = 9_007_199_254_740_991;
 /// Exact Remote-v3 replayable broadcast event allowlist matching
 /// `REMOTELY_CONSUMED_EVENT_TYPES` in `src/host/remote/RemoteAccessServer.ts`
 /// and `REMOTE_REPLAYABLE_EVENT_TYPES` in `src/shared/remote/contract/protocolFacts.ts`.
-pub const REMOTELY_CONSUMED_EVENT_TYPES: [&str; 19] = [
+pub const REMOTELY_CONSUMED_EVENT_TYPES: [&str; 22] = [
     "thread-runtime-event",
     "thread-runtime-events",
     "thread-runtime-events-multi",
@@ -95,6 +95,10 @@ pub const REMOTELY_CONSUMED_EVENT_TYPES: [&str; 19] = [
     "remote-projects-changed",
     "remote-threads-changed",
     "remote-user-notification",
+    // Sent as a schedule id only; clients read the row through a scoped route.
+    "schedule-upserted",
+    "schedule-deleted",
+    "schedule-run-updated",
 ];
 
 /// Desktop-internal event types that MUST NEVER leak onto the shared Remote-v3 WS stream.

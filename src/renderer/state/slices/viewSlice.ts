@@ -1,5 +1,6 @@
 import type { AppView } from "@/shared/contracts";
 import { makeDraftPaneId, parseDraftProjectId } from "@/shared/paneId";
+import { isCompactLayoutViewport } from "@/renderer/adaptiveLayout";
 import { isVisibleUserPromptItem } from "@/shared/runtimeItemVisibility";
 import { keepAlivePatch } from "./paneCacheSlice";
 import {
@@ -84,6 +85,7 @@ export interface ViewSlice {
   openHome: () => void;
   openPullRequests: () => void;
   openGitHubActions: (projectId?: string, runId?: number) => void;
+  /** A page of its own on phones, a full-window overlay everywhere else. */
   openSchedules: () => void;
   openExperiment: (experimentId: string, projectId: string) => void;
   openThread: (threadId: string) => void;
@@ -265,7 +267,10 @@ export const createViewSlice: SliceCreator<ViewSlice> = (set) => ({
       ...(projectId ? { projectId } : {}),
       ...(runId ? { runId } : {}),
     }),
-  openSchedules: () => set({ view: { kind: "schedules" } }),
+  openSchedules: () => {
+    if (isCompactLayoutViewport()) set({ view: { kind: "schedules" } });
+    else usePanelStore.getState().openAutomationsOverlay();
+  },
   openExperiment: (experimentId, projectId) =>
     set((state) => ({
       ...(state.view.kind === "thread" && state.view.activeGroupId

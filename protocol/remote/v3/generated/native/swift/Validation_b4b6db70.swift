@@ -93,6 +93,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_1e73efb1e485ae8d = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_bc4ba2cea1cfbf46, RemoteSchemas.schema_c9de1ba03290684d, RemoteSchemas.schema_e7cab2d2c052144f, RemoteSchemas.schema_09f700fdeb3e5213], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_1e747cec1942028b = RemoteSchema(type: "object", required: Set(["items", "nextCursor", "reads"]), properties: ["historyProjection": RemoteSchemas.schema_72a4409660da2b12, "items": RemoteSchemas.schema_5d3ac76d9a521e1d, "nextCursor": RemoteSchemas.schema_60e901bdbc3f78cd, "reads": RemoteSchemas.schema_4659e6d395f41e16, "runtimeNotice": RemoteSchemas.schema_1468dfe9a2db9c9d], additionalAllowed: true, unknownPolicy: .strip)
 }
 

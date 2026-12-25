@@ -17,6 +17,31 @@ const RECEIPT_SHA256: &str = "ca7a7b30a2a6c9ebffc038ee894ba142e430c91c4ea259ef52
 const SCRCPY: &str = "node_modules/expo-device-hub/vendor/serve-emu/vendor/scrcpy-server-v4.0";
 const SCRCPY_SHA256: &str = "84924bd564a1eb6089c872c7521f968058977f91f5ff02514a8c74aff3210f3a";
 const MAX_MANIFEST: u64 = 4 * 1024 * 1024;
+
+/// The one hub build this host can run: its platform, CPU and what it shows.
+struct Target {
+    platform: &'static str,
+    arch: &'static str,
+    shows: &'static str,
+}
+
+#[cfg(any(windows, test))]
+const WINDOWS: Target = Target {
+    platform: "win32",
+    arch: "x64",
+    shows: "android",
+};
+#[cfg(any(target_os = "macos", test))]
+const MACOS: Target = Target {
+    platform: "darwin",
+    arch: "arm64",
+    shows: "ios",
+};
+#[cfg(target_os = "macos")]
+const HOST: Target = MACOS;
+#[cfg(windows)]
+const HOST: Target = WINDOWS;
+
 const MAX_FILE: u64 = 256 * 1024 * 1024;
 const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
 
@@ -95,7 +120,11 @@ fn open_file(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-fn manifest_files(manifest: Manifest, abi: &str) -> Result<BTreeMap<String, String>, String> {
+fn manifest_files(
+    manifest: Manifest,
+    target: &Target,
+    abi: &str,
+) -> Result<BTreeMap<String, String>, String> {
     if !matches!(abi, "149" | "150")
         || manifest.version != 3
         || manifest.adapter_version != 3
@@ -110,10 +139,10 @@ fn manifest_files(manifest: Manifest, abi: &str) -> Result<BTreeMap<String, Stri
             != "70ef1cce3e419488f9c99007e2e97c221fe007636e15509b35ccd0f39e6629be"
         || manifest.scrcpy_version != "4.0"
         || manifest.scrcpy_sha256 != SCRCPY_SHA256
-        || manifest.platform != "win32"
-        || manifest.arch != "x64"
+        || manifest.platform != target.platform
+        || manifest.arch != target.arch
         || manifest.runtime_abi != abi
-        || manifest.qualified_platforms != ["android"]
+        || manifest.qualified_platforms != [target.shows]
         || manifest.entry != ENTRY
         || manifest.files.is_empty()
         || manifest.files.len() > 16_384
@@ -141,7 +170,12 @@ fn manifest_files(manifest: Manifest, abi: &str) -> Result<BTreeMap<String, Stri
         (RECEIPT, RECEIPT_SHA256),
         (SCRCPY, SCRCPY_SHA256),
     ] {
-        if files.get(path).map(String::as_str) != Some(hash) {
+        // The scrcpy server is staged only in a hub that serves Android.
+        let optional = path == SCRCPY && target.shows != "android";
+        if files
+            .get(path)
+            .map_or(!optional, |found| found.as_str() != hash)
+        {
             return Err("Device hub pin mismatch".into());
         }
     }
@@ -154,7 +188,7 @@ fn manifest_files(manifest: Manifest, abi: &str) -> Result<BTreeMap<String, Stri
     Ok(files)
 }
 
-fn verify_tree(root: &Path, files: &BTreeMap<String, String>) -> Result<(), String> {
+pub(super) fn verify_tree(root: &Path, files: &BTreeMap<String, String>) -> Result<(), String> {
     let root = fs::canonicalize(root).map_err(|_| "Device hub root unavailable")?;
     let mut directories = HashSet::new();
     for path in files.keys() {
@@ -235,7 +269,11 @@ fn verify_tree(root: &Path, files: &BTreeMap<String, String>) -> Result<(), Stri
     Ok(())
 }
 
-fn read_manifest(root: &Path, abi: &str) -> Result<BTreeMap<String, String>, String> {
+fn read_manifest(
+    root: &Path,
+    target: &Target,
+    abi: &str,
+) -> Result<BTreeMap<String, String>, String> {
     let meta = fs::symlink_metadata(root).map_err(|_| "Device hub root unavailable")?;
     if !plain(&meta) || !meta.is_dir() {
         return Err("Invalid device hub root".into());
@@ -249,15 +287,17 @@ fn read_manifest(root: &Path, abi: &str) -> Result<BTreeMap<String, String>, Str
         return Err("Device hub manifest exceeds limit".into());
     }
     let manifest = serde_json::from_slice(&bytes).map_err(|_| "Invalid device hub manifest")?;
-    manifest_files(manifest, abi)
+    manifest_files(manifest, target, abi)
 }
 
+#[cfg(windows)]
 pub(super) fn qualifies(root: &Path, abi: &str) -> bool {
-    read_manifest(root, abi).is_ok()
+    read_manifest(root, &HOST, abi).is_ok()
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn verify(root: &Path, abi: &str) -> Result<(), String> {
-    let files = read_manifest(root, abi)?;
+    let files = read_manifest(root, &HOST, abi)?;
     verify_tree(root, &files)
 }
 
@@ -292,7 +332,7 @@ mod tests {
     }
 
     fn parse(value: serde_json::Value, abi: &str) -> Result<BTreeMap<String, String>, String> {
-        manifest_files(serde_json::from_value(value).unwrap(), abi)
+        manifest_files(serde_json::from_value(value).unwrap(), &WINDOWS, abi)
     }
 
     #[test]
@@ -304,9 +344,9 @@ mod tests {
         assert!(parse(electron.clone(), "150").is_ok());
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("manifest.json"), electron.to_string()).unwrap();
-        assert!(qualifies(root.path(), "150"));
-        assert!(!qualifies(root.path(), "149"));
-        assert!(verify(root.path(), "150").is_err());
+        let files = read_manifest(root.path(), &WINDOWS, "150").unwrap();
+        assert!(read_manifest(root.path(), &WINDOWS, "149").is_err());
+        assert!(verify_tree(root.path(), &files).is_err());
         assert!(parse(electron, "149").is_err());
         for (field, value) in [
             ("arch", json!("arm64")),
@@ -337,6 +377,55 @@ mod tests {
         let mut changed = manifest();
         changed["unexpected"] = json!(true);
         assert!(serde_json::from_value::<Manifest>(changed).is_err());
+    }
+
+    #[test]
+    fn a_mac_accepts_only_its_own_simulator_hub() {
+        let mut mac = manifest();
+        mac["platform"] = json!("darwin");
+        mac["arch"] = json!("arm64");
+        mac["runtimeAbi"] = json!("150");
+        mac["qualifiedPlatforms"] = json!(["ios"]);
+        let parse = |value: &serde_json::Value, target: &Target| {
+            manifest_files(
+                serde_json::from_value(value.clone()).unwrap(),
+                target,
+                "150",
+            )
+        };
+        assert!(parse(&mac, &MACOS).is_ok());
+        assert!(parse(&mac, &WINDOWS).is_err());
+        // What the staging script writes for a Mac: no scrcpy server.
+        let files = mac["files"].as_array_mut().unwrap();
+        let scrcpy = files
+            .iter()
+            .position(|file| file["path"] == SCRCPY)
+            .unwrap();
+        files[scrcpy]["sha256"] = json!("0".repeat(64));
+        assert!(parse(&mac, &MACOS).is_err());
+        mac["files"].as_array_mut().unwrap().remove(scrcpy);
+        assert!(parse(&mac, &MACOS).is_ok());
+        let mut windows = manifest();
+        windows["files"].as_array_mut().unwrap().remove(scrcpy);
+        assert!(manifest_files(serde_json::from_value(windows).unwrap(), &WINDOWS, "149").is_err());
+        for (field, value) in [
+            ("arch", json!("x64")),
+            ("qualifiedPlatforms", json!([])),
+            ("runtimeAbi", json!("149")),
+        ] {
+            let mut changed = mac.clone();
+            changed[field] = value;
+            assert!(parse(&changed, &MACOS).is_err());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let root = tempfile::tempdir().unwrap();
+            fs::write(root.path().join("manifest.json"), mac.to_string()).unwrap();
+            assert_eq!(
+                verify(root.path(), "150").unwrap_err(),
+                "Incomplete device hub artifact"
+            );
+        }
     }
 
     #[test]

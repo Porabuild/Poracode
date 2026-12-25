@@ -1,11 +1,17 @@
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Film, Image as ImageIcon } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { localImageThumbUrl } from "@/shared/localImageThumb";
 import type { EnvironmentImagePriority } from "@/shared/remote/clientEnvironmentImages";
-import { useRenderOnNotify } from "@/renderer/state/remoteServers/useRemoteImageReadiness";
 import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
-import { subscribeEmptyImage } from "./lightboxSlideSource";
+import { subscribeEmptyImage, useNotifyRevision } from "./lightboxSlideSource";
 import { lightboxImageKey, type LightboxImage } from "./lightboxTypes";
 
 /** Tiles kept warm around the open image. The strip itself shows about a dozen. */
@@ -163,17 +169,49 @@ function LightboxStripThumb({
 }) {
   const { t } = useLingui();
   const resource = item.resource;
-  const onNotify = useRenderOnNotify();
+  const [revision, bump] = useNotifyRevision();
   const isVideo = item.kind === "video";
   const trackPreview =
     priority !== undefined && !isVideo && resource?.subscribePreview !== undefined;
-  const previewSnapshot = useSyncExternalStore(
-    (listener) =>
+  // Stable per resource and priority: resubscribing drops the tile's hold on its
+  // cached card for a moment, so an unrelated render must not do it.
+  const subscribeCard = useCallback(
+    (listener: () => void) =>
       trackPreview && resource?.subscribePreview
-        ? resource.subscribePreview(onNotify(listener), priority)
-        : subscribeEmptyImage,
-    () => (trackPreview ? (resource?.getPreviewSnapshot?.() ?? "") : ""),
+        ? resource.subscribePreview(() => {
+            bump();
+            listener();
+          }, priority)
+        : subscribeEmptyImage(),
+    [trackPreview, resource, priority, bump],
   );
+  const previewSnapshot = useSyncExternalStore(subscribeCard, () =>
+    trackPreview ? (resource?.getPreviewSnapshot?.() ?? "") : "",
+  );
+  // Subscribing never fetches: without this request a tile only fills when the
+  // transcript or a neighboring slide happened to load the same card.
+  const requestCardForRevision = useEffectEvent(
+    (target: LightboxImage["resource"], _revision: number) => {
+      target?.requestPreview?.("foreground");
+    },
+  );
+  // Only tiles in or near view ask. Off-screen tiles show a card that is already
+  // cached, but in a full cache their requests would evict each other's cards.
+  const needsCard = trackPreview && priority === "foreground" && previewSnapshot === "";
+  useEffect(() => {
+    if (!needsCard) return;
+    // A gallery update resubscribes every tile in one effect pass. Ask after that
+    // pass: a request made during it can evict the cards of tiles that have not
+    // resubscribed yet, and each eviction updates the gallery again.
+    let subscribed = true;
+    queueMicrotask(() => {
+      // `revision` asks again when a notification lapses a failure's retry window.
+      if (subscribed) requestCardForRevision(resource, revision);
+    });
+    return () => {
+      subscribed = false;
+    };
+  }, [needsCard, resource, revision]);
   const thumbSrc = lightboxThumbSrc(item, {
     edge,
     near: priority !== undefined,

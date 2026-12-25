@@ -146,6 +146,7 @@ export function installDevBridge(): void {
         gitOverlayOpen: false,
         prReviewContext: null,
         pullRequestsOverlayOpen: false,
+        automationsOverlayOpen: false,
         githubActionsContext: null,
         subAgentPanelContext: null,
         browserOverlayOpen: false,

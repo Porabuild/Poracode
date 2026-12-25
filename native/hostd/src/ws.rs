@@ -747,6 +747,7 @@ pub(crate) fn serve_connection_v3(
         wake: wake_sender,
         deflate_encoder: None,
         desktop_internal: options.desktop_internal,
+        local_admin: options.local_admin,
         notice_gate: NoticeGate::new(
             options.desktop_internal || options.notices_capable,
             options.notice_db.clone(),
@@ -1279,6 +1280,7 @@ struct WsOutbound {
     wake: Option<WsWakeSender>,
     deflate_encoder: Option<DeflateEncoder<Vec<u8>>>,
     desktop_internal: bool,
+    local_admin: bool,
     notice_gate: NoticeGate,
     catalog_changes_bounded: bool,
     events_sent_seq: u64,
@@ -1467,6 +1469,13 @@ impl WsOutbound {
                 fields.remove("value");
             }
             return Some((projected, Vec::new()));
+        }
+        // Not every client may read schedules, so prompts and commands stay out.
+        if let Some("schedule-upserted" | "schedule-deleted" | "schedule-run-updated") = event_type
+            && !self.local_admin
+        {
+            let id = event.get("scheduleId").unwrap_or(&event["schedule"]["id"]);
+            return Some((json!({ "type": event_type, "scheduleId": id }), Vec::new()));
         }
         if self.catalog_changes_bounded && event_type == Some("remote-projects-changed") {
             return Some((

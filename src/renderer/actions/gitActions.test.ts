@@ -58,7 +58,8 @@ vi.mock("@/renderer/utils/shellUtils", () => ({
   closeThreads: vi.fn<(threadIds: string[]) => Promise<void>>(),
 }));
 vi.mock("./gitCommandRunner", () => runnerMock);
-vi.mock("./worktreeActions", () => ({
+vi.mock("./worktreeActions", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   deleteWorktreeGroup:
     vi.fn<(projectId: string, worktreePath: string, threadIds: string[]) => void>(),
 }));

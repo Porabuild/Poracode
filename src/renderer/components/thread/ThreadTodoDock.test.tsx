@@ -42,6 +42,7 @@ describe("ThreadTodoDock", () => {
     );
     const header = screen.getByRole("button", { name: "Plan" });
     expect(header).toHaveAttribute("aria-expanded", "true");
+    expect(scrollIntoView).not.toHaveBeenCalled();
     fireEvent.click(header);
     expect(onCollapsedChange).toHaveBeenCalledExactlyOnceWith(true);
     fireEvent.click(screen.getByRole("button", { name: "Close plan" }));

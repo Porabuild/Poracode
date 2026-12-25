@@ -150,8 +150,72 @@ final class RemoteIntegrationsControllerTests: XCTestCase {
     draft.name = "Updated name"
     let edited = try JSONDecoding.decoder.decode(JSONValue.self, from: JSONDecoding.encoder.encode(draft.value()))
     XCTAssertEqual(edited["config"], original["config"])
-    XCTAssertEqual(edited["automation"], original["automation"])
+    guard case .object(var automation)? = original["automation"] else { return XCTFail("Missing automation") }
+    automation["action"] = .string("agent")
+    automation["endsAt"] = .null
+    XCTAssertEqual(edited["automation"], .object(automation))
     XCTAssertEqual(edited["recurrence"], original["recurrence"])
+  }
+
+  func testShellCommandReplacesAgentAndIgnoresConversationMode() throws {
+    var draft = RemoteIntegrationsScheduleDraft()
+    draft.name = "Nightly check"
+    draft.prompt = "Review the project"
+    draft.command = "bun run check"
+    draft.model = "gpt"
+    draft.automation.mode = "heartbeat"
+    draft.automation.targetThreadId = "target"
+    draft.automation.action = "shell"
+    let sent = try JSONDecoding.decoder.decode(JSONValue.self, from: JSONDecoding.encoder.encode(draft.value()))
+    XCTAssertEqual(sent["prompt"], .string("bun run check"))
+    XCTAssertEqual(sent["agentKind"], .string("shell"))
+    XCTAssertEqual(sent["config"]?["model"], .string("shell"))
+    XCTAssertEqual(sent["automation"]?["action"], .string("shell"))
+    XCTAssertEqual(sent["automation"]?["mode"], .object(["kind": .string("new-thread")]))
+    for command in ["# only a note", String(repeating: "x", count: 8_001)] {
+      var refused = draft
+      refused.command = command
+      XCTAssertFalse(refused.isValid)
+    }
+    // Switching back keeps the instructions and never sends the command to an agent.
+    draft.automation.action = "agent"
+    let agent = try JSONDecoding.decoder.decode(JSONValue.self, from: JSONDecoding.encoder.encode(draft.value()))
+    XCTAssertEqual(agent["prompt"], .string("Review the project"))
+    XCTAssertEqual(agent["agentKind"], .string("codex"))
+  }
+
+  func testEndDateCoversTheWholeLocalDayAndKeepsAnExactSavedTime() throws {
+    let now = Date()
+    let today = Calendar.current.startOfDay(for: now)
+    let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: today))
+    var draft = RemoteIntegrationsScheduleDraft()
+    draft.enabled = true
+    draft.automation.lastDay = today
+    let end = try XCTUnwrap(draft.automation.lastDay)
+    XCTAssertTrue(Calendar.current.isDate(end, inSameDayAs: today))
+    XCTAssertFalse(draft.endHasPassed(now: now))
+    draft.automation.lastDay = yesterday
+    XCTAssertTrue(draft.endHasPassed(now: now))
+    draft.enabled = false
+    XCTAssertFalse(draft.endHasPassed(now: now))
+
+    var saved = RemoteIntegrationsAutomationDraft(.object(["endsAt": .string("2030-05-04T12:34:56.000Z")]))
+    saved.lastDay = saved.lastDay
+    XCTAssertEqual(saved.value["endsAt"], .string("2030-05-04T12:34:56.000Z"))
+    saved.lastDay = nil
+    XCTAssertEqual(saved.value["endsAt"], .null)
+  }
+
+  func testShellRunShowsItsFullOutput() throws {
+    let raw = Data(#"""
+      {"id":"run","scheduleId":"schedule","threadId":"shell:automation-run","startedAt":"2026-10-13T12:00:00.000Z",
+       "status":"failed","summary":"first\nlast\n","automationSnapshot":{"version":1,"action":"shell"},
+       "result":{"summary":"last","unread":true,"archivedAt":null,"stopReason":"command-failed"}}
+      """#.utf8)
+    let run = try JSONDecoding.decoder.decode(RemoteIntegrationsScheduleRun.self, from: raw)
+    XCTAssertTrue(run.isShell)
+    XCTAssertEqual(run.displaySummary, "first\nlast")
+    XCTAssertNotNil(RemoteAutomationsStrings.stopReason("command-stopped"))
   }
 
   func testSavedResultKeepsWaitingAndRetryCancellationAvailable() throws {

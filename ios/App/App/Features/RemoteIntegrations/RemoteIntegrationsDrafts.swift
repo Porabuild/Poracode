@@ -28,9 +28,35 @@ protocol RemoteIntegrationsAgentSelectionDraft {
   var fast: Bool { get set }
 }
 
+/// The host's UTC times, with or without fractional seconds.
+enum RemoteIntegrationsISODate {
+  static func date(_ value: String) -> Date? {
+    formatter(fractionalSeconds: true).date(from: value)
+      ?? formatter(fractionalSeconds: false).date(from: value)
+  }
+
+  static func string(_ value: Date) -> String {
+    formatter(fractionalSeconds: true).string(from: value)
+  }
+
+  private static func formatter(fractionalSeconds: Bool) -> ISO8601DateFormatter {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions =
+      fractionalSeconds
+      ? [.withInternetDateTime, .withFractionalSeconds]
+      : [.withInternetDateTime]
+    return formatter
+  }
+}
+
 struct RemoteIntegrationsScheduleDraft: RemoteIntegrationsAgentSelectionDraft, Equatable, Sendable {
+  /// The host's placeholder agent for commands; no provider has this kind.
+  private static let shellAgentKind = "shell"
+
   var name = ""
   var prompt = ""
+  /// Kept apart from `prompt` so switching the action never runs instructions.
+  var command = ""
   var agentKind = "codex"
   var model = ""
   var effort = ""
@@ -53,15 +79,19 @@ struct RemoteIntegrationsScheduleDraft: RemoteIntegrationsAgentSelectionDraft, E
   init() {}
 
   init(_ task: RemoteIntegrationsScheduledTask) {
-    originalAgentKind = task.agentKind
-    originalConfig = task.config
     automation = RemoteIntegrationsAutomationDraft(task.automation)
     name = task.name
-    prompt = task.prompt
-    agentKind = task.agentKind
-    model = task.config.model
-    effort = task.config.effort ?? ""
-    fast = task.config.fast ?? false
+    if automation.isShell {
+      command = task.prompt
+    } else {
+      originalAgentKind = task.agentKind
+      originalConfig = task.config
+      prompt = task.prompt
+      agentKind = task.agentKind
+      model = task.config.model
+      effort = task.config.effort ?? ""
+      fast = task.config.fast ?? false
+    }
     enabled = task.enabled
     projectId = task.projectId
     switch task.recurrence {
@@ -75,7 +105,7 @@ struct RemoteIntegrationsScheduleDraft: RemoteIntegrationsAgentSelectionDraft, E
       weeklyTime = Self.localTimeDate(time) ?? weeklyTime
     case .once(let runAt):
       recurrenceKind = .once
-      onceDate = Self.isoDate(runAt) ?? onceDate
+      onceDate = RemoteIntegrationsISODate.date(runAt) ?? onceDate
     case .interval(let every, let unit):
       recurrenceKind = .interval
       self.every = every
@@ -87,15 +117,22 @@ struct RemoteIntegrationsScheduleDraft: RemoteIntegrationsAgentSelectionDraft, E
     }
   }
 
+  /// The chosen end has passed, so an active automation would never run.
+  func endHasPassed(now: Date = Date()) -> Bool {
+    guard enabled, recurrenceKind != .once, let end = automation.lastDay else { return false }
+    return end < now
+  }
+
   func value() throws -> RemoteIntegrationsScheduledTaskInput {
+    let isShell = automation.isShell
     let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-    let cleanAgent = agentKind.trimmingCharacters(in: .whitespacesAndNewlines)
-    let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanPrompt = (isShell ? command : prompt).trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanAgent = (isShell ? Self.shellAgentKind : agentKind).trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanModel = (isShell ? Self.shellAgentKind : model).trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanName.isEmpty, cleanName.count <= 120 else {
       throw RemoteIntegrationsDraftError.name
     }
-    guard !cleanPrompt.isEmpty, cleanPrompt.count <= 50_000 else {
+    guard !cleanPrompt.isEmpty, cleanPrompt.count <= 50_000, !isShell || Self.isRunnable(cleanPrompt) else {
       throw RemoteIntegrationsDraftError.prompt
     }
     guard !cleanAgent.isEmpty else { throw RemoteIntegrationsDraftError.agent }
@@ -113,16 +150,19 @@ struct RemoteIntegrationsScheduleDraft: RemoteIntegrationsAgentSelectionDraft, E
       }
       recurrence = .weekly(days: days, time: Self.localTimeString(weeklyTime), timeZone: Self.nonempty(timeZone))
     case .once:
-      recurrence = .once(runAt: Self.isoString(onceDate))
+      recurrence = .once(runAt: RemoteIntegrationsISODate.string(onceDate))
     case .interval:
       recurrence = .interval(every: every, unit: intervalUnit)
     case .cron:
       recurrence = .cron(expression: cronExpression, timeZone: timeZone)
     }
 
-    let config = originalConfig.flatMap { original in
+    let config = isShell ? RemoteIntegrationsAgentConfig(model: cleanModel, effort: nil, fast: nil) : originalConfig.flatMap { original in
       originalAgentKind == cleanAgent && original.model == cleanModel && (original.effort ?? "") == (Self.nonempty(effort) ?? "") && (original.fast ?? false) == fast ? original : nil
     } ?? RemoteIntegrationsAgentConfig(model: cleanModel, effort: Self.nonempty(effort), fast: fast ? true : nil)
+    var automation = automation
+    // A one-time automation already ends with its only run.
+    if recurrenceKind == .once { automation.endsAt = nil }
     let input = RemoteIntegrationsScheduledTaskInput(
       name: cleanName,
       prompt: cleanPrompt,
@@ -139,19 +179,18 @@ struct RemoteIntegrationsScheduleDraft: RemoteIntegrationsAgentSelectionDraft, E
 
   var isValid: Bool { (try? value()) != nil }
 
+  /// The host's rule: at most 8,000 UTF-16 units and a line that is not a comment.
+  private static func isRunnable(_ command: String) -> Bool {
+    command.utf16.count <= 8_000 && command.components(separatedBy: .newlines).contains { line in
+      let text = line.trimmingCharacters(in: .whitespaces)
+      return !text.isEmpty && !text.hasPrefix("#")
+    }
+  }
+
   private static func localTimeFormatter() -> DateFormatter {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.dateFormat = "HH:mm"
-    return formatter
-  }
-
-  private static func isoFormatter(fractionalSeconds: Bool) -> ISO8601DateFormatter {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions =
-      fractionalSeconds
-      ? [.withInternetDateTime, .withFractionalSeconds]
-      : [.withInternetDateTime]
     return formatter
   }
 
@@ -161,15 +200,6 @@ struct RemoteIntegrationsScheduleDraft: RemoteIntegrationsAgentSelectionDraft, E
 
   private static func localTimeString(_ value: Date) -> String {
     localTimeFormatter().string(from: value)
-  }
-
-  private static func isoDate(_ value: String) -> Date? {
-    isoFormatter(fractionalSeconds: true).date(from: value)
-      ?? isoFormatter(fractionalSeconds: false).date(from: value)
-  }
-
-  private static func isoString(_ value: Date) -> String {
-    isoFormatter(fractionalSeconds: true).string(from: value)
   }
 
   private static func nonempty(_ value: String?) -> String? {

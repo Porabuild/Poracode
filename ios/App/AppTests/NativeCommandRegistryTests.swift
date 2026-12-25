@@ -3,6 +3,39 @@ import XCTest
 @testable import App
 
 @MainActor final class NativeCommandRegistryTests: XCTestCase {
+  func testChangedCommandsRefreshTheSystemShortcutsOnceAfterTheUpdate() async throws {
+    let registry = try registry([("find", "Meta+F", nil)])
+    var refreshes = 0
+    let refreshed = expectation(description: "refreshed")
+    registry.refreshSystemShortcuts = { refreshes += 1; refreshed.fulfill() }
+    registry.commandsWillPublish(); registry.commandsWillPublish()
+    XCTAssertEqual(refreshes, 0)
+    await fulfillment(of: [refreshed], timeout: 5)
+    XCTAssertEqual(refreshes, 1)
+
+    let refreshedAgain = expectation(description: "refreshed again")
+    registry.refreshSystemShortcuts = { refreshes += 1; refreshedAgain.fulfill() }
+    registry.commandsWillPublish()
+    await fulfillment(of: [refreshedAgain], timeout: 5)
+    XCTAssertEqual(refreshes, 2)
+  }
+
+  func testTheWindowProbeRefreshesShortcutsThroughItsRootController() throws {
+    final class Root: UIViewController {
+      var added = 0
+      override func addChild(_ child: UIViewController) { added += 1; super.addChild(child) }
+    }
+    let registry = try registry([("find", "Meta+F", nil)])
+    let root = Root()
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+    window.rootViewController = root
+    let probe = NativeCommandFocusProbe.ProbeView(registry: registry)
+    window.addSubview(probe)
+    try XCTUnwrap(registry.refreshSystemShortcuts)()
+    XCTAssertEqual(root.added, 1)
+    XCTAssertTrue(root.children.isEmpty)
+  }
+
   func testClosingASurfaceRetiresItsMenuCallbackAndRevealsItsParent() throws {
     let registry = try registry([("save", "Meta+S", nil)])
     let parent = UUID(), child = UUID()

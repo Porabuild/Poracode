@@ -5,10 +5,21 @@ enum ThreadLifecycleDestructivePresentation {
     switch intent {
     case .archive:
       ThreadLifecycleStrings.archiveConfirmation
-    case .delete, .deleteWorktreeGroup:
+    case .delete:
       ThreadLifecycleStrings.deleteConfirmation
+    case .deleteWorktreeGroup:
+      ThreadLifecycleStrings.deleteWorktreeConfirmation
     case nil:
       ThreadLifecycleStrings.actions
+    }
+  }
+
+  static func message(_ intent: ThreadLifecycleDestructiveIntent?) -> String? {
+    switch intent {
+    case .deleteWorktreeGroup(_, _, _, let threadIDs):
+      ThreadLifecycleStrings.deleteWorktreeMessage(threadCount: threadIDs.count)
+    case .archive, .delete, nil:
+      nil
     }
   }
 
@@ -89,6 +100,10 @@ private struct ThreadLifecycleDestructiveConfirmationModifier: ViewModifier {
       }
       Button(ThreadLifecycleStrings.cancel, role: .cancel) {
         controller.cancelDestructiveIntent()
+      }
+    } message: {
+      if let text = ThreadLifecycleDestructivePresentation.message(controller.pendingDestructiveIntent) {
+        Text(text)
       }
     }
   }

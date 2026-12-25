@@ -10,6 +10,7 @@ export function revealSearchDestination(destination: "thread" | "file" | "settin
   panels.setGitOverlayOpen(false);
   panels.setBrowserOverlayOpen(false);
   panels.closePullRequestsOverlay();
+  panels.closeAutomationsOverlay();
   panels.setGitHubActionsContext(null);
   if (destination !== "file") useFileEditorStore.getState().setOverlayMode(null);
 }

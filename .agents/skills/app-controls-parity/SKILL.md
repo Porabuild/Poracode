@@ -188,7 +188,8 @@ The device tools act on the calling thread's own lease in the host's device
 workspace (`device_workspace/agent.rs`), so busy, limit and expiry rules match a
 client's. They need a session token bound to the thread and the Devices plugin
 on. The lease ends with its thread, with the host, or after a lifetime without
-use. No tool folds a device: the Rust host has no fold input.
+use. `control_device` with `fold` moves an iPhone Duo's hinge through the live
+preview hub, so it works only on a Mac whose hub is staged and qualified.
 
 Window placement, pane focus, and local draft editing are client actions. So is
 the image canvas, with its page captures and comments: it only fills a draft.

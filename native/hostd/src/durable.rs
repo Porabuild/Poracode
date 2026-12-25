@@ -54,12 +54,14 @@ mod schedule_policy;
 mod schedule_recovery;
 mod schedule_service;
 mod schedule_settlement;
+mod schedule_shell;
 mod schedule_timers;
 mod schedule_turn;
 mod schedules;
 pub(crate) mod thread_titles;
+pub(crate) use schedule_input::SHELL_AGENT_KIND;
 pub(crate) use schedule_permissions::{agent_status, unrestricted_from};
-pub(crate) use schedule_service::ScheduleError;
+pub(crate) use schedule_service::{ScheduleCaller, ScheduleError, may_run_shell};
 
 pub use control::*;
 use forge_activity::spawn_forge_activity_observer;

@@ -318,7 +318,7 @@ export class ControlServer {
         rejectChunkedRequest(req);
         const parsed = parseSimulatorKeyRequest(await readBoundedJsonBody(req));
         try {
-          await this.options.pressSimulatorKey(parsed.key, parsed.shift);
+          await this.options.pressSimulatorKey(parsed.key, parsed.shift, parsed.control);
         } catch {
           // Never put raw idb / companion process errors on the wire.
           throw new LabHttpError(
@@ -362,26 +362,36 @@ export class ControlServer {
   }
 }
 
-function parseSimulatorKeyRequest(raw: unknown): { key: string; shift: boolean } {
+function parseSimulatorKeyRequest(raw: unknown): {
+  key: string;
+  shift: boolean;
+  control: boolean;
+} {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new LabHttpError("invalid_simulator_key", "Request body must be a JSON object.", 400);
   }
   const record = raw as Record<string, unknown>;
-  // Accept exactly the two validated fields. No extra field may ride along to
+  // Accept exactly key and shift, plus an optional control. No extra field may ride along to
   // influence a target or option: the socket and udid come only from trusted
   // supervisor input, never from the network request.
   const exactFields =
-    Object.keys(record).length === 2 &&
+    Object.keys(record).every((name) => ["key", "shift", "control"].includes(name)) &&
     Object.hasOwn(record, "key") &&
     Object.hasOwn(record, "shift");
-  if (!exactFields || !isSimulatorKey(record.key) || typeof record.shift !== "boolean") {
+  const control = Object.hasOwn(record, "control") ? record.control : false;
+  if (
+    !exactFields ||
+    !isSimulatorKey(record.key) ||
+    typeof record.shift !== "boolean" ||
+    typeof control !== "boolean"
+  ) {
     throw new LabHttpError(
       "invalid_simulator_key",
-      "Provide exactly a single lowercase letter or comma and a boolean shift.",
+      "Provide exactly a single lowercase letter, comma, backtick or tab, a boolean shift and an optional boolean control.",
       400,
     );
   }
-  return { key: record.key, shift: record.shift };
+  return { key: record.key, shift: record.shift, control };
 }
 
 function matchPrefixed(pathname: string, prefix: string): string | null {

@@ -27,7 +27,27 @@ export interface RuntimeHistoryBoundary {
 // One disposable installation registry for snapshot writes, cursor seeds and
 // awaited page merges. Neither this metadata nor the runtime store is persisted.
 const boundaries = new Map<string, RuntimeHistoryBoundary>();
+const boundaryListeners = new Set<() => void>();
 const sourceStarts = new WeakMap<RuntimeChatItem, string>();
+
+/**
+ * The registry is mutable, so whoever makes a thread's read position known, or
+ * replaces its read proof, announces it once its writes are done. Moving a known
+ * cursor within the same proof (transcript paging) needs no announcement.
+ */
+export function notifyRuntimeHistoryBoundaryChanged(): void {
+  for (const listener of boundaryListeners) listener();
+}
+
+export function subscribeRuntimeHistoryBoundaries(listener: () => void): () => void {
+  boundaryListeners.add(listener);
+  return () => boundaryListeners.delete(listener);
+}
+
+/** Reads the current boundary without creating one. */
+export function peekRuntimeHistoryBoundary(threadId: string): RuntimeHistoryBoundary | undefined {
+  return boundaries.get(threadId);
+}
 
 export function runtimeHistoryBoundary(threadId: string): RuntimeHistoryBoundary {
   let boundary = boundaries.get(threadId);
@@ -57,6 +77,7 @@ export function isRuntimeHistoryBoundaryCurrent(
 export function forgetRuntimeHistoryBoundary(threadId: string): void {
   boundaries.delete(threadId);
   forgetThreadHistoryIndex(threadId);
+  notifyRuntimeHistoryBoundaryChanged();
 }
 
 /** A rollback may target a checkpoint outside this bounded projection. */
@@ -68,6 +89,7 @@ export function invalidateRuntimeHistoryRead(threadId: string): void {
   boundary.generation = {};
   boundary.scan = null;
   boundary.needsRebase = true;
+  notifyRuntimeHistoryBoundaryChanged();
 }
 
 export function hasUnlocatedRuntimeHistoryControl(threadId: string): boolean {

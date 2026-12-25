@@ -1495,6 +1495,73 @@ describe("lightbox thumbnail strip", () => {
     cache.dispose();
   });
 
+  /** A remote gallery of host files, none of them loaded by the transcript. */
+  function remotePathGallery(
+    count: number,
+    fetchBytes: RemoteEnvironmentImageCacheOptions["fetchBytes"],
+  ) {
+    // jsdom has no `decode`; the open image never finishes decoding its original.
+    vi.stubGlobal(
+      "Image",
+      class {
+        src = "";
+        decode = () => new Promise<void>(() => undefined);
+      },
+    );
+    let created = 0;
+    const cache = new RemoteEnvironmentImageCache({
+      fetchBytes,
+      createObjectUrl: () => `blob:card-${created++}`,
+      revokeObjectUrl: () => undefined,
+      retryWindowMs: 20,
+    });
+    const readiness = createCacheImageReadiness(cache);
+    const images = Array.from({ length: count }, (_, index) => ({
+      src: "",
+      resource: galleryImageResource(readiness, `/remote/shot-${index}.png`),
+      alt: `shot-${index}.png`,
+    }));
+    return { cache, images };
+  }
+
+  const stripImage = (position: number, count: number) =>
+    screen.getByRole("button", { name: `Open image ${position} of ${count}` }).querySelector("img");
+
+  it("loads the cards of remote images that nothing else has requested", async () => {
+    const requested: string[] = [];
+    const { cache, images } = remotePathGallery(20, async (requestPath) => {
+      requested.push(requestPath);
+      return { bytes: new Uint8Array([requested.length]), contentType: "image/png" };
+    });
+    render(<ImageLightboxView images={images} initialIndex={19} onClose={() => {}} />);
+
+    // Tiles well outside the open image's neighbors fill in too.
+    await waitFor(() => {
+      for (let position = 14; position <= 20; position++)
+        expect(stripImage(position, 20)).not.toBeNull();
+    });
+    // Tiles far out of view stay idle, and only the open image loads its original.
+    expect(stripImage(1, 20)).toBeNull();
+    expect(requested.some((path) => path.includes("shot-0.png"))).toBe(false);
+    const originals = requested.filter((path) => !path.includes("variant=card"));
+    expect(originals).toHaveLength(1);
+    expect(originals[0]).toContain("shot-19.png");
+    cache.dispose();
+  });
+
+  it("retries a strip card after its fetch fails", async () => {
+    let failures = 0;
+    const { cache, images } = remotePathGallery(6, async (requestPath) => {
+      if (requestPath.includes("shot-0.png") && failures++ === 0) throw new Error("offline");
+      return { bytes: new Uint8Array([1]), contentType: "image/png" };
+    });
+    render(<ImageLightboxView images={images} initialIndex={5} onClose={() => {}} />);
+
+    await waitFor(() => expect(stripImage(1, 6)).not.toBeNull());
+    expect(failures).toBe(2);
+    cache.dispose();
+  });
+
   it("swipes horizontally between images on touch without dismissing and ignores swipe while zoomed", () => {
     const onClose = vi.fn<() => void>();
     const { rerender } = render(

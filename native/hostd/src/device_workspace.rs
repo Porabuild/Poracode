@@ -32,12 +32,22 @@ use crate::ws::WsReservation;
 
 mod agent;
 mod android_controls;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod artifact;
 mod bridge;
 #[cfg(windows)]
 mod hub;
+#[cfg(any(windows, target_os = "macos", test))]
+mod hub_endpoint;
 mod ios;
+#[cfg(any(target_os = "macos", test))]
+mod ios_bridge;
+#[cfg(any(target_os = "macos", test))]
+mod ios_fold;
+#[cfg(target_os = "macos")]
+mod ios_hub;
+#[cfg(any(target_os = "macos", test))]
+mod ios_input;
 #[cfg(windows)]
 mod managed_preview;
 #[cfg(test)]
@@ -50,13 +60,18 @@ use crate::forward_registry::ForwardLifetime;
 #[cfg(windows)]
 pub use managed_preview::configure_hub;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub use ios_hub::configure_hub;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn configure_hub(_: PathBuf, _: PathBuf, _: String) {}
 
 pub(crate) fn live_preview_available() -> bool {
     #[cfg(windows)]
     return managed_preview::available();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return ios_hub::available();
+    #[cfg(not(any(windows, target_os = "macos")))]
     false
 }
 
@@ -106,6 +121,8 @@ pub fn shutdown() {
     }
     #[cfg(windows)]
     managed_preview::shutdown();
+    #[cfg(target_os = "macos")]
+    ios_hub::shutdown();
 }
 
 fn state_for(base_dir: Option<&Path>) -> Arc<Mutex<WorkspaceState>> {
@@ -136,7 +153,10 @@ struct DeviceLease {
 
 #[derive(Clone, Copy)]
 struct DeviceFrame {
+    /// The size input coordinates refer to.
     geometry: (u32, u32),
+    /// The size of the captured image in pixels.
+    source: (u32, u32),
     captured: u128,
     display: Option<ios::IosDisplay>,
 }
@@ -162,11 +182,38 @@ impl AndroidTarget {
     }
 }
 
+/// The running device a preview is bound to.
+enum PreviewTarget {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Android(AndroidTarget),
+    #[cfg(target_os = "macos")]
+    Ios { device_id: String, boot: Uuid },
+}
+
+impl PreviewTarget {
+    /// Whether the same boot of the device still runs.
+    fn unchanged(&self) -> bool {
+        match self {
+            Self::Android(target) => {
+                android_boot_id(&target.transport_id, None).is_ok_and(|id| id == target.boot_id)
+            }
+            #[cfg(target_os = "macos")]
+            Self::Ios { device_id, boot } => {
+                ios_running_boot(device_id, &workspace_shutdown().subscribe())
+                    .is_ok_and(|current| current == Some(*boot))
+            }
+        }
+    }
+}
+
 struct ManagedPreview {
     #[cfg(windows)]
     owner: Arc<managed_preview::Owner>,
-    target: AndroidTarget,
-    serial: String,
+    #[cfg(target_os = "macos")]
+    owner: Arc<ios_hub::Owner>,
+    target: PreviewTarget,
+    /// The device's name on the hub: an emulator serial or a simulator UDID.
+    client_device: String,
     life: ForwardLifetime,
     auth_expiry: u64,
 }
@@ -183,12 +230,14 @@ impl ManagedPreview {
         if !self.owner.hub().alive() {
             return false;
         }
+        #[cfg(target_os = "macos")]
+        if !self.owner.alive() {
+            return false;
+        }
         if self.life.is_revoked() || now_ms() >= self.auth_expiry as u128 {
             return false;
         }
-        if !android_boot_id(&self.target.transport_id, None)
-            .is_ok_and(|id| id == self.target.boot_id)
-        {
+        if !self.target.unchanged() {
             self.life.revoke();
             return false;
         }
@@ -202,7 +251,7 @@ impl Drop for ManagedPreview {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 async fn watch_preview(
     state: Weak<Mutex<WorkspaceState>>,
     id: String,
@@ -534,8 +583,8 @@ fn device_route(
                 if !cfg!(target_os = "macos") || !lock().injected_devices.is_empty() {
                     return V3Response::error(
                         501,
-                        "device_duo_unavailable",
-                        "Duo creation is unavailable.",
+                        "duo_unavailable",
+                        "iPhone Duo simulators require a macOS host with Xcode 27.1 or newer.",
                     );
                 }
                 // CoreSimulator is shared by every workspace on this host.
@@ -549,7 +598,11 @@ fn device_route(
                     return r;
                 }
                 if let Err(msg) = result {
-                    return V3Response::error(502, "device_duo_unavailable", &msg);
+                    return if msg == ios::NO_DUO_RUNTIME {
+                        V3Response::error(400, "duo_runtime_unavailable", &msg)
+                    } else {
+                        V3Response::error(502, "duo_unavailable", &msg)
+                    };
                 }
                 let pending = lock().discovery.clone();
                 if let Some(discovery) = pending {
@@ -1007,14 +1060,10 @@ fn device_route(
                             (panel.width, panel.height)
                         }
                         (None, Some(target)) => match target.geometry(Some(&cancel)) {
+                            // idb keeps reporting the upright size of a
+                            // simulator that was turned on its side.
                             Ok((w, h)) if w.cmp(&h) == source_width.cmp(&source_height) => (w, h),
-                            Ok(_) => {
-                                return V3Response::error(
-                                    409,
-                                    "stale_frame",
-                                    "The simulator rotated. Capture a fresh frame.",
-                                );
-                            }
+                            Ok((w, h)) => (h, w),
                             Err(msg) => return V3Response::error(502, "device_frame_failed", &msg),
                         },
                         (None, None) => (source_width, source_height),
@@ -1042,6 +1091,7 @@ fn device_route(
                         id.clone(),
                         DeviceFrame {
                             geometry,
+                            source: (source_width, source_height),
                             captured,
                             display,
                         },
@@ -1062,6 +1112,13 @@ fn device_route(
                         .and_then(Value::as_bool)
                         == Some(true);
                     drop(st);
+                    if !available && platform == "ios" {
+                        return V3Response::error(
+                            409,
+                            "missing_idb",
+                            "Install Meta idb and idb_companion on the macOS host for simulator input and accessibility.",
+                        );
+                    }
                     if !available {
                         return V3Response::error(
                             501,
@@ -1103,6 +1160,20 @@ fn device_route(
                             "No accessibility hierarchy was returned.",
                         ),
                     };
+                }
+                if body["kind"] == "fold" || (body["kind"] == "control" && platform == "ios") {
+                    let controls = lease.session["device"]["controls"].clone();
+                    drop(st);
+                    return control_foldable(&device_id, &controls, &body, &cancel, || {
+                        lock().checked_lease(
+                            thread_id,
+                            session_id,
+                            principal,
+                            true,
+                            caller.renews,
+                        )?;
+                        (caller.authorize)(true)
+                    });
                 }
                 if body["kind"] == "control" {
                     if body["version"] != 1
@@ -1267,13 +1338,28 @@ fn device_route(
                     }
                     if let Some(lease) = st.leases.get_mut(session_id) {
                         lease.session["device"]["state"] = json!(state);
+                        #[cfg(target_os = "macos")]
+                        if !mock {
+                            ios_fold::advertise(&mut lease.session["device"]);
+                        }
                     }
                     if let Some(device) = st.inventory.as_mut().and_then(|devices| {
                         devices.iter_mut().find(|device| device["id"] == device_id)
                     }) {
                         device["state"] = json!(state);
+                        #[cfg(target_os = "macos")]
+                        if !mock {
+                            ios_fold::advertise(device);
+                        }
                     }
                     return V3Response::json(200, json!({"version": 1, "delivered": true}));
+                }
+                if platform == "ios" && ios_target.is_none() && !mock {
+                    return V3Response::error(
+                        409,
+                        "device_control_unavailable",
+                        "This host does not provide input for the selected device.",
+                    );
                 }
                 let frame = if matches!(
                     body.get("kind").and_then(Value::as_str),
@@ -1297,33 +1383,8 @@ fn device_route(
                 if mock {
                     return V3Response::json(200, json!({"version": 1, "delivered": true}));
                 }
-                if let Some(target) = ios_target {
-                    return match target.input(
-                        &body,
-                        geometry,
-                        frame.and_then(|f| f.display),
-                        Some(&cancel),
-                        || {
-                            lock()
-                                .checked_lease(
-                                    thread_id,
-                                    session_id,
-                                    principal,
-                                    true,
-                                    caller.renews,
-                                )
-                                .map_err(|_| "Device lease expired".to_owned())?;
-                            (caller.authorize)(true).map_err(|_| "Device access revoked".to_owned())
-                        },
-                    ) {
-                        Ok(()) => V3Response::json(200, json!({"version": 1, "delivered": true})),
-                        Err(msg) if msg == "stale_frame" => {
-                            V3Response::error(409, "stale_frame", "Capture a fresh frame.")
-                        }
-                        Err(msg) => V3Response::error(502, "device_action_failed", &msg),
-                    };
-                }
-                if let Some(expected) = geometry {
+                // A foldable's panel is compared right before the input instead.
+                if let Some(expected) = frame.filter(|f| f.display.is_none()).map(|f| f.source) {
                     let _slot = match device_frame_slot() {
                         Ok(slot) => slot,
                         Err(r) => return r,
@@ -1350,6 +1411,32 @@ fn device_route(
                             "The device rotated. Capture a fresh frame.",
                         );
                     }
+                }
+                if let Some(target) = ios_target {
+                    return match target.input(
+                        &body,
+                        geometry,
+                        frame.and_then(|f| f.display),
+                        Some(&cancel),
+                        || {
+                            lock()
+                                .checked_lease(
+                                    thread_id,
+                                    session_id,
+                                    principal,
+                                    true,
+                                    caller.renews,
+                                )
+                                .map_err(|_| "Device lease expired".to_owned())?;
+                            (caller.authorize)(true).map_err(|_| "Device access revoked".to_owned())
+                        },
+                    ) {
+                        Ok(()) => V3Response::json(200, json!({"version": 1, "delivered": true})),
+                        Err(msg) if msg == "stale_frame" => {
+                            V3Response::error(409, "stale_frame", "Capture a fresh frame.")
+                        }
+                        Err(msg) => V3Response::error(502, "device_action_failed", &msg),
+                    };
                 }
                 let mut st = lock();
                 if let Err(r) =
@@ -1415,6 +1502,122 @@ fn preview_scopes(control: bool) -> &'static [&'static str] {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn preview_expired() -> V3Response {
+    V3Response::error(
+        410,
+        "device_preview_expired",
+        "Device-preview access expired.",
+    )
+}
+
+/// Binds a live preview to the simulator's current boot, starting its hub if
+/// none runs yet.
+#[cfg(target_os = "macos")]
+fn open_ios_preview(
+    ctx: &V3DispatchContext<'_>,
+    principal: &str,
+    scopes: &[&str],
+    device_id: &str,
+    cancel: &watch::Receiver<bool>,
+) -> Result<Arc<ManagedPreview>, V3Response> {
+    if !live_preview_available() {
+        return Err(V3Response::error(
+            501,
+            "device_preview_unavailable",
+            "This device has no live preview.",
+        ));
+    }
+    let unavailable =
+        |message: String| V3Response::error(503, "device_preview_unavailable", &message);
+    let auth = ctx.auth.ok_or_else(preview_expired)?;
+    auth.authenticate_session(principal, scopes)
+        .map_err(V3Response::from_auth)?;
+    let udid = device_id.strip_prefix("ios:").unwrap_or_default();
+    let boot = ios_running_boot(device_id, cancel)
+        .map_err(unavailable)?
+        .ok_or_else(|| {
+            V3Response::error(
+                409,
+                "device_not_running",
+                "Start the simulator before opening a live preview.",
+            )
+        })?;
+    let owner = ios_hub::acquire(udid, boot, cancel).map_err(unavailable)?;
+    let auth_expiry = auth
+        .session_expiry_ms(principal)
+        .ok_or_else(preview_expired)?;
+    let life = ForwardLifetime::new(0, None);
+    if !auth.register_media_lifetime(principal, &life, auth_expiry) {
+        return Err(preview_expired());
+    }
+    let active = Arc::new(ManagedPreview {
+        owner,
+        target: PreviewTarget::Ios {
+            device_id: device_id.to_owned(),
+            boot,
+        },
+        client_device: udid.to_owned(),
+        life,
+        auth_expiry,
+    });
+    // The simulator may have restarted while the hub came up.
+    if !active.verify_identity() || auth.authenticate_session(principal, scopes).is_err() {
+        return Err(preview_expired());
+    }
+    Ok(active)
+}
+
+#[cfg(target_os = "macos")]
+fn ios_preview_metadata(managed: &ManagedPreview, route_id: &str) -> V3Response {
+    match route_id {
+        "device-preview-ios-api" => V3Response::json(
+            200,
+            json!({
+                "device": managed.client_device, "url": ".", "proxyHelpers": true,
+                "inputAdmission": true, "streamSettings": {"transport": "http", "codec": "h264"},
+            }),
+        ),
+        "device-preview-ios-config" => match managed.owner.screen(Duration::from_secs(30)) {
+            // A helper reports a 0x0 screen until its first frame.
+            Ok(config) if config["width"] != 0 && config["height"] != 0 => {
+                V3Response::json(200, config)
+            }
+            _ => V3Response::error(
+                503,
+                "device_preview_unavailable",
+                "The device-preview helper is unavailable. Reopen the preview.",
+            ),
+        },
+        _ => V3Response::error(
+            501,
+            "device_preview_unavailable",
+            "Open the video socket for this device's stream.",
+        ),
+    }
+}
+
+/// Reads or sets the pose of a foldable simulator.
+fn control_foldable(
+    device_id: &str,
+    controls: &Value,
+    body: &Value,
+    cancel: &watch::Receiver<bool>,
+    authorize: impl Fn() -> Result<(), V3Response>,
+) -> V3Response {
+    #[cfg(target_os = "macos")]
+    return ios_fold::respond(device_id, controls, body, cancel, authorize);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (device_id, controls, body, cancel, authorize);
+        V3Response::error(
+            501,
+            "device_control_unavailable",
+            "Refresh and attach to a host that supports this control.",
+        )
+    }
+}
+
 pub fn handle_preview_route(
     route_id: &str,
     req: &V3Request<'_>,
@@ -1461,8 +1664,38 @@ pub fn handle_preview_route(
             Ok(lease) => lease,
             Err(response) => return response,
         };
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let managed: Option<Arc<ManagedPreview>> = None;
+        #[cfg(target_os = "macos")]
+        let managed = if lease.session["device"]["platform"] == "ios"
+            && ["previewHttpBaseUrl", "previewWsUrl"]
+                .iter()
+                .all(|key| lease.session["device"].get(key).is_none())
+        {
+            let device_id = lease.session["device"]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let scopes = preview_scopes(lease.session["access"] == "control");
+            let lane = lease.lane.clone();
+            let cancel = lease.cancel.subscribe();
+            drop(st);
+            let _guard = lane.lock().unwrap_or_else(|p| p.into_inner());
+            let active = match open_ios_preview(ctx, principal, scopes, &device_id, &cancel) {
+                Ok(active) => active,
+                Err(response) => return response,
+            };
+            st = st_arc.lock().unwrap_or_else(|p| p.into_inner());
+            if *cancel.borrow()
+                || active.life.is_revoked()
+                || body["generation"].as_str() != Some(st.generation.as_str())
+            {
+                return preview_expired();
+            }
+            Some(active)
+        } else {
+            None
+        };
         #[cfg(windows)]
         let managed = if let Some(target) = lease.android_target.clone() {
             if !live_preview_available() {
@@ -1528,8 +1761,8 @@ pub fn handle_preview_route(
             }
             let active = Arc::new(ManagedPreview {
                 owner,
-                serial: serial.to_owned(),
-                target,
+                client_device: serial.to_owned(),
+                target: PreviewTarget::Android(target),
                 life,
                 auth_expiry,
             });
@@ -1547,7 +1780,7 @@ pub fn handle_preview_route(
         } else {
             None
         };
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let lease = match st.require_lease(thread_id, session_id, principal, false) {
             Ok(lease) => lease,
             Err(response) => return response,
@@ -1573,7 +1806,7 @@ pub fn handle_preview_route(
         });
         let client_device = managed
             .as_ref()
-            .map_or_else(|| device["id"].clone(), |m| json!(m.serial));
+            .map_or_else(|| device["id"].clone(), |m| json!(m.client_device));
         let descriptor = json!({
             "version": DEVICE_PREVIEW_VERSION,
             "id": preview_id,
@@ -1590,7 +1823,7 @@ pub fn handle_preview_route(
             ws.map(str::to_owned),
             device["previewToken"].as_str().map(str::to_owned),
         );
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let endpoints = if let Some(m) = managed.as_ref() {
             let Ok(runtime) = device_runtime() else {
                 return V3Response::error(
@@ -1599,22 +1832,34 @@ pub fn handle_preview_route(
                     "Preview worker unavailable.",
                 );
             };
-            let hub = m.owner.hub();
+            #[cfg(windows)]
+            let (origin, token, stopped) = {
+                let hub = m.owner.hub();
+                (hub.origin.as_str(), hub.token.as_str(), hub.stopped())
+            };
+            #[cfg(target_os = "macos")]
+            let (origin, token, stopped) = (m.owner.origin(), m.owner.token(), m.owner.stopped());
             runtime.spawn(watch_preview(
                 Arc::downgrade(&st_arc),
                 preview_id.clone(),
                 m.life.clone(),
-                hub.stopped(),
+                stopped,
                 m.auth_expiry,
             ));
             (
-                Some(hub.origin.clone()),
+                Some(origin.to_owned()),
                 Some(format!(
-                    "{}/vendor/serve-emu/ws?device={}&frame-meta=1",
-                    hub.origin.replacen("http:", "ws:", 1),
-                    m.serial
+                    "{}/vendor/{}={}{}",
+                    origin.replacen("http:", "ws:", 1),
+                    if cfg!(windows) {
+                        "serve-emu/ws?device"
+                    } else {
+                        "serve-sim/helper/ws?device"
+                    },
+                    m.client_device,
+                    if cfg!(windows) { "&frame-meta=1" } else { "" },
                 )),
-                Some(hub.token.clone()),
+                Some(token.to_owned()),
             )
         } else {
             endpoints
@@ -1707,7 +1952,11 @@ pub fn handle_preview_route(
             }
             // This bridge is bidirectional. A viewing grant cannot authorize
             // an unfiltered input path to the device.
-            if prev.managed.is_none() && prev.descriptor["access"] != "control" {
+            // A managed Android socket also carries the video, so its bridge
+            // filters the input instead.
+            if prev.descriptor["access"] != "control"
+                && (prev.managed.is_none() || channel == "ios")
+            {
                 return V3Response::error(
                     403,
                     "device_control_forbidden",
@@ -1750,7 +1999,7 @@ pub fn handle_preview_route(
                 .map(|b| format!("{b:02x}"))
                 .collect();
             let binding = PreviewTicketBinding {
-                device: prev.managed.as_ref().map(|m| m.serial.clone()),
+                device: prev.managed.as_ref().map(|m| m.client_device.clone()),
                 control: prev.descriptor["access"] == "control",
                 principal: principal.to_owned(),
                 thread_id: thread_id.to_owned(),
@@ -1813,12 +2062,16 @@ pub fn handle_preview_route(
                         "Device-preview access expired.",
                     );
                 }
-                let response = preview_metadata::android(
-                    &base_http,
-                    token.as_deref().unwrap_or_default(),
-                    &m.serial,
-                    route_id == "device-preview-android-devices",
-                );
+                let response = match &m.target {
+                    PreviewTarget::Android(_) => preview_metadata::android(
+                        &base_http,
+                        token.as_deref().unwrap_or_default(),
+                        &m.client_device,
+                        route_id == "device-preview-android-devices",
+                    ),
+                    #[cfg(target_os = "macos")]
+                    PreviewTarget::Ios { .. } => ios_preview_metadata(&m, route_id),
+                };
                 if m.life.is_revoked() {
                     return V3Response::error(
                         410,
@@ -1994,8 +2247,8 @@ pub(crate) fn serve_preview_ws_proxy(
         drop(client_headers);
         // A replacement may send the same key before its predecessor has
         // released it. Wait outside the workspace lock for the old bridge.
-        #[cfg(windows)]
-        let _control = if binding.control {
+        #[cfg(any(windows, target_os = "macos"))]
+        let _control = if binding.control && binding.channel != "ios-video" {
             let Ok(runtime) = device_runtime() else {
                 return;
             };
@@ -2009,15 +2262,38 @@ pub(crate) fn serve_preview_ws_proxy(
             None
         };
         if remaining().is_some_and(|d| !d.is_zero()) && m.verify_identity() {
-            bridge::serve(
-                binding,
-                m,
-                client_stream,
-                client_leftover,
-                client_ws_key,
-                shutdown,
-                &remaining,
-            );
+            match &m.target {
+                PreviewTarget::Android(_) => bridge::serve(
+                    binding,
+                    m,
+                    client_stream,
+                    client_leftover,
+                    client_ws_key,
+                    shutdown,
+                    &remaining,
+                ),
+                #[cfg(target_os = "macos")]
+                PreviewTarget::Ios { .. } => {
+                    let serve = if binding.channel == "ios-video" {
+                        ios_bridge::serve_video
+                    } else {
+                        ios_bridge::serve_input
+                    };
+                    let upstream = ios_bridge::Upstream {
+                        origin: m.owner.origin(),
+                        token: m.owner.token(),
+                        udid: &m.client_device,
+                    };
+                    serve(
+                        upstream,
+                        client_stream,
+                        client_leftover,
+                        client_ws_key,
+                        shutdown,
+                        &remaining,
+                    );
+                }
+            }
         }
         return;
     }
@@ -2164,6 +2440,52 @@ fn device_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
         .ok_or_else(|| "Device command runtime unavailable".to_owned())
 }
 
+/// The first part of what a tool prints on stderr, which is how Xcode and the
+/// Android SDK explain a failure.
+struct ToolComplaint {
+    text: Arc<Mutex<Vec<u8>>>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl ToolComplaint {
+    const LIMIT: usize = 8 * 1024;
+
+    fn collect(mut stderr: tokio::process::ChildStderr) -> Self {
+        use tokio::io::AsyncReadExt;
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&text);
+        let reader = tokio::spawn(async move {
+            let mut chunk = [0u8; 1024];
+            while let Ok(count) = stderr.read(&mut chunk).await {
+                if count == 0 {
+                    break;
+                }
+                let mut kept = kept.lock().unwrap_or_else(|p| p.into_inner());
+                let room = Self::LIMIT - kept.len();
+                kept.extend_from_slice(&chunk[..count.min(room)]);
+            }
+        });
+        Self { text, reader }
+    }
+
+    /// Called once the tool exited. A process it left behind may still hold
+    /// the pipe, so the end of the output is not waited for long.
+    async fn text(mut self) -> String {
+        let _ = tokio::time::timeout(Duration::from_millis(250), &mut self.reader).await;
+        let text = self.text.lock().unwrap_or_else(|p| p.into_inner());
+        let text: String = String::from_utf8_lossy(&text)
+            .trim()
+            .chars()
+            .take(2000)
+            .collect();
+        if text.is_empty() {
+            "Device tool failed".to_owned()
+        } else {
+            text
+        }
+    }
+}
+
 fn run_device_command_with_timeout(
     command: Command,
     limit: u64,
@@ -2182,7 +2504,7 @@ fn run_device_command_with_timeout(
         command.creation_flags(0x0800_0000);
         command
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         let mut child = command
             .spawn()
@@ -2191,6 +2513,7 @@ fn run_device_command_with_timeout(
             .stdout
             .take()
             .ok_or("Device tool output unavailable")?;
+        let complaint = child.stderr.take().map(ToolComplaint::collect);
         let result = tokio::select! {
             biased;
             _ = async {
@@ -2209,7 +2532,10 @@ fn run_device_command_with_timeout(
                 }
                 let status = child.wait().await.map_err(|_| "Device tool failed".to_owned())?;
                 if !status.success() {
-                    return Err("Device tool failed".to_owned());
+                    return Err(match complaint {
+                        Some(complaint) => complaint.text().await,
+                        None => "Device tool failed".to_owned(),
+                    });
                 }
                 Ok(bytes)
             }) => result.unwrap_or_else(|_| Err("Device tool timed out".to_owned())),
@@ -2258,29 +2584,44 @@ fn missing_xcode_platform(error: &str) -> Value {
     })
 }
 
+/// The Android platform entry: both SDK tools are needed, and one that is
+/// installed but fails says why.
+fn android_platform(installed: bool, failure: Option<String>) -> Value {
+    if !installed {
+        return json!({"platform": "android", "status": "missing_sdk"});
+    }
+    match failure {
+        None => json!({"platform": "android", "status": "ready"}),
+        Some(error) => json!({
+            "platform": "android", "status": "unavailable", "diagnostic": error,
+        }),
+    }
+}
+
 fn discover_host_devices(starting: &[String]) -> (Vec<Value>, Vec<Value>) {
     let mut devices = Vec::new();
     let mut platforms = Vec::new();
-    let mut adb = Command::new(
-        android_tool_path("adb", "platform-tools").unwrap_or_else(|| PathBuf::from("adb")),
-    );
-    adb.args(["devices", "-l"]);
-    match run_device_command(adb, 1024 * 1024) {
-        Ok(out) => {
-            devices.extend(discover_android_emulators(&out));
-            platforms.push(json!({"platform": "android", "status": "ready"}));
+    let adb = android_tool_path("adb", "platform-tools");
+    let emulator = android_emulator_path();
+    let installed = adb.is_some() && emulator.is_some();
+    let mut failure = None;
+    if let Some(adb) = adb {
+        let mut command = Command::new(adb);
+        command.args(["devices", "-l"]);
+        match run_device_command(command, 1024 * 1024) {
+            Ok(out) => devices.extend(discover_android_emulators(&out)),
+            Err(error) => failure = Some(error),
         }
-        Err(_) => platforms.push(json!({"platform": "android", "status": "missing_sdk"})),
     }
-    if let Some(emulator) = android_emulator_path() {
+    if let Some(emulator) = emulator {
         let mut command = Command::new(emulator);
         command.arg("-list-avds");
-        if let Ok(output) =
-            run_device_command_with_timeout(command, 64 * 1024, None, Duration::from_secs(3))
-        {
-            merge_android_avds(&mut devices, &output, starting);
+        match run_device_command(command, 64 * 1024) {
+            Ok(output) => merge_android_avds(&mut devices, &output, starting),
+            Err(error) => failure = Some(error),
         }
     }
+    platforms.push(android_platform(installed, failure));
     retain_unique_android_devices(&mut devices);
     #[cfg(target_os = "macos")]
     {
@@ -2303,12 +2644,14 @@ fn discover_host_devices(starting: &[String]) -> (Vec<Value>, Vec<Value>) {
                             .get("name")
                             .and_then(Value::as_str)
                             .unwrap_or("iOS Simulator");
-                        devices.push(json!({
+                        let mut device = json!({
                             "id": format!("ios:{udid}"), "name": name.chars().take(256).collect::<String>(),
                             "platform": "ios", "state": if sim.get("state").and_then(Value::as_str) == Some("Booted") { "running" } else { "stopped" },
                             "input": input, "accessibility": input,
                             "foldable": sim["deviceTypeIdentifier"] == ios::DUO_DEVICE_TYPE,
-                        }));
+                        });
+                        ios_fold::advertise(&mut device);
+                        devices.push(device);
                     }
                 }
                 let duo = ios::duo_runtime_available(Some(&workspace_shutdown().subscribe())).ok();
@@ -2732,6 +3075,19 @@ fn ios_simulator_current_state(
     }
 }
 
+/// The identity of the simulator's boot, or None while it is not running.
+#[cfg(target_os = "macos")]
+fn ios_running_boot(
+    device_id: &str,
+    cancel: &watch::Receiver<bool>,
+) -> Result<Option<Uuid>, String> {
+    let running = ios_simulator_current_state(device_id, cancel)? == "running";
+    let udid = device_id
+        .strip_prefix("ios:")
+        .ok_or("Invalid iOS simulator")?;
+    Ok(ios_fold::boot_id(udid, running))
+}
+
 fn start_ios_simulator(args: Vec<String>, cancel: &watch::Receiver<bool>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -2771,13 +3127,28 @@ fn capture_device_frame(
         .ok_or("Invalid iOS device")?;
     #[cfg(target_os = "macos")]
     {
+        const MAX_PNG: u64 = 16 * 1024 * 1024;
+        // simctl documents `-` as stdout but writes a file of that name.
+        let directory = tempfile::Builder::new()
+            .prefix("poracode-device-shot-")
+            .tempdir()
+            .map_err(|_| "Cannot create the screenshot directory")?;
+        let path = directory.path().join("screen.png");
         let mut command = Command::new("/usr/bin/xcrun");
         command.args(["simctl", "io", udid, "screenshot", "--type=png"]);
         if let Some(id) = display {
             command.arg(format!("--display={id}"));
         }
-        command.arg("-");
-        run_device_command_cancellable(command, 16 * 1024 * 1024, cancel)
+        command.arg(&path);
+        run_device_command_cancellable(command, 64 * 1024, cancel)?;
+        let mut png = Vec::new();
+        std::fs::File::open(&path)
+            .and_then(|file| file.take(MAX_PNG + 1).read_to_end(&mut png))
+            .map_err(|_| "The simulator returned no screenshot")?;
+        if png.len() as u64 > MAX_PNG {
+            return Err(DEVICE_OUTPUT_LIMIT_ERROR.to_owned());
+        }
+        Ok(png)
     }
     #[cfg(not(target_os = "macos"))]
     {
