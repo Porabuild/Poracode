@@ -240,16 +240,11 @@ function ThreadChangesExpandedContent(props: {
     worktreePath,
     branch,
     livePr,
-    pullRequests,
     supportsReviews,
     ghAvailable,
-    projectForgeSource,
-    projectRepository,
     insertions,
     deletions,
     onOpenGit: openGitPanel,
-    onOpenPr: openPullRequest,
-    onRunPrAction: runPullRequestAction,
     onLinkPr: () => setLinkPrModalOpen(true),
     onRefreshGit: refreshCheckoutAndPr,
   });
@@ -375,7 +370,23 @@ function ThreadChangesExpandedContent(props: {
                   : "flex flex-col gap-0.5"
               }
             >
-              {visiblePrs.map((item) => {
+              {visiblePrs.map((item, index) => {
+                const prevItem = index > 0 ? visiblePrs[index - 1] : undefined;
+                const nextItem = index + 1 < visiblePrs.length ? visiblePrs[index + 1] : undefined;
+                const stackConnectTop = Boolean(
+                  item.stack &&
+                  prevItem?.stack &&
+                  item.stack.size === prevItem.stack.size &&
+                  item.stack.position === prevItem.stack.position + 1 &&
+                  repositoriesMatch(item.repository, prevItem.repository),
+                );
+                const stackConnectBottom = Boolean(
+                  item.stack &&
+                  nextItem?.stack &&
+                  item.stack.size === nextItem.stack.size &&
+                  nextItem.stack.position === item.stack.position + 1 &&
+                  repositoriesMatch(item.repository, nextItem.repository),
+                );
                 const canControlRow =
                   item.projectId === projectId &&
                   repositoriesMatch(item.repository, projectRepository);
@@ -400,6 +411,9 @@ function ThreadChangesExpandedContent(props: {
                     currentProjectId={projectId}
                     currentRepository={projectRepository}
                     showRepository={showRepoOnRows}
+                    stackConnectTop={stackConnectTop}
+                    stackConnectBottom={stackConnectBottom}
+                    inlineActionControl
                     supportsMergeQueue={rowSupportsMergeQueue}
                     mergeMethods={caps.mergeMethods}
                     preferredMergeMethod={preferredMergeMethod}

@@ -87,7 +87,6 @@ export interface ThreadWorkspacePullRequestItem {
   mergeable?: PrData["mergeable"] | undefined;
   mergeStateStatus?: PrData["mergeStateStatus"] | undefined;
   stack?: { position: number; size: number } | undefined;
-  stackDepth?: number | undefined;
   additions?: number | undefined;
   deletions?: number | undefined;
   source?: ForgeRepository | undefined;
@@ -135,7 +134,7 @@ export function useThreadPullRequests(threadId: string) {
     }),
   );
   const pullRequests: ThreadWorkspacePullRequestItem[] = orderedLinks.map(
-    ({ effective: link, depth, stackPosition, stackSize }) => {
+    ({ effective: link, stackPosition, stackSize }) => {
       const matchesLive = Boolean(
         livePr &&
         projectId &&
@@ -200,7 +199,6 @@ export function useThreadPullRequests(threadId: string) {
           ? (livePr?.mergeStateStatus ?? link.mergeStateStatus)
           : link.mergeStateStatus,
         stack: resolvedStack,
-        ...(depth > 0 ? { stackDepth: depth } : {}),
         additions: details?.additions ?? link.additions,
         deletions: details?.deletions ?? link.deletions,
         ...(source ? { source } : {}),

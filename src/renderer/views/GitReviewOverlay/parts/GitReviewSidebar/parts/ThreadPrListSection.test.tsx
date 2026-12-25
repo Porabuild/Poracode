@@ -281,7 +281,10 @@ describe("ThreadPrListSection", () => {
 
     // Cross-repo PR hides all mutation actions even when projectId matches, and shows its repo slug.
     expect(screen.getByText("other/repo")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "More actions (#31)" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /PR title 31/ }), {
+      clientX: 100,
+      clientY: 160,
+    });
     expect(await screen.findByRole("menuitem", { name: "Open review" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Ready for review" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Close pull request" })).toBeNull();

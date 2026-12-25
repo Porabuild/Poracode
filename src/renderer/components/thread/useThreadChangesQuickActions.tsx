@@ -2,26 +2,16 @@ import { useState, type ReactNode } from "react";
 import {
   ArrowDown,
   ArrowUp,
-  CheckCircle2,
-  Eye,
   FileDiff,
   GitCommitHorizontal,
   GitPullRequest,
-  GitPullRequestClosed,
   GitPullRequestDraft,
   Link2,
   RefreshCw,
 } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
-import type { ForgeRepository, PrData, Project, Thread } from "@/shared/contracts";
+import type { PrData, Project, Thread } from "@/shared/contracts";
 import { buildWorktreeLocation } from "@/shared/worktree";
-import {
-  repositoriesMatch,
-  resolveMatchingForgeSource,
-  resolveThreadPrCapabilities,
-  type ThreadPrControlAction,
-} from "@/renderer/actions/threadPrControlActions";
-import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import {
   isPrLookupBlocked,
   resolvePrKey,
@@ -30,11 +20,10 @@ import {
 } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { derivePrControlFlags, isPrActive } from "@/renderer/utils/prStatus";
+import { isPrActive } from "@/renderer/utils/prStatus";
 import { resolveGitPanelStep } from "@/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/gitPanelStep";
 import { useGitReviewActions } from "@/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useGitReviewActions";
 import { useSourceBranchData } from "@/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useSourceBranchData";
-import type { ThreadWorkspacePullRequestItem } from "./ThreadDetailsDocks";
 
 export interface ThreadChangesQuickAction {
   id: string;
@@ -54,26 +43,19 @@ export interface UseThreadChangesQuickActionsArgs {
   worktreePath: string | undefined;
   branch: string | undefined;
   livePr: PrData | null | undefined;
-  pullRequests: readonly ThreadWorkspacePullRequestItem[];
   supportsReviews: boolean;
   ghAvailable: boolean;
-  projectForgeSource: ForgeRepository | undefined;
-  projectRepository: string | undefined;
   insertions: number;
   deletions: number;
   onOpenGit: () => void;
-  onOpenPr: (item: ThreadWorkspacePullRequestItem) => void;
-  onRunPrAction: (
-    item: ThreadWorkspacePullRequestItem,
-    action: ThreadPrControlAction,
-  ) => Promise<void>;
   onLinkPr: () => void;
   onRefreshGit: () => void;
 }
 
 /**
- * Derives the Thread info Changes dock's contextual next-action split button
- * and dropdown menu from the shared Git/PR step logic.
+ * Derives the Thread info Changes dock repo row's contextual git/branch next-action
+ * split button and dropdown menu. Per-PR lifecycle controls live directly on each
+ * PR row so single- and multi-PR threads stay unambiguous without duplicate buttons.
  */
 export function useThreadChangesQuickActions(args: UseThreadChangesQuickActionsArgs) {
   const {
@@ -84,22 +66,16 @@ export function useThreadChangesQuickActions(args: UseThreadChangesQuickActionsA
     worktreePath,
     branch,
     livePr,
-    pullRequests,
     supportsReviews,
     ghAvailable,
-    projectForgeSource,
-    projectRepository,
     insertions,
     deletions,
     onOpenGit,
-    onOpenPr,
-    onRunPrAction,
     onLinkPr,
     onRefreshGit,
   } = args;
   const { t } = useLingui();
   const [refreshKey, setRefreshKey] = useState(0);
-  const [headerPrPending, setHeaderPrPending] = useState(false);
 
   const commitDefaultAction = useSharedSettings((s) => s.commitDefaultAction);
   const gitStatus = useGitStore((s) =>
@@ -195,60 +171,6 @@ export function useThreadChangesQuickActions(args: UseThreadChangesQuickActionsA
     prEligible,
     hasActivePr: hasActiveBranchPr,
   });
-
-  const activeControllablePrs = pullRequests.filter(
-    (item) =>
-      item.projectId === projectId &&
-      repositoriesMatch(item.repository, projectRepository) &&
-      isPrActive(item.state),
-  );
-  // When a thread tracks 2+ active PRs, keep the repo header focused on git/branch
-  // actions (falling back to Open Git when clean) rather than ambiguously mutating
-  // one PR — each PR row owns its own inline quick action and controls menu.
-  const hasMultipleActivePrs = activeControllablePrs.length > 1;
-  const firstPr = pullRequests[0];
-  const activePrItem = hasMultipleActivePrs
-    ? undefined
-    : ((hasActiveBranchPr && livePr
-        ? pullRequests.find(
-            (item) =>
-              item.projectId === projectId &&
-              item.number === livePr.number &&
-              repositoriesMatch(item.repository, livePr.source?.repository ?? projectRepository),
-          )
-        : undefined) ??
-      (step === null &&
-      firstPr &&
-      firstPr.projectId === projectId &&
-      repositoriesMatch(firstPr.repository, projectRepository) &&
-      isPrActive(firstPr.state)
-        ? firstPr
-        : undefined));
-
-  const activePrSource = activePrItem
-    ? resolveMatchingForgeSource(
-        activePrItem.repository,
-        activePrItem.source,
-        livePr?.source,
-        projectForgeSource,
-      )
-    : undefined;
-  const activePrCaps = resolveThreadPrCapabilities(activePrSource);
-  const activePrFlags = activePrItem ? derivePrControlFlags(activePrItem) : null;
-  const activePrSupportsQueue = activePrSource
-    ? activePrCaps.supportsMergeQueue
-    : Boolean(
-        activePrItem &&
-        (activePrItem.isInMergeQueue ||
-          activePrItem.mergeQueue !== undefined ||
-          activePrItem.mergeQueueRemoval !== undefined),
-      );
-
-  function runHeaderPrAction(item: ThreadWorkspacePullRequestItem, action: ThreadPrControlAction) {
-    if (headerPrPending) return;
-    setHeaderPrPending(true);
-    void onRunPrAction(item, action).finally(() => setHeaderPrPending(false));
-  }
 
   async function createPrAutomatically(isDraft: boolean) {
     if (!hasTracking || ahead > 0) {
@@ -362,14 +284,6 @@ export function useThreadChangesQuickActions(args: UseThreadChangesQuickActionsA
     if (canCreateStandalonePr) {
       menuItems.push(autoCreatePrItem, autoCreateDraftPrItem);
     }
-    if (activePrItem && activePrFlags?.isDraft && activePrCaps.canMarkReady) {
-      menuItems.push({
-        id: "ready",
-        label: t`Ready for review`,
-        icon: <CheckCircle2 className="size-3.5" />,
-        onPress: () => runHeaderPrAction(activePrItem, { kind: "ready" }),
-      });
-    }
     appendTrailingItems(true);
   } else if (step === "sync") {
     const isBoth = ahead > 0 && behind > 0;
@@ -389,92 +303,6 @@ export function useThreadChangesQuickActions(args: UseThreadChangesQuickActionsA
     }
     if (canCreateStandalonePr) menuItems.push(autoCreatePrItem, autoCreateDraftPrItem);
     appendTrailingItems(true);
-  } else if (activePrItem && activePrFlags) {
-    const openReviewItem: ThreadChangesQuickAction = {
-      id: "open-review",
-      label: t`Open review`,
-      icon: <Eye className="size-3.5" />,
-      onPress: () => onOpenPr(activePrItem),
-    };
-    const closePrItem: ThreadChangesQuickAction = {
-      id: "close-pr",
-      label: t`Close pull request`,
-      icon: <GitPullRequestClosed className="size-3.5" />,
-      variant: "danger",
-      onPress: () => runHeaderPrAction(activePrItem, { kind: "close" }),
-    };
-    const enqueueItem: ThreadChangesQuickAction = {
-      id: "enqueue",
-      label: t`Add to merge queue`,
-      icon: <PrStateIcon state="open" isInMergeQueue size={14} />,
-      onPress: () => runHeaderPrAction(activePrItem, { kind: "enqueue" }),
-    };
-    const dequeueItem: ThreadChangesQuickAction = {
-      id: "dequeue",
-      label: t`Remove from merge queue`,
-      icon: <PrStateIcon state="open" isInMergeQueue size={14} />,
-      onPress: () => runHeaderPrAction(activePrItem, { kind: "dequeue" }),
-    };
-    const draftItem: ThreadChangesQuickAction = {
-      id: "draft",
-      label: t`Convert to draft`,
-      icon: <GitPullRequestDraft className="size-3.5" />,
-      onPress: () => runHeaderPrAction(activePrItem, { kind: "draft" }),
-    };
-
-    if (activePrFlags.isDraft) {
-      if (activePrCaps.canMarkReady) {
-        primary = {
-          id: "ready",
-          label: t`Ready for review`,
-          icon: <CheckCircle2 className="size-3.5" />,
-          onPress: () => runHeaderPrAction(activePrItem, { kind: "ready" }),
-        };
-        menuItems.push(openReviewItem, closePrItem);
-      } else {
-        primary = openReviewItem;
-        menuItems.push(closePrItem);
-      }
-    } else if (activePrFlags.isBehind && activePrCaps.canUpdateBranch) {
-      primary = {
-        id: "update-branch",
-        label: t`Update branch`,
-        icon: <RefreshCw className="size-3.5" />,
-        onPress: () =>
-          runHeaderPrAction(activePrItem, {
-            kind: "update-branch",
-            rebase: activePrCaps.updateBranchWithRebase,
-          }),
-      };
-      menuItems.push(openReviewItem);
-      if (activePrSupportsQueue && !activePrFlags.isEnqueueBlocked) menuItems.push(enqueueItem);
-      if (activePrCaps.canConvertToDraft) menuItems.push(draftItem);
-      menuItems.push(closePrItem);
-    } else if (
-      activePrSupportsQueue &&
-      !activePrFlags.isQueued &&
-      !activePrFlags.isEnqueueBlocked &&
-      livePr?.isMergeQueueEnabled
-    ) {
-      primary = enqueueItem;
-      menuItems.push(openReviewItem);
-      if (activePrCaps.canConvertToDraft) menuItems.push(draftItem);
-      menuItems.push(closePrItem);
-    } else {
-      primary = openReviewItem;
-      if (activePrSupportsQueue && activePrFlags.isQueued) {
-        menuItems.push(dequeueItem);
-      } else if (
-        activePrSupportsQueue &&
-        !activePrFlags.isQueued &&
-        !activePrFlags.isEnqueueBlocked
-      ) {
-        menuItems.push(enqueueItem);
-      }
-      if (!activePrFlags.isQueued && activePrCaps.canConvertToDraft) menuItems.push(draftItem);
-      menuItems.push(closePrItem);
-    }
-    appendTrailingItems(true);
   } else {
     primary = openGitItem;
     if (canCreateStandalonePr) menuItems.push(autoCreatePrItem, autoCreateDraftPrItem);
@@ -482,11 +310,7 @@ export function useThreadChangesQuickActions(args: UseThreadChangesQuickActionsA
   }
 
   const isBusy =
-    actions.prLoading ||
-    actions.isCommitting ||
-    actions.isSyncing ||
-    actions.actionPhase !== null ||
-    headerPrPending;
+    actions.prLoading || actions.isCommitting || actions.isSyncing || actions.actionPhase !== null;
 
   return {
     primary,

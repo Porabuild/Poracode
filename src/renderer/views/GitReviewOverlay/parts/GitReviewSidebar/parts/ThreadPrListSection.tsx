@@ -188,13 +188,42 @@ export function ThreadPrListSection({
               style={scrollFadeStyle}
               className="flex max-h-52 flex-col gap-0.5 overflow-y-auto overflow-x-hidden p-1"
             >
-              {ordered.map(({ effective: link, depth, stackPosition, stackSize }) => {
+              {ordered.map(({ effective: link, stackPosition, stackSize }, index) => {
                 const resolvedStack =
                   link.stack && link.stack.size > 1
                     ? { position: link.stack.position, size: link.stack.size }
                     : stackPosition && stackSize && stackSize > 1
                       ? { position: stackPosition, size: stackSize }
                       : undefined;
+                const prevRow = index > 0 ? ordered[index - 1] : undefined;
+                const nextRow = index + 1 < ordered.length ? ordered[index + 1] : undefined;
+                const prevStack =
+                  prevRow?.effective.stack && prevRow.effective.stack.size > 1
+                    ? prevRow.effective.stack
+                    : prevRow?.stackPosition && prevRow.stackSize && prevRow.stackSize > 1
+                      ? { position: prevRow.stackPosition, size: prevRow.stackSize }
+                      : undefined;
+                const nextStack =
+                  nextRow?.effective.stack && nextRow.effective.stack.size > 1
+                    ? nextRow.effective.stack
+                    : nextRow?.stackPosition && nextRow.stackSize && nextRow.stackSize > 1
+                      ? { position: nextRow.stackPosition, size: nextRow.stackSize }
+                      : undefined;
+                const repoKey = link.repository.trim().toLowerCase();
+                const stackConnectTop = Boolean(
+                  resolvedStack &&
+                  prevStack &&
+                  resolvedStack.size === prevStack.size &&
+                  resolvedStack.position === prevStack.position + 1 &&
+                  prevRow?.effective.repository.trim().toLowerCase() === repoKey,
+                );
+                const stackConnectBottom = Boolean(
+                  resolvedStack &&
+                  nextStack &&
+                  resolvedStack.size === nextStack.size &&
+                  nextStack.position === resolvedStack.position + 1 &&
+                  nextRow?.effective.repository.trim().toLowerCase() === repoKey,
+                );
                 return (
                   <ThreadPrRow
                     key={`${link.projectId}:${link.repository}#${link.number}`}
@@ -213,13 +242,14 @@ export function ThreadPrListSection({
                       mergeable: link.mergeable,
                       mergeStateStatus: link.mergeStateStatus,
                       stack: resolvedStack,
-                      ...(depth > 0 ? { stackDepth: depth } : {}),
                       additions: link.additions,
                       deletions: link.deletions,
                     }}
                     currentProjectId={projectId}
                     currentRepository={currentRepository}
                     showRepository={showRepoOnRows}
+                    stackConnectTop={stackConnectTop}
+                    stackConnectBottom={stackConnectBottom}
                     supportsMergeQueue={supportsMergeQueue}
                     mergeMethods={mergeMethods}
                     preferredMergeMethod={preferredMergeMethod}

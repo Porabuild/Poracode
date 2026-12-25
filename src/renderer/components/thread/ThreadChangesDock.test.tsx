@@ -394,10 +394,12 @@ describe("ThreadChangesDock", () => {
     const dock = within(screen.getByRole("region", { name: "Changes" }));
     expect(dock.getByText("Live branch PR")).toBeInTheDocument();
     expect(dock.getByText("Queued #2")).toBeInTheDocument();
-    expect(dock.getByRole("button", { name: "Open review" })).toBeInTheDocument();
+    expect(dock.getByRole("button", { name: "Open Git" })).toBeInTheDocument();
+    expect(dock.getByRole("button", { name: "More actions (#77)" })).toBeInTheDocument();
     fireEvent.click(dock.getByRole("button", { name: "More actions" }));
     expect(await screen.findByRole("menuitem", { name: "Link PR…" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Open Git" }));
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Link PR…" }), { key: "Escape" });
+    fireEvent.click(dock.getByRole("button", { name: "Open Git" }));
     expect(usePanelStore.getState().gitReviewContext).toEqual({
       projectId: "p1",
       worktreePath: "/repo/wt-1",
@@ -452,7 +454,8 @@ describe("ThreadChangesDock", () => {
     );
 
     const dock = within(screen.getByRole("region", { name: "Changes" }));
-    fireEvent.click(dock.getByRole("button", { name: "Ready for review" }));
+    expect(dock.getByRole("button", { name: "Open Git" })).toBeInTheDocument();
+    fireEvent.click(dock.getByRole("button", { name: "Ready for review (#1861)" }));
     await waitFor(() =>
       expect(readyMock).toHaveBeenCalledWith({ projectLocation: project.location, prNumber: 1861 }),
     );
@@ -936,8 +939,10 @@ describe("ThreadChangesDock", () => {
         <ThreadChangesDock threadId="t1" />
       </AppProvider>,
     );
-    expect(dock.getByRole("button", { name: "Open review" })).toBeInTheDocument();
-    fireEvent.click(dock.getByRole("button", { name: "More actions" }));
+    // Draft PR when capabilities.draft === false renders only the per-row chevron (no Ready, Enqueue, or Convert to draft).
+    expect(dock.getByRole("button", { name: "Open Git" })).toBeInTheDocument();
+    expect(dock.queryByRole("button", { name: "Ready for review (#51)" })).toBeNull();
+    fireEvent.click(dock.getByRole("button", { name: "More actions (#51)" }));
     expect(await screen.findByRole("menuitem", { name: "Close pull request" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Add to merge queue" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Convert to draft" })).toBeNull();
@@ -1055,11 +1060,18 @@ describe("ThreadChangesDock", () => {
     // Cross-repo label is shown when multiple repositories are present.
     expect(dock.getByText("other/external")).toBeInTheDocument();
 
-    // Stacked child PR (#202) renders with indentation.
+    // Stacked PRs (#201 -> #202) connect vertically along the icon axis without shifting horizontally.
+    const parentRowContainer = dock
+      .getByRole("button", { name: /Stack base draft PR/ })
+      .closest("div");
     const childRowContainer = dock
       .getByRole("button", { name: /Stack child behind PR/ })
       .closest("div");
-    expect(childRowContainer?.style.marginLeft).toBe("10px");
+    expect(parentRowContainer).toHaveAttribute("data-stack-connect-bottom", "true");
+    expect(parentRowContainer).not.toHaveAttribute("data-stack-connect-top");
+    expect(childRowContainer).toHaveAttribute("data-stack-connect-top", "true");
+    expect(childRowContainer).not.toHaveAttribute("data-stack-connect-bottom");
+    expect(childRowContainer?.style.marginLeft).toBe("");
 
     // 1-click inline quick actions work independently on each PR row.
     fireEvent.click(dock.getByRole("button", { name: "Ready for review (#201)" }));

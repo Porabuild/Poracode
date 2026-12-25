@@ -1,8 +1,9 @@
 import { useState, type KeyboardEvent, type MouseEvent } from "react";
-import { toast } from "@heroui/react";
+import { Button, ButtonGroup, toast } from "@heroui/react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Copy,
   ExternalLink,
   Eye,
@@ -11,7 +12,6 @@ import {
   GitPullRequestClosed,
   GitPullRequestDraft,
   Layers,
-  MoreHorizontal,
   RefreshCw,
   Unlink,
 } from "lucide-react";
@@ -67,7 +67,6 @@ export interface ThreadPrRowItem {
   mergeable?: PrData["mergeable"] | undefined;
   mergeStateStatus?: PrData["mergeStateStatus"] | undefined;
   stack?: { position: number; size: number } | undefined;
-  stackDepth?: number | undefined;
   additions?: number | undefined;
   deletions?: number | undefined;
 }
@@ -77,6 +76,12 @@ export interface ThreadPrRowProps {
   currentProjectId: string;
   currentRepository?: string | undefined;
   showRepository?: boolean | undefined;
+  /** Draw a subtle vertical connector along the icon axis to the previous stacked PR row. */
+  stackConnectTop?: boolean | undefined;
+  /** Draw a subtle vertical connector along the icon axis to the next stacked PR row. */
+  stackConnectBottom?: boolean | undefined;
+  /** Render the Changes-dock tertiary split button / chevron on actionable rows. */
+  inlineActionControl?: boolean | undefined;
   supportsMergeQueue?: boolean | undefined;
   mergeMethods?: readonly PrMergeMethod[] | undefined;
   preferredMergeMethod?: PrMergeMethod | undefined;
@@ -103,6 +108,9 @@ export function ThreadPrRow({
   currentProjectId,
   currentRepository,
   showRepository = false,
+  stackConnectTop = false,
+  stackConnectBottom = false,
+  inlineActionControl = false,
   supportsMergeQueue = false,
   mergeMethods,
   preferredMergeMethod,
@@ -290,14 +298,13 @@ export function ThreadPrRow({
     setMenuPosition({ x: event.clientX, y: event.clientY });
   }
 
-  function handleOpenMenuFromButton(event: MouseEvent<HTMLButtonElement>) {
-    event.stopPropagation();
+  function handleOpenMenuFromTrigger(trigger: HTMLElement | null) {
     dismissOpenContextMenus();
-    if (compact) {
+    if (compact || !trigger) {
       setMenuPosition({ x: 0, y: 0 });
       return;
     }
-    const rect = event.currentTarget.getBoundingClientRect();
+    const rect = trigger.getBoundingClientRect();
     setMenuPosition({ x: rect.right, y: rect.bottom + 4 });
   }
 
@@ -363,16 +370,16 @@ export function ThreadPrRow({
     ariaLabel: string;
     onRun: () => void;
   } | null =
-    canControl && !pending
+    inlineActionControl && canControl
       ? isDraft && onMarkReady
         ? {
-            label: t`Ready`,
+            label: t`Ready for review`,
             ariaLabel: `${t`Ready for review`} (#${item.number})`,
             onRun: () => runMutation(onMarkReady),
           }
         : isBehind && onUpdateBranch
           ? {
-              label: t`Update`,
+              label: t`Update branch`,
               ariaLabel: `${t`Update branch`} (#${item.number})`,
               onRun: () => runMutation(onUpdateBranch),
             }
@@ -382,11 +389,16 @@ export function ThreadPrRow({
                 ariaLabel: `${t`Add to merge queue`} (#${item.number})`,
                 onRun: () => runMutation(onEnqueue),
               }
-            : null
+            : isClosed && onReopen
+              ? {
+                  label: t`Reopen pull request`,
+                  ariaLabel: `${t`Reopen pull request`} (#${item.number})`,
+                  onRun: () => runMutation(onReopen),
+                }
+              : null
       : null;
 
-  const hasPerRowMenu = controlItems.length > 0 || Boolean(onUnlink);
-  const stackDepth = item.stackDepth && item.stackDepth > 0 ? Math.min(item.stackDepth, 3) : 0;
+  const showRowControl = inlineActionControl && canControl && controlItems.length > 0;
   const repoDisplay =
     showRepository && item.repository
       ? currentRepository &&
@@ -396,29 +408,78 @@ export function ThreadPrRow({
         : item.repository
       : null;
 
+  const rowControl = showRowControl ? (
+    inlineQuickAction ? (
+      <ButtonGroup className="shrink-0 shadow-xs">
+        <Button
+          size="sm"
+          variant="tertiary"
+          className="h-6 min-w-0 gap-1 px-2 text-[11px] font-medium"
+          aria-label={inlineQuickAction.ariaLabel}
+          isDisabled={pending}
+          onPress={inlineQuickAction.onRun}
+        >
+          {pending ? <PixelLoader size="xxs" /> : null}
+          {inlineQuickAction.label}
+        </Button>
+        <Button
+          isIconOnly
+          size="sm"
+          variant="tertiary"
+          className="h-6 w-6 min-w-6"
+          isDisabled={pending}
+          aria-label={`${t`More actions`} (#${item.number})`}
+          onPress={(event) => handleOpenMenuFromTrigger(event.target as HTMLElement | null)}
+        >
+          <ButtonGroup.Separator />
+          <ChevronDown className="size-3" />
+        </Button>
+      </ButtonGroup>
+    ) : (
+      <Button
+        isIconOnly
+        size="sm"
+        variant="tertiary"
+        className="h-6 w-6 min-w-6 shrink-0 shadow-xs"
+        isDisabled={pending}
+        aria-label={`${t`More actions`} (#${item.number})`}
+        onPress={(event) => handleOpenMenuFromTrigger(event.target as HTMLElement | null)}
+      >
+        <ChevronDown className="size-3" />
+      </Button>
+    )
+  ) : null;
+
   return (
     <>
       <div
         onContextMenu={handleContextMenu}
         {...longPressHandlers}
-        style={
-          stackDepth > 0
-            ? { marginLeft: `${stackDepth * 10}px`, width: `calc(100% - ${stackDepth * 10}px)` }
-            : undefined
-        }
-        className={`group/pr relative flex min-w-0 items-center rounded-3xl transition-colors ${
-          stackDepth > 0 ? "border-l border-[var(--hairline-soft)] pl-1" : "w-full"
-        } ${
-          menuPosition !== null
-            ? "bg-[var(--row-hover)]"
-            : "hover:bg-[var(--row-hover)] focus-within:bg-[var(--row-hover)]"
-        }`}
+        data-stack-connect-top={stackConnectTop ? "true" : undefined}
+        data-stack-connect-bottom={stackConnectBottom ? "true" : undefined}
+        className="group/pr relative flex w-full min-w-0 items-center"
       >
+        {stackConnectTop ? (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-px left-[15px] h-[7px] w-px -translate-x-1/2 bg-foreground/20"
+          />
+        ) : null}
+        {stackConnectBottom ? (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-px top-[24px] left-[15px] w-px -translate-x-1/2 bg-foreground/20"
+          />
+        ) : null}
         <button
           type="button"
           onClick={onOpen}
           onKeyDown={handleKeyDown}
-          className="flex min-w-0 flex-1 items-start gap-2 rounded-3xl px-2 py-1.5 text-left text-xs outline-none"
+          className={`flex min-w-0 flex-1 items-start gap-2 rounded-3xl px-2 py-1.5 text-left text-xs transition-colors outline-none ${
+            menuPosition !== null
+              ? "bg-[var(--row-hover)]"
+              : "group-hover/pr:bg-[var(--row-hover)] group-focus-within/pr:bg-[var(--row-hover)]"
+          }`}
         >
           {pending ? (
             <PixelLoader size="xxs" className="mt-1 shrink-0 text-muted" />
@@ -504,47 +565,22 @@ export function ThreadPrRow({
           </span>
         </button>
 
-        {hasPerRowMenu ? (
+        {rowControl ? (
           compact ? (
-            <button
-              type="button"
-              aria-label={`${t`More actions`} (#${item.number})`}
-              disabled={pending}
-              onClick={handleOpenMenuFromButton}
-              className="mr-1 inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-foreground/10 hover:text-foreground disabled:opacity-40"
-            >
-              <MoreHorizontal className="size-3.5" aria-hidden="true" />
-            </button>
+            <div className="ml-2 flex shrink-0">{rowControl}</div>
           ) : (
             <div
-              className={`absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded-full border border-[var(--hairline-soft)] bg-surface/95 p-0.5 shadow-sm backdrop-blur-sm transition-opacity ${
-                menuPosition !== null
+              style={{
+                background:
+                  "linear-gradient(to right, transparent 0%, color-mix(in oklab, var(--foreground) 6%, var(--content-surface-fill, var(--surface))) 28px, color-mix(in oklab, var(--foreground) 6%, var(--content-surface-fill, var(--surface))) 100%)",
+              }}
+              className={`absolute inset-y-0 right-0 flex items-center rounded-r-3xl pl-8 pr-1.5 transition-opacity duration-150 ${
+                pending || menuPosition !== null
                   ? "pointer-events-auto opacity-100"
                   : "pointer-events-none opacity-0 group-hover/pr:pointer-events-auto group-hover/pr:opacity-100 group-focus-within/pr:pointer-events-auto group-focus-within/pr:opacity-100"
               }`}
             >
-              {inlineQuickAction ? (
-                <button
-                  type="button"
-                  aria-label={inlineQuickAction.ariaLabel}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    inlineQuickAction.onRun();
-                  }}
-                  className="inline-flex h-5 cursor-pointer items-center rounded-full px-2 text-[10px] font-medium text-foreground transition-colors hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-                >
-                  {inlineQuickAction.label}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                aria-label={`${t`More actions`} (#${item.number})`}
-                disabled={pending}
-                onClick={handleOpenMenuFromButton}
-                className="inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-muted transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-40"
-              >
-                <MoreHorizontal className="size-3.5" aria-hidden="true" />
-              </button>
+              {rowControl}
             </div>
           )
         ) : null}
