@@ -453,7 +453,9 @@ impl<R: Read, W: Write> PiClient<R, W> {
         loop {
             let raw = self.read_message()?;
             if raw.get("type").and_then(Value::as_str) == Some("response") {
-                if raw.get("id").and_then(Value::as_str) == Some(request_id.as_str()) {
+                // Pi answers a command it does not know without an id.
+                let unknown = raw.get("id").is_none() && raw["command"] == command;
+                if unknown || raw.get("id").and_then(Value::as_str) == Some(request_id.as_str()) {
                     if raw.get("success").and_then(Value::as_bool) != Some(true) {
                         return Err(PiClientError::Rejected {
                             message: raw
@@ -1168,6 +1170,18 @@ mod tests {
             Some(PiEvent::Other { event_type, .. }) if event_type == "agent_settled"
         ));
         assert!(client.next_event().expect("closed stream").is_none());
+    }
+
+    #[test]
+    fn a_command_pi_does_not_know_is_rejected_although_the_reply_has_no_id() {
+        let mut client = scripted(&[json!({"type":"response","command":"get_commands",
+            "success":false,"error":"Unknown command: get_commands"})]);
+        match client.request("get_commands", Value::Null) {
+            Err(PiClientError::Rejected { message, .. }) => {
+                assert_eq!(message, "Unknown command: get_commands");
+            }
+            other => panic!("expected a rejection, got {other:?}"),
+        }
     }
 
     #[test]

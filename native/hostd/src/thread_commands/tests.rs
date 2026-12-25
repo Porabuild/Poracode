@@ -995,3 +995,36 @@ fn bulk_delete_does_not_use_a_confirmation_for_a_second_folder() {
         1
     );
 }
+
+#[test]
+fn unarchive_is_refused_while_removal_is_in_progress() {
+    let host = Host::new();
+    host.thread("a", json!({ "archived": true, "archivedAt": NOW }));
+    let ids = owned(&["a"]);
+    let removing = host.db.removals().remove_threads(&ids);
+    let err = host
+        .run(|c| c.edit("a", json!({ "kind": "unarchive" })))
+        .unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(err.code, "thread_removal_in_progress");
+    // Direct DB metadata patch and catalog_thread_edit (used by CLI admin and v1 HTTP)
+    // must also be rejected under the DB lock while a removal claim is held.
+    let direct_edit = host
+        .db
+        .execute_op(
+            "catalog_thread_edit",
+            &json!({ "threadId": "a", "changes": [{ "kind": "unarchive" }], "now": NOW }),
+        )
+        .unwrap_err();
+    assert_eq!(direct_edit.code, "thread_removal_in_progress");
+    assert!(
+        host.db
+            .update_thread_metadata("a", &json!({ "archived": false }), &host.events)
+            .is_err()
+    );
+    assert_eq!(host.row("a")["archived"], true);
+    drop(removing);
+    host.run(|c| c.edit("a", json!({ "kind": "unarchive" })))
+        .unwrap();
+    assert_eq!(host.row("a")["archived"], false);
+}

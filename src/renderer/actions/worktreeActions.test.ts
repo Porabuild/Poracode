@@ -12,7 +12,12 @@ import {
   acceptWorktreeRepositories,
 } from "@/renderer/state/projectRepositories/worktreeRepositoriesStore";
 import { useWorktreeDeleteStore } from "@/renderer/state/worktreeDeleteStore";
-import { deleteWorktreeGroup, dismissWorktreeUi, performWorktreeRemoval } from "./worktreeActions";
+import {
+  deleteWorktreeGroup,
+  dismissWorktreeUi,
+  linkedWorktreeThreadIds,
+  performWorktreeRemoval,
+} from "./worktreeActions";
 
 const toastDanger = vi.hoisted(() => vi.fn<(message: string) => void>());
 vi.mock("@heroui/react", () => ({ toast: { danger: toastDanger } }));
@@ -232,4 +237,71 @@ it("closes a project terminal when its worktree scope is removed", () => {
   dismissWorktreeUi(worktreePath);
 
   expect(useDevTerminalStore.getState().isOpen).toBe(false);
+});
+
+it("normalizes Windows/POSIX worktree paths and isolates projects in linkedWorktreeThreadIds", () => {
+  const makeRow = (
+    id: string,
+    projectId: string,
+    worktreePath?: string,
+    archived = false,
+  ): Thread => ({
+    id,
+    projectId,
+    title: id,
+    agentKind: "codex",
+    config: { model: "default" },
+    status: "inactive",
+    attention: "none",
+    canResumeWithConfig: false,
+    archived,
+    done: false,
+    starred: false,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...(worktreePath !== undefined ? { worktreePath } : {}),
+  });
+
+  const threads = [
+    makeRow("win-a", "p-win", "C:\\Repo\\WT\\"),
+    makeRow("win-b", "p-win", "c:/repo/wt", true),
+    makeRow("other-project", "p-other", "C:\\Repo\\WT", true),
+    makeRow("posix-a", "p-posix", "/repo/WT/"),
+    makeRow("posix-lower", "p-posix", "/repo/wt", true),
+  ];
+
+  expect(linkedWorktreeThreadIds(threads, "p-win", "C:\\repo\\wt", ["seed"], true)).toEqual([
+    "seed",
+    "win-a",
+    "win-b",
+  ]);
+  expect(linkedWorktreeThreadIds(threads, "p-posix", "/repo/WT", [], false)).toEqual(["posix-a"]);
+  expect(linkedWorktreeThreadIds(threads, "p-win", "", ["seed"], true)).toEqual(["seed"]);
+});
+
+it("falls back to onThreadsChanged when the project is missing or snapshotted threads went stale", () => {
+  const onThreadsChanged = vi.fn<() => void>();
+  deleteWorktreeGroup("missing-project", "/repo/wt", ["t1"], {
+    onThreadsChanged: onThreadsChanged,
+  });
+  expect(onThreadsChanged).toHaveBeenCalledTimes(1);
+
+  const project = {
+    ...useAppStore.getState().addProject({ kind: "posix", path: "/repo" }),
+    remoteServerId: "host",
+    remoteId: "host-project",
+  };
+  useAppStore.setState({ projects: [project], threads: [] });
+
+  onThreadsChanged.mockClear();
+  deleteWorktreeGroup(project.id, "/repo/wt", ["stale-thread"], {
+    onThreadsChanged: onThreadsChanged,
+  });
+  expect(onThreadsChanged).toHaveBeenCalledTimes(1);
+  expect(toastDanger).not.toHaveBeenCalled();
+
+  deleteWorktreeGroup(project.id, "/repo/wt", ["stale-thread"]);
+  expect(toastDanger).toHaveBeenCalledWith(
+    "The threads linked to this worktree changed. Refresh and try again.",
+  );
 });

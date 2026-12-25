@@ -366,18 +366,6 @@ impl WorktreeSet {
         // A folder with only the root repository has no rows yet.
         let adopted = known.is_empty();
         if adopted {
-            // Rows are stored by path alone.
-            let elsewhere = self
-                .db
-                .worktree_repositories(Some(worktree_path), None)
-                .map_err(database)?;
-            if !elsewhere.is_empty() {
-                return Err(CommandError::new(
-                    409,
-                    "repository_worktree_failed",
-                    "Another WSL distribution has a thread folder with the same path.",
-                ));
-            }
             known.push(self.adopt(project_id, &location, worktree_path, &view)?);
         }
         let folder = known[0].worktree_path.clone();
@@ -452,6 +440,18 @@ impl WorktreeSet {
             }
         }
         if adopted {
+            // Rows are stored by path alone.
+            let elsewhere = self
+                .db
+                .worktree_repositories(Some(&folder), None)
+                .map_err(database)?;
+            if !elsewhere.is_empty() {
+                return Err(CommandError::new(
+                    409,
+                    "repository_worktree_failed",
+                    "Another WSL distribution has a thread folder with the same path.",
+                ));
+            }
             self.db
                 .save_worktree_repositories(&known)
                 .map_err(database)?;
@@ -477,6 +477,9 @@ impl WorktreeSet {
                     .is_ok_and(|rows| rows == known)
             {
                 let _ = self.db.delete_worktree_repositories(&folder, None);
+                if let Err(error) = self.git.unguard_submodules(&place) {
+                    eprintln!("[repositories] submodule settings were kept: {error}");
+                }
             }
             return Err(error);
         }

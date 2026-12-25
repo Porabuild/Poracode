@@ -12,6 +12,10 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::V3Response;
+use crate::native_supervisor::git_admission::{
+    DEFAULT_ADMISSION_WAIT_TIMEOUT_MS, DEFAULT_CHECKOUT_WAIT_TIMEOUT_MS,
+};
+use crate::native_supervisor::git_workspace::GIT_MISSING;
 
 /// The fixed sentence for a code whose message carries internal detail.
 fn public_message(status: u16, code: &str) -> Option<&'static str> {
@@ -45,12 +49,88 @@ fn public_message(status: u16, code: &str) -> Option<&'static str> {
     })
 }
 
+/// How long a client should wait before repeating a refusal that passes, in
+/// seconds: the hints the Node host sent.
+fn retry_after_seconds(status: u16, code: &str, detail: &str) -> Option<u64> {
+    match (status, code) {
+        (429, "host_resource_busy")
+        | (503, "persistence_contaminated" | "persistence_unavailable") => Some(1),
+        (
+            503,
+            "git_admission_queue_full" | "git_admission_wait_timeout" | "git_admission_cancelled",
+        ) => {
+            // As long as the scheduler itself would wait for a place.
+            let waited = detail
+                .split_once("timed out after ")
+                .and_then(|(_, rest)| rest.split_once("ms"))
+                .and_then(|(ms, _)| ms.parse::<u64>().ok());
+            let ms = waited.unwrap_or(if detail.contains("(class checkout,") {
+                DEFAULT_CHECKOUT_WAIT_TIMEOUT_MS
+            } else {
+                DEFAULT_ADMISSION_WAIT_TIMEOUT_MS
+            });
+            Some(ms.div_ceil(1_000).max(1))
+        }
+        _ => None,
+    }
+}
+
+/// What the source-control code itself words for the person reviewing.
+const FORGE_REFUSALS: [&str; 40] = [
+    "A review or comment body is required.",
+    "Attach only image or video files inside the checkout.",
+    "Configure credentials scoped to this exact source host in the project's runtime.",
+    "Could not read pull request merge queue state.",
+    "Git is required to generate Azure patches.",
+    "GitHub CLI (gh) is not installed or not on PATH. Install it from https://cli.github.com",
+    "GitHub CLI is not authenticated. Run \"gh auth login\" in the terminal.",
+    "GitHub returned an unreadable repository list.",
+    "Multiple source remotes are configured. Set the branch upstream before reviewing.",
+    "Only your own comments on this pull request can be edited.",
+    "Select a guide writer that supports an enforced read-only workspace.",
+    "Some line comments were posted, but the review did not finish. Refresh before submitting again.",
+    "Source host login configuration could not be read.",
+    "Source host must be an HTTPS URL without credentials.",
+    "Source host pagination did not complete. Narrow the review query.",
+    "Source host request failed. Check its connection and login.",
+    "That commit is not part of this pull request. Refresh and choose a commit from its history.",
+    "That file is not part of the pull request.",
+    "That label does not exist in this repository. Refresh the label list and try again.",
+    "The WSL source host helper is not installed.",
+    "The guide did not cover every changed file or contained an invalid excerpt. Rewrite the guide.",
+    "The pull request changed after these line comments were drafted. Refresh and check them before submitting.",
+    "The pull request head changed or is unavailable. Refresh and review it before merging.",
+    "The review was submitted, but its comment failed. Refresh before posting the comment separately.",
+    "The selected repository no longer matches this project's source remote. Refresh before continuing.",
+    "The selected source account does not match the project's remote.",
+    "The source credential belongs to a different account. Select the correct account and retry.",
+    "The source host did not answer in time.",
+    "The source host omitted this file's diff content. Open the review on its source host.",
+    "The source host rejected the merge. Refresh the pull request before retrying.",
+    "The source host returned a link outside the selected API.",
+    "The source host returned an invalid response. Update the integration or open the review on its source host.",
+    "The workflow file is not valid YAML.",
+    "This comment changed while you were editing it. Refresh before saving.",
+    "This host cannot run a review guide writer.",
+    "This project has no supported source-host remote.",
+    "This source host does not support safe automatic merge.",
+    "Use a checkout-relative attachment path.",
+    "WSL bridge unavailable for source control.",
+    "You have an unfinished review on the source host. Submit or discard it there before submitting this one.",
+];
+
 /// Why GitHub could not be read or written, when the failure is one a client can
-/// act on. Each sentence is rebuilt from the repository or login it names, so
-/// nothing else a tool printed (paths, addresses, credentials) goes with it.
+/// act on. Each sentence is rebuilt from the name or the single-line server
+/// reason it matched, so nothing else a tool printed (paths, addresses,
+/// credentials) goes with it.
 pub(super) fn github_failure(detail: &str) -> Option<String> {
+    if FORGE_REFUSALS.contains(&detail) {
+        return Some(detail.to_owned());
+    }
     for (rule, sentence) in GITHUB_FAILURES.iter() {
-        if let Some(found) = rule.captures(detail) {
+        if let Some(found) = rule.captures(detail)
+            && found.get(1).is_none_or(|name| name.len() <= 300)
+        {
             let name = found.get(1).map_or("", |name| name.as_str());
             return Some(sentence.replace("{}", name));
         }
@@ -77,8 +157,50 @@ static GITHUB_FAILURES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
             "GitHub's rate limit was reached. Try again later.",
         ),
         (
-            r"(?m)^error connecting to [\w.-]+$",
+            r#"(?m)^error connecting to [\w.-]+$|^(?:Get|Post|Put|Patch|Delete) "https?://[^"]+": "#,
             "Source host request failed. Check its connection and login.",
+        ),
+        (
+            r"^This operation is not supported by the ([\w -]+) integration\. Open the review on its source host\.$",
+            "This operation is not supported by the {} integration. Open the review on its source host.",
+        ),
+        (
+            r"^Source control command (\w+) failed\. Check its installation and host login\.$",
+            "Source control command {} failed. Check its installation and host login.",
+        ),
+        (
+            r"^Source host ([\w.:-]+ returned HTTP \d{3})\.$",
+            "Source host {}.",
+        ),
+        (
+            r"^Pull request (#\d+) was created, but marking it as draft failed\. ",
+            "Pull request {} was created, but marking it as draft failed. Refresh before changing its state.",
+        ),
+        (
+            r#"a pull request for branch "([\w./#-]+)" into branch "[\w./#-]+" already exists"#,
+            "A pull request for {} already exists.",
+        ),
+        // The refusal in GitHub's own words, which gh ends with the operation
+        // or the status. These come from the server, never from this computer.
+        (
+            r"GraphQL: (?:Review )?([A-Za-z][\w ,.;:'#/-]+?)\.? \([a-z]\w*(?:\.\w+)*\)",
+            "GitHub: {}.",
+        ),
+        (
+            r"(?m)^gh: ([A-Za-z][\w ,.;:'#/-]+?)\.? \(HTTP 4\d\d\)$",
+            "GitHub: {}.",
+        ),
+        (
+            r"(?m)^X (Cannot update PR branch due to conflicts)$",
+            "GitHub: {}.",
+        ),
+        (
+            r"(?m)^X Pull request \S+ is not mergeable: ([a-z][\w ,'-]+)\.$",
+            "This pull request can't be merged: {}.",
+        ),
+        (
+            r"(?m)^(?:failed to update [^\n]+: )?'([\w .:/-]+)' not found$",
+            "GitHub has no \"{}\" in this repository.",
         ),
     ]
     .into_iter()
@@ -86,8 +208,46 @@ static GITHUB_FAILURES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     .collect()
 });
 
+/// A project file action the host refused, in a sentence that holds nothing but
+/// its own words and a path inside the project.
+fn is_file_refusal(detail: &str) -> bool {
+    const SENTENCES: [&str; 14] = [
+        "Name cannot be empty.",
+        "Name cannot contain path separators.",
+        "Invalid name.",
+        "Invalid path.",
+        "Invalid null byte in path.",
+        "Path traversal is not allowed.",
+        "Path escapes the project root.",
+        "The path could not be verified inside the project.",
+        "Symbolic links are not allowed for project mutations.",
+        "A new entry must have a path.",
+        "The project root cannot be renamed.",
+        "The project root cannot be moved.",
+        "The project root cannot be deleted.",
+        "Folders cannot be moved into themselves.",
+    ];
+    SENTENCES.contains(&detail)
+        || detail
+            .strip_prefix("An entry already exists at ")
+            .and_then(|rest| rest.strip_suffix('.'))
+            .or_else(|| detail.strip_prefix("ENOENT: No such file or directory: "))
+            .is_some_and(is_project_relative)
+}
+
+/// Whether `path` cannot name anything outside the project: not absolute on any
+/// platform, no parent step, and nothing that could carry more text.
+fn is_project_relative(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1_024
+        && !path.starts_with('/')
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| part != "..")
+}
+
 /// Replace internal detail in an error response, keeping status and code.
-pub(crate) fn withhold_internal_detail(route: &str, response: V3Response) -> V3Response {
+pub(crate) fn withhold_internal_detail(route: &str, mut response: V3Response) -> V3Response {
     if response.status < 400 || response.file.is_some() {
         return response;
     }
@@ -98,6 +258,11 @@ pub(crate) fn withhold_internal_detail(route: &str, response: V3Response) -> V3R
         return response;
     };
     let detail = body["error"]["message"].as_str().unwrap_or_default();
+    if let Some(seconds) = retry_after_seconds(response.status, code, detail) {
+        response
+            .headers
+            .push(("Retry-After".to_owned(), seconds.to_string()));
+    }
     let Some(public) = public_message(response.status, code) else {
         let shown = without_credentials(detail, &CREDENTIALS[..CREDENTIALS.len().min(2)]);
         return if shown == detail {
@@ -106,7 +271,9 @@ pub(crate) fn withhold_internal_detail(route: &str, response: V3Response) -> V3R
             with_message(response, body, &shown)
         };
     };
-    if detail == public {
+    let refused = matches!(code, "supervisor_bridge_error" | "supervisor_error")
+        && (detail == GIT_MISSING || is_file_refusal(detail));
+    if detail == public || refused {
         return response;
     }
     eprintln!(

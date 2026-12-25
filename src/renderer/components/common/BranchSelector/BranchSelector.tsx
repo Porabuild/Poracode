@@ -5,12 +5,13 @@ import { toast, Tooltip } from "@heroui/react";
 import type { GitBranchInfo } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
+import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { prefetchBranchPrData, refreshGitProject } from "@/renderer/state/gitRefresh";
 import { buildBranchNamePrKey } from "@/renderer/state/gitSelectors";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { openNewThreadInWorktree } from "@/renderer/actions/threadActions";
-import { deleteWorktreeGroup } from "@/renderer/actions/worktreeActions";
+import { deleteWorktreeGroup, linkedWorktreeThreadIds } from "@/renderer/actions/worktreeActions";
 import { toggleProjectPinnedBranch } from "@/renderer/actions/projectActions";
 import { Button } from "../Button";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -34,7 +35,6 @@ interface PendingDelete {
   branch: GitBranchInfo;
   worktreePath?: string;
   threadIds: string[];
-  threadCount: number;
 }
 
 export interface BranchSelectorProps {
@@ -206,13 +206,20 @@ export function BranchSelector(props: BranchSelectorProps) {
 
   function handleRequestDelete(branch: GitBranchInfo) {
     const worktreePath = branch.isRemote ? undefined : branchWorktreePath.get(branch.name);
-    const threads = threadsByBranch.get(branch.name) ?? [];
+    const threadIds = worktreePath
+      ? linkedWorktreeThreadIds(
+          useAppStore.getState().threads,
+          projectId,
+          worktreePath,
+          (threadsByBranch.get(branch.name) ?? []).map((thread) => thread.id),
+          projectLocation?.kind === "windows",
+        )
+      : [];
     setIsOpen(false);
     setPendingDelete({
       branch,
       ...(worktreePath ? { worktreePath } : {}),
-      threadIds: threads.map((thread) => thread.id),
-      threadCount: threads.length,
+      threadIds,
     });
   }
 
@@ -562,7 +569,7 @@ export function BranchSelector(props: BranchSelectorProps) {
           projectId={projectId}
           worktreePath={pendingDelete.worktreePath}
           branch={pendingDelete.branch.name}
-          threadCount={pendingDelete.threadCount}
+          threadCount={pendingDelete.threadIds.length}
           onClose={() => setPendingDelete(null)}
           onConfirm={(consent) => void confirmDelete(consent)}
         />

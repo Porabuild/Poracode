@@ -1,7 +1,6 @@
 //! The provider's copy of a message, which carries more than the transcript
 //! shows.
 
-use super::super::providers::COMMAND_NAMESPACES;
 use super::*;
 
 pub(super) struct ProviderInput {
@@ -17,16 +16,9 @@ impl ProviderInput {
         }
     }
 
-    /// Appended text would become the arguments of a provider command.
-    pub(super) fn append_unless_command(&mut self, note: &str) {
-        if !leads_with_command(&self.prompt) {
-            self.append(note);
-        }
-    }
-
     /// Adds a block after the user's text, in the flat prompt and in the
     /// segments of providers that build their input from those.
-    fn append(&mut self, note: &str) {
+    pub(super) fn append(&mut self, note: &str) {
         self.prompt = format!("{}\n\n{note}", self.prompt);
         if let Some(Value::Array(segments)) = &mut self.segments {
             segments.push(json!({"kind": "text", "content": format!("\n\n{note}")}));
@@ -34,6 +26,7 @@ impl ProviderInput {
     }
 }
 
+/// `client_context` is what `turn_client_context` left for this turn.
 pub(super) fn prepare(
     prompt: &str,
     segments: Option<&Value>,
@@ -47,7 +40,7 @@ pub(super) fn prepare(
         None => ProviderInput::new(prompt, segments),
     };
     if let Some(context) = client_context.and_then(client_context_text) {
-        input.append_unless_command(&context);
+        input.append(&context);
     }
     input
 }
@@ -119,21 +112,6 @@ pub(super) fn provider_handoff_note(thread_id: &str, from_agent_kind: &str) -> S
     )
 }
 
-pub(super) fn leads_with_command(prompt: &str) -> bool {
-    prompt
-        .split_whitespace()
-        .next()
-        .and_then(|token| token.strip_prefix('/'))
-        .is_some_and(|token| {
-            // A `/` makes it a path, unless a provider declares the prefix.
-            let name = COMMAND_NAMESPACES
-                .iter()
-                .find_map(|namespace| token.strip_prefix(namespace))
-                .unwrap_or(token);
-            !name.is_empty() && !name.contains('/')
-        })
-}
-
 /// The turn's client context. Page metadata is quoted and labelled untrusted so
 /// a hostile title or URL reads as data, never as a new instruction block.
 fn client_context_text(context: &Value) -> Option<String> {
@@ -203,21 +181,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_appended_to_a_command_and_a_path_is_not_one() {
-        let appended = |prompt: &str| {
-            let mut input = ProviderInput::new(prompt, None);
-            input.append_unless_command("note");
-            input.prompt != prompt
-        };
-        for command in ["/compact", "/agent/build", "/agent/build fix it"] {
-            assert!(!appended(command), "{command}");
-        }
-        for text in ["/home/me/a.txt explain", "/agent/a/b", "see /agent/build"] {
-            assert!(appended(text), "{text}");
-        }
-    }
-
-    #[test]
     fn nothing_is_added_without_focus_or_snapshot() {
         assert_eq!(client_context_text(&json!({})), None);
         assert_eq!(prepare("hi", None, None).prompt, "hi");
@@ -261,17 +224,11 @@ mod tests {
     }
 
     #[test]
-    fn context_reaches_both_prompt_forms_but_never_a_command() {
+    fn context_reaches_both_prompt_forms() {
         let context = json!({"conversationSnapshot": {"text": "earlier"}});
         let segments = json!([{"kind": "text", "content": "hi"}]);
         let input = prepare("hi", Some(&segments), Some(&context));
         assert!(input.prompt.starts_with("hi\n\n[conversation context]"));
         assert_eq!(input.segments.expect("segments")[1]["kind"], "text");
-        assert_eq!(prepare("/clear", None, Some(&context)).prompt, "/clear");
-        assert!(
-            prepare("/etc/hosts is wrong", None, Some(&context))
-                .prompt
-                .contains("earlier")
-        );
     }
 }

@@ -751,6 +751,12 @@ impl EmbeddedDb {
             false => params,
         };
         let conn = self.lock();
+        if self.refuses_unarchive_locked(op, params) {
+            return Err(OpError::new(
+                "thread_removal_in_progress",
+                "Thread removal is in progress.",
+            ));
+        }
         if matches!(
             op,
             "read_profile_core_rollup"
@@ -2335,6 +2341,11 @@ impl EmbeddedDb {
             return Err("thread id must be a non-empty string".to_owned());
         }
         let conn = self.lock();
+        if update.get("archived") == Some(&Value::Bool(false))
+            && self.removals().is_removing_thread(thread_id)
+        {
+            return Err("Thread removal is in progress.".to_owned());
+        }
         self.drain_states(&conn, true)?;
         let changed = execute_op(
             &conn,
@@ -2355,6 +2366,26 @@ impl EmbeddedDb {
             }));
         }
         Ok(stored)
+    }
+
+    /// Reject unarchiving a thread while its removal is in progress. Checked
+    /// under `EmbeddedDb::lock` so it serializes against housekeeping's
+    /// eligibility read after the removal claim is taken.
+    fn refuses_unarchive_locked(&self, op: &str, params: &Value) -> bool {
+        let Some(thread_id) = params.get("threadId").and_then(Value::as_str) else {
+            return false;
+        };
+        let is_unarchive = match op {
+            "catalog_thread_edit" => params
+                .get("changes")
+                .and_then(Value::as_array)
+                .is_some_and(|changes| changes.iter().any(|change| change["kind"] == "unarchive")),
+            "catalog_thread_patch" => {
+                params.get("update").and_then(|u| u.get("archived")) == Some(&Value::Bool(false))
+            }
+            _ => false,
+        };
+        is_unarchive && self.removals().is_removing_thread(thread_id)
     }
 
     /// Delete one thread and publish `thread-deleted` when a row was actually

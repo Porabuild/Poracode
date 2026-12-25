@@ -46,7 +46,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
 
       - name: Cache Rust build
         id: host-cache
@@ -93,7 +93,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           targets: &fast-target ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || runner.os == 'Linux' && 'x86_64-unknown-linux-musl' || 'x86_64-pc-windows-msvc' }}
 
       - name: Cache fast-CI Rust build

@@ -701,6 +701,29 @@ fn an_untracked_file_that_the_base_tracks_stays_tracked() {
 }
 
 #[test]
+fn a_file_taken_out_of_the_index_moves_that_way() {
+    let host = Host::new(&["api"]);
+    let api = host.at("api");
+    run_git(&api, &["branch", "older"]);
+    write(api.join("later"), "text");
+    commit_all(&api);
+    for base in ["main", "older"] {
+        run_git(&api, &["rm", "--quiet", "--cached", "file"]);
+        write(api.join("new"), "untracked");
+        let moved = host
+            .create_with(
+                &[],
+                json!({ "transferUncommitted": true, "operationKey": base, "selections": [
+                    { "repositoryId": "api", "baseBranch": base }] }),
+            )
+            .unwrap();
+        let moved = PathBuf::from(moved["worktreePath"].as_str().unwrap()).join("api");
+        assert_eq!(status(&moved), "D  file\n?? file\n?? new\n", "{base}");
+        assert_eq!(status(&api), "");
+    }
+}
+
+#[test]
 fn changes_that_do_not_fit_the_base_stop_everything() {
     let host = Host::new(&["api", "web-app"]);
     run_git(&host.at("web-app"), &["branch", "old"]);
@@ -931,6 +954,26 @@ fn changes_and_loose_files_of_the_root_count_together() {
     let seen = host.seen(&fix);
     write(fix.join("notes.md"), "loose");
     assert_refused(&host, &fix, &seen);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_a_copied_file_is_a_change() {
+    for (target, exists) in [("nowhere", false), ("api", true)] {
+        let host = Host::new(&["api"]);
+        write(host.at("README.md"), "shared");
+        let fix = host.create(&["api"]);
+        let target = host.at(target);
+        std::fs::remove_file(fix.join("README.md")).unwrap();
+        std::os::unix::fs::symlink(&target, fix.join("README.md")).unwrap();
+        assert_eq!(
+            host.remove(&fix, false).unwrap_err().code,
+            "repository_work_at_risk"
+        );
+        host.remove(&fix, true).unwrap();
+        assert!(!fix.exists());
+        assert_eq!(target.exists(), exists);
+    }
 }
 
 #[cfg(unix)]
@@ -1795,6 +1838,24 @@ fn a_failed_addition_gives_the_root_its_normal_rules_back() {
     host.run("addWorktreeRepositories", request).unwrap();
     assert!(set());
     assert_eq!(status(&fix), "");
+}
+
+#[test]
+fn a_failed_addition_gives_the_root_its_submodule_commands_back() {
+    let host = Host::superproject();
+    let fix = host.create(&[""]);
+    let before = output(&fix, &["config", "--list"]);
+    host.stop_at(Some(("guard", false)));
+    let request = json!({ "worktreePath": fix, "operationKey": "two",
+        "selections": select(&["api"]) });
+    host.run("addWorktreeRepositories", request).unwrap_err();
+    host.stop_at(None);
+    let settings = |list: &str| -> Vec<String> {
+        let of_modules = |line: &&str| line.starts_with("submodule.");
+        list.lines().filter(of_modules).map(str::to_owned).collect()
+    };
+    let after = output(&fix, &["config", "--list"]);
+    assert_eq!(settings(&after), settings(&before));
 }
 
 #[test]

@@ -337,8 +337,7 @@ fn losing_access_fails_once_and_then_chooses_again() {
             .unwrap_err()
             .contains("Could not resolve")
     );
-    // The known repository name is briefly cached, so drop it as time would.
-    world.service.accounts.clear();
+    // The refusal also dropped what was known about the repository.
     world.call(REVIEWS, json!({})).unwrap();
     assert_eq!(world.actors(&["pr", "list"]).pop(), Some(by("me")));
 }
@@ -461,4 +460,159 @@ fn a_stack_merge_keeps_its_account_after_a_step_is_refused() {
             .iter()
             .all(|actor| *actor == by("work"))
     );
+}
+
+#[test]
+fn a_new_default_repository_is_asked_about_at_once() {
+    let default = Arc::new(Mutex::new("origin"));
+    let marked = Arc::clone(&default);
+    let (service, runtime, _dir) = fake_gh(move |_, invocation| {
+        let args: Vec<&str> = invocation.args.iter().map(String::as_str).collect();
+        match args.as_slice() {
+            ["config", "--get-regexp", _] => ok(&format!(
+                "remote.{}.gh-resolved base\n",
+                marked.lock().unwrap()
+            )),
+            ["repo", "view", ..] => ok(
+                r#"{"nameWithOwner":"acme/app","url":"https://github.com/acme/app","viewerPermission":"WRITE"}"#,
+            ),
+            _ if invocation.program == "git" => github_git(invocation),
+            ["pr", "list", ..] => ok("[]"),
+            _ => ok("me\n"),
+        }
+    });
+    let asked = || {
+        service
+            .dispatch(
+                "ghListPullRequests",
+                &json!({ "projectLocation": wsl_project() }),
+            )
+            .unwrap();
+        let calls = runtime.calls.lock().unwrap();
+        calls.iter().filter(|(_, c)| c.args[0] == "repo").count()
+    };
+    assert_eq!((asked(), asked()), (1, 1));
+    // `gh repo set-default` marks another remote.
+    *default.lock().unwrap() = "upstream";
+    assert_eq!(asked(), 2);
+}
+
+/// Answers whether `size` commands ran at the same time.
+fn meeting_of(size: usize) -> impl Fn() -> bool + Send + Sync + 'static {
+    let (arrived, changed) = (Mutex::new(0), std::sync::Condvar::new());
+    move || {
+        let mut arrived = arrived.lock().unwrap();
+        *arrived += 1;
+        changed.notify_all();
+        let (_arrived, waited) = changed
+            .wait_timeout_while(arrived, Duration::from_secs(5), |arrived| *arrived < size)
+            .unwrap();
+        !waited.timed_out()
+    }
+}
+
+#[test]
+fn a_cold_lookup_asks_github_its_independent_questions_together() {
+    // Passes only while all three run at once; each gives up on its own.
+    let meet = meeting_of(3);
+    let (service, _runtime, _dir) = fake_gh(move |_, invocation| {
+        let args: Vec<&str> = invocation.args.iter().map(String::as_str).collect();
+        match args.as_slice() {
+            _ if invocation.program == "git" => github_git(invocation),
+            ["repo", "view", ..] if meet() => ok(
+                r#"{"nameWithOwner":"acme/app","url":"https://github.com/acme/app","viewerPermission":"WRITE"}"#,
+            ),
+            ["auth", "status"] if meet() => ok(
+                "github.com\n  \u{2713} Logged in to github.com account me (keyring)\n  - Active account: true\n",
+            ),
+            ["api", "user", ..] if meet() => ok("me\n"),
+            ["pr", "list", ..] => ok("[]"),
+            _ => fail(1, "asked alone"),
+        }
+    });
+    let listed = service
+        .dispatch(
+            "ghListPullRequests",
+            &json!({ "projectLocation": wsl_project() }),
+        )
+        .unwrap();
+    assert_eq!(listed["viewerLogin"], "me");
+}
+
+#[test]
+fn a_signed_out_account_leaves_no_write_access_behind_for_the_next_one() {
+    let world = world(PLAIN, &[("me", WRITE), ("work", READ), ("third", WRITE)]);
+    world.call(REVIEWS, json!({})).unwrap();
+    // `gh auth logout --user me` makes `work` active. Only the token expires.
+    world.accounts.lock().unwrap().remove(0);
+    world.service.accounts.forget_prefix("gh-token\0");
+    assert!(is_account_unavailable(
+        world
+            .call("ghListPullRequests", json!({}))
+            .unwrap_err()
+            .as_str()
+    ));
+    world.call(REVIEWS, json!({})).unwrap();
+    assert_eq!(world.actors(&["pr", "list"]).pop(), Some(by("third")));
+}
+
+#[test]
+fn a_failed_lookup_does_not_leave_the_viewer_unknown() {
+    let offline = Arc::new(AtomicBool::new(true));
+    let down = Arc::clone(&offline);
+    let (service, _runtime, _dir) = fake_gh(move |_, invocation| {
+        let args: Vec<&str> = invocation.args.iter().map(String::as_str).collect();
+        match args.as_slice() {
+            _ if invocation.program == "git" => github_git(invocation),
+            _ if down.load(Ordering::Relaxed) => fail(1, "dial tcp: i/o timeout"),
+            ["repo", "view", ..] => ok(
+                r#"{"nameWithOwner":"acme/app","url":"https://github.com/acme/app","viewerPermission":"WRITE"}"#,
+            ),
+            ["api", "user", ..] => ok("me\n"),
+            _ => ok("[]"),
+        }
+    });
+    let params = json!({ "projectLocation": wsl_project() });
+    service.dispatch("ghListPullRequests", &params).unwrap_err();
+    offline.store(false, Ordering::Relaxed);
+    let listed = service.dispatch("ghListPullRequests", &params).unwrap();
+    assert_eq!(listed["viewerLogin"], "me");
+}
+
+#[test]
+fn the_open_list_loads_its_queue_states_beside_it_and_survives_without_them() {
+    for queue_fails in [false, true] {
+        let meet = meeting_of(2);
+        let (service, runtime, _dir) = fake_gh(move |_, invocation| {
+            let args: Vec<&str> = invocation.args.iter().map(String::as_str).collect();
+            match args.as_slice() {
+                _ if invocation.program == "git" => github_git(invocation),
+                ["repo", "view", ..] => ok(
+                    r#"{"nameWithOwner":"acme/app","url":"https://github.com/acme/app","viewerPermission":"WRITE"}"#,
+                ),
+                ["api", "user", ..] => ok("me\n"),
+                ["pr", "list", ..] if meet() => ok(
+                    r#"[{"number":7,"headRefName":"topic","headRefOid":"abc","baseRefName":"main","state":"OPEN","title":"T","url":"https://github.com/acme/app/pull/7"}]"#,
+                ),
+                ["api", "graphql", ..] if meet() && !queue_fails => ok(
+                    r#"{"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"headRefOid":"abc","isMergeQueueEnabled":true,"isInMergeQueue":true}]}}}}"#,
+                ),
+                _ => fail(1, "HTTP 502: Bad Gateway"),
+            }
+        });
+        let listed = service
+            .dispatch(
+                "ghListPullRequests",
+                &json!({ "projectLocation": wsl_project() }),
+            )
+            .unwrap();
+        let pr = &listed["pullRequests"][0]["pr"];
+        assert_eq!(pr["number"], 7);
+        assert_eq!(pr["isInMergeQueue"] == true, !queue_fails);
+        let calls = runtime.calls.lock().unwrap();
+        let queries = calls
+            .iter()
+            .filter(|(_, c)| c.args.first().is_some_and(|a| a == "api") && c.args[1] == "graphql");
+        assert_eq!(queries.count(), 1);
+    }
 }

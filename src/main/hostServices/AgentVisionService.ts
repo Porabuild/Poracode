@@ -20,6 +20,8 @@ interface VisionObservation {
   failed?: boolean;
 }
 
+const IDLE_EXPIRY_MS = 5 * 60_000;
+
 /** Host-owned, bounded observations. Captures run only while a client watches. */
 export class AgentVisionService {
   private readonly entries = new Map<string, VisionEntry>();
@@ -32,6 +34,18 @@ export class AgentVisionService {
   ): {
     finish: (options?: VisionObservation) => void;
   } {
+    // A new action has no frame yet. Keep the last one until it does, so the
+    // preview does not go blank between actions.
+    const previous = this.entries.get(threadId)?.state;
+    const lastFrame =
+      previous?.image &&
+      previous.source === source &&
+      Date.now() - previous.updatedAt <= IDLE_EXPIRY_MS
+        ? {
+            image: previous.image,
+            ...(previous.capturedAt === undefined ? {} : { capturedAt: previous.capturedAt }),
+          }
+        : {};
     const entry: VisionEntry = {
       state: {
         version: AGENT_VISION_VERSION,
@@ -40,6 +54,7 @@ export class AgentVisionService {
         toolName,
         status: "running",
         updatedAt: Date.now(),
+        ...lastFrame,
         ...(observation.target ? { target: observation.target } : {}),
       },
       ...(observation.capture ? { capture: observation.capture } : {}),
@@ -51,10 +66,6 @@ export class AgentVisionService {
     return {
       finish: (options = {}) => {
         if (this.entries.get(threadId) !== entry) return;
-        if (options.target && options.target !== entry.state.target) {
-          delete entry.state.image;
-          delete entry.state.capturedAt;
-        }
         entry.state = {
           ...entry.state,
           status: options.failed ? "error" : "idle",
@@ -88,7 +99,7 @@ export class AgentVisionService {
   async read(threadId: string, preview = true, streaming = false): Promise<AgentVision | null> {
     const entry = this.entries.get(threadId);
     if (!entry) return null;
-    if (entry.state.status !== "running" && Date.now() - entry.state.updatedAt > 5 * 60_000) {
+    if (entry.state.status !== "running" && Date.now() - entry.state.updatedAt > IDLE_EXPIRY_MS) {
       this.entries.delete(threadId);
       return null;
     }
@@ -106,6 +117,13 @@ export class AgentVisionService {
           .then((frame) => {
             if (this.entries.get(threadId) !== entry || entry.state !== observedState || !frame)
               return;
+            // An unchanged picture keeps its state, so watchers are not sent it again.
+            if (
+              frame.image !== undefined &&
+              frame.image === entry.state.image &&
+              (frame.target ?? entry.state.target) === entry.state.target
+            )
+              return;
             const state = agentVisionSchema.safeParse({
               ...entry.state,
               ...frame,
@@ -122,13 +140,15 @@ export class AgentVisionService {
       }
     }
     if (preview) await entry.pending;
-    if (this.entries.get(threadId) !== entry) return this.read(threadId, false);
+    // An action that began during the capture replaced the entry.
+    const current = this.entries.get(threadId)?.state;
+    if (!current) return null;
     if (!preview) {
-      const metadata = { ...entry.state };
+      const metadata = { ...current };
       delete metadata.image;
       return metadata;
     }
-    return entry.state;
+    return current;
   }
 
   dispose(): void {

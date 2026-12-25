@@ -7,6 +7,12 @@ use std::time::{Duration, Instant};
 
 pub(crate) type NativeRequest = Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>;
 const IMAGE_BACKLOG: usize = 1_500_000;
+/// How long a watch keeps its last frame while the desktop shell cannot answer.
+const VISION_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(1500)
+} else {
+    Duration::from_secs(10)
+};
 
 pub(super) fn live(options: &WsConnectionOptions) -> bool {
     options.session_live.as_ref().is_none_or(|live| live())
@@ -100,6 +106,7 @@ struct Watch {
     generation: uuid::Uuid,
     previous: Option<Value>,
     next: Instant,
+    unanswered_since: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -139,6 +146,7 @@ pub(super) fn watch_vision(
             generation: uuid::Uuid::new_v4(),
             previous: None,
             next: Instant::now(),
+            unanswered_since: None,
         },
     );
     if vision.running {
@@ -181,9 +189,12 @@ pub(super) fn watch_vision(
                     continue;
                 };
                 drop(out);
+                let unanswered = std::cell::Cell::new(false);
                 let desktop = |preview: bool| {
                     let payload = json!({"threadId":thread_id,"preview":preview,"streaming":true});
-                    options.native_request.as_ref()?("agent-vision", payload).ok()
+                    let answer = options.native_request.as_ref()?("agent-vision", payload);
+                    unanswered.set(answer.is_err());
+                    answer.ok()
                 };
                 let vision = crate::computer_use::read_thread_vision(
                     cu.as_deref(),
@@ -191,8 +202,7 @@ pub(super) fn watch_vision(
                     &thread_id,
                     true,
                     true,
-                )
-                .unwrap_or(Value::Null);
+                );
                 let mut out = lock_outbound(&socket);
                 if out.closed
                     || out.revoked.load(std::sync::atomic::Ordering::Acquire)
@@ -209,6 +219,18 @@ pub(super) fn watch_vision(
                 else {
                     continue;
                 };
+                // A failed request is not an ended observation: a busy shell must
+                // not make the preview disappear and come back.
+                if vision.is_none() && unanswered.get() {
+                    let since = *watch.unanswered_since.get_or_insert(now);
+                    if since.elapsed() < VISION_GRACE {
+                        watch.next = now + Duration::from_secs(1);
+                        continue;
+                    }
+                } else {
+                    watch.unanswered_since = None;
+                }
+                let vision = vision.unwrap_or(Value::Null);
                 let idle = vision.is_null()
                     || (vision["status"] != "running"
                         && now_ms().saturating_sub(vision["updatedAt"].as_u64().unwrap_or(0))

@@ -39,6 +39,7 @@ export default defineConfig({
   },
   test: {
     include: ["src/renderer/**/*.chromium.test.tsx"],
+    setupFiles: ["src/renderer/testUtils/clearBrowserStorage.setup.ts"],
     testTimeout: 15_000,
     browser: {
       enabled: true,

@@ -201,6 +201,38 @@ pub(super) fn crossagents_attached(
 }
 
 impl ThreadSessionInner {
+    fn advertised_commands(&self, thread_id: &str) -> Option<Value> {
+        lock_unpoisoned(&self.state)
+            .sessions
+            .get(thread_id)
+            .and_then(|session| session.slash_commands.clone())
+    }
+
+    /// Whether the host may add its own text to this prompt: not when it runs
+    /// as a command, which would read it as arguments.
+    pub(super) fn takes_host_text(
+        &self,
+        thread_id: &str,
+        handle: &Arc<dyn ProviderSessionHandle>,
+        turn_id: &str,
+        prompt: &str,
+    ) -> bool {
+        let commands = self.advertised_commands(thread_id);
+        takes_context(handle.as_ref(), turn_id, prompt, commands.as_ref())
+    }
+
+    /// The client context a turn keeps.
+    pub(super) fn turn_client_context<'a>(
+        &self,
+        thread_id: &str,
+        handle: &Arc<dyn ProviderSessionHandle>,
+        turn_id: &str,
+        prompt: &str,
+        context: Option<&'a Value>,
+    ) -> Option<&'a Value> {
+        context.filter(|_| self.takes_host_text(thread_id, handle, turn_id, prompt))
+    }
+
     /// The crew text this turn owes the lead.
     pub(super) fn owed_crew_brief(
         &self,
@@ -244,11 +276,7 @@ impl ThreadSessionInner {
         config: &Value,
         segments: Option<&Value>,
     ) -> Result<(), String> {
-        let commands = lock_unpoisoned(&self.state)
-            .sessions
-            .get(thread_id)
-            .and_then(|session| session.slash_commands.clone());
-        let command = !takes_context(handle.as_ref(), turn_id, prompt, commands.as_ref());
+        let command = !self.takes_host_text(thread_id, handle, turn_id, prompt);
         let owed = lock_unpoisoned(&self.state)
             .sessions
             .get_mut(thread_id)

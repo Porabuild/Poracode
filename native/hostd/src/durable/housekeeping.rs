@@ -4,7 +4,10 @@
 //! confirmed keeps the row.
 
 use super::*;
-use crate::thread_commands::publish_threads_changed;
+use crate::command::{CommandError, SupervisorCall};
+use crate::thread_commands::{
+    ThreadCommands, WorktreeScript, publish_threads_changed, run_worktree_script,
+};
 
 const PURGE_AFTER_DAYS: u64 = 30;
 const DEFAULT_ARCHIVE_AFTER_DAYS: u64 = 3;
@@ -24,6 +27,13 @@ fn id_list(rows: &Value) -> Vec<String> {
         .collect()
 }
 
+fn contains_id(rows: &Value, target: &str) -> bool {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .any(|id| id.as_str() == Some(target))
+}
+
 impl DurableServices {
     fn housekeeping_op(&self, name: &str, params: &Value) -> Result<Value, String> {
         self.db
@@ -36,6 +46,26 @@ impl DurableServices {
         &self,
         now_ms: u64,
         close: &dyn Fn(&str) -> Result<bool, String>,
+    ) -> Result<HousekeepingReport, String> {
+        let configured = self.native_supervisor.is_some() || self.supervisor_bridge.is_some();
+        let supervisor = |method: &str, payload: Value| {
+            configured.then(|| {
+                self.supervisor_request(method, payload)
+                    .map_err(|error| CommandError::new(500, "supervisor_error", error.to_string()))
+            })
+        };
+        let run_script = |location: &Value, script: &str| {
+            run_worktree_script(self.native_supervisor.as_deref(), location, script)
+        };
+        self.run_thread_housekeeping_with(now_ms, close, &supervisor, &run_script)
+    }
+
+    pub(super) fn run_thread_housekeeping_with(
+        &self,
+        now_ms: u64,
+        close: &dyn Fn(&str) -> Result<bool, String>,
+        supervisor: &SupervisorCall<'_>,
+        run_script: &WorktreeScript<'_>,
     ) -> Result<HousekeepingReport, String> {
         let mut report = HousekeepingReport::default();
         let Some(epoch) = self.db.runtime_epoch() else {
@@ -76,7 +106,7 @@ impl DurableServices {
             if self.shutdown.is_triggered() {
                 break;
             }
-            match self.purge_thread(&id, &purge_cutoff, epoch, close) {
+            match self.purge_thread(&id, &purge_cutoff, epoch, close, supervisor, run_script) {
                 Ok(true) => report.purged.push(id),
                 Ok(false) => {}
                 Err(error) => eprintln!("thread {id} was not purged: {error}"),
@@ -107,18 +137,43 @@ impl DurableServices {
         cutoff: &str,
         epoch: i64,
         close: &dyn Fn(&str) -> Result<bool, String>,
+        supervisor: &SupervisorCall<'_>,
+        run_script: &WorktreeScript<'_>,
     ) -> Result<bool, String> {
+        let Some(_removing) = self.db.removals().remove_threads(&[thread_id.to_owned()]) else {
+            return Ok(false);
+        };
         let seen = self.housekeeping_op(
             "inspect_thread_housekeeping",
             &json!({ "threadId": thread_id, "cutoff": cutoff }),
         )?;
-        let owned = id_list(&seen["protectedThreadIds"])
-            .iter()
-            .any(|id| id == thread_id);
+        let owned = contains_id(&seen["protectedThreadIds"], thread_id);
         if seen["identity"].is_null() || owned || !close(thread_id)? || self.shutdown.is_triggered()
         {
             return Ok(false);
         }
+        // Re-check eligibility after close before touching any worktree on disk:
+        // the thread may have been unarchived or claimed by an experiment meanwhile.
+        // Matching `revision` guarantees `protectedThreadIds` is unchanged.
+        let recheck = self.housekeeping_op(
+            "inspect_thread_housekeeping",
+            &json!({ "threadId": thread_id, "cutoff": cutoff }),
+        )?;
+        if recheck["identity"] != seen["identity"]
+            || recheck["revision"] != seen["revision"]
+            || self.shutdown.is_triggered()
+        {
+            return Ok(false);
+        }
+        let commands = ThreadCommands {
+            db: &self.db,
+            events: &self.events,
+            supervisor,
+            run_script,
+        };
+        commands
+            .remove_owned_worktree(thread_id)
+            .map_err(|error| error.message)?;
         // The writer rechecks ownership, eligibility and that the row is still
         // the one seen before the close.
         let receipt = self.housekeeping_op(
@@ -142,13 +197,12 @@ pub(super) fn spawn_housekeeping(svc: Arc<DurableServices>) -> Result<JoinHandle
         .name("thread-housekeeping".to_owned())
         .spawn(move || {
             let close = |thread_id: &str| {
-                let reply = crate::native_supervisor::dispatch_native_or_bridge(
-                    svc.native_supervisor.as_deref(),
-                    svc.supervisor_bridge.as_deref(),
-                    "closeThreadConfirmed",
-                    json!({ "threadId": thread_id, "waitForStart": true }),
-                )
-                .map_err(|error| error.to_string())?;
+                let reply = svc
+                    .supervisor_request(
+                        "closeThreadConfirmed",
+                        json!({ "threadId": thread_id, "waitForStart": true }),
+                    )
+                    .map_err(|error| error.to_string())?;
                 Ok(reply["confirmed"] == true)
             };
             if let Err(error) = svc.run_thread_housekeeping(now_ms(), &close) {

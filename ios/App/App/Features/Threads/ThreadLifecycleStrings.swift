@@ -61,6 +61,25 @@ enum ThreadLifecycleStrings {
     "thread.lifecycle.delete.confirmation",
     "Delete this thread permanently?"
   )
+  static let deleteWorktreeConfirmation = localized(
+    "thread.lifecycle.deleteWorktree.confirmation",
+    "Remove worktree?"
+  )
+  static func deleteWorktreeMessage(threadCount: Int) -> String {
+    if threadCount == 1 {
+      return localized(
+        "thread.lifecycle.deleteWorktree.message.one",
+        "This removes the worktree, deletes its branch, and permanently deletes 1 linked thread."
+      )
+    }
+    return String(
+      format: localized(
+        "thread.lifecycle.deleteWorktree.message.other",
+        "This removes the worktree, deletes its branch, and permanently deletes %lld linked threads."
+      ),
+      threadCount
+    )
+  }
   static let actionFailed = localized("thread.lifecycle.failed", "Thread Action Failed")
 
   static func status(_ value: String, hasSessionRef: Bool = false) -> String {

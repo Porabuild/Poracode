@@ -154,11 +154,11 @@ describe("dialog Header producer admission", () => {
     // feedback, plan review, thread moves to a machine and to a worktree, the memory catalog and editor, remote MCP OAuth,
     // the shared Add profile dialog and its nested Add model dialog, the history match dialog,
     // the crew lead handoff confirm, link-PR modal, and PR stack restack confirm.
-    expect(sites).toHaveLength(61);
-    expect(sites.filter((site) => site.family === "Modal")).toHaveLength(55);
+    expect(sites).toHaveLength(59);
+    expect(sites.filter((site) => site.family === "Modal")).toHaveLength(53);
     expect(sites.filter((site) => site.family === "AlertDialog")).toHaveLength(6);
     expect(sites.filter((site) => site.marked)).toHaveLength(5);
-    expect(sites.filter((site) => !site.marked)).toHaveLength(56);
+    expect(sites.filter((site) => !site.marked)).toHaveLength(54);
   });
 
   it.each([

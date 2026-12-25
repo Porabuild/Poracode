@@ -1,5 +1,7 @@
 //! Status, diffs, staging and commits.
 
+use std::cell::OnceCell;
+
 use super::*;
 
 pub(super) fn expand_untracked_entries(parsed: &mut ParsedPorcelainStatus, ls_files_output: &str) {
@@ -414,11 +416,11 @@ impl GitWorkspaceService {
                 Err(_) => String::new(),
             };
             expand_untracked_entries(&mut parsed, &ls_out);
-            let root_fs = location.fs_path();
+            let root = self.contained_root(location).ok();
             for entry in &mut parsed.unstaged {
                 if entry.status == "?" {
                     entry.insertions =
-                        self.read_untracked_insertions(location, &root_fs, &entry.path);
+                        self.read_untracked_insertions(location, root.as_ref(), &entry.path);
                 }
             }
         }
@@ -478,10 +480,11 @@ impl GitWorkspaceService {
     pub(super) fn read_untracked_insertions(
         &self,
         location: &ProjectLocation,
-        root_fs: &str,
+        root: Option<&ContainedRoot>,
         rel_path: &str,
     ) -> usize {
-        let Ok(full) = resolve_contained_existing_path(Path::new(root_fs), rel_path) else {
+        // A link in WSL counts as no lines, so a status never asks about one.
+        let Some(full) = root.and_then(|root| self.resolve_without_links(root, rel_path)) else {
             return 0;
         };
         let Ok(meta) = fs::metadata(&full) else {
@@ -557,6 +560,18 @@ impl GitWorkspaceService {
         staged: bool,
         max_buffer: Option<usize>,
     ) -> Result<String, String> {
+        self.get_diff_under(location, &OnceCell::new(), file_path, staged, max_buffer)
+    }
+
+    /// [`Self::get_diff_internal`] for a batch, which opens the root once.
+    fn get_diff_under(
+        &self,
+        location: &ProjectLocation,
+        root: &OnceCell<Result<ContainedRoot, ResolveError>>,
+        file_path: Option<&str>,
+        staged: bool,
+        max_buffer: Option<usize>,
+    ) -> Result<String, String> {
         let normalized_file = match file_path {
             Some(fp) => Some(normalize_project_relative_path(fp)?),
             None => None,
@@ -589,8 +604,14 @@ impl GitWorkspaceService {
                 diff = head_diff;
             }
             if diff.trim().is_empty() {
-                let root = location.fs_path();
-                if resolve_contained_existing_path(Path::new(&root), fp).is_ok() {
+                let found = match root.get_or_init(|| self.contained_root(location)) {
+                    Ok(root) => self.resolve_in(root, fp),
+                    Err(err) => Err(err.clone()),
+                };
+                if let Err(ResolveError::Failed(message)) = &found {
+                    return Err(message.clone());
+                }
+                if found.is_ok() {
                     let no_index_opts = GitExecOptions {
                         timeout: GIT_DIFF_TIMEOUT,
                         max_buffer: max_buffer.unwrap_or(MAX_GIT_STDOUT_BYTES),
@@ -665,8 +686,9 @@ impl GitWorkspaceService {
             let raw = exec_git_opts(&location, &args, &opts).unwrap_or_default();
             split_combined_diff(&raw)
         };
+        let root = OnceCell::new();
         for file_path in untracked_paths {
-            if let Ok(diff) = self.get_diff_internal(&location, Some(&file_path), false, None)
+            if let Ok(diff) = self.get_diff_under(&location, &root, Some(&file_path), false, None)
                 && !diff.trim().is_empty()
             {
                 unstaged.insert(file_path, Value::String(diff));
@@ -701,11 +723,11 @@ impl GitWorkspaceService {
         }
         let idx_spec = format!(":{file_path}");
         let old_content = exec_git_opts(&location, &["show", &idx_spec], &opts).unwrap_or_default();
-        let root = location.fs_path();
-        let new_content = resolve_contained_existing_path(Path::new(&root), &file_path)
-            .ok()
-            .and_then(|p| fs::read_to_string(p).ok())
-            .unwrap_or_default();
+        let new_content = match self.resolve_project_entry(&location, &file_path) {
+            Ok((_, path)) => fs::read_to_string(path).unwrap_or_default(),
+            Err(ResolveError::Failed(message)) => return Err(message),
+            Err(_) => String::new(),
+        };
         Ok(json!({ "oldContent": old_content, "newContent": new_content }))
     }
 

@@ -18,7 +18,12 @@ pub(super) struct MuseSession {
 
 impl ProviderSessionHandle for MuseSession {
     fn accepts_turn_context(&self, turn_id: &str, prompt: &str) -> bool {
-        *lock_unpoisoned(&self.typed) = Some((turn_id.to_owned(), prompt.to_owned()));
+        // The first question about a turn has what the user typed. A later one
+        // already carries what the host added.
+        let mut typed = lock_unpoisoned(&self.typed);
+        if typed.as_ref().is_none_or(|(id, _)| id != turn_id) {
+            *typed = Some((turn_id.to_owned(), prompt.to_owned()));
+        }
         muse_command(prompt).is_none()
     }
 

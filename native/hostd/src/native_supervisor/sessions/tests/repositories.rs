@@ -316,8 +316,8 @@ fn an_agent_learns_of_repositories_the_user_added_with_its_next_prompt() {
         threads.end_turn("t");
         last
     };
-    // A command keeps its exact text, so the note waits.
-    assert!(!say("/review").contains("user added repositories"));
+    // A command that takes no text keeps it exact, so the note waits.
+    assert!(!say("/own-command").contains("user added repositories"));
     let told = say("go on");
     assert!(told.contains("user added repositories"), "{told}");
     assert!(told.contains("- web-app: folder"), "{told}");

@@ -3361,13 +3361,15 @@ html[data-visual-keyboard-open] .m-git-stack-layers {
   display: none;
 }
 
-/* Keep the inline stack toggle small while giving touch a full-size target. */
-html[data-coarse-input] .m-git-stack-toggle {
+/* Keep compact git header/stack toggles small while giving touch a full-size target. */
+html[data-coarse-input] .m-git-stack-toggle,
+html[data-coarse-input] .m-git-status-toggle {
   position: relative;
   z-index: 1;
 }
 
-html[data-coarse-input] .m-git-stack-toggle::after {
+html[data-coarse-input] .m-git-stack-toggle::after,
+html[data-coarse-input] .m-git-status-toggle::after {
   position: absolute;
   inset: -0.625rem -0.5rem;
   content: "";
@@ -4901,11 +4903,73 @@ html[data-compact-layout] .m-page-edge-action {
   top: 0;
   left: 0;
   right: 0;
-  height: min(env(titlebar-area-height, 32px), 12px);
+  height: env(titlebar-area-height, 32px);
   -webkit-app-region: drag;
   app-region: drag;
   user-select: none;
-  z-index: 10;
+  z-index: 0;
+}
+
+[data-right-window-chrome] .poracode-content-drag-region {
+  height: env(titlebar-area-height, 36px);
+}
+
+/* Keep interactive elements inside reclaimed content/aside surfaces over the
+   top window drag strip so clicks, hovers, inputs, splitters, and scrolled
+   controls stay usable while every free space in the strip drags the window.
+   Keep custom drag/editable attributes aligned with headerWindowDrag.ts
+   (`OWN_DRAG_OR_EDITABLE_SELECTOR`). */
+html[data-client-host="electron"]
+  [data-content-drag-region]
+  :is(
+    button,
+    a[href],
+    input,
+    textarea,
+    select,
+    summary,
+    label,
+    [role="button"],
+    [role="link"],
+    [role="tab"],
+    [role="switch"],
+    [role="checkbox"],
+    [role="radio"],
+    [role="combobox"],
+    [role="option"],
+    [role="slider"],
+    [role="textbox"],
+    [role="separator"][tabindex],
+    [contenteditable="true"],
+    [contenteditable=""],
+    [aria-roledescription="draggable"],
+    [draggable="true"],
+    [data-poracode-own-drag],
+    [data-poracode-thread-drag-target],
+    [data-poracode-thread-drag-handle]
+  ) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* Body-portaled popovers, menus, and dialogs sit outside [data-content-drag-region]
+   in the DOM; keep them non-draggable so controls overlapping y = 0..36px never
+   initiate an OS window drag. */
+html[data-client-host="electron"]
+  :is(
+    .popover,
+    .dropdown__popover,
+    .select__popover,
+    .autocomplete__popover,
+    .combo-box__popover,
+    .poracode-popover-surface,
+    [role="dialog"],
+    [role="alertdialog"],
+    [role="menu"],
+    [role="listbox"]
+  ) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 
 .poracode-content-over-drag-region {
@@ -5860,15 +5924,15 @@ html[data-keyboard-navigation]
   line-height: 1;
 }
 
-/* Keep status-icon animations alive at about 5fps when the window is hidden or
-   unfocused (attributes toggled by uiAnimationActivity.ts). This preserves the
-   working signal in a visible background window without paying the foreground
-   compositor cost. */
+/* Pause status-icon pulses while the window is hidden or unfocused (attributes
+   toggled by uiAnimationActivity.ts). CSS steps() still wakes Chromium's
+   compositor on every display refresh (up to 360Hz); pausing stops GPU IPC
+   traffic completely in the background while resuming cleanly on focus. */
 html[data-app-hidden] .poracode-provider-icon--attention,
 html[data-app-unfocused] .poracode-provider-icon--attention,
 html[data-app-hidden] .poracode-provider-icon--finished,
 html[data-app-unfocused] .poracode-provider-icon--finished {
-  animation-timing-function: steps(9, jump-end);
+  animation-play-state: paused;
 }
 
 .poracode-provider-icon__shell {
@@ -6079,11 +6143,13 @@ html[data-app-unfocused] .poracode-provider-icon--finished {
 .poracode-plan-proposal-icon .poracode-plan-check-1 {
   animation: poracode-plan-check-1-anim 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   will-change: opacity;
+  transform: translateZ(0);
 }
 
 .poracode-plan-proposal-icon .poracode-plan-check-2 {
   animation: poracode-plan-check-2-anim 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   will-change: opacity;
+  transform: translateZ(0);
 }
 
 /* Monaco editor — opaque backgrounds for overlaid elements (sticky scroll, etc.)
@@ -8503,47 +8569,155 @@ html[data-poracode-drag-active="true"] [data-poracode-chat-scroller="true"] {
   overflow: hidden !important;
 }
 
-/* PixelLoader — stepped via pure CSS keyframe animations.
-   1. Per-pattern data-frame selectors are injected at module load.
-   2. Opacity is animated purely on the GPU compositor lanes via keyframes.
-   3. Visual identity is fully restored using native SVG viewBox scaling and a
-      volumetric double-blur filter that scales proportionally. */
-.poracode-pixel-loader {
-  aspect-ratio: 1 / 1;
-  transform: translate3d(0, 0, 0);
-  will-change: transform;
+/* AnimatedTerminalIcon cursor breath — rendered on an overlaid root <svg>
+   layer so opacity animates entirely on the compositor without invalidating
+   the sidebar layer every vsync. */
+@keyframes poracode-terminal-cursor-breath {
+  0%,
+  100% {
+    opacity: 0.15;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.poracode-terminal-cursor-breath {
+  will-change: opacity;
+  transform: translateZ(0);
+  animation: poracode-terminal-cursor-breath 1s ease-in-out infinite;
+}
+
+/* PixelLoader — composited HTML 3x3 cell grid stepped via pure CSS keyframes.
+   1. Per-pattern data-frame selectors are injected once by PixelLoader.tsx.
+   2. Each cell is an independent HTML layer animating only `opacity` on the
+      compositor (no SVG <feGaussianBlur> filter re-rasterization per vsync).
+   3. Dual box-shadow reproduces the volumetric double-blur glow scaled from
+      `--pixel-loader-size`. Do not add `overflow: hidden` or `contain: paint`,
+      which would clip the outer halo. */
+@layer components {
+  .poracode-pixel-loader {
+    position: relative;
+    display: inline-block;
+    aspect-ratio: 1 / 1;
+    --pixel-loader-size: 1rem;
+    contain: layout style;
+  }
 }
 
 .poracode-pixel-loader.size-3 {
   width: 0.75rem;
   height: 0.75rem;
+  --pixel-loader-size: 0.75rem;
 }
 .poracode-pixel-loader.size-3\.5 {
   width: 0.875rem;
   height: 0.875rem;
+  --pixel-loader-size: 0.875rem;
 }
 .poracode-pixel-loader.size-4 {
   width: 1rem;
   height: 1rem;
+  --pixel-loader-size: 1rem;
 }
 .poracode-pixel-loader.size-6 {
   width: 1.5rem;
   height: 1.5rem;
+  --pixel-loader-size: 1.5rem;
 }
 .poracode-pixel-loader.size-8 {
   width: 2rem;
   height: 2rem;
+  --pixel-loader-size: 2rem;
 }
 
 .poracode-pixel-loader__cell {
+  position: absolute;
+  width: 26.6667%;
+  height: 26.6667%;
+  border-radius: 12%;
   opacity: 0;
-  fill: var(--pixel-loader-color, currentColor);
+  pointer-events: none;
+  background-color: var(--pixel-loader-color, currentColor);
+  box-shadow:
+    0 0 calc(var(--pixel-loader-size, 1rem) * 0.2667)
+      color-mix(in srgb, var(--pixel-loader-color, currentColor) 88%, transparent),
+    0 0 calc(var(--pixel-loader-size, 1rem) * 0.64)
+      color-mix(in srgb, var(--pixel-loader-color, currentColor) 55%, transparent);
   transition: opacity 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.poracode-pixel-loader__cell--0,
+.poracode-pixel-loader__cell--3,
+.poracode-pixel-loader__cell--6 {
+  left: 0%;
+}
+.poracode-pixel-loader__cell--1,
+.poracode-pixel-loader__cell--4,
+.poracode-pixel-loader__cell--7 {
+  left: 36.6667%;
+}
+.poracode-pixel-loader__cell--2,
+.poracode-pixel-loader__cell--5,
+.poracode-pixel-loader__cell--8 {
+  left: 73.3333%;
+}
+.poracode-pixel-loader__cell--0,
+.poracode-pixel-loader__cell--1,
+.poracode-pixel-loader__cell--2 {
+  top: 0%;
+}
+.poracode-pixel-loader__cell--3,
+.poracode-pixel-loader__cell--4,
+.poracode-pixel-loader__cell--5 {
+  top: 36.6667%;
+}
+.poracode-pixel-loader__cell--6,
+.poracode-pixel-loader__cell--7,
+.poracode-pixel-loader__cell--8 {
+  top: 73.3333%;
 }
 
 .poracode-pixel-loader--animated .poracode-pixel-loader__cell {
   /* Prevent keyframe animation from thrashing with the CSS transition */
   transition: none !important;
+  will-change: opacity;
+}
+
+/* Pause every decorative/status infinite CSS animation while the window is
+   hidden or unfocused (attributes toggled by uiAnimationActivity.ts) so an
+   idle background window produces zero compositor/GPU IPC frames. */
+html[data-app-hidden] .poracode-pair-ripple,
+html[data-app-unfocused] .poracode-pair-ripple,
+html[data-app-hidden] .poracode-pair-orbit,
+html[data-app-unfocused] .poracode-pair-orbit,
+html[data-app-hidden] .poracode-scan-sweep::before,
+html[data-app-unfocused] .poracode-scan-sweep::before,
+html[data-app-hidden] .poracode-goal-active-icon__ring::before,
+html[data-app-unfocused] .poracode-goal-active-icon__ring::before,
+html[data-app-hidden] .poracode-turn-active-icon__ring::before,
+html[data-app-unfocused] .poracode-turn-active-icon__ring::before,
+html[data-app-hidden] .poracode-goal-active-icon::after,
+html[data-app-unfocused] .poracode-goal-active-icon::after,
+html[data-app-hidden] .poracode-turn-active-icon::after,
+html[data-app-unfocused] .poracode-turn-active-icon::after,
+html[data-app-hidden] .poracode-agents-working-icon__eyes,
+html[data-app-unfocused] .poracode-agents-working-icon__eyes,
+html[data-app-hidden] .poracode-agents-working-icon__antenna,
+html[data-app-unfocused] .poracode-agents-working-icon__antenna,
+html[data-app-hidden] .poracode-plan-proposal-icon .poracode-plan-check-1,
+html[data-app-unfocused] .poracode-plan-proposal-icon .poracode-plan-check-1,
+html[data-app-hidden] .poracode-plan-proposal-icon .poracode-plan-check-2,
+html[data-app-unfocused] .poracode-plan-proposal-icon .poracode-plan-check-2,
+html[data-app-hidden] .poracode-compacting-icon,
+html[data-app-unfocused] .poracode-compacting-icon,
+html[data-app-hidden] .poracode-terminal-cursor-breath,
+html[data-app-unfocused] .poracode-terminal-cursor-breath,
+html[data-app-hidden] .m-chip[data-active] > svg,
+html[data-app-unfocused] .m-chip[data-active] > svg,
+html[data-app-hidden] :is(.animate-spin, .animate-pulse, .animate-bounce, .animate-ping),
+html[data-app-unfocused] :is(.animate-spin, .animate-pulse, .animate-bounce, .animate-ping) {
+  animation-play-state: paused;
 }
 
 /* Keep status colours and static glows without motion. The JS-driven shine,
@@ -8559,7 +8733,8 @@ html[data-poracode-drag-active="true"] [data-poracode-chat-scroller="true"] {
   .poracode-agents-working-icon__antenna,
   .poracode-plan-proposal-icon .poracode-plan-check-1,
   .poracode-plan-proposal-icon .poracode-plan-check-2,
-  .poracode-compacting-icon {
+  .poracode-compacting-icon,
+  .poracode-terminal-cursor-breath {
     animation: none;
     will-change: auto;
   }

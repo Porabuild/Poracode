@@ -1,4 +1,5 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { InfoTooltip } from "@/renderer/components/common/InfoTooltip";
 import { useEffect, useState, type ReactNode } from "react";
 import { Button, Input, Modal, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -37,6 +38,7 @@ import {
   environmentParentRefFromCacheKey,
   type EnvironmentParentRef,
 } from "@/renderer/state/remoteServers/types";
+import { COMPACT_INPUT_CLASS } from "./CompactInput";
 
 /**
  * Host-owned environment management (C1, ADR §9 / R4).
@@ -51,9 +53,6 @@ import {
  * trust/migrate/upgrade). A child host's own environments are intentionally
  * not surfaced here — a second proxy hop is refused by construction (R4).
  */
-
-const INPUT_CLASS =
-  "w-full !rounded-xl form-field px-2.5 py-1.5 text-sm text-foreground shadow-none outline-none transition-colors placeholder:text-field-placeholder";
 
 interface EnvironmentDraft {
   label: string;
@@ -197,14 +196,14 @@ function EnvironmentForm(props: {
   return (
     <div className="flex flex-col gap-2">
       <Input
-        className={INPUT_CLASS}
+        className={COMPACT_INPUT_CLASS}
         aria-label={t`Environment name`}
         placeholder={t`Environment name`}
         value={draft.label}
         onChange={(event) => setDraft({ ...draft, label: event.currentTarget.value })}
       />
       <Input
-        className={INPUT_CLASS}
+        className={COMPACT_INPUT_CLASS}
         aria-label={t`SSH target`}
         placeholder={t`user@host`}
         spellCheck={false}
@@ -214,7 +213,7 @@ function EnvironmentForm(props: {
       />
       <div className="flex gap-2">
         <Input
-          className={INPUT_CLASS}
+          className={COMPACT_INPUT_CLASS}
           aria-label={t`SSH port`}
           placeholder={t`Port`}
           inputMode="numeric"
@@ -222,7 +221,7 @@ function EnvironmentForm(props: {
           onChange={(event) => setDraft({ ...draft, port: event.currentTarget.value })}
         />
         <Input
-          className={INPUT_CLASS}
+          className={COMPACT_INPUT_CLASS}
           aria-label={t`Host credential reference`}
           placeholder={t`Host credential reference (optional)`}
           spellCheck={false}
@@ -552,6 +551,14 @@ export function EnvironmentSettingsSection(props: {
   const { busy, error, run } = useAsyncOperation();
 
   if (!controller.canRead) return null;
+  // Nothing to list and nothing this client may add.
+  if (
+    controller.environments.length === 0 &&
+    !controller.canManage &&
+    controller.status !== "error"
+  ) {
+    return null;
+  }
 
   const create = (draft: EnvironmentDraft) =>
     run(async () => {
@@ -569,14 +576,15 @@ export function EnvironmentSettingsSection(props: {
 
   return (
     <section className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
-        <h3 className="text-xs font-semibold text-foreground/80">
-          <Trans>Host-owned environments</Trans>
-        </h3>
-        <span className="text-[11px] text-muted/70">
-          <Trans>Runs on this server. Credentials stay on the server.</Trans>
-        </span>
-        <span className="flex-1" />
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-1">
+          <h2 className="text-sm font-semibold text-foreground">
+            <Trans>Host-owned environments</Trans>
+          </h2>
+          <InfoTooltip label={t`About host-owned environments`}>
+            <Trans>Runs on this server. Credentials stay on the server.</Trans>
+          </InfoTooltip>
+        </div>
         {controller.canManage ? (
           <Button variant="ghost" size="sm" isDisabled={busy} onPress={() => setCreating(true)}>
             <Plus className="size-3.5" />
@@ -591,28 +599,25 @@ export function EnvironmentSettingsSection(props: {
           <Trans>Loading environments…</Trans>
         </div>
       ) : null}
-      {controller.environments.length === 0 && controller.status !== "loading" ? (
-        <p className="text-xs text-muted/70">
-          <Trans>No host-owned environments on this server yet.</Trans>
-        </p>
+      {controller.environments.length > 0 ? (
+        <div className="flex flex-col gap-1.5">
+          {controller.environments.map((environment) => (
+            <EnvironmentListEntry
+              key={environment.environmentId}
+              environment={environment}
+              controller={controller}
+              compact={props.compact === true}
+              onEdit={() => setEditing(environment)}
+              onDelete={() => setDeleting(environment)}
+              onUpgrade={() => setUpgrading(environment)}
+              onAdoptLegacy={() => {
+                setLegacyConnectionId("");
+                setAdopting(environment);
+              }}
+            />
+          ))}
+        </div>
       ) : null}
-      <div className="flex flex-col gap-1.5">
-        {controller.environments.map((environment) => (
-          <EnvironmentListEntry
-            key={environment.environmentId}
-            environment={environment}
-            controller={controller}
-            compact={props.compact === true}
-            onEdit={() => setEditing(environment)}
-            onDelete={() => setDeleting(environment)}
-            onUpgrade={() => setUpgrading(environment)}
-            onAdoptLegacy={() => {
-              setLegacyConnectionId("");
-              setAdopting(environment);
-            }}
-          />
-        ))}
-      </div>
       {controller.status === "error" && controller.error ? (
         <p role="alert" className="text-xs text-danger">
           {controller.error}
@@ -741,7 +746,7 @@ export function EnvironmentSettingsSection(props: {
                 </Trans>
               </p>
               <Input
-                className={INPUT_CLASS}
+                className={COMPACT_INPUT_CLASS}
                 aria-label={t`Legacy connection id`}
                 placeholder={t`Legacy connection id`}
                 spellCheck={false}

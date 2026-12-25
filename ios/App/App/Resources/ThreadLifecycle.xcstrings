@@ -3487,6 +3487,255 @@
         }
       }
     },
+    "thread.lifecycle.deleteWorktree.confirmation": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove worktree?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worktree entfernen?"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Eliminar worktree?"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimer le worktree ?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークツリーを削除しますか？"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크트리를 제거할까요?"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usunąć worktree?"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remover worktree?"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить worktree?"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worktree kaldırılsın mı?"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Видалити worktree?"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xóa worktree?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要移除工作树吗？"
+          }
+        }
+      }
+    },
+    "thread.lifecycle.deleteWorktree.message.one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This removes the worktree, deletes its branch, and permanently deletes 1 linked thread."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dadurch wird der Worktree entfernt, der Branch gelöscht und 1 verknüpfter Thread endgültig gelöscht."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esto elimina el worktree, borra su rama y elimina permanentemente 1 hilo vinculado."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cela supprime le worktree, sa branche et 1 fil lié de façon définitive."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークツリーとブランチを削除し、関連付けられた1件のスレッドを完全に削除します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크트리와 브랜치를 제거하고 연결된 스레드 1개를 영구적으로 삭제합니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spowoduje to usunięcie worktree, jego gałęzi oraz trwałe usunięcie 1 powiązanego wątku."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Isso remove o worktree, exclui sua branch e exclui permanentemente 1 conversa vinculada."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worktree и его ветка будут удалены, а 1 связанная ветка диалога — удалена навсегда."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu işlem worktree'yi ve dalını kaldırır ve bağlı 1 ileti dizisini kalıcı olarak siler."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worktree та його гілку буде видалено, а 1 пов’язаний потік — видалено назавжди."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thao tác này sẽ xóa worktree, xóa nhánh của nó và xóa vĩnh viễn 1 luồng được liên kết."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这将移除工作树、删除其分支，并永久删除 1 个关联线程。"
+          }
+        }
+      }
+    },
+    "thread.lifecycle.deleteWorktree.message.other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This removes the worktree, deletes its branch, and permanently deletes %lld linked threads."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dadurch wird der Worktree entfernt, der Branch gelöscht und %lld verknüpfte Threads werden endgültig gelöscht."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esto elimina el worktree, borra su rama y elimina permanentemente %lld hilos vinculados."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cela supprime le worktree, sa branche et %lld fils liés de façon définitive."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークツリーとブランチを削除し、関連付けられた%lld件のスレッドを完全に削除します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "워크트리와 브랜치를 제거하고 연결된 스레드 %lld개를 영구적으로 삭제합니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spowoduje to usunięcie worktree, jego gałęzi oraz trwałe usunięcie %lld powiązanych wątków."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Isso remove o worktree, exclui sua branch e exclui permanentemente %lld conversas vinculadas."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worktree и его ветка будут удалены, а %lld связанных веток диалога — удалены навсегда."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu işlem worktree'yi ve dalını kaldırır ve bağlı %lld ileti dizisini kalıcı olarak siler."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Worktree та його гілку буде видалено, а %lld пов’язаних потоків — видалено назавжди."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thao tác này sẽ xóa worktree, xóa nhánh của nó và xóa vĩnh viễn %lld luồng được liên kết."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这将移除工作树、删除其分支，并永久删除 %lld 个关联线程。"
+          }
+        }
+      }
+    },
     "thread.lifecycle.failed": {
       "extractionState": "manual",
       "localizations": {

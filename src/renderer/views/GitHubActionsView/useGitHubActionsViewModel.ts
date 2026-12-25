@@ -15,6 +15,7 @@ import { readBridge } from "@/renderer/bridge";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useReachableProjectFilter } from "@/renderer/state/remoteServers/reachability";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
+import { readTtlCache, writeTtlCache, type TtlCache } from "@/renderer/utils/ttlCache";
 
 const POLL_INTERVAL_MS = 5_000;
 const DISPATCH_DISCOVERY_TIMEOUT_MS = 30_000;
@@ -23,18 +24,20 @@ function workflowRunIsActive(run: GitHubActionsRun): boolean {
   return run.status.toLowerCase() !== "completed";
 }
 
-function accountCacheKey(account: GitHubAccountRef): string {
+/** Without a selected account the host picks one per repository; that lane is `auto`. */
+function accountCacheKey(account: GitHubAccountRef | undefined): string {
+  if (!account) return "auto";
   return `${encodeURIComponent(account.host)}:${encodeURIComponent(account.login)}`;
 }
 
-function projectAccountCacheKey(projectId: string, account: GitHubAccountRef): string {
+function projectAccountCacheKey(projectId: string, account: GitHubAccountRef | undefined): string {
   return `${projectId}\0account:${accountCacheKey(account)}`;
 }
 
 function workflowCacheKey(
   projectId: string,
   workflowId: number,
-  account: GitHubAccountRef,
+  account: GitHubAccountRef | undefined,
 ): string {
   return `${projectAccountCacheKey(projectId, account)}\0${workflowId}`;
 }
@@ -42,7 +45,7 @@ function workflowCacheKey(
 function definitionCacheKey(
   projectId: string,
   workflowId: number,
-  account: GitHubAccountRef,
+  account: GitHubAccountRef | undefined,
   ref?: string,
 ): string {
   return `${workflowCacheKey(projectId, workflowId, account)}\0${ref ?? ""}`;
@@ -62,32 +65,9 @@ const RUNS_CACHE_TTL_MS = 60_000;
 const WORKFLOWS_CACHE_TTL_MS = 10 * 60_000;
 const DEFINITION_CACHE_TTL_MS = 10 * 60_000;
 
-interface CacheEntry<T> {
-  value: T;
-  storedAt: number;
-}
-
-const workflowsCache = new Map<string, CacheEntry<GitHubActionsWorkflow[]>>();
-const runsCache = new Map<string, CacheEntry<GitHubActionsRun[]>>();
-const definitionCache = new Map<string, CacheEntry<GitHubActionsWorkflowDefinition>>();
-
-function readCache<T>(
-  cache: Map<string, CacheEntry<T>>,
-  key: string,
-  ttlMs: number,
-): T | undefined {
-  const entry = cache.get(key);
-  if (!entry) return undefined;
-  if (Date.now() - entry.storedAt > ttlMs) {
-    cache.delete(key);
-    return undefined;
-  }
-  return entry.value;
-}
-
-function writeCache<T>(cache: Map<string, CacheEntry<T>>, key: string, value: T): void {
-  cache.set(key, { value, storedAt: Date.now() });
-}
+const workflowsCache: TtlCache<GitHubActionsWorkflow[]> = new Map();
+const runsCache: TtlCache<GitHubActionsRun[]> = new Map();
+const definitionCache: TtlCache<GitHubActionsWorkflowDefinition> = new Map();
 
 // Stable empties so seeding never re-renders with a fresh [] on mount.
 const EMPTY_WORKFLOWS: GitHubActionsWorkflow[] = [];
@@ -114,8 +94,12 @@ function cachedWorkflowsFor(
   projectId: string | undefined,
   account: GitHubAccountRef | undefined,
 ): GitHubActionsWorkflow[] | undefined {
-  return projectId && account
-    ? readCache(workflowsCache, projectAccountCacheKey(projectId, account), WORKFLOWS_CACHE_TTL_MS)
+  return projectId
+    ? readTtlCache(
+        workflowsCache,
+        projectAccountCacheKey(projectId, account),
+        WORKFLOWS_CACHE_TTL_MS,
+      )
     : undefined;
 }
 
@@ -133,9 +117,11 @@ function cachedRunsFor(
   workflowId: number,
   account: GitHubAccountRef | undefined,
 ): GitHubActionsRun[] | undefined {
-  return account
-    ? readCache(runsCache, workflowCacheKey(projectId, workflowId, account), RUNS_CACHE_TTL_MS)
-    : undefined;
+  return readTtlCache(
+    runsCache,
+    workflowCacheKey(projectId, workflowId, account),
+    RUNS_CACHE_TTL_MS,
+  );
 }
 
 function cachedDefinitionFor(
@@ -144,13 +130,11 @@ function cachedDefinitionFor(
   account: GitHubAccountRef | undefined,
   ref?: string,
 ): GitHubActionsWorkflowDefinition | undefined {
-  return account
-    ? readCache(
-        definitionCache,
-        definitionCacheKey(projectId, workflowId, account, ref),
-        DEFINITION_CACHE_TTL_MS,
-      )
-    : undefined;
+  return readTtlCache(
+    definitionCache,
+    definitionCacheKey(projectId, workflowId, account, ref),
+    DEFINITION_CACHE_TTL_MS,
+  );
 }
 
 /**
@@ -179,8 +163,9 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
   const selectedProjectId = selectedProject?.id;
   const ghAccount = selectedProject?.ghAccount;
   // Seeded from the cross-open cache so a reopen renders the last known list on
-  // its first frame instead of an empty sidebar. Auto-detected data is not
-  // seeded because the effective account is unknown until this load resolves.
+  // its first frame instead of an empty sidebar. Without a selected account the
+  // seed is whatever the host's own pick returned last; workflow and run ids
+  // belong to the repository, so it stays valid if the pick changes.
   const seedWorkflows = cachedWorkflowsFor(selectedProjectId, ghAccount);
   const [workflows, setWorkflows] = useState<GitHubActionsWorkflow[]>(
     seedWorkflows ?? EMPTY_WORKFLOWS,
@@ -230,7 +215,8 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
   const ghAccountKey = `${ghAccount?.host ?? ""}\0${ghAccount?.login ?? ""}`;
   const projectResetKey = `${selectedProjectId ?? ""}\0${props.runId ?? ""}`;
   const workflowsRequestKey = `${selectedProjectId ?? ""}\0${ghAccountKey}\0${workflowRefreshVersion}`;
-  const runsRequestKey = `${selectedProjectId ?? ""}\0${selectedWorkflowId ?? ""}\0${ghAccountKey}\0${runsRefreshVersion}`;
+  const runsDataKey = `${selectedProjectId ?? ""}\0${selectedWorkflowId ?? ""}\0${ghAccountKey}`;
+  const runsRequestKey = `${runsDataKey}\0${runsRefreshVersion}`;
   const definitionRequestKey = `${selectedProjectId ?? ""}\0${selectedWorkflowId ?? ""}\0${ghAccountKey}\0${definitionRef ?? ""}\0${workflowRefreshVersion}`;
   const runDetailsKey = `${selectedProjectId ?? ""}\0${selectedRunId ?? ""}\0${ghAccountKey}\0${runRefreshVersion}`;
   const activeWorkflowsKeyRef = useRef(workflowsRequestKey);
@@ -243,7 +229,8 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
   // extra render out) instead of blanking it before the first paint. Applied
   // during render so the reset never paints a frame with the old project.
   const [prevProjectResetKey, setPrevProjectResetKey] = useState(projectResetKey);
-  if (prevProjectResetKey !== projectResetKey) {
+  const projectChanged = prevProjectResetKey !== projectResetKey;
+  if (projectChanged) {
     setPrevProjectResetKey(projectResetKey);
     const cached = cachedWorkflowsForProject(selectedProjectId);
     setWorkflows(cached ?? EMPTY_WORKFLOWS);
@@ -268,17 +255,20 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
   const [prevGhAccountKey, setPrevGhAccountKey] = useState(ghAccountKey);
   if (prevGhAccountKey !== ghAccountKey) {
     setPrevGhAccountKey(ghAccountKey);
-    setWorkflows(EMPTY_WORKFLOWS);
-    setRuns(EMPTY_RUNS);
-    setSelectedWorkflowId(null);
-    setSelectedRunId(null);
-    setSelectedRunDetails(null);
-    setDefinition(null);
-    setDefinitionRef(undefined);
     setDeleteRun(null);
-    setLoadError(null);
-    setLoadingWorkflows(true);
-    setResolvedAccount(undefined);
+    // A project switch has already reset the view and seeded it for the new account.
+    if (!projectChanged) {
+      setWorkflows(EMPTY_WORKFLOWS);
+      setRuns(EMPTY_RUNS);
+      setSelectedWorkflowId(null);
+      setSelectedRunId(null);
+      setSelectedRunDetails(null);
+      setDefinition(null);
+      setDefinitionRef(undefined);
+      setLoadError(null);
+      setLoadingWorkflows(true);
+      setResolvedAccount(undefined);
+    }
   }
 
   const [prevAccountsProject, setPrevAccountsProject] = useState(selectedProject);
@@ -334,13 +324,11 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
           const activeWorkflows = result.workflows.filter(
             (workflow) => workflow.state.toLowerCase() === "active",
           );
-          if (ghAccount) {
-            writeCache(
-              workflowsCache,
-              projectAccountCacheKey(selectedProject.id, ghAccount),
-              activeWorkflows,
-            );
-          }
+          writeTtlCache(
+            workflowsCache,
+            projectAccountCacheKey(selectedProject.id, ghAccount),
+            activeWorkflows,
+          );
           setWorkflows(activeWorkflows);
           setResolvedAccount(result.account);
           setSelectedWorkflowId((current) =>
@@ -368,16 +356,21 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
   }, [ghAccount, selectedProject, workflowsRequestKey]);
 
   const [prevRunsKey, setPrevRunsKey] = useState<string | null>(null);
+  const [prevRunsDataKey, setPrevRunsDataKey] = useState<string | null>(null);
   if (prevRunsKey !== runsRequestKey) {
     setPrevRunsKey(runsRequestKey);
     if (!selectedProject || !selectedWorkflowId) {
       setRuns(EMPTY_RUNS);
       setLoadingRuns(false);
     } else {
-      setRuns(cachedRunsFor(selectedProject.id, selectedWorkflowId, ghAccount) ?? EMPTY_RUNS);
+      // A refresh keeps the rows on screen, however old their cache entry is.
+      if (prevRunsDataKey !== runsDataKey) {
+        setRuns(cachedRunsFor(selectedProject.id, selectedWorkflowId, ghAccount) ?? EMPTY_RUNS);
+      }
       setLoadingRuns(true);
       setLoadError(null);
     }
+    setPrevRunsDataKey(runsDataKey);
   }
 
   useEffect(() => {
@@ -387,7 +380,6 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
     }
     let cancelled = false;
     const capturedKey = runsRequestKey;
-    const cachedRuns = cachedRunsFor(selectedProject.id, selectedWorkflowId, ghAccount);
     void readBridge()
       .ghListWorkflowRuns({
         projectLocation: selectedProject.location,
@@ -397,13 +389,11 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
       .then(
         (result) => {
           if (cancelled || activeRunsKeyRef.current !== capturedKey) return;
-          if (ghAccount) {
-            writeCache(
-              runsCache,
-              workflowCacheKey(selectedProject.id, selectedWorkflowId, ghAccount),
-              result.runs,
-            );
-          }
+          writeTtlCache(
+            runsCache,
+            workflowCacheKey(selectedProject.id, selectedWorkflowId, ghAccount),
+            result.runs,
+          );
           setRuns(result.runs);
           if (
             dispatchRequestedAt !== null &&
@@ -419,7 +409,6 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
         },
         (error: unknown) => {
           if (cancelled || activeRunsKeyRef.current !== capturedKey) return;
-          if (!cachedRuns) setRuns(EMPTY_RUNS);
           setLoadError(friendlyError(error));
           setLoadingRuns(false);
         },
@@ -468,13 +457,11 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
       .then(
         (result) => {
           if (cancelled || activeDefinitionKeyRef.current !== capturedKey) return;
-          if (ghAccount) {
-            writeCache(
-              definitionCache,
-              definitionCacheKey(selectedProject.id, selectedWorkflowId, ghAccount, definitionRef),
-              result.definition,
-            );
-          }
+          writeTtlCache(
+            definitionCache,
+            definitionCacheKey(selectedProject.id, selectedWorkflowId, ghAccount, definitionRef),
+            result.definition,
+          );
           setDefinition(result.definition);
           setLoadingDefinition(false);
         },
@@ -686,17 +673,18 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
         runId,
         ...(ghAccount ? { ghAccount } : {}),
       });
-      setRuns((current) => {
-        const nextRuns = current.filter((run) => run.id !== runId);
-        if (selectedProjectId && selectedWorkflowId && ghAccount) {
-          writeCache(
-            runsCache,
-            workflowCacheKey(selectedProjectId, selectedWorkflowId, ghAccount),
-            nextRuns,
-          );
-        }
-        return nextRuns;
-      });
+      setRuns((current) => current.filter((run) => run.id !== runId));
+      // By the workflow the run was deleted from: another may be on screen by now.
+      const cachedRuns = selectedWorkflowId
+        ? cachedRunsFor(selectedProject.id, selectedWorkflowId, ghAccount)
+        : undefined;
+      if (selectedWorkflowId && cachedRuns) {
+        writeTtlCache(
+          runsCache,
+          workflowCacheKey(selectedProject.id, selectedWorkflowId, ghAccount),
+          cachedRuns.filter((run) => run.id !== runId),
+        );
+      }
       if (selectedRunId === runId) {
         setSelectedRunId(null);
         setSelectedRunDetails(null);

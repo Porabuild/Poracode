@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use super::*;
 
+const GITHUB_ORIGIN: &str = "https://github.com";
 /// How long an answer, and the list of signed-in accounts, stay in use.
 const SETTLED_TTL: Duration = Duration::from_secs(5 * 60);
 /// The same when an account could not be checked, or none had access.
@@ -210,7 +211,7 @@ impl ForgeService {
                     Ok((repo, _)) => Ok(repo),
                     Err(error) => {
                         if is_refused(&error) {
-                            self.picker.forget(&located.place);
+                            self.forget_gh_choice(&located.place);
                         }
                         Err(error)
                     }
@@ -222,12 +223,28 @@ impl ForgeService {
         // Another account may act only when `gh`'s own lacks access, not when
         // asking failed for another reason.
         let mut default = located.clone();
-        let (writes, unseen) = match self.pin_gh_repository(&mut default) {
+        // Each of these asks GitHub and none needs another's answer. The login
+        // is only asked early, for the common case that names no other account.
+        let (pinned, (mut signed_in, checked_now)) = std::thread::scope(|scope| {
+            let signed_in = scope.spawn(|| self.gh_signed_in(&located.place, false));
+            if located.host == GITHUB_ORIGIN {
+                scope.spawn(|| self.gh_active_login(&located.place, &located.host));
+            }
+            let pinned = self.pin_gh_repository(&mut default);
+            (pinned, signed_in.join().unwrap_or_default())
+        });
+        let (writes, unseen) = match pinned {
             Ok(writes) => (writes, None),
             Err(error) if is_repository_not_found(&error) => (false, Some(error)),
-            Err(error) => return Err(error),
+            Err(error) => {
+                // The early login lookup likely failed alike; the next request asks again.
+                self.forget_active_login(&located.place);
+                return Err(error);
+            }
         };
-        let signed_in = self.gh_signed_in(&located.place, unseen.is_some());
+        if unseen.is_some() && !checked_now {
+            (signed_in, _) = self.gh_signed_in(&located.place, true);
+        }
         let host = if unseen.is_none() {
             default.host_header()
         } else {
@@ -341,8 +358,8 @@ impl ForgeService {
 
     /// The accounts `gh` is signed in to. Asking checks each one online, so
     /// the list is reused while it leaves no choice; a choice needs to know
-    /// which account is active now.
-    fn gh_signed_in(&self, place: &Place, fresh: bool) -> SignedIn {
+    /// which account is active now. Also says whether this call asked.
+    fn gh_signed_in(&self, place: &Place, fresh: bool) -> (SignedIn, bool) {
         let cache = || {
             self.picker
                 .signed_in
@@ -361,13 +378,13 @@ impl ForgeService {
             && !known.offers_choice()
             && at.elapsed() < ttl(known)
         {
-            return known.clone();
+            return (known.clone(), false);
         }
         let Ok(status) = self
             .runtime
             .run(place, &Invocation::new("gh", &["auth", "status"]))
         else {
-            return SignedIn::default();
+            return (SignedIn::default(), true);
         };
         let text = format!("{}\n{}", status.stdout, status.stderr);
         let found = SignedIn {
@@ -378,7 +395,7 @@ impl ForgeService {
         let mut known = cache();
         known.retain(|_, (at, known)| at.elapsed() < ttl(known));
         known.insert(place.clone(), (Instant::now(), found.clone()));
-        found
+        (found, true)
     }
 
     /// The host behind a remote `gh` could not open. An SSH alias is resolved

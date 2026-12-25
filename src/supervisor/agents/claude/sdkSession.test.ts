@@ -1443,7 +1443,7 @@ describe("ClaudeSdkSession", () => {
     expect(args).not.toContain("-l");
     expect(args).not.toContain("-i");
     expect(shellArgs[2]).toContain("exec '/home/demo/.local/bin/claude' 'chat' '--json'");
-    expect(shellArgs[2]).toContain('export PATH="$PORACODE_WSL_0"');
+    expect(shellArgs[2]).toContain('export PORACODE_LINUX_PATH="$PORACODE_WSL_5"');
     expect(shellArgs[2]).not.toContain("LS_COLORS='rs=0");
     const launchEnv = options.env as Record<string, string>;
     expect(launchEnv.WSLENV?.split(":")).toHaveLength(6);

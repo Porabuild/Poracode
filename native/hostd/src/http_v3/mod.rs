@@ -607,7 +607,13 @@ fn map_supervisor_reply_error(method: &str, msg: &str) -> V3Response {
         if let Some(rest) = msg.strip_prefix(code)
             && rest.starts_with(':')
         {
-            return V3Response::error(status, code, msg);
+            // A full limit is worded for the client, which has the code.
+            let shown = if status == 429 {
+                rest[1..].trim_start()
+            } else {
+                msg
+            };
+            return V3Response::error(status, code, shown);
         }
     }
     if (method.starts_with("gh") || method.starts_with("forge"))

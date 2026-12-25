@@ -27,7 +27,7 @@ export function PrDetailHeader() {
         <PrStateMenu />
         <span className="min-w-0 truncate text-xs text-muted">
           {repository ? `${repository} ` : ""}
-          <span className="font-mono">#{scope.prNumber}</span>
+          <span className="tabular-nums">#{scope.prNumber}</span>
         </span>
         {scope.loading && !scope.cached ? (
           <span

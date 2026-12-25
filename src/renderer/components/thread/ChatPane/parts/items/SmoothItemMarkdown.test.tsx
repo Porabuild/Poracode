@@ -1,6 +1,7 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { streamRevealSegmentKey } from "@/renderer/hooks/streamRevealProgress";
+import { type FakeFrameClock, installFakeFrameClock } from "@/renderer/testUtils/fakeFrameClock";
 import { SmoothItemMarkdown } from "./ItemMarkdown";
 
 // Observe actual wrapper/hook display updates without lazy Markdown transforms.
@@ -11,18 +12,10 @@ vi.mock("@/renderer/deferredFeatures", () => ({
 }));
 
 describe("rich chat reveal cadence", () => {
-  let frames: Map<number, FrameRequestCallback>;
-  let nextFrameId: number;
+  let frameClock: FakeFrameClock;
 
   beforeEach(() => {
-    frames = new Map();
-    nextFrameId = 1;
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-      const id = nextFrameId++;
-      frames.set(id, callback);
-      return id;
-    });
-    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    frameClock = installFakeFrameClock();
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       matches: false,
       media: query,
@@ -41,11 +34,7 @@ describe("rich chat reveal cadence", () => {
   });
 
   function frame(now: number) {
-    const pending = [...frames.values()];
-    frames.clear();
-    act(() => {
-      for (const callback of pending) callback(now);
-    });
+    frameClock.flushFrame(now);
   }
 
   it("bounds rich updates at ~18 Hz on a high-refresh display and flushes exact completion", () => {
@@ -75,7 +64,7 @@ describe("rich chat reveal cadence", () => {
     expect(previous.length).toBeLessThan(target.length);
     view.rerender(<SmoothItemMarkdown text={target} isStreaming={false} />);
     expect(view.getByTestId("markdown").textContent).toBe(target);
-    expect(frames.size).toBe(0);
+    expect(frameClock.hasPending()).toBe(false);
   });
 
   it("immediately replaces, shrinks and clears during an active stream", () => {
@@ -85,7 +74,7 @@ describe("rich chat reveal cadence", () => {
     for (const text of ["**Replaced**\n", "**R", ""]) {
       view.rerender(<SmoothItemMarkdown text={text} isStreaming />);
       expect(view.getByTestId("markdown").textContent).toBe(text);
-      expect(frames.size).toBe(0);
+      expect(frameClock.hasPending()).toBe(false);
     }
   });
 
@@ -108,14 +97,14 @@ describe("rich chat reveal cadence", () => {
       <SmoothItemMarkdown text={target} isStreaming initialRevealKey="reduced-initial" />,
     );
     expect(view.getByTestId("markdown").textContent).toBe(target);
-    expect(frames.size).toBe(0);
+    expect(frameClock.hasPending()).toBe(false);
     view.unmount();
     vi.mocked(window.matchMedia).mockRestore();
     const normal = render(<SmoothItemMarkdown text="**A**" isStreaming />);
     normal.rerender(<SmoothItemMarkdown text={"**A**" + " body".repeat(50)} isStreaming />);
-    expect(frames.size).toBe(1);
+    expect(frameClock.frameCount()).toBe(1);
     normal.unmount();
-    expect(frames.size).toBe(0);
+    expect(frameClock.hasPending()).toBe(false);
   });
 
   it("treats a segmented key as painted once the unsuffixed stream key revealed", () => {
@@ -138,6 +127,6 @@ describe("rich chat reveal cadence", () => {
       />,
     );
     expect(segmented.getByTestId("markdown").textContent).toBe("already painted segment");
-    expect(frames.size).toBe(0);
+    expect(frameClock.hasPending()).toBe(false);
   });
 });

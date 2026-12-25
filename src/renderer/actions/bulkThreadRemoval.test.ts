@@ -240,8 +240,9 @@ describe("bulk thread removal over remote hosts", () => {
     );
     await vi.waitFor(() => expect(sendThreadCommand).toHaveBeenCalledTimes(3));
     const rest = sendThreadCommand.mock.calls.find(
-      ([, sent]) => sent.threadId === "t1" && sent.kind === "delete-worktree-group",
+      ([, sent]) => sent.kind === "remove-threads" && sent.threadIds.length === 1,
     );
+    expect(rest?.[1]).toMatchObject({ threadIds: ["t1"], removeOwnedWorktrees: true });
     expect(rest?.[1]).not.toHaveProperty("confirmedRepositoryWork");
     const listed = sendThreadCommand.mock.calls.find(([, sent]) => sent.threadId === "t2");
     expect(listed?.[1]).toMatchObject({
@@ -449,5 +450,25 @@ describe("bulk thread removal over remote hosts", () => {
     await vi.waitFor(() => expect(managedSend).toHaveBeenCalledTimes(2));
     expect(managedSend).toHaveBeenNthCalledWith(1, { kind: "archive", threadId: "m3" });
     expect(managedSend).toHaveBeenNthCalledWith(2, { kind: "archive", threadId: "m4" });
+  });
+
+  it("uses remove-threads with removeOwnedWorktrees for a single remote thread even when its project is unloaded", async () => {
+    noteBulkThreadRemovalCapability("srv-1", true);
+    const archivedWorktreeThread = makeRemoteThread("srv-1", "t1", "/remote/wt-only");
+    useAppStore.setState({
+      projects: [],
+      threads: [{ ...archivedWorktreeThread, archived: true }],
+    });
+
+    deleteThreadsAndOwnedWorktrees([useAppStore.getState().threads[0]!]);
+
+    await vi.waitFor(() => expect(sendThreadCommand).toHaveBeenCalledTimes(1));
+    expect(sendThreadCommand).toHaveBeenCalledWith("srv-1", {
+      kind: "remove-threads",
+      threadId: "t1",
+      threadIds: ["t1"],
+      action: "delete",
+      removeOwnedWorktrees: true,
+    });
   });
 });

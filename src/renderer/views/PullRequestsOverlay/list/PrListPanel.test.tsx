@@ -27,6 +27,7 @@ vi.mock("@/renderer/bridge", () => ({
 }));
 
 import { openPullRequestEntry } from "./openPullRequestEntry";
+import { resetPullRequestListCache } from "./usePullRequestListData";
 import { PrListPanel } from "./PrListPanel";
 
 const windowsProject: Project = {
@@ -75,6 +76,7 @@ function renderPanel(selectedKey: string | null = null) {
 
 describe("PrListPanel", () => {
   beforeEach(() => {
+    resetPullRequestListCache();
     bridge.ghListPullRequests.mockReset().mockImplementation(async ({ projectLocation }) => {
       if (projectLocation.kind === "wsl") throw new Error("WSL GitHub account unavailable");
       return { pullRequests: [summary], viewerLogin: "reviewer" };

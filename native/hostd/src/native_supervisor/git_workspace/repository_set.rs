@@ -482,20 +482,27 @@ impl GitWorkspaceService {
             reason: Some("its uncommitted changes do not fit the base branch".to_owned()),
             detail,
         })?;
-        // Without staged changes Git stages the files that were untracked. One
-        // that the new base has is tracked there and stays so.
-        let untracked = exec_git(
-            target,
-            &[
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "--diff-filter=A",
-                "-z",
-                &changes.index_tree,
-                &changes.files_tree,
-            ],
-        )?;
+        // Git restores staged changes exactly. If it finds none, compared with
+        // either commit, it stages the files that were untracked. One that the
+        // new base has is tracked there and stays so.
+        let commits = [&format!("{head}^{{tree}}"), "HEAD^{tree}"];
+        let trees = exec_git(target, &["rev-parse", commits[0], commits[1]])?;
+        let untracked = if trees.lines().any(|tree| tree == changes.index_tree) {
+            exec_git(
+                target,
+                &[
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                    "--diff-filter=A",
+                    "-z",
+                    &changes.index_tree,
+                    &changes.files_tree,
+                ],
+            )?
+        } else {
+            String::new()
+        };
         if !untracked.is_empty() {
             let options = GitExecOptions {
                 stdin_input: Some(&untracked),

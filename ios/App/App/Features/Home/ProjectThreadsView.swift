@@ -331,6 +331,19 @@ struct ProjectThreadsView: View {
     guard canOperate(threads), let first = threads.first,
       activate(first) != nil
     else { return }
+    let isWindows: Bool
+    if case .windows = project.location {
+      isWindows = true
+    } else {
+      isWindows = false
+    }
+    let linkedIDs = Self.linkedWorktreeThreadIDs(
+      in: session.snapshot?.threads ?? [],
+      projectID: project.id,
+      worktreePath: group.worktreePath,
+      caseInsensitive: isWindows,
+      seedIDs: threads.map(\.id)
+    )
     let target = lifecycle.target
     Task {
       // A worktree of several repositories may hold work that exists nowhere else.
@@ -339,10 +352,44 @@ struct ProjectThreadsView: View {
       lifecycle.deleteWorktreeGroup(
         projectID: project.id,
         worktreePath: group.worktreePath,
-        threadIDs: threads.map(\.id),
+        threadIDs: linkedIDs,
         findings: findings
       )
     }
+  }
+
+  static func normalizeWorktreePathForComparison(_ path: String, caseInsensitive: Bool) -> String {
+    var normalized = path.replacingOccurrences(of: "\\", with: "/")
+    while normalized.hasSuffix("/") {
+      normalized.removeLast()
+    }
+    return caseInsensitive ? normalized.lowercased() : normalized
+  }
+
+  static func linkedWorktreeThreadIDs(
+    in threads: [RemoteThread],
+    projectID: String,
+    worktreePath: String,
+    caseInsensitive: Bool,
+    seedIDs: [String] = []
+  ) -> [String] {
+    var linkedIDs: [String] = []
+    var seen = Set<String>()
+    for id in seedIDs where seen.insert(id).inserted {
+      linkedIDs.append(id)
+    }
+    guard !worktreePath.isEmpty else { return linkedIDs }
+    let targetKey = normalizeWorktreePathForComparison(worktreePath, caseInsensitive: caseInsensitive)
+    for thread in threads where thread.projectId == projectID {
+      guard let candidatePath = thread.worktreePath, !candidatePath.isEmpty else { continue }
+      if normalizeWorktreePathForComparison(candidatePath, caseInsensitive: caseInsensitive)
+        == targetKey,
+        seen.insert(thread.id).inserted
+      {
+        linkedIDs.append(thread.id)
+      }
+    }
+    return linkedIDs
   }
 
   /// Relaunching a thread the user can already see is `thread-start-existing`

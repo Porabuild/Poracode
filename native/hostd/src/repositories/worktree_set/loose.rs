@@ -138,7 +138,8 @@ fn collect_unknown(
             continue;
         }
         let unchanged = match copied.get(&path) {
-            Some(hash) if !folder => *hash == hash_file(&entry.path())?,
+            // A link in place of the copy is a change, wherever it leads.
+            Some(hash) if entry.file_type()?.is_file() => *hash == hash_file(&entry.path())?,
             _ => false,
         };
         if !unchanged {
@@ -173,8 +174,11 @@ pub(super) fn remove_plain_folder(
     refuse_link(&root)?;
     for (name, hash) in copied_files(rows) {
         let path = root.join(&name);
-        let kept = match hash_file(&path) {
-            Ok(now) => now != hash && !changed_copies,
+        let kept = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && !changed_copies => {
+                hash_file(&path).map_err(|error| error.to_string())? != hash
+            }
+            Ok(meta) => meta.is_dir() || !changed_copies,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.to_string()),
         };
@@ -196,6 +200,9 @@ pub(super) fn remove_plain_folder(
     folders.push(String::new());
     for folder in folders {
         let path = root.join(folder);
+        if refuse_link(&path).is_err() {
+            continue;
+        }
         let _ = std::fs::remove_file(path.join(".DS_Store"));
         // Only ever deletes an empty folder.
         let _ = std::fs::remove_dir(path);

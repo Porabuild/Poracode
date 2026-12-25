@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resetDevTerminalStore, useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import type { Project, Thread } from "@/shared/contracts";
+import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import type { WorktreeThreadGroup } from "./groupThreads";
 import { SidebarWorktreeGroup } from "./SidebarWorktreeGroup";
@@ -156,7 +157,10 @@ describe("SidebarWorktreeGroup Git menu", () => {
 });
 
 describe("SidebarWorktreeGroup delete", () => {
-  beforeEach(() => deleteWorktreeGroup.mockReset());
+  beforeEach(() => {
+    deleteWorktreeGroup.mockReset();
+    useAppStore.setState({ threads: [] });
+  });
 
   async function askToDelete() {
     renderGroup([makeThread("t1", "inactive"), makeThread("t2", "inactive")], new Set());
@@ -171,6 +175,26 @@ describe("SidebarWorktreeGroup delete", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
 
     expect(deleteWorktreeGroup).toHaveBeenCalledWith(project.id, worktreePath, ["t1", "t2"], {});
+  });
+
+  it("includes archived siblings on the same worktree when confirming removal", async () => {
+    useAppStore.setState({
+      threads: [
+        makeThread("t1", "inactive"),
+        makeThread("t2", "inactive"),
+        { ...makeThread("t-archived", "inactive"), archived: true },
+      ],
+    });
+    await askToDelete();
+    expect(screen.getByText(/3 linked threads/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    expect(deleteWorktreeGroup).toHaveBeenCalledWith(
+      project.id,
+      worktreePath,
+      ["t1", "t2", "t-archived"],
+      {},
+    );
   });
 
   it("keeps the worktree when the dialog is cancelled", async () => {

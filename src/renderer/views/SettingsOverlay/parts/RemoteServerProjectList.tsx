@@ -1,7 +1,8 @@
-import { Button } from "@heroui/react";
-import { Folder, Plus, X } from "lucide-react";
+import { Folder } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Project } from "@/shared/contracts";
+import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { ToggleSwitch } from "@/renderer/components/common/ToggleSwitch";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import {
   isRemoteProjectSynced,
@@ -24,43 +25,25 @@ function RemoteProjectRow(props: {
 }) {
   const { desktopId, project, isSynced } = props;
   const { t } = useLingui();
+  const projectName = project.name;
   const setRemoteProjectSynced = useRemoteServersStore((s) => s.setRemoteProjectSynced);
-  const toggleLabel = isSynced ? t`Exclude from sync` : t`Include in sync`;
 
   return (
-    <div className="group flex min-h-11 items-center gap-2.5 rounded-xl px-2 py-1.5 transition-colors hover:bg-[var(--row-hover)]">
-      <Folder className={`size-4 shrink-0 ${isSynced ? "text-muted" : "text-muted/40"}`} />
+    <div className="flex items-center gap-3 px-4 py-2.5">
+      <Folder className={`size-4 shrink-0 ${isSynced ? "text-muted" : "text-muted/50"}`} />
       <span className="min-w-0 flex-1">
         <span
-          className={`block truncate text-sm font-medium ${isSynced ? "text-foreground" : "text-muted/60"}`}
+          className={`block truncate text-sm font-medium ${isSynced ? "text-foreground" : "text-muted"}`}
         >
-          {project.name}
+          {projectName}
         </span>
-        <span
-          className={`block truncate font-mono text-[11px] ${isSynced ? "text-muted/65" : "text-muted/40"}`}
-        >
-          {projectPath(project)}
-        </span>
+        <span className="block truncate text-xs text-muted">{projectPath(project)}</span>
       </span>
-      {isSynced ? null : (
-        <span className="shrink-0 rounded-full bg-default-100 px-2 py-0.5 text-[10px] text-muted">
-          <Trans>Not synced</Trans>
-        </span>
-      )}
-      <Button
-        isIconOnly
-        size="sm"
-        variant="ghost"
-        className={`size-7 min-w-0 shrink-0 transition-opacity ${
-          isSynced
-            ? "text-muted opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-danger"
-            : "text-muted hover:text-foreground"
-        }`}
-        aria-label={toggleLabel}
-        onPress={() => setRemoteProjectSynced(desktopId, project.id, !isSynced)}
-      >
-        {isSynced ? <X className="size-3.5" /> : <Plus className="size-3.5" />}
-      </Button>
+      <ToggleSwitch
+        isSelected={isSynced}
+        aria-label={t`Show ${projectName} in sidebar`}
+        onChange={(synced) => setRemoteProjectSynced(desktopId, project.id, synced)}
+      />
     </div>
   );
 }
@@ -80,14 +63,14 @@ export function RemoteServerProjectList(props: {
 
   if (selectable.length === 0) {
     return (
-      <p className="rounded-xl bg-default-50 px-3 py-4 text-center text-xs text-muted">
+      <ContentSurface className="px-4 py-3 text-xs text-muted">
         <Trans>No projects on this server.</Trans>
-      </p>
+      </ContentSurface>
     );
   }
 
   return (
-    <div className="space-y-0.5">
+    <ContentSurface variant="group">
       {selectable.map((project) => (
         <RemoteProjectRow
           key={project.id}
@@ -96,6 +79,6 @@ export function RemoteServerProjectList(props: {
           isSynced={isRemoteProjectSynced(project.id, excluded)}
         />
       ))}
-    </div>
+    </ContentSurface>
   );
 }

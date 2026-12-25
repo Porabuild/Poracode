@@ -60,12 +60,8 @@ impl ThreadSessionService {
 }
 
 impl ThreadSessionInner {
-    /// The note owed with `prompt`. A command keeps its exact text, so the note
-    /// waits for the prompt after it.
-    pub(super) fn take_repository_note(&self, thread_id: &str, prompt: &str) -> Option<String> {
-        if turn_prep::leads_with_command(prompt) {
-            return None;
-        }
+    /// The note owed with the next prompt that can carry it.
+    pub(super) fn take_repository_note(&self, thread_id: &str) -> Option<String> {
         lock_unpoisoned(&self.state)
             .sessions
             .get_mut(thread_id)?

@@ -21,7 +21,9 @@ export function SettingsPage(props: {
       <div
         className={`settings-page__header flex items-center justify-between gap-4 ${description ? "mb-2" : "mb-6"}`}
       >
-        <h1 className="settings-page__title text-lg font-semibold text-foreground">{title}</h1>
+        <h1 className="settings-page__title min-w-0 text-lg break-words font-semibold text-foreground">
+          {title}
+        </h1>
         {actions ? <div className="settings-page__actions shrink-0">{actions}</div> : null}
       </div>
       {description ? (

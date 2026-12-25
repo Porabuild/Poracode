@@ -32,9 +32,9 @@ export function ManagedHostEnvironmentsSection() {
   if (state.status === "failed") {
     return (
       <section className="flex flex-col gap-2" aria-busy={state.retrying}>
-        <h3 className="text-xs font-semibold text-foreground/80">
+        <h2 className="text-sm font-semibold text-foreground">
           <Trans>Host-owned environments</Trans>
-        </h3>
+        </h2>
         <p role="alert" className="text-xs text-danger">
           {state.message}
         </p>

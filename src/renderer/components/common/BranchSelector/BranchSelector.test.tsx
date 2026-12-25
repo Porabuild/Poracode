@@ -4,6 +4,7 @@ import { keyDownAt } from "@/renderer/testUtils/keyboard";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrData } from "@/shared/contracts";
 import { buildBranchNamePrKey } from "@/renderer/state/gitSelectors";
+import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import {
   __reloadKnownRepositoriesForTest,
@@ -39,7 +40,8 @@ vi.mock("@/renderer/actions/threadActions", () => ({
   openNewThreadInWorktree,
 }));
 
-vi.mock("@/renderer/actions/worktreeActions", () => ({
+vi.mock("@/renderer/actions/worktreeActions", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   deleteWorktreeGroup,
 }));
 
@@ -95,6 +97,7 @@ describe("BranchSelector", () => {
     deleteWorktreeGroup.mockReset();
     useBranchListMock.mockReset();
     useBranchListMock.mockReturnValue(emptyBranchList);
+    useAppStore.setState({ projects: [], threads: [] });
     useGitStore.setState({ prData: {} });
   });
 
@@ -128,9 +131,13 @@ describe("BranchSelector", () => {
     });
   });
 
-  it("confirms before removing a worktree branch, then reuses deleteWorktreeGroup", async () => {
+  function mockWorktreeBranchList(
+    worktreePath = "/wt/feature-x",
+    projectLocation: { kind: "posix" | "windows"; path: string } = { kind: "posix", path: "/repo" },
+  ) {
     useBranchListMock.mockReturnValue({
       ...emptyBranchList,
+      projectLocation,
       hasLocal: true,
       items: [
         { type: "header", id: "header-local", name: "Local" },
@@ -141,11 +148,15 @@ describe("BranchSelector", () => {
         },
       ],
       worktreeBranches: new Set(["feature/x"]),
-      branchWorktreePath: new Map([["feature/x", "/wt/feature-x"]]),
+      branchWorktreePath: new Map([["feature/x", worktreePath]]),
       threadsByBranch: new Map([
         ["feature/x", [{ id: "t1", projectId: "project-1", status: "idle", done: false }]],
       ]),
     });
+  }
+
+  it("confirms before removing a worktree branch, then reuses deleteWorktreeGroup", async () => {
+    mockWorktreeBranchList();
 
     render(<BranchSelector projectId="project-1" currentBranch="main" value="main" />);
 
@@ -185,6 +196,47 @@ describe("BranchSelector", () => {
     ).toBeTruthy();
     expect(deleteWorktreeGroup).not.toHaveBeenCalled();
     __reloadKnownRepositoriesForTest({ clear: true });
+  });
+
+  it("includes archived threads linked to the worktree when deleting a worktree branch (including Windows path casing)", async () => {
+    useAppStore.setState({
+      threads: [
+        {
+          id: "t-archived",
+          projectId: "project-1",
+          title: "Archived",
+          agentKind: "claude",
+          config: { model: "default" },
+          status: "inactive",
+          attention: "none",
+          canResumeWithConfig: false,
+          archived: true,
+          done: false,
+          starred: false,
+          createdAt: "2026-08-01T00:00:00.000Z",
+          updatedAt: "2026-08-01T00:00:00.000Z",
+          worktreePath: "c:/wt/Feature-X/",
+          worktreeBranch: "feature/x",
+        },
+      ],
+    });
+    mockWorktreeBranchList("C:\\wt\\feature-x", { kind: "windows", path: "C:\\repo" });
+
+    render(<BranchSelector projectId="project-1" currentBranch="main" value="main" />);
+
+    fireEvent.click(screen.getByLabelText("Select branch"));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete feature/x" }));
+    expect(await screen.findByText(/2 linked threads/i)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+
+    await waitFor(() => {
+      expect(deleteWorktreeGroup).toHaveBeenCalledWith(
+        "project-1",
+        "C:\\wt\\feature-x",
+        ["t1", "t-archived"],
+        {},
+      );
+    });
   });
 
   it("keeps plain branch delete reachable on touch devices", async () => {

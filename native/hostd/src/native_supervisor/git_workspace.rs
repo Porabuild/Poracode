@@ -157,6 +157,7 @@ const HANDLED_METHODS: &[&str] = &[
     "gitUnwatchProject",
     // 5. Project Tree, Search & File I/O
     "listProjectTree",
+    "resolveDistroProjectPath",
     "browseHostDirectory",
     "searchProjectTree",
     "searchProjectFiles",
@@ -467,6 +468,7 @@ mod checkpoints;
 pub(crate) use checkpoints::{checkpoint_ref_name, exclude_pathspec};
 mod dirty_set;
 pub(super) use dirty_set::read_dirty_set;
+mod distro_paths;
 mod exec;
 mod experiments;
 mod files;
@@ -495,6 +497,8 @@ mod worktrees;
 mod wsl_commands;
 
 use super::wsl::{location_unc_path, wsl_drvf_to_windows_path};
+use distro_paths::{ContainedRoot, DistroHost, ResolveError, SystemDistroHost};
+pub(crate) use exec::GIT_MISSING;
 pub(super) use exec::exec_git_untrusted;
 use exec::*;
 pub(crate) use exec::{exec_git_accepted, exec_git_opts, exec_shell_script};
@@ -536,6 +540,8 @@ pub struct GitWorkspaceService {
     #[cfg(windows)]
     removal_worker: Mutex<Option<mpsc::Sender<()>>>,
     helper: Arc<HelperManager>,
+    /// How a WSL project's links are followed.
+    distro: Box<dyn DistroHost>,
     config_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Failed background fetches, by repository and remote.
@@ -564,6 +570,7 @@ impl GitWorkspaceService {
             watches: Mutex::default(),
             repositories: OnceLock::new(),
             helper: HelperManager::new(),
+            distro: Box::new(SystemDistroHost),
             config_locks: Mutex::new(HashMap::new()),
             repo_locks: Mutex::new(HashMap::new()),
             fetch_problems: Mutex::new(HashMap::new()),
@@ -711,6 +718,7 @@ impl GitWorkspaceService {
             "gitUnwatchProject" => self.handle_git_unwatch_project(payload),
             // 5. Project Tree, Search & File I/O
             "listProjectTree" => self.handle_list_project_tree(payload),
+            "resolveDistroProjectPath" => self.handle_resolve_distro_project_path(payload),
             "browseHostDirectory" => self.handle_browse_host_directory(payload),
             "searchProjectTree" => self.handle_search_project_tree(payload),
             "searchProjectFiles" => self.handle_search_project_files(payload),

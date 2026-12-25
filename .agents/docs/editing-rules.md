@@ -148,6 +148,16 @@ useEffect(() => {
 
 If a child needs a store value, the child reads it via a hook. Do not pass `selectedPath`, `openTabs`, `prData`, etc. through three layers of props — every intermediate component re-renders on unrelated changes. Pass only the identifier and stable callbacks; a row that needs to stage, close, or toggle calls the store action directly instead of receiving a stack of handler props.
 
+## Animations, Compositor & High-Refresh-Rate Rules
+
+These rules prevent continuous CPU/GPU/IPC storms on high-refresh-rate displays (240–360 Hz). Background pause rules, tag-name SVG primitive selectors, and inline `<style>` keyframes are checked by `src/renderer/theme/animationPerformanceStyles.test.ts`; component overlay structure is checked by component unit tests.
+
+1. **Preserve visual and fluidity parity.** Foreground appearance and motion fluidity must look the same (or virtually indistinguishable) to users. Validate animation/compositor optimizations before and after side-by-side in a managed session (dark and light themes, 1× and zoomed).
+2. **Keep infinite CSS animations compositor-only (no inner SVG primitives or SVG filter groups).** Never attach an `infinite` CSS animation to an inner SVG primitive (`<path>`, `<rect>`, `<circle>`, `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`, `<g>`) or inside `<filter>` (`<feGaussianBlur>`). Blink cannot promote inner SVG primitives to `cc::Layer`s, so every display refresh forces main-thread style recalc, SVG paint, filter evaluation, and tile uploads to the GPU process. Split animated parts into overlaid root `<svg>` or HTML `<span>` layers that animate only `transform` or `opacity`, or drive low-cadence non-composited sweeps through `src/renderer/thinkingAnimator.ts`.
+3. **Pause every infinite CSS animation when hidden or unfocused.** Pair every `infinite` CSS animation with `html[data-app-hidden]` and `html[data-app-unfocused]` rules setting `animation-play-state: paused;` (or `running, paused;` when paired with a leading one-shot reveal; attributes are toggled by `src/renderer/uiAnimationActivity.ts`). Never use `animation-timing-function: steps(...)` as a background throttle — CSS `steps()` still wakes Chromium's compositor and GPU IPC on every vsync.
+4. **No per-instance inline `<style>` keyframes.** Define `@keyframes` once in a CSS stylesheet (e.g., `src/renderer/styles.css`) or a singleton stylesheet element with `@media (prefers-reduced-motion: reduce)` handling.
+5. **Bound high-frequency streaming React state updates.** Always pass an explicit `minEmitIntervalMs` to `useSmoothStreamedText` (`16` for 60 fps plain previews, `55` for rich markdown, `1_000` for long chunked plain text) so 240–360 Hz displays do not re-render React components hundreds of times per second. `useSmoothStreamedText` sleeps via `setTimeout` between emission slots and stops immediately on catch-up instead of spinning empty `requestAnimationFrame` loops.
+
 ## Renderer Philosophy
 
 - Keep authoritative host behavior out of the renderer; choose its owner using the [architecture placement guide](architecture.md#choosing-where-a-change-belongs). Rendering, interaction, and client-state calculations belong in the client; a hot path alone is not a reason to move them to the supervisor.

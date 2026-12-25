@@ -113,6 +113,8 @@ fn a_rejected_prompt_keeps_the_acp_session() {
 #[test]
 fn a_model_error_keeps_the_pi_session() {
     let cases = r#"
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":%s,"success":true,"data":{"commands":[]}}\n' "$id" ;;
     *'"type":"get_session_stats"'*)
       printf '{"type":"response","id":%s,"success":true,"data":{"sessionId":"s1"}}\n' "$id" ;;
     *'"type":"prompt"'*)
@@ -209,6 +211,8 @@ fn a_bypass_the_agent_has_no_mode_for_is_approved_by_the_host() {
 }
 
 const PI: &str = r#"
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":%s,"success":true,"data":{"commands":[]}}\n' "$id" ;;
     *'"type":"get_session_stats"'*)
       printf '{"type":"response","id":%s,"success":true,"data":{"sessionId":"pi-session"}}\n' "$id" ;;
     *'"type":"set_model"'*|*'"type":"set_thinking_level"'*)

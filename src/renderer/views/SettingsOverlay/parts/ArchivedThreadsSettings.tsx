@@ -8,11 +8,7 @@ import { ConfirmationPopover } from "@/renderer/components/common/ConfirmationPo
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { useAppStore } from "@/renderer/state/appStore";
 import { ThreadProviderIcon } from "@/renderer/components/providers/ThreadProviderIcon";
-import {
-  deleteThreadRecord,
-  deleteThreadsAndOwnedWorktrees,
-  unarchiveThread,
-} from "@/renderer/actions/threadActions";
+import { deleteThreadsAndOwnedWorktrees, unarchiveThread } from "@/renderer/actions/threadActions";
 import { entityHost, type EntityHost } from "@/renderer/state/entityHost";
 import { SettingsPage } from "./SettingsForm";
 import {
@@ -101,12 +97,12 @@ export function ArchivedThreadsSettings(props: ArchivedThreadsScopeProps) {
           row.remoteServerId === selectedMachineId &&
           row.archived,
       );
-    if (current) void deleteThreadRecord(current).catch(() => undefined);
+    if (current) deleteThreadsAndOwnedWorktrees([current]);
   };
   const clearConfirmationBody = clearTarget ? (
     <>
       {t`Permanently delete the selected archive entries from ${clearTarget.label}.`}
-      {!remoteSession && clearTarget.threads.some((thread) => thread.worktreePath) ? (
+      {clearTarget.threads.some((thread) => thread.worktreePath) ? (
         <span className="mt-1 block">
           <Trans>Associated worktrees with no remaining threads will also be removed.</Trans>
         </span>
