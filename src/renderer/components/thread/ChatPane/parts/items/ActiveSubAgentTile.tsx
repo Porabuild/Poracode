@@ -295,11 +295,11 @@ function ActiveAgentSection({
   const isRightCard = placement === "right";
   const hasActive = ids.length > 0;
   const isOlderOnly = isRightCard && !hasActive && olderIds.length > 0;
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(isRightCard && !hasActive);
   const [prevHasActive, setPrevHasActive] = useState(hasActive);
   if (hasActive !== prevHasActive) {
     setPrevHasActive(hasActive);
-    if (hasActive) setCollapsed(false);
+    setCollapsed(isRightCard && !hasActive);
   }
   const isCollapsed = isRightCard && collapsed;
   const completedCount = useAppStore(

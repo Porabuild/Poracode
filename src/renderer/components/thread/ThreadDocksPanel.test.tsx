@@ -369,10 +369,14 @@ describe("ThreadDocksPanel", () => {
       </AppProvider>,
     );
 
-    // Idle finished tasks surface in ThreadDocksPanel (4 inline + More · 1), with no composer bubble.
+    // Idle finished tasks start collapsed in ThreadDocksPanel, reveal 4 inline + More · 1 on expand, and have no composer bubble.
+    const bgRegion = screen.getByRole("region", { name: "Background tasks" });
+    expect(bgRegion).toHaveAttribute("data-collapsed", "true");
+    expect(screen.queryByText("Finished task 1")).not.toBeInTheDocument();
+    expect(container.querySelector('[data-dock-bubble="backgroundTasks"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand background tasks" }));
     expect(screen.getByText("Finished task 1")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "More, 1 task" })).toBeInTheDocument();
-    expect(container.querySelector('[data-dock-bubble="backgroundTasks"]')).toBeNull();
 
     // Mixed: 1 active + 5 finished -> bubble counts only active ("1"); closing while active hides both and recovery restores both.
     act(() => {
@@ -1198,12 +1202,11 @@ describe("ThreadDocksPanel", () => {
     );
 
     expect(container.querySelector('[data-dock-kind="crossagents"]')).not.toBeNull();
-    expect(
-      within(container.querySelector<HTMLElement>('[data-dock-kind="crossagents"]')!).getByRole(
-        "button",
-        { name: "Crossagents" },
-      ),
-    ).toHaveClass("cursor-grab");
+    const crossagentsHeader = within(
+      container.querySelector<HTMLElement>('[data-dock-kind="crossagents"]')!,
+    ).getByRole("button", { name: "Crossagents" });
+    expect(crossagentsHeader).toHaveClass("cursor-grab");
+    expect(crossagentsHeader).toHaveAttribute("aria-expanded", "false");
     expect(
       within(container.querySelector<HTMLElement>('[data-dock-kind="agents"]')!).getByRole(
         "button",
@@ -1211,6 +1214,7 @@ describe("ThreadDocksPanel", () => {
       ),
     ).toHaveClass("cursor-grab");
 
+    fireEvent.click(crossagentsHeader);
     fireEvent.click(screen.getByRole("button", { name: "Remove Settled crossagent from panel" }));
 
     expect(container.querySelector('[data-dock-kind="crossagents"]')).toBeNull();
@@ -1329,9 +1333,13 @@ describe("ThreadDocksPanel", () => {
       </AppProvider>,
     );
 
-    // Settled runs remain visible in ThreadDocksPanel, but no composer bubble appears while idle.
-    expect(screen.getByText("Done sub 1")).toBeInTheDocument();
-    expect(screen.getByText("Done crew 1")).toBeInTheDocument();
+    // Settled runs start collapsed in ThreadDocksPanel, and no composer bubble appears while idle.
+    const subagentsHeader = screen.getByRole("button", { name: "Subagents" });
+    const crossagentsHeader = screen.getByRole("button", { name: "Crossagents" });
+    expect(subagentsHeader).toHaveAttribute("aria-expanded", "false");
+    expect(crossagentsHeader).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Done sub 1")).not.toBeInTheDocument();
+    expect(screen.queryByText("Done crew 1")).not.toBeInTheDocument();
     expect(container.querySelector('[data-dock-bubble="agents"]')).toBeNull();
 
     // Mixed active (1 subagent + 1 crossagent/crew) + 3 settled: bubble shows working count "2" with animated icon.
@@ -1370,7 +1378,7 @@ describe("ThreadDocksPanel", () => {
     });
     expect(container.querySelector('[data-dock-bubble="agents"]')).toHaveTextContent("1");
 
-    // Completing the remaining active run removes the bubble while ThreadDocksPanel keeps settled runs.
+    // Completing the remaining active run removes the bubble and auto-collapses both settled cards.
     const allSettled = [
       ...settledOnly,
       makeSub("sub-live-1", "Live sub 1", false),
@@ -1386,6 +1394,15 @@ describe("ThreadDocksPanel", () => {
       });
     });
     expect(container.querySelector('[data-dock-bubble="agents"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "Subagents" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.getByRole("button", { name: "Crossagents" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Crossagents" }));
     expect(screen.getByText("Live crew 1")).toBeInTheDocument();
   });
 

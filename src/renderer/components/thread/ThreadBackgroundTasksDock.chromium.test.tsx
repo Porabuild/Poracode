@@ -283,6 +283,8 @@ describe("ThreadBackgroundTasksDock Chromium layout", () => {
 
       const region = screen.getByRole("region", { name: "Background tasks" });
       expect(region.textContent).toContain("14");
+      expect(region.getAttribute("data-collapsed")).toBe("true");
+      fireEvent.click(screen.getByRole("button", { name: "Expand background tasks" }));
       const moreButton = screen.getByRole("button", { name: "More, 10 tasks" });
       fireEvent.click(moreButton);
       expect(screen.getByText(/finished-worker-14\.mjs/)).toBeInTheDocument();
@@ -302,6 +304,16 @@ describe("ThreadBackgroundTasksDock Chromium layout", () => {
       expect(olderButton).toBeInTheDocument();
       fireEvent.click(olderButton);
       expect(screen.getByText(/finished-worker-1\.mjs/)).toBeInTheDocument();
+
+      // Finishing the last active task auto-collapses the card back to its header.
+      useAppStore.getState().applyRuntimeEvent("thread-finished-layout", {
+        type: "background_tasks.changed",
+        threadId: "thread-finished-layout",
+        tasks: [],
+      });
+      await waitFor(() => {
+        expect(region.getAttribute("data-collapsed")).toBe("true");
+      });
     } finally {
       useSharedSettings.setState({ themeMode: previousThemeMode });
     }
