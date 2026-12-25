@@ -82,6 +82,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useRemoteServersStore.setState({ servers: [], runtime: {} });
 });
 
 describe("ProviderUsageRail header alignment", () => {
