@@ -1356,6 +1356,183 @@ mod housekeeping_tests {
             HousekeepingReport::default()
         );
     }
+
+    fn archived_in_worktree(at: u64, path: &str, branch: &str) -> Value {
+        json!({
+            "archived": true,
+            "archivedAt": format_iso_ms(at),
+            "worktreePath": path,
+            "worktreeBranch": branch,
+        })
+    }
+
+    fn worktrees_reply(extra: &[(&str, &str)]) -> Value {
+        let mut worktrees = vec![json!({ "path": "/tmp/p", "branch": "main", "isMain": true })];
+        for (path, branch) in extra {
+            worktrees.push(json!({ "path": path, "branch": branch, "isMain": false }));
+        }
+        json!({ "worktrees": worktrees })
+    }
+
+    #[test]
+    fn purging_last_archived_thread_removes_owned_worktree_and_branch() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        let wt_path = "/tmp/p-wt-sole";
+        thread(
+            &svc,
+            "sole",
+            archived_in_worktree(NOW - 60 * DAY, wt_path, "feat/sole"),
+        );
+
+        let calls = std::cell::RefCell::new(Vec::<(String, Value)>::new());
+        let supervisor = |method: &str, payload: Value| {
+            calls.borrow_mut().push((method.to_owned(), payload));
+            let reply = match method {
+                "gitListWorktrees" => worktrees_reply(&[(wt_path, "feat/sole")]),
+                _ => Value::Null,
+            };
+            Some(Ok(reply))
+        };
+
+        let report = svc
+            .run_thread_housekeeping_with(NOW, &|_| Ok(true), &supervisor, &|_, _| Ok(()))
+            .expect("sweep");
+        assert_eq!(report.purged, ["sole"]);
+        assert!(remaining(&svc).is_empty());
+
+        let methods: Vec<String> = calls
+            .borrow()
+            .iter()
+            .map(|(method, _)| method.clone())
+            .collect();
+        assert!(methods.contains(&"gitRemoveWorktree".to_owned()));
+        assert!(methods.contains(&"gitDeleteBranch".to_owned()));
+        let remove_payload = calls
+            .borrow()
+            .iter()
+            .find(|(method, _)| method == "gitRemoveWorktree")
+            .map(|(_, payload)| payload.clone())
+            .expect("gitRemoveWorktree payload");
+        assert_eq!(remove_payload["path"], wt_path);
+        assert_eq!(remove_payload["expectedBranch"], "feat/sole");
+    }
+
+    #[test]
+    fn purging_archived_thread_keeps_shared_worktree_until_last_owner_is_purged() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        let shared_wt = "/tmp/p-wt-shared";
+        let both_due_wt = "/tmp/p-wt-both-due";
+        thread(
+            &svc,
+            "shared-due",
+            archived_in_worktree(NOW - 60 * DAY, shared_wt, "feat/shared"),
+        );
+        thread(
+            &svc,
+            "shared-fresh",
+            archived_in_worktree(NOW - 5 * DAY, shared_wt, "feat/shared"),
+        );
+        thread(
+            &svc,
+            "both-1",
+            archived_in_worktree(NOW - 60 * DAY, both_due_wt, "feat/both"),
+        );
+        thread(
+            &svc,
+            "both-2",
+            archived_in_worktree(NOW - 60 * DAY, both_due_wt, "feat/both"),
+        );
+
+        let removed_paths = std::cell::RefCell::new(Vec::<String>::new());
+        let supervisor = |method: &str, payload: Value| {
+            if method == "gitRemoveWorktree"
+                && let Some(path) = payload["path"].as_str()
+            {
+                removed_paths.borrow_mut().push(path.to_owned());
+            }
+            let reply = match method {
+                "gitListWorktrees" => {
+                    worktrees_reply(&[(shared_wt, "feat/shared"), (both_due_wt, "feat/both")])
+                }
+                _ => Value::Null,
+            };
+            Some(Ok(reply))
+        };
+
+        let report = svc
+            .run_thread_housekeeping_with(NOW, &|_| Ok(true), &supervisor, &|_, _| Ok(()))
+            .expect("sweep");
+        assert_eq!(report.purged.len(), 3);
+        assert_eq!(remaining(&svc), ["shared-fresh"]);
+        assert_eq!(removed_paths.into_inner(), [both_due_wt]);
+    }
+
+    #[test]
+    fn unarchiving_during_close_skips_worktree_removal() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        let wt_path = "/tmp/p-wt-unarchived";
+        thread(
+            &svc,
+            "old",
+            archived_in_worktree(NOW - 60 * DAY, wt_path, "feat/old"),
+        );
+
+        let removed = std::cell::Cell::new(false);
+        let supervisor = |method: &str, _: Value| {
+            if method == "gitRemoveWorktree" {
+                removed.set(true);
+            }
+            Some(Ok(Value::Null))
+        };
+
+        let report = svc
+            .run_thread_housekeeping_with(
+                NOW,
+                &|id| {
+                    thread(&svc, id, json!({"archived": false}));
+                    Ok(true)
+                },
+                &supervisor,
+                &|_, _| Ok(()),
+            )
+            .expect("sweep");
+        assert!(report.purged.is_empty());
+        assert!(!removed.get());
+        assert_eq!(remaining(&svc), ["old"]);
+    }
+
+    #[test]
+    fn failed_worktree_removal_keeps_archived_row_for_retry() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        let wt_path = "/tmp/p-wt-locked";
+        thread(
+            &svc,
+            "locked",
+            archived_in_worktree(NOW - 60 * DAY, wt_path, "feat/locked"),
+        );
+
+        let supervisor = |method: &str, _: Value| {
+            Some(match method {
+                "gitListWorktrees" => Ok(worktrees_reply(&[(wt_path, "feat/locked")])),
+                "gitRemoveWorktree" => Err(crate::command::CommandError::new(
+                    500,
+                    "supervisor_error",
+                    "directory locked",
+                )),
+                _ => Ok(Value::Null),
+            })
+        };
+
+        let report = svc
+            .run_thread_housekeeping_with(NOW, &|_| Ok(true), &supervisor, &|_, _| Ok(()))
+            .expect("sweep");
+        assert!(report.purged.is_empty());
+        assert_eq!(remaining(&svc), ["locked"]);
+    }
 }
 
 #[test]

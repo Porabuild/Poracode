@@ -2108,6 +2108,10 @@ msgstr "Tất cả ghi chú phát hành"
 msgid "All sources"
 msgstr "Tất cả nguồn"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "All threads and their worktrees will be permanently deleted."
+msgstr "Tất cả luồng và worktree của chúng sẽ bị xóa vĩnh viễn."
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 msgid "All threads in Done will be archived."
 msgstr "Tất cả luồng trong mục Xong sẽ được lưu trữ."
@@ -2115,6 +2119,10 @@ msgstr "Tất cả luồng trong mục Xong sẽ được lưu trữ."
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 msgid "All threads in Done will be permanently deleted."
 msgstr "Tất cả luồng trong mục Xong sẽ bị xóa vĩnh viễn."
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "All threads in this group will be permanently deleted."
+msgstr "Tất cả luồng trong nhóm này sẽ bị xóa vĩnh viễn."
 
 #: src/renderer/components/workspace/workspaceMenuItems.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
@@ -6283,6 +6291,7 @@ msgstr "Giao việc cho các tác nhân AI khác."
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
@@ -6413,6 +6422,10 @@ msgstr "Xóa chủ đề"
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Delete Thread"
 msgstr "Xóa chủ đề"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "Delete thread group?"
+msgstr "Xóa nhóm luồng?"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
 msgid "Delete thread?"
@@ -21105,6 +21118,7 @@ msgstr "Không thể dùng tên nhánh của luồng trên máy này."
 msgid "The thread's host is not connected."
 msgstr "Máy chủ của luồng chưa được kết nối."
 
+#: src/renderer/actions/worktreeActions.ts
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The threads linked to this worktree changed. Refresh and try again."
 msgstr "Các luồng liên kết với worktree này đã thay đổi. Hãy làm mới và thử lại."

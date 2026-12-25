@@ -144,9 +144,13 @@ impl ThreadCommands<'_> {
     }
 
     fn op(&self, name: &str, input: &Value) -> Outcome<Value> {
-        self.db
-            .execute_op(name, input)
-            .map_err(|error| CommandError::database(error.message))
+        self.db.execute_op(name, input).map_err(|error| {
+            if error.code == "thread_removal_in_progress" {
+                removal_in_progress()
+            } else {
+                CommandError::database(error.message)
+            }
+        })
     }
 
     fn thread(&self, id: &str) -> Outcome<Value> {
@@ -201,6 +205,26 @@ pub(crate) fn publish_threads_changed<Id: serde::Serialize>(
 
 fn thread_not_found() -> CommandError {
     CommandError::new(404, "thread_not_found", "Thread not found.")
+}
+
+fn removal_in_progress() -> CommandError {
+    CommandError::new(
+        409,
+        "thread_removal_in_progress",
+        "Thread removal is in progress.",
+    )
+}
+
+/// Runs a worktree lifecycle script through the native supervisor terminal.
+pub(crate) fn run_worktree_script(
+    native: Option<&crate::native_supervisor::NativeSupervisor>,
+    location: &Value,
+    script: &str,
+) -> Result<(), String> {
+    match native {
+        Some(native) => native.terminal().run_script(location, script),
+        None => Err("Supervisor is not available.".to_owned()),
+    }
 }
 
 fn checkout_conflict(message: &str) -> CommandError {

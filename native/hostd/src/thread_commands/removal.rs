@@ -142,13 +142,9 @@ impl ThreadCommands<'_> {
         remove: impl FnOnce() -> Outcome<()>,
     ) -> Outcome<()> {
         let removals = self.db.removals();
-        let removing = removals.remove_threads(thread_ids).ok_or_else(|| {
-            CommandError::new(
-                409,
-                "thread_removal_in_progress",
-                "Thread removal is in progress.",
-            )
-        })?;
+        let removing = removals
+            .remove_threads(thread_ids)
+            .ok_or_else(removal_in_progress)?;
         let result = remove();
         drop(removing);
         if result.is_err() {
@@ -172,6 +168,35 @@ impl ThreadCommands<'_> {
             self.delete_row(id)?;
         }
         Ok(())
+    }
+
+    /// Removes the thread's worktree when it is the last linked thread on that
+    /// checkout. Caller holds the removal claim on `thread_id` and has stopped
+    /// its runtime.
+    pub(crate) fn remove_owned_worktree(&self, thread_id: &str) -> Outcome<()> {
+        let row = self.op("read_thread", &json!({ "id": thread_id }))?;
+        let (Some(project_id), Some(path)) = (
+            row["projectId"].as_str().map(str::to_owned),
+            row["worktreePath"]
+                .as_str()
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned),
+        ) else {
+            return Ok(());
+        };
+        let linked = self.linked_threads(&project_id, std::slice::from_ref(&path))?;
+        let is_sole_owner = linked.len() == 1 && linked[0]["id"].as_str() == Some(thread_id);
+        if !is_sole_owner {
+            return Ok(());
+        }
+        let ids = [thread_id.to_owned()];
+        self.refuse_running_revert(&ids)?;
+        match self.remove_worktree(&project_id, &path, &ids) {
+            Ok(()) => Ok(()),
+            // A sibling attached concurrently or the project row is already gone.
+            Err(error) if error.code == "worktree_threads_changed" || error.status == 404 => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Whether deleting `branch` could lose commits its pull request still

@@ -32,7 +32,7 @@ import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { selectPullRequestsOverlayVisible, usePanelStore } from "@/renderer/state/panelStore";
 
 import { resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
-import { deleteWorktreeGroup } from "@/renderer/actions/worktreeActions";
+import { deleteWorktreeGroup, linkedWorktreeThreadIds } from "@/renderer/actions/worktreeActions";
 
 import { readBridge } from "@/renderer/bridge";
 import { Button } from "@/renderer/components/common/Button";
@@ -205,12 +205,14 @@ export function AppOverlays() {
                             usePanelStore.getState().setGitOverlayOpen(false);
                             usePanelStore.getState().setGitReviewContext(null);
                             if (wtPath) {
-                              const siblings = allThreads.filter((t) => t.worktreePath === wtPath);
-                              deleteWorktreeGroup(
+                              const siblingIds = linkedWorktreeThreadIds(
+                                allThreads,
                                 gitReviewProject.id,
                                 wtPath,
-                                siblings.map((sibling) => sibling.id),
+                                [],
+                                gitReviewProject.location.kind === "windows",
                               );
+                              deleteWorktreeGroup(gitReviewProject.id, wtPath, siblingIds);
                             }
                           },
                         }),
