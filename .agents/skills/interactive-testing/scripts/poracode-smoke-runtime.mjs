@@ -15,13 +15,14 @@ import {
 } from "./smoke-runtime-files.mjs";
 
 const execute = promisify(execFile);
-const SOURCE_PATHS = [
+export const SOURCE_PATHS = Object.freeze([
   "src",
   "packages",
   "resources",
   "build",
   "native",
   "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json",
+  "protocol/remote/v3/generated/ir.json",
   "scripts",
   "package.json",
   "bun.lock",
@@ -34,7 +35,7 @@ const SOURCE_PATHS = [
   "index.html",
   "public",
   ".agents/skills/interactive-testing",
-];
+]);
 
 /** Test files never reach the built app, so editing one does not make a session stale. */
 const TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/u;
@@ -109,7 +110,7 @@ export async function prepareSmokeRuntime({
   return runtime;
 }
 
-async function sourceFiles(repoRoot) {
+export async function sourceFiles(repoRoot) {
   const { stdout: listed } = await execute(
     "git",
     ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...SOURCE_PATHS],
