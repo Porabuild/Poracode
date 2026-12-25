@@ -13,25 +13,11 @@ import {
 import { runtimeWindowPageCursor } from "./runtimeHistoryPaging";
 import { toRuntimeChatItem, type RuntimeChatItem } from "./slices/runtimeEventSlice";
 import {
+  isHistoryIndexItem,
+  overlayRuntimeItems,
   useThreadHistoryIndexStore,
   type ThreadHistoryIndexEntry,
 } from "./threadHistoryIndexStore";
-
-const RELEVANT_TYPES = new Set<string>([
-  "user_message",
-  "assistant_message",
-  "image_view",
-  "tool_call",
-  "mcp_tool_call",
-  "dynamic_tool_call",
-  "command_execution",
-  "file_change",
-  "web_search",
-]);
-
-function isRelevantItem(item: RuntimeChatItem): boolean {
-  return !item.parentItemId && RELEVANT_TYPES.has(item.type);
-}
 
 export function currentThreadHistoryIndexEntry(
   threadId: string,
@@ -66,6 +52,10 @@ export function loadThreadHistoryIndex(threadId: string): Promise<void> {
       if (pending?.generation === generation) return pending.promise;
     }
   }
+  // Nothing to walk yet. Registering this as in flight would make the request
+  // that follows once the position is known join an empty load.
+  if (!boundary.unlocatedControl && runtimeWindowPageCursor(threadId) === undefined)
+    return Promise.resolve();
   // Failed (or generation-mismatched) entries retry from scratch.
   inFlightIndexLoads.get(threadId)?.controller.abort();
   const controller = new AbortController();
@@ -95,11 +85,25 @@ async function walkThreadHistoryIndex(
   const isSuperseded = (): boolean =>
     signal.aborted ||
     !isRuntimeHistoryBoundaryCurrent(threadId, boundary, generation) ||
-    currentThreadHistoryIndexEntry(threadId) !== lastEntry;
+    (currentThreadHistoryIndexEntry(threadId) !== lastEntry && !ownsCurrentEntry());
+  // Rows trimmed from the live window mid-walk replace the entry this walk
+  // published, which does not supersede it.
+  const ownsCurrentEntry = (): boolean =>
+    currentThreadHistoryIndexEntry(threadId)?.walk === controller;
 
-  const publish = (entry: ThreadHistoryIndexEntry): void => {
-    useThreadHistoryIndexStore.getState().setThreadHistoryIndexEntry(threadId, entry);
-    lastEntry = entry;
+  const publish = (entry: Omit<ThreadHistoryIndexEntry, "walk" | "trimmed">): void => {
+    // Retrying a failed walk of the same history keeps its trimmed rows too.
+    const current = currentThreadHistoryIndexEntry(threadId);
+    const trimmed =
+      current?.boundary === boundary && current.generation === generation
+        ? current.trimmed
+        : undefined;
+    lastEntry = {
+      ...entry,
+      walk: controller,
+      ...(trimmed ? { trimmed, items: overlayRuntimeItems(entry.items, trimmed) } : {}),
+    };
+    useThreadHistoryIndexStore.getState().setThreadHistoryIndexEntry(threadId, lastEntry);
   };
 
   const chunks: RuntimeChatItem[][] = [];
@@ -156,7 +160,7 @@ async function walkThreadHistoryIndex(
       const converted = compactRuntimeItemsForHydration(page.items.map(toRuntimeChatItem));
       const fresh: RuntimeChatItem[] = [];
       for (const item of converted) {
-        if (!isRelevantItem(item)) continue;
+        if (!isHistoryIndexItem(item)) continue;
         if (seen.has(item.id)) continue;
         fresh.push(item);
       }

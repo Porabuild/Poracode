@@ -30,6 +30,7 @@ import { forgetThreadHistoryIndex } from "./threadHistoryIndexStore";
 import {
   isRuntimeHistoryAnchor,
   isRuntimeHistoryBoundaryCurrent,
+  notifyRuntimeHistoryBoundaryChanged,
   observeRuntimeHistoryGoalEra,
   runtimeHistoryBoundary,
   type RuntimeHistoryBoundary,
@@ -179,6 +180,7 @@ export function seedOlderThreadRuntimeItemsCursor(
       : currentCursor === null
         ? null
         : Math.min(currentCursor, cursor);
+  notifyRuntimeHistoryBoundaryChanged();
 }
 
 export function hasHydratedThreadRuntimeItems(threadId: string): boolean {
@@ -607,6 +609,7 @@ async function hydrateThreadRuntimeItemsFromDb(
       // lose. A later pass/pin fills the empty transcript when it is created.
       if (request.beforeInstall && !request.beforeInstall()) return false;
       runtimeHistoryBoundary(threadId).cursor = null;
+      notifyRuntimeHistoryBoundaryChanged();
       return true;
     }
     if (outcome.kind === "stale") return false;
@@ -715,6 +718,7 @@ function installHydrationResults(
 
   if (itemsResult.status === "fulfilled") {
     runtimeHistoryBoundary(threadId).cursor = itemsResult.value.nextCursor;
+    notifyRuntimeHistoryBoundaryChanged();
   }
   if (itemsResult.status === "fulfilled" && itemsResult.value.items.length > 0) {
     installHydratedRuntimeItems(threadId, itemsResult.value.items, itemsResult.value.nextCursor, {
