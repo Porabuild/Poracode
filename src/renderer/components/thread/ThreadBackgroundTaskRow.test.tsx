@@ -926,6 +926,12 @@ describe("background task row", () => {
       await Promise.resolve();
     });
 
+    // The idle finished card auto-collapsed once the last active task finished; expand it to inspect the row.
+    expect(screen.getByRole("region", { name: "Background tasks" })).toHaveAttribute(
+      "data-collapsed",
+      "true",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Expand background tasks" }));
     fireEvent.click(screen.getByRole("button", { name: "Start admin UI" }));
     expect(screen.getByText("late resolved output")).toBeInTheDocument();
     expect(invoke).toHaveBeenCalledTimes(1);
