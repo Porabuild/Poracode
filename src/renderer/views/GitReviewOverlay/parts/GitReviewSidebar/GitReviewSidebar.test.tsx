@@ -189,7 +189,15 @@ vi.mock("@heroui/react", () => {
   });
 
   const Popover = Object.assign(Wrapper, {
-    Trigger: Wrapper,
+    Trigger: (props: { children?: ReactNode; "aria-label"?: string; className?: string }) => (
+      <div
+        role={props["aria-label"] ? "button" : undefined}
+        aria-label={props["aria-label"]}
+        className={props.className}
+      >
+        {props.children}
+      </div>
+    ),
     Content: Wrapper,
     Dialog: Wrapper,
     Heading: Wrapper,
@@ -1858,7 +1866,8 @@ describe("GitReviewSidebar", () => {
       />,
     );
 
-    expect(screen.getByText("Queued #2")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Queued #2" })).toBeInTheDocument();
+    expect(screen.getByText("#2")).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Remove from merge queue" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Update branch" })).not.toBeInTheDocument();
 

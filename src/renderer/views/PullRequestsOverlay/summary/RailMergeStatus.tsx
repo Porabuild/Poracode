@@ -1,26 +1,18 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { usePrMergeReadiness } from "@/renderer/hooks/usePrMergeReadiness";
-import { normalizeMergeQueueRemovalReason, PR_TONE_BG_CLASS } from "@/renderer/utils/prStatus";
+import {
+  formatMergeQueueEta,
+  getMergeQueueRemovalMessage,
+  getMergeQueueStateMessage,
+  PR_TONE_BG_CLASS,
+} from "@/renderer/utils/prStatus";
 import { usePrDetailScope } from "../detail/prDetailScope";
 import { RailSection } from "./RailSection";
 
-function formatEta(seconds: number, locale: string): string {
-  const unit = (value: number, name: "second" | "minute" | "hour") =>
-    new Intl.NumberFormat(locale, { style: "unit", unit: name, unitDisplay: "narrow" }).format(
-      value,
-    );
-  if (seconds < 60) return unit(Math.max(1, Math.round(seconds)), "second");
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return unit(minutes, "minute");
-  const rem = minutes % 60;
-  const hours = unit(Math.floor(minutes / 60), "hour");
-  return rem > 0 ? `${hours} ${unit(rem, "minute")}` : hours;
-}
-
 /** Read-only merge readiness; the merge action itself lives in the header. */
 export function RailMergeStatus() {
-  const { i18n } = useLingui();
+  const { i18n, t } = useLingui();
   const scope = usePrDetailScope();
   const readiness = usePrMergeReadiness(scope.prKey, scope.cacheKey, scope.projectId);
   const { isInMergeQueue, mergeQueue, mergeQueueRemoval } = readiness;
@@ -48,37 +40,17 @@ export function RailMergeStatus() {
       )}
       {isInMergeQueue && mergeQueue ? (
         <div className="flex flex-col gap-0.5 text-[11px] leading-snug text-muted">
-          {mergeQueue.state ? (
-            <p>
-              {mergeQueue.state === "awaiting-checks" || mergeQueue.state === "awaiting_checks" ? (
-                <Trans>Waiting for merge queue checks.</Trans>
-              ) : mergeQueue.state === "mergeable" ? (
-                <Trans>Ready to merge from queue.</Trans>
-              ) : mergeQueue.state === "locked" ? (
-                <Trans>Queue entry locked while merging.</Trans>
-              ) : mergeQueue.state === "unmergeable" ? (
-                <Trans>Queue entry cannot be merged.</Trans>
-              ) : (
-                <Trans>Queued for merge.</Trans>
-              )}
-            </p>
-          ) : null}
+          {mergeQueue.state ? <p>{t(getMergeQueueStateMessage(mergeQueue.state))}</p> : null}
           {mergeQueue.estimatedTimeToMerge && mergeQueue.estimatedTimeToMerge > 0 ? (
             <p className="tabular-nums">
-              <Trans>ETA {formatEta(mergeQueue.estimatedTimeToMerge, i18n.locale)}</Trans>
+              <Trans>ETA {formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)}</Trans>
             </p>
           ) : null}
         </div>
       ) : null}
       {!isInMergeQueue && mergeQueueRemoval ? (
         <p className="text-[11px] leading-snug text-warning">
-          {normalizeMergeQueueRemovalReason(mergeQueueRemoval.reason) === "checks-failed" ? (
-            <Trans>Removed from merge queue: checks failed.</Trans>
-          ) : normalizeMergeQueueRemovalReason(mergeQueueRemoval.reason) === "merge-conflict" ? (
-            <Trans>Removed from merge queue: merge conflict.</Trans>
-          ) : (
-            <Trans>Removed from merge queue.</Trans>
-          )}
+          {t(getMergeQueueRemovalMessage(mergeQueueRemoval.reason, "sentence"))}
         </p>
       ) : null}
       {!isInMergeQueue && readiness.blockReason ? (

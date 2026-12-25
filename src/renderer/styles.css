@@ -3361,13 +3361,15 @@ html[data-visual-keyboard-open] .m-git-stack-layers {
   display: none;
 }
 
-/* Keep the inline stack toggle small while giving touch a full-size target. */
-html[data-coarse-input] .m-git-stack-toggle {
+/* Keep compact git header/stack toggles small while giving touch a full-size target. */
+html[data-coarse-input] .m-git-stack-toggle,
+html[data-coarse-input] .m-git-status-toggle {
   position: relative;
   z-index: 1;
 }
 
-html[data-coarse-input] .m-git-stack-toggle::after {
+html[data-coarse-input] .m-git-stack-toggle::after,
+html[data-coarse-input] .m-git-status-toggle::after {
   position: absolute;
   inset: -0.625rem -0.5rem;
   content: "";
