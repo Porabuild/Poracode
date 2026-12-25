@@ -133,6 +133,20 @@ Those hosts also stored a run `result` of only `version`, `unread` and
 `archivedAt` from the moment the run started. The run reader completes such a
 row from its status (a running one reads as no result), so no rows are rewritten.
 
+`automation.action` (`agent`/`shell`) and `automation.endsAt` are optional keys
+inside the existing version 1 `automation` JSON, so saved rows need no migration
+and protocol 17 stays. Hosts advertise `capabilities.automationOptions` v1 and
+clients hide both controls without it, because an older host drops the keys. An
+update that omits a key keeps the saved value, which protects automations edited
+by an older client. A shell row carries the agent kind `shell`, which no provider
+has: after a downgrade its launch fails instead of prompting an agent with the
+command.
+
+The shared event stream carries `schedule-upserted`, `schedule-deleted` and
+`schedule-run-updated`; the client copy of an upsert holds only the schedule id.
+Every shipped client already handles these types and ignores unknown ones, so
+they need no capability.
+
 Early native hosts could save a Windows project path with the `\\?\` prefix that
 `canonicalize` returns. `repair_project_paths` removes it from drive and UNC
 paths in `projects.location_path` at the same point. Ids and threads stay, a row

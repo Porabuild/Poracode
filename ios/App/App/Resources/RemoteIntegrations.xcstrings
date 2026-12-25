@@ -3908,79 +3908,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Schedules"
+            "value": "Automations"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zeitpläne"
+            "value": "Automatisierungen"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Programaciones"
+            "value": "Automatizaciones"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Planifications"
+            "value": "Automatisations"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "スケジュール"
+            "value": "オートメーション"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "일정"
+            "value": "자동화"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Harmonogramy"
+            "value": "Automatyzacje"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agendamentos"
+            "value": "Automações"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Расписания"
+            "value": "Автоматизации"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zamanlamalar"
+            "value": "Otomasyonlar"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Розклади"
+            "value": "Автоматизації"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lịch biểu"
+            "value": "Tác vụ tự động"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "计划任务"
+            "value": "自动化"
           }
         }
       }
@@ -4405,79 +4405,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Create this schedule?"
+            "value": "Create this automation?"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diesen Zeitplan erstellen?"
+            "value": "Diese Automatisierung erstellen?"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "¿Crear esta programación?"
+            "value": "¿Crear esta automatización?"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Créer cette planification ?"
+            "value": "Créer cette automatisation ?"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このスケジュールを作成しますか？"
+            "value": "このオートメーションを作成しますか？"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 일정을 생성할까요?"
+            "value": "이 자동화를 만들까요?"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Utworzyć ten harmonogram?"
+            "value": "Utworzyć tę automatyzację?"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Criar este agendamento?"
+            "value": "Criar esta automação?"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Создать это расписание?"
+            "value": "Создать эту автоматизацию?"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bu zamanlama oluşturulsun mu?"
+            "value": "Bu otomasyon oluşturulsun mu?"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Створити цей розклад?"
+            "value": "Створити цю автоматизацію?"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tạo lịch biểu này?"
+            "value": "Tạo tác vụ tự động này?"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "要创建此计划吗？"
+            "value": "创建此自动化？"
           }
         }
       }
@@ -4488,79 +4488,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Delete this schedule?"
+            "value": "Delete automation?"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diesen Zeitplan löschen?"
+            "value": "Automatisierung löschen?"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "¿Eliminar esta programación?"
+            "value": "¿Eliminar automatización?"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Supprimer cette planification ?"
+            "value": "Supprimer l’automatisation ?"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このスケジュールを削除しますか？"
+            "value": "オートメーションを削除しますか？"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 일정을 삭제할까요?"
+            "value": "자동화를 삭제할까요?"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Usunąć ten harmonogram?"
+            "value": "Usunąć automatyzację?"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Excluir este agendamento?"
+            "value": "Excluir automação?"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Удалить это расписание?"
+            "value": "Удалить автоматизацию?"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bu zamanlama silinsin mi?"
+            "value": "Otomasyon silinsin mi?"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Видалити цей розклад?"
+            "value": "Видалити автоматизацію?"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Xóa lịch biểu này?"
+            "value": "Xóa tác vụ tự động?"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "要删除此计划吗？"
+            "value": "删除自动化？"
           }
         }
       }
@@ -4571,79 +4571,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Save changes to this schedule?"
+            "value": "Save changes to this automation?"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Änderungen an diesem Zeitplan sichern?"
+            "value": "Änderungen an dieser Automatisierung speichern?"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "¿Guardar los cambios de esta programación?"
+            "value": "¿Guardar los cambios de esta automatización?"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enregistrer les modifications de cette planification ?"
+            "value": "Enregistrer les modifications de cette automatisation ?"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このスケジュールへの変更を保存しますか？"
+            "value": "このオートメーションの変更を保存しますか？"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 일정의 변경 사항을 저장할까요?"
+            "value": "이 자동화의 변경 사항을 저장할까요?"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zapisać zmiany w tym harmonogramie?"
+            "value": "Zapisać zmiany w tej automatyzacji?"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Salvar as alterações deste agendamento?"
+            "value": "Salvar as alterações nesta automação?"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сохранить изменения в этом расписании?"
+            "value": "Сохранить изменения этой автоматизации?"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bu zamanlamadaki değişiklikler kaydedilsin mi?"
+            "value": "Bu otomasyondaki değişiklikler kaydedilsin mi?"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Зберегти зміни в цьому розкладі?"
+            "value": "Зберегти зміни цієї автоматизації?"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lưu thay đổi cho lịch biểu này?"
+            "value": "Lưu thay đổi cho tác vụ tự động này?"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "要保存对此计划的更改吗？"
+            "value": "保存对此自动化的更改？"
           }
         }
       }
@@ -4654,79 +4654,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Run this schedule now?"
+            "value": "Run automation now?"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diesen Zeitplan jetzt ausführen?"
+            "value": "Automatisierung jetzt ausführen?"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "¿Ejecutar esta programación ahora?"
+            "value": "¿Ejecutar la automatización ahora?"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Exécuter cette planification maintenant ?"
+            "value": "Exécuter l’automatisation maintenant ?"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このスケジュールを今すぐ実行しますか？"
+            "value": "オートメーションを今すぐ実行しますか？"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 일정을 지금 실행할까요?"
+            "value": "지금 자동화를 실행할까요?"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Uruchomić ten harmonogram teraz?"
+            "value": "Uruchomić automatyzację teraz?"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Executar este agendamento agora?"
+            "value": "Executar a automação agora?"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Запустить это расписание сейчас?"
+            "value": "Запустить автоматизацию сейчас?"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bu zamanlama şimdi çalıştırılsın mı?"
+            "value": "Otomasyon şimdi çalıştırılsın mı?"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Запустити цей розклад зараз?"
+            "value": "Запустити автоматизацію зараз?"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Chạy lịch biểu này ngay?"
+            "value": "Chạy tác vụ tự động ngay?"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "要立即运行此计划吗？"
+            "value": "立即运行自动化？"
           }
         }
       }
@@ -4737,79 +4737,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Create Schedule"
+            "value": "Create Automation"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zeitplan erstellen"
+            "value": "Automatisierung erstellen"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Crear programación"
+            "value": "Crear automatización"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Créer une planification"
+            "value": "Créer l’automatisation"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "スケジュールを作成"
+            "value": "オートメーションを作成"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "일정 생성"
+            "value": "자동화 만들기"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Utwórz harmonogram"
+            "value": "Utwórz automatyzację"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Criar agendamento"
+            "value": "Criar automação"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Создать расписание"
+            "value": "Создать автоматизацию"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zamanlama Oluştur"
+            "value": "Otomasyon oluştur"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Створити розклад"
+            "value": "Створити автоматизацію"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tạo lịch biểu"
+            "value": "Tạo tác vụ tự động"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "创建计划"
+            "value": "创建自动化"
           }
         }
       }
@@ -4903,79 +4903,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This removes the schedule and all its saved run results."
+            "value": "This removes the automation and all its saved run results."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dadurch werden der Zeitplan und alle gespeicherten Ausführungsergebnisse gelöscht."
+            "value": "Dadurch werden die Automatisierung und alle gespeicherten Ausführungsergebnisse entfernt."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Esto elimina la programación y todos sus resultados de ejecución guardados."
+            "value": "Esto elimina la automatización y todos los resultados de ejecución guardados."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cette action supprime la planification et tous ses résultats d’exécution enregistrés."
+            "value": "Cette action supprime l’automatisation et tous ses résultats d’exécution enregistrés."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "スケジュールと、保存されているすべての実行結果が削除されます。"
+            "value": "オートメーションと、保存されているすべての実行結果が削除されます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "일정과 저장된 모든 실행 결과가 삭제됩니다."
+            "value": "자동화와 저장된 모든 실행 결과가 삭제됩니다."
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Spowoduje to usunięcie harmonogramu i wszystkich zapisanych wyników jego uruchomień."
+            "value": "Spowoduje to usunięcie automatyzacji i wszystkich zapisanych wyników uruchomień."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Isso remove o agendamento e todos os seus resultados de execução salvos."
+            "value": "Isso remove a automação e todos os resultados de execução salvos."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Расписание и все сохранённые результаты его запусков будут удалены."
+            "value": "Автоматизация и все сохранённые результаты её запусков будут удалены."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bu işlem zamanlamayı ve kayıtlı tüm çalıştırma sonuçlarını kaldırır."
+            "value": "Bu işlem otomasyonu ve kayıtlı tüm çalıştırma sonuçlarını kaldırır."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Розклад і всі збережені результати його запусків буде видалено."
+            "value": "Автоматизацію та всі збережені результати її запусків буде видалено."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thao tác này xóa lịch và tất cả kết quả chạy đã lưu của lịch."
+            "value": "Thao tác này sẽ xóa tác vụ tự động và mọi kết quả chạy đã lưu."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此操作将删除计划及其所有已保存的运行结果。"
+            "value": "这将删除该自动化及其所有已保存的运行结果。"
           }
         }
       }
@@ -5069,79 +5069,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Edit Schedule"
+            "value": "Edit Automation"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zeitplan bearbeiten"
+            "value": "Automatisierung bearbeiten"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Editar programación"
+            "value": "Editar automatización"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Modifier la planification"
+            "value": "Modifier l’automatisation"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "スケジュールを編集"
+            "value": "オートメーションを編集"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "일정 편집"
+            "value": "자동화 편집"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Edytuj harmonogram"
+            "value": "Edytuj automatyzację"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Editar agendamento"
+            "value": "Editar automação"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Изменить расписание"
+            "value": "Изменить автоматизацию"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zamanlamayı Düzenle"
+            "value": "Otomasyonu düzenle"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Редагувати розклад"
+            "value": "Редагувати автоматизацію"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sửa lịch biểu"
+            "value": "Chỉnh sửa tác vụ tự động"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "编辑计划"
+            "value": "编辑自动化"
           }
         }
       }
@@ -6806,79 +6806,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No matching schedules."
+            "value": "No matching automations."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Keine passenden Zeitpläne."
+            "value": "Keine passenden Automatisierungen."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No hay programaciones coincidentes."
+            "value": "No hay automatizaciones que coincidan."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aucune planification correspondante."
+            "value": "Aucune automatisation correspondante."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "一致するスケジュールはありません。"
+            "value": "一致するオートメーションはありません。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "일치하는 일정이 없습니다."
+            "value": "일치하는 자동화가 없습니다."
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Brak pasujących harmonogramów."
+            "value": "Brak pasujących automatyzacji."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nenhum agendamento correspondente."
+            "value": "Nenhuma automação correspondente."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Подходящих расписаний нет."
+            "value": "Нет подходящих автоматизаций."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eşleşen zamanlama yok."
+            "value": "Eşleşen otomasyon yok."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Відповідних розкладів немає."
+            "value": "Немає відповідних автоматизацій."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Không có lịch phù hợp."
+            "value": "Không có tác vụ tự động phù hợp."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "没有匹配的计划。"
+            "value": "没有匹配的自动化。"
           }
         }
       }
@@ -6970,79 +6970,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Help me create a schedule. Ask for any missing details, then use the Poracode schedule controls to create it for me."
+            "value": "Help me create an automation. Ask for any missing details, then use the Poracode schedule controls to create it for me."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hilf mir, einen Zeitplan zu erstellen. Frage nach fehlenden Details und erstelle ihn dann mit den Poracode-Zeitplansteuerungen für mich."
+            "value": "Hilf mir, eine Automatisierung zu erstellen. Frage nach fehlenden Details und erstelle sie dann mit den Zeitplan-Steuerungen von Poracode."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ayúdame a crear una programación. Pregunta por los detalles que falten y usa los controles de programación de Poracode para crearla."
+            "value": "Ayúdame a crear una automatización. Pregúntame los detalles que falten y luego usa los controles de programación de Poracode para crearla."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aide-moi à créer une planification. Demande les détails manquants, puis utilise les contrôles de planification Poracode pour la créer."
+            "value": "Aide-moi à créer une automatisation. Demande les détails manquants, puis utilise les commandes de planification de Poracode pour la créer."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "スケジュール作成を手伝ってください。不足している詳細を確認し、Poracodeのスケジュール操作を使って作成してください。"
+            "value": "オートメーションの作成を手伝ってください。足りない情報を確認してから、Poracode のスケジュール機能で作成してください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "일정 생성을 도와주세요. 누락된 세부 정보를 물어본 다음 Poracode 일정 제어를 사용하여 만들어 주세요."
+            "value": "자동화를 만드는 것을 도와주세요. 빠진 정보를 물어본 다음 Poracode 일정 제어 기능으로 만들어 주세요."
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pomóż mi utworzyć harmonogram. Zapytaj o brakujące szczegóły, a następnie użyj kontrolek harmonogramu Poracode, aby go utworzyć."
+            "value": "Pomóż mi utworzyć automatyzację. Zapytaj o brakujące szczegóły, a następnie utwórz ją za pomocą funkcji harmonogramu Poracode."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ajude-me a criar um agendamento. Pergunte os detalhes que faltarem e use os controles de agendamento do Poracode para criá-lo."
+            "value": "Ajude-me a criar uma automação. Pergunte os detalhes que faltarem e depois use os controles de agendamento do Poracode para criá-la."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Помоги мне создать расписание. Спроси недостающие детали, а затем создай его с помощью элементов управления расписаниями Poracode."
+            "value": "Помоги мне создать автоматизацию. Уточни недостающие детали, а затем создай её с помощью элементов управления расписанием Poracode."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bir zamanlama oluşturmama yardım et. Eksik ayrıntıları sor, ardından Poracode zamanlama kontrollerini kullanarak benim için oluştur."
+            "value": "Bir otomasyon oluşturmama yardım et. Eksik ayrıntıları sor, ardından Poracode zamanlama denetimlerini kullanarak benim için oluştur."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Допоможи мені створити розклад. Запитай відсутні деталі, а потім створи його за допомогою елементів керування розкладами Poracode."
+            "value": "Допоможи мені створити автоматизацію. Уточни відсутні деталі, а потім створи її за допомогою елементів керування розкладом Poracode."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hãy giúp tôi tạo lịch. Hỏi những chi tiết còn thiếu, sau đó dùng các điều khiển lịch của Poracode để tạo giúp tôi."
+            "value": "Hãy giúp tôi tạo một tác vụ tự động. Hỏi các thông tin còn thiếu, rồi dùng chức năng lịch của Poracode để tạo cho tôi."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "帮助我创建计划。询问缺失的详细信息，然后使用 Poracode 计划控件为我创建。"
+            "value": "帮我创建一个自动化。先询问缺少的信息，然后使用 Poracode 的计划控制功能为我创建。"
           }
         }
       }
@@ -7626,79 +7626,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Search scheduled tasks"
+            "value": "Search automations"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Geplante Aufgaben durchsuchen"
+            "value": "Automatisierungen suchen"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Buscar tareas programadas"
+            "value": "Buscar automatizaciones"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rechercher des tâches planifiées"
+            "value": "Rechercher des automatisations"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "スケジュールされたタスクを検索"
+            "value": "オートメーションを検索"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "예약된 작업 검색"
+            "value": "자동화 검색"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Szukaj zaplanowanych zadań"
+            "value": "Szukaj automatyzacji"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Buscar tarefas agendadas"
+            "value": "Pesquisar automações"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Поиск запланированных задач"
+            "value": "Поиск автоматизаций"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zamanlanmış görevlerde ara"
+            "value": "Otomasyonlarda ara"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Пошук запланованих завдань"
+            "value": "Пошук автоматизацій"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tìm kiếm tác vụ đã lên lịch"
+            "value": "Tìm tác vụ tự động"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "搜索计划任务"
+            "value": "搜索自动化"
           }
         }
       }
@@ -9031,79 +9031,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No scheduled tasks"
+            "value": "No automations"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Keine geplanten Aufgaben"
+            "value": "Keine Automatisierungen"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No hay tareas programadas"
+            "value": "No hay automatizaciones"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aucune tâche planifiée"
+            "value": "Aucune automatisation"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "スケジュールされたタスクはありません"
+            "value": "オートメーションはありません"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "예약된 작업 없음"
+            "value": "자동화 없음"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Brak zaplanowanych zadań"
+            "value": "Brak automatyzacji"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nenhuma tarefa agendada"
+            "value": "Nenhuma automação"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Нет запланированных задач"
+            "value": "Нет автоматизаций"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zamanlanmış görev yok"
+            "value": "Otomasyon yok"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Немає запланованих завдань"
+            "value": "Немає автоматизацій"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Không có tác vụ đã lên lịch"
+            "value": "Không có tác vụ tự động"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "没有计划任务"
+            "value": "没有自动化"
           }
         }
       }
@@ -9114,79 +9114,79 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Create a task to run an agent automatically."
+            "value": "Create an automation to run an agent or a command automatically."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Erstelle eine Aufgabe, um einen Agenten automatisch auszuführen."
+            "value": "Erstelle eine Automatisierung, um einen Agenten oder Befehl automatisch auszuführen."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Crea una tarea para ejecutar un agente automáticamente."
+            "value": "Crea una automatización para ejecutar un agente o un comando automáticamente."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Créez une tâche pour exécuter automatiquement un agent."
+            "value": "Créez une automatisation pour exécuter automatiquement un agent ou une commande."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "エージェントを自動実行するタスクを作成します。"
+            "value": "オートメーションを作成すると、エージェントやコマンドを自動で実行できます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "에이전트를 자동으로 실행할 작업을 만드세요."
+            "value": "자동화를 만들어 에이전트나 명령을 자동으로 실행하세요."
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Utwórz zadanie, aby automatycznie uruchamiać agenta."
+            "value": "Utwórz automatyzację, aby automatycznie uruchamiać agenta lub polecenie."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Crie uma tarefa para executar um agente automaticamente."
+            "value": "Crie uma automação para executar um agente ou comando automaticamente."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Создайте задачу для автоматического запуска агента."
+            "value": "Создайте автоматизацию, чтобы запускать агента или команду автоматически."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bir aracıyı otomatik çalıştırmak için görev oluşturun."
+            "value": "Bir ajanı veya komutu otomatik çalıştırmak için otomasyon oluşturun."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Створіть завдання для автоматичного запуску агента."
+            "value": "Створіть автоматизацію, щоб автоматично запускати агента або команду."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tạo tác vụ để tự động chạy một tác nhân."
+            "value": "Tạo tác vụ tự động để tự động chạy tác nhân hoặc lệnh."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "创建任务以自动运行智能体。"
+            "value": "创建自动化以自动运行智能体或命令。"
           }
         }
       }
@@ -15599,6 +15599,919 @@
           "stringUnit": {
             "state": "translated",
             "value": "此代理无法执行完成检查。请选择其他代理或移除停止条件。"
+          }
+        }
+      }
+    },
+    "automations.action": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Action"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktion"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acción"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Action"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アクション"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "동작"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Akcja"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ação"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Действие"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eylem"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дія"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hành động"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作"
+          }
+        }
+      }
+    },
+    "automations.shellCommand": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shell command"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shell-Befehl"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comando de shell"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Commande shell"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "シェルコマンド"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "셸 명령"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Polecenie powłoki"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comando do shell"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Команда оболочки"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kabuk komutu"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Команда оболонки"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lệnh shell"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shell 命令"
+          }
+        }
+      }
+    },
+    "automations.command": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Befehl"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comando"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Commande"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コマンド"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "명령"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Polecenie"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comando"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Команда"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komut"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Команда"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lệnh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令"
+          }
+        }
+      }
+    },
+    "automations.commandNote": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runs in the project folder without asking for approval."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird im Projektordner ohne Rückfrage ausgeführt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se ejecuta en la carpeta del proyecto sin pedir aprobación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "S’exécute dans le dossier du projet sans demander d’approbation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "承認を求めずにプロジェクトフォルダーで実行されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "승인 요청 없이 프로젝트 폴더에서 실행됩니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Działa w folderze projektu bez pytania o zgodę."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "É executado na pasta do projeto sem pedir aprovação."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выполняется в папке проекта без запроса подтверждения."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Onay istemeden proje klasöründe çalışır."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Виконується в папці проєкту без запиту на підтвердження."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chạy trong thư mục dự án mà không hỏi phê duyệt."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在项目文件夹中运行，不会请求批准。"
+          }
+        }
+      }
+    },
+    "automations.ends": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ends"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Endet"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termina"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se termine"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "終了"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "종료"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Koniec"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termina"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Окончание"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bitiş"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завершення"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kết thúc"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结束"
+          }
+        }
+      }
+    },
+    "automations.endsValue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ends %@"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Endet am %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termina el %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se termine le %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ に終了"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@에 종료"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Koniec: %@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Termina em %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Окончание: %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bitiş: %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завершення: %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kết thúc %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结束于 %@"
+          }
+        }
+      }
+    },
+    "automations.lastDay": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last day"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Letzter Tag"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Último día"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dernier jour"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最終日"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마지막 날"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ostatni dzień"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Último dia"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Последний день"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Son gün"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Останній день"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ngày cuối"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最后一天"
+          }
+        }
+      }
+    },
+    "automations.endPassed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose an end date that has not passed."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wähle ein Enddatum, das noch nicht vergangen ist."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige una fecha de fin que no haya pasado."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisissez une date de fin qui n’est pas passée."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まだ過ぎていない終了日を選択してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 지나지 않은 종료일을 선택하세요."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wybierz datę zakończenia, która jeszcze nie minęła."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escolha uma data de término que ainda não passou."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите дату окончания, которая ещё не прошла."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geçmemiş bir bitiş tarihi seçin."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Виберіть дату завершення, яка ще не минула."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chọn ngày kết thúc chưa qua."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择尚未过去的结束日期。"
+          }
+        }
+      }
+    },
+    "automations.commandFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The command failed."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Befehl ist fehlgeschlagen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El comando falló."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La commande a échoué."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コマンドが失敗しました。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "명령이 실패했습니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Polecenie nie powiodło się."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O comando falhou."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Команда завершилась ошибкой."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komut başarısız oldu."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Команда завершилася помилкою."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lệnh thất bại."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令执行失败。"
+          }
+        }
+      }
+    },
+    "automations.commandStopped": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The command was stopped."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Befehl wurde gestoppt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El comando se detuvo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La commande a été arrêtée."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コマンドを停止しました。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "명령이 중지되었습니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Polecenie zostało zatrzymane."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O comando foi interrompido."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Команда остановлена."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komut durduruldu."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Команду зупинено."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lệnh đã bị dừng."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令已停止。"
+          }
+        }
+      }
+    },
+    "automations.commandNoOutput": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The command printed nothing."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Befehl hat nichts ausgegeben."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El comando no mostró ninguna salida."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La commande n’a rien affiché."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コマンドの出力はありません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "명령의 출력이 없습니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Polecenie niczego nie wypisało."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O comando não exibiu nenhuma saída."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Команда ничего не вывела."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komut hiçbir çıktı vermedi."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Команда нічого не вивела."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lệnh không in ra gì."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该命令没有输出。"
           }
         }
       }

@@ -13,7 +13,7 @@
     <string name="settings_device_terminal_description">エージェントとプロジェクトのターミナル文字サイズ</string>
     <string name="settings_device_git">Git</string>
     <string name="settings_device_git_description">デスクトップとプロジェクトの Git 既定値</string>
-    <string name="settings_desktop_index_description">プロフィール、使用量、スケジュール、エージェント、連携</string>
+    <string name="settings_desktop_index_description">プロフィール、使用量、オートメーション、エージェント、連携</string>
     <string name="settings_privacy">プライバシー</string>
     <string name="settings_privacy_description">Poracode のプライバシーポリシーを読む</string>
     <string name="settings_support">サポート</string>

@@ -18,6 +18,7 @@ import {
   DeferredGitReviewOverlay,
   DeferredGitHubActionsView,
   DeferredLoginTerminalOverlay as PrewarmedLoginTerminalOverlay,
+  DeferredAutomationsView,
   DeferredPullRequestsOverlay,
   DeferredProjectSettingsOverlay,
   DeferredSettingsOverlay,
@@ -87,6 +88,7 @@ export function AppOverlays() {
   );
   const gitOverlayVisible = gitOverlayOpen && !!gitReviewContext && !!gitReviewProject;
   const pullRequestsVisible = usePanelStore(selectPullRequestsOverlayVisible);
+  const automationsVisible = usePanelStore((s) => s.automationsOverlayOpen);
   const githubActionsContext = usePanelStore((s) => s.githubActionsContext);
   const githubActionsVisible =
     githubActionsContext !== null && !(compactLayout && mobileUtilityPage === "githubActions");
@@ -97,13 +99,15 @@ export function AppOverlays() {
       ? `editor_${fileEditorOverlayMode}`
       : pullRequestsVisible
         ? "pull_request_review"
-        : gitOverlayVisible
-          ? "git_review"
-          : browserOverlayOpen
-            ? browserOverlayMaximized
-              ? "browser_fullscreen"
-              : "browser_drawer"
-            : null;
+        : automationsVisible
+          ? "automations"
+          : gitOverlayVisible
+            ? "git_review"
+            : browserOverlayOpen
+              ? browserOverlayMaximized
+                ? "browser_fullscreen"
+                : "browser_drawer"
+              : null;
   useProductViewTracking(
     productSurfaceView(trackedOverlaySurface ?? "inactive", "overlay"),
     "overlay",
@@ -241,6 +245,27 @@ export function AppOverlays() {
               onClose={() => usePanelStore.getState().closePullRequestsOverlay()}
             />
           </Suspense>
+        )}
+      </OverlayShell>
+      <OverlayShell
+        open={automationsVisible}
+        instantEnter
+        onExited={() => usePanelStore.getState().closeAutomationsOverlay()}
+      >
+        {automationsVisible && (
+          <BrowserRemoteConnectionGate
+            onPair={() => {
+              const panelStore = usePanelStore.getState();
+              panelStore.closeAutomationsOverlay();
+              panelStore.openSettingsSection("remoteServers");
+            }}
+          >
+            <Suspense fallback={<OverlayLoader />}>
+              <DeferredAutomationsView
+                onClose={() => usePanelStore.getState().closeAutomationsOverlay()}
+              />
+            </Suspense>
+          </BrowserRemoteConnectionGate>
         )}
       </OverlayShell>
       {/* No fade-in: this view builds its model and fetches workflows as it

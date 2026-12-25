@@ -170,6 +170,8 @@ export interface RemoteServerRecord {
   readonly browserForwardAvailable?: boolean;
   /** Memory catalog v1 advertised by this connection's last host descriptor. */
   readonly memoryCatalogAvailable?: boolean;
+  /** Shell actions and end dates on schedules, from the last host descriptor. */
+  readonly automationOptionsAvailable?: boolean;
   /** Absent on records persisted before transport metadata existed. */
   readonly transport?:
     | { readonly kind: "direct" }

@@ -93,14 +93,22 @@ struct RemoteIntegrationsScheduleRun: Decodable, Equatable, Identifiable, Sendab
   var attempt = 1
   var iteration = 1
   var result: JSONValue? = nil
+  /// The run executed a shell command, so it has output but no conversation.
+  var isShell = false
 
+  /// The inbox summary is shortened; a command's output is worth reading in full.
+  var displaySummary: String? {
+    guard isShell else { return result?["summary"]?.stringValue ?? summary }
+    let output = summary?.trimmingCharacters(in: .newlines) ?? ""
+    return output.isEmpty ? nil : output
+  }
   var unread: Bool { result?["unread"] == .bool(true) }
   var archived: Bool { result?["archivedAt"]?.stringValue != nil }
   var stopReason: String? { result?["stopReason"]?.stringValue }
   var canCancel: Bool { status == .running || status == .waiting || stopReason == "retry-pending" }
 
   private enum CodingKeys: String, CodingKey {
-    case id, scheduleId, threadId, startedAt, completedAt, status, summary, error, attempt, iteration, result
+    case id, scheduleId, threadId, startedAt, completedAt, status, summary, error, attempt, iteration, result, automationSnapshot
   }
 
   init(from decoder: Decoder) throws {
@@ -116,6 +124,7 @@ struct RemoteIntegrationsScheduleRun: Decodable, Equatable, Identifiable, Sendab
     attempt = try values.decodeIfPresent(Int.self, forKey: .attempt) ?? 1
     iteration = try values.decodeIfPresent(Int.self, forKey: .iteration) ?? 1
     result = try values.decodeIfPresent(JSONValue.self, forKey: .result)
+    isShell = try values.decodeIfPresent(JSONValue.self, forKey: .automationSnapshot)?["action"]?.stringValue == "shell"
   }
 }
 

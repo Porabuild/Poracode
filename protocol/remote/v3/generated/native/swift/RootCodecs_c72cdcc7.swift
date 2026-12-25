@@ -57,7 +57,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EAutomationsU2DSnapshotU2EResponse: RemoteRootCodec<RouteautomationsU2DSnapshotResponse_6bb8833850> = .init(id: "route.automations-snapshot.response", schema: RemoteSchemas.schema_6bb8833850792a45)
+  static let routeU2EAutomationsU2DSnapshotU2EResponse: RemoteRootCodec<RouteautomationsU2DSnapshotResponse_4a97fb0af6> = .init(id: "route.automations-snapshot.response", schema: RemoteSchemas.schema_4a97fb0af6d9a9e3)
 }
 
 public extension RemoteRootCodecs {

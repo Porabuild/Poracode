@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useEffect, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { toast } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
@@ -15,6 +15,7 @@ import { isDraftPaneId, parseDraftProjectId } from "@/shared/paneId";
 import { buildPaneLayoutFromLegacy, findPaneAlign, findPaneSlotId } from "@/shared/paneLayout";
 import { topRightPaneId } from "@/renderer/components/layout/paneLayoutGeometry";
 import { useAppStore } from "@/renderer/state/appStore";
+import { DeferredAutomationsView } from "@/renderer/deferredFeatures";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { findExperimentByThreadId } from "@/renderer/state/experimentStore";
 import {
@@ -80,11 +81,6 @@ const DeferredPullRequestsView = lazy(() =>
     default: module.PullRequestsView,
   })),
 );
-const DeferredSchedulesView = lazy(() =>
-  import("@/renderer/views/SchedulesView/SchedulesView").then((module) => ({
-    default: module.SchedulesView,
-  })),
-);
 
 function DeferredPageLoader() {
   return (
@@ -127,6 +123,15 @@ function CompactRemotePageFrame(props: {
     );
   }
   return <div className="relative h-full min-h-0">{body}</div>;
+}
+
+/** A phone's Automations page widened past the compact layout: hand it to the overlay. */
+function AutomationsPageHandoff() {
+  useEffect(() => {
+    useAppStore.getState().openHome();
+    usePanelStore.getState().openAutomationsOverlay();
+  }, []);
+  return null;
 }
 
 function ReclaimedPageScrollFrame(props: { children: ReactNode }) {
@@ -351,16 +356,10 @@ export function AppContent() {
   if (view.kind === "schedules") {
     return compactLayout ? (
       <CompactRemotePageFrame scrollUtility>
-        {(remoteProps) => <DeferredSchedulesView {...remoteProps} />}
+        {(remoteProps) => <DeferredAutomationsView {...remoteProps} />}
       </CompactRemotePageFrame>
     ) : (
-      <ReclaimedPageScrollFrame>
-        <BrowserRemoteConnectionGate>
-          <Suspense fallback={<DeferredPageLoader />}>
-            <DeferredSchedulesView />
-          </Suspense>
-        </BrowserRemoteConnectionGate>
-      </ReclaimedPageScrollFrame>
+      <AutomationsPageHandoff />
     );
   }
 

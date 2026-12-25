@@ -64,6 +64,20 @@ enum RemoteAutomationsStrings {
   static var retryCancelled: String { String(localized: "automations.retryCancelled", defaultValue: "Retry cancelled", table: "RemoteIntegrations") }
   static var runAgain: String { String(localized: "automations.runAgain", defaultValue: "Run again", table: "RemoteIntegrations") }
 
+  static var action: String { String(localized: "automations.action", defaultValue: "Action", table: "RemoteIntegrations") }
+  static var shellCommand: String { String(localized: "automations.shellCommand", defaultValue: "Shell command", table: "RemoteIntegrations") }
+  static var command: String { String(localized: "automations.command", defaultValue: "Command", table: "RemoteIntegrations") }
+  static var commandNote: String { String(localized: "automations.commandNote", defaultValue: "Runs in the project folder without asking for approval.", table: "RemoteIntegrations") }
+  static var ends: String { String(localized: "automations.ends", defaultValue: "Ends", table: "RemoteIntegrations") }
+  static var lastDay: String { String(localized: "automations.lastDay", defaultValue: "Last day", table: "RemoteIntegrations") }
+  static var endPassed: String { String(localized: "automations.endPassed", defaultValue: "Choose an end date that has not passed.", table: "RemoteIntegrations") }
+  static var commandFailed: String { String(localized: "automations.commandFailed", defaultValue: "The command failed.", table: "RemoteIntegrations") }
+  static var commandStopped: String { String(localized: "automations.commandStopped", defaultValue: "The command was stopped.", table: "RemoteIntegrations") }
+  static var commandNoOutput: String { String(localized: "automations.commandNoOutput", defaultValue: "The command printed nothing.", table: "RemoteIntegrations") }
+  static func endsValue(_ date: String) -> String {
+    String(format: String(localized: "automations.endsValue", defaultValue: "Ends %@", table: "RemoteIntegrations"), date)
+  }
+
   static func stopReason(_ reason: String) -> String? {
     switch reason {
     case "completion-condition": conditionMet
@@ -73,6 +87,7 @@ enum RemoteAutomationsStrings {
     case "retry-pending": retryPending
     case "retry-cancelled": retryCancelled
     case "cancelled": cancelled
+    case "command-stopped": commandStopped
     case "misfire-policy": skipped
     default: nil
     }

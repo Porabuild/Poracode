@@ -62,4 +62,15 @@
     <string name="automations_run_again">Запустить снова</string>
     <string name="automations_all">Всё</string>
     <string name="automations_completion_unavailable">Этот агент не может проверять завершение. Выберите другого агента или удалите условие остановки.</string>
+    <string name="automations_action">Действие</string>
+    <string name="automations_shell_command">Команда оболочки</string>
+    <string name="automations_command">Команда</string>
+    <string name="automations_command_note">Выполняется в папке проекта без запроса подтверждения.</string>
+    <string name="automations_ends">Окончание</string>
+    <string name="automations_ends_value">Окончание: %1$s</string>
+    <string name="automations_never">Никогда</string>
+    <string name="automations_end_passed">Выберите дату окончания, которая ещё не прошла.</string>
+    <string name="automations_command_failed">Команда завершилась ошибкой.</string>
+    <string name="automations_command_stopped">Команда остановлена.</string>
+    <string name="automations_command_no_output">Команда ничего не вывела.</string>
 </resources>

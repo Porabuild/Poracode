@@ -225,7 +225,7 @@ fn vision_watch_streams_one_frame_and_unwatch_drops_inflight_read() {
 }
 
 #[test]
-fn paired_replay_has_all_nineteen_types_and_no_internal_sequence_holes() {
+fn paired_replay_has_every_type_and_no_internal_sequence_holes() {
     let bus = Arc::new(EventBus::new());
     let mut opts = options();
     opts.notices_capable = true;
@@ -250,18 +250,19 @@ fn paired_replay_has_all_nineteen_types_and_no_internal_sequence_holes() {
         assert_eq!(event["seq"], idx + 1);
     }
     pair.finish();
-    assert_eq!(bus.remote_seq(), 19);
+    let last = crate::ws_scoping::REMOTELY_CONSUMED_EVENT_TYPES.len() as u64;
+    assert_eq!(bus.remote_seq(), last);
     assert_eq!(bus.claim_stream_epoch("s", None, false), None);
     assert_eq!(bus.claim_stream_epoch("s", None, true), None);
     assert_eq!(
         bus.claim_stream_epoch("s", None, true),
         Some(bus.remote_epoch())
     );
-    let mut switched = spawn_pair_with(bus.clone(), Some(16), Some(bus.epoch()));
+    let mut switched = spawn_pair_with(bus.clone(), Some(last - 3), Some(bus.epoch()));
     assert_eq!(switched.receive_json()["reason"], "epoch_mismatch");
     switched.finish();
-    let mut reconnect = spawn_pair_with(bus.clone(), Some(16), Some(bus.remote_epoch()));
-    for seq in 17..=19 {
+    let mut reconnect = spawn_pair_with(bus.clone(), Some(last - 3), Some(bus.remote_epoch()));
+    for seq in last - 2..=last {
         let frame = reconnect.receive_json();
         assert_eq!(frame["seq"], seq);
         assert!(crate::ws_scoping::is_remotely_consumed_event(

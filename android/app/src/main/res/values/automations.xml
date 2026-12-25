@@ -62,4 +62,15 @@
     <string name="automations_run_again">Run again</string>
     <string name="automations_all">All</string>
     <string name="automations_completion_unavailable">This agent cannot run completion checks. Choose another agent or remove the stop condition.</string>
+    <string name="automations_action">Action</string>
+    <string name="automations_shell_command">Shell command</string>
+    <string name="automations_command">Command</string>
+    <string name="automations_command_note">Runs in the project folder without asking for approval.</string>
+    <string name="automations_ends">Ends</string>
+    <string name="automations_ends_value">Ends %1$s</string>
+    <string name="automations_never">Never</string>
+    <string name="automations_end_passed">Choose an end date that has not passed.</string>
+    <string name="automations_command_failed">The command failed.</string>
+    <string name="automations_command_stopped">The command was stopped.</string>
+    <string name="automations_command_no_output">The command printed nothing.</string>
 </resources>

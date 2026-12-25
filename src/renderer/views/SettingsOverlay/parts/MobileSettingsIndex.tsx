@@ -100,8 +100,8 @@ export function MobileSettingsIndex(props: {
       {
         key: "schedules",
         icon: CalendarClock,
-        label: t`Schedules`,
-        hint: t`Scheduled tasks on this desktop`,
+        label: t`Automations`,
+        hint: t`Automated tasks on this desktop`,
         onPress: props.onOpenSchedules,
       },
       {
@@ -304,7 +304,7 @@ export function MobileSettingsIndex(props: {
             hint={
               remote
                 ? t`Agents, skills, MCP, plugins, usage, and more`
-                : t`Schedules, agents, skills, MCP, plugins, and more`
+                : t`Automations, agents, skills, MCP, plugins, and more`
             }
             disabled={!props.hasDesktop}
             onPress={props.onOpenDesktop}

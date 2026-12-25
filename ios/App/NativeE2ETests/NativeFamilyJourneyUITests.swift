@@ -536,7 +536,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     XCTAssertTrue(correctProject.waitForExistence(timeout: 5))
     compose.descendants(matching: .any).matching(identifier: "Cancel").firstMatch.tap()
 
-    tapNativeSettingsBack(from: "Schedules", to: "More")
+    tapNativeSettingsBack(from: "Automations", to: "More")
     let pullRequests = app.buttons["native-e2e.more.shortcut.pullRequests"]
     XCTAssertTrue(pullRequests.waitForExistence(timeout: 5)); pullRequests.tap()
     try await poll {

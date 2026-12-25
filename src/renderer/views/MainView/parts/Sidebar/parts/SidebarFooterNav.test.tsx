@@ -71,7 +71,7 @@ describe("SidebarFooterNav", () => {
     render(<SidebarFooterNav remoteAccessStatus="off" />);
 
     expect(screen.getByText("Pull requests")).toBeInTheDocument();
-    expect(screen.getByText("Schedules")).toBeInTheDocument();
+    expect(screen.getByText("Automations")).toBeInTheDocument();
     expect(screen.getByText("Settings")).toBeInTheDocument();
     expect(screen.getByText("Hide sidebar")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Collapse footer" })).toBeInTheDocument();
@@ -121,7 +121,7 @@ describe("SidebarFooterNav", () => {
     expect(screen.queryByText("Settings")).not.toBeInTheDocument();
     expect(screen.queryByText("Hide sidebar")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Pull requests" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Schedules" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Automations" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remote Access" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Hide sidebar" })).toBeInTheDocument();
@@ -232,7 +232,7 @@ describe("SidebarFooterNav", () => {
       const menu = await screen.findByRole("menu");
       expect(menu).toBeInTheDocument();
       expect(screen.getByRole("menuitemradio", { name: "Pull requests" })).toBeInTheDocument();
-      expect(screen.getByRole("menuitemradio", { name: "Schedules" })).toBeInTheDocument();
+      expect(screen.getByRole("menuitemradio", { name: "Automations" })).toBeInTheDocument();
       expect(screen.getByRole("menuitemradio", { name: "Remote Access" })).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole("menuitemradio", { name: "Settings" }));

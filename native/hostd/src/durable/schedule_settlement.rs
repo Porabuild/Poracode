@@ -3,9 +3,11 @@
 use poracode_hostdb_writer::reader::schedule_run_result;
 
 use super::schedule_policy::{retry_delay, stops_schedule};
+use super::schedule_shell::{is_shell_id, shell_outcome};
 use super::schedule_timers::PendingRetry;
 use super::schedule_turn::{Outcome, Signal, Step, Wait, thread_signals};
 use super::*;
+use crate::native_supervisor::terminal::utf16_tail;
 
 impl DurableServices {
     /// Cancel an in-flight scheduled task run and interrupt its thread.
@@ -76,6 +78,9 @@ impl DurableServices {
 
     /// Returns false when the agent may still be working.
     pub(super) fn interrupt_schedule_thread(&self, thread_id: &str) -> bool {
+        if is_shell_id(thread_id) {
+            return self.stop_schedule_shell(thread_id);
+        }
         if thread_id.is_empty()
             || (self.native_supervisor.is_none() && self.supervisor_bridge.is_none())
         {
@@ -110,8 +115,13 @@ impl DurableServices {
             if run.resuming && signal != Signal::Exited {
                 return;
             }
-            let Some(step) = run.turn.apply(signal) else {
-                return;
+            let step = match (&run.shell_exit, signal) {
+                (Some(exit), Signal::Exited) => Step::Finished(shell_outcome(exit)),
+                (Some(_), _) => return,
+                (None, signal) => match run.turn.apply(signal) {
+                    Some(step) => step,
+                    None => return,
+                },
             };
             let (schedule_id, run) = (schedule_id.clone(), run.clone());
             if matches!(step, Step::Finished(_)) {
@@ -136,6 +146,9 @@ impl DurableServices {
     ) {
         // A run under evaluation has its output already; newer items are not its.
         let items = run.evaluation.take().unwrap_or_else(|| {
+            if run.shell_exit.is_some() {
+                return self.schedule_shell_items(&run.thread_id);
+            }
             if let Some(native) = &self.native_supervisor {
                 native.flush_runtime_events(&run.thread_id);
             }
@@ -303,9 +316,14 @@ pub(super) fn ended_run(
 ) -> ScheduleSettlement {
     let finished_at = format_iso_ms(now_ms());
     let summary = items["summary"].as_str();
+    // The result keeps less text; a command's last lines say how it went.
+    let brief = summary.map(|text| match run.shell_exit {
+        Some(_) => utf16_tail(text, 2_000),
+        None => text,
+    });
     let mut result = schedule_run_result(
         outcome.status,
-        summary,
+        brief,
         items["changedFiles"].as_array().map_or(&[], Vec::as_slice),
         outcome.stop_reason,
         Some(&finished_at),

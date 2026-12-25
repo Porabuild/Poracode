@@ -24,8 +24,8 @@ vi.mock("@/renderer/views/HomeView", () => ({
 vi.mock("@/renderer/views/MainView/parts/BrowserRemoteConnectionGate", () => ({
   BrowserRemoteConnectionGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
-vi.mock("@/renderer/views/SchedulesView/SchedulesView", () => ({
-  SchedulesView: () => <div>Schedules stub</div>,
+vi.mock("@/renderer/views/AutomationsView/AutomationsView", () => ({
+  AutomationsView: () => <div>Schedules stub</div>,
 }));
 vi.mock("@/renderer/views/PullRequestsView/PullRequestsView", () => ({
   PullRequestsView: () => <div>PullRequests stub</div>,
@@ -155,17 +155,11 @@ describe("AppContent top-row and window-controls wiring", () => {
     );
   });
 
-  it("renders a reclaimed top drag spacer for Schedules and Pull requests pages", async () => {
-    act(() => {
-      useAppStore.setState({ view: { kind: "schedules" } });
-    });
-    const { container } = renderContent();
-    expect(await screen.findByText("Schedules stub")).toBeInTheDocument();
-    expect(container.querySelector(".poracode-reclaimed-page-drag-spacer")).not.toBeNull();
-
+  it("renders a reclaimed top drag spacer for the Pull requests page", async () => {
     act(() => {
       useAppStore.setState({ view: { kind: "pullRequests" } });
     });
+    const { container } = renderContent();
     expect(await screen.findByText("PullRequests stub")).toBeInTheDocument();
     expect(container.querySelector(".poracode-reclaimed-page-drag-spacer")).not.toBeNull();
   });

@@ -122,6 +122,8 @@ data class ScheduleRun(
     val attempt: Int = 1,
     val iteration: Int = 1,
     val result: JsonObject? = null,
+    /** The run executed a shell command, so it has output but no conversation. */
+    val shell: Boolean = false,
 ) {
     val unread: Boolean get() = result?.get("unread") == JsonPrimitive(true)
     val archived: Boolean get() = result?.get("archivedAt") is JsonPrimitive && result.getValue("archivedAt") != JsonNull

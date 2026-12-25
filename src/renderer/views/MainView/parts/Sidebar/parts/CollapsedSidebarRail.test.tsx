@@ -125,7 +125,7 @@ describe("CollapsedSidebarRail", () => {
 
     expect(screen.getByRole("button", { name: "Pull requests" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "GitHub Actions" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Schedules" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Automations" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remote Access" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show sidebar" })).toBeInTheDocument();
@@ -149,7 +149,7 @@ describe("CollapsedSidebarRail", () => {
 
     expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show sidebar" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Schedules" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Automations" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remote Access" })).not.toBeInTheDocument();
 
     const more = screen.getByRole("button", { name: "More" });
@@ -157,7 +157,7 @@ describe("CollapsedSidebarRail", () => {
 
     fireEvent.click(more);
     expect(await screen.findByRole("menu")).toBeInTheDocument();
-    expect(screen.getByRole("menuitemradio", { name: "Schedules" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitemradio", { name: "Automations" })).toBeInTheDocument();
     const remoteItem = screen.getByRole("menuitemradio", { name: "Remote Access" });
     fireEvent.click(remoteItem);
     expect(usePanelStore.getState().settingsOpen).toBe(true);

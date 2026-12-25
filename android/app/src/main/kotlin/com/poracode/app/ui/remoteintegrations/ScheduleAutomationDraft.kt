@@ -9,6 +9,10 @@ import kotlinx.serialization.json.put
 
 /** Editor projection; generated schedule-command validation owns the wire rules. */
 data class ScheduleAutomationDraft(
+    /** `agent`, or `shell` to run the task's prompt as a command. */
+    val action: String = "agent",
+    /** ISO time after which no scheduled run starts; null means no end. */
+    val endsAt: String? = null,
     val mode: String = "new-thread",
     val targetThreadId: String = "",
     val runtime: String = "3600",
@@ -23,14 +27,22 @@ data class ScheduleAutomationDraft(
     val condition: String = "",
     val confidence: String = "0.9",
 ) {
-    fun completionIsAvailable(supported: Boolean): Boolean = mode != "heartbeat" || !evaluate || supported
+    val shell: Boolean get() = action == "shell"
+
+    /** Only an agent can continue a conversation. */
+    private val heartbeat: Boolean get() = mode == "heartbeat" && !shell
+
+    fun completionIsAvailable(supported: Boolean): Boolean = !heartbeat || !evaluate || supported
 
     fun value(): JsonObject? = runCatching {
         buildJsonObject {
             put("version", 1)
+            // Always sent: the host keeps saved values that an older client omits.
+            put("action", action)
+            put("endsAt", endsAt)
             put("mode", buildJsonObject {
-                put("kind", mode)
-                if (mode == "heartbeat") put("targetThreadId", targetThreadId)
+                put("kind", if (heartbeat) "heartbeat" else "new-thread")
+                if (heartbeat) put("targetThreadId", targetThreadId)
             })
             put("maxRuntimeSeconds", checkNotNull(runtime.toIntOrNull()))
             put("maxIterations", if (runLimit.isBlank()) JsonNull else JsonPrimitive(checkNotNull(runLimit.toIntOrNull())))
@@ -48,8 +60,8 @@ data class ScheduleAutomationDraft(
                 }
             })
             put("completionPolicy", buildJsonObject {
-                put("kind", if (evaluate && mode == "heartbeat") "ai-evaluated" else "none")
-                if (evaluate && mode == "heartbeat") {
+                put("kind", if (evaluate && heartbeat) "ai-evaluated" else "none")
+                if (evaluate && heartbeat) {
                     put("stopWhen", condition)
                     put("confidenceThreshold", checkNotNull(confidence.toDoubleOrNull()))
                 }
@@ -65,6 +77,8 @@ data class ScheduleAutomationDraft(
             val retry = raw["retryPolicy"]?.jsonObject
             val completion = raw["completionPolicy"]?.jsonObject
             return ScheduleAutomationDraft(
+                action = raw.text("action") ?: "agent",
+                endsAt = raw.text("endsAt"),
                 mode = mode?.text("kind") ?: "new-thread",
                 targetThreadId = mode?.text("targetThreadId").orEmpty(),
                 runtime = raw.text("maxRuntimeSeconds") ?: "3600",

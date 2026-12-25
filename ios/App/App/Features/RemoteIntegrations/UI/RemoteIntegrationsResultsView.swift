@@ -64,7 +64,7 @@ struct RemoteIntegrationsResultsView: View {
                 Spacer()
                 Text(RemoteIntegrationsPresentation.scheduleRunStatus(run.status)).font(.caption).foregroundStyle(.secondary)
               }
-              if let summary = run.result?["summary"]?.stringValue ?? run.summary {
+              if let summary = run.displaySummary {
                 Text(summary).lineLimit(3).font(.subheadline).privacySensitive()
               }
               Text(RemoteIntegrationsPresentation.formattedDate(run.startedAt) ?? run.startedAt)
@@ -130,8 +130,19 @@ struct RemoteIntegrationsResultDetails: View {
         LabeledContent(RemoteAutomationsStrings.status, value: RemoteIntegrationsPresentation.scheduleRunStatus(run.status))
         LabeledContent(RemoteAutomationsStrings.attempts, value: String(run.attempt))
         LabeledContent(RemoteAutomationsStrings.iteration, value: String(run.iteration))
-        if let summary = run.result?["summary"]?.stringValue ?? run.summary { Text(summary).privacySensitive() }
-        if run.hasError { Text(RemoteAutomationsStrings.safeError).foregroundStyle(.red) }
+        if run.hasError {
+          Text(run.isShell ? RemoteAutomationsStrings.commandFailed : RemoteAutomationsStrings.safeError)
+            .foregroundStyle(.red)
+        }
+        if let summary = run.displaySummary {
+          if run.isShell {
+            RemoteIntegrationsCommandOutput(text: summary)
+          } else {
+            Text(summary).privacySensitive()
+          }
+        } else if run.isShell, run.completedAt != nil {
+          Text(RemoteAutomationsStrings.commandNoOutput).foregroundStyle(.secondary)
+        }
         if let reason = run.stopReason, let label = RemoteAutomationsStrings.stopReason(reason) { Text(label).font(.footnote).foregroundStyle(.secondary) }
       }
       if let evaluation = run.result?["completionEvaluation"] {

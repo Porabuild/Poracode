@@ -4,7 +4,7 @@
     <string name="remote_integrations_back">Back</string>
     <string name="remote_integrations_refresh">Refresh</string>
     <string name="remote_integrations_update">Update</string>
-    <string name="remote_integrations_schedules">Schedules</string>
+    <string name="remote_integrations_schedules">Automations</string>
     <string name="remote_integrations_pr_watches">PR watches</string>
     <string name="remote_integrations_no_host">Select a host to manage remote integrations.</string>
     <string name="remote_integrations_protocol_mismatch">This host does not support remote protocol v3.</string>
@@ -20,7 +20,7 @@
     <string name="remote_integrations_request_failed">The request could not be completed.</string>
     <string name="remote_integrations_update_unavailable">Remote update is unavailable on this host.</string>
     <string name="remote_integrations_update_not_ready">No downloaded update is ready to install.</string>
-    <string name="remote_integrations_schedules_unavailable">Schedules are unavailable on this host.</string>
+    <string name="remote_integrations_schedules_unavailable">Automations are unavailable on this host.</string>
     <string name="remote_integrations_pr_unavailable">PR watches are unavailable on this host.</string>
     <string name="remote_integrations_update_status">Host update</string>
     <string name="remote_integrations_current_version">Current version: %1$s</string>
@@ -37,15 +37,15 @@
     <string name="remote_integrations_downloading">Downloading: %1$d%%</string>
     <string name="remote_integrations_ready_to_install">Version %1$s is ready to install.</string>
     <string name="remote_integrations_update_failed">The update operation failed. Host diagnostics are hidden.</string>
-    <string name="remote_integrations_create_schedule">Create schedule</string>
-    <string name="remote_integrations_no_schedules">No schedules</string>
-    <string name="remote_integrations_no_schedules_message">Create a schedule to run an agent task on this host.</string>
-    <string name="remote_integrations_edit_schedule">Edit schedule</string>
+    <string name="remote_integrations_create_schedule">Create automation</string>
+    <string name="remote_integrations_no_schedules">No automations</string>
+    <string name="remote_integrations_no_schedules_message">Create an automation to run an agent or a command on this host.</string>
+    <string name="remote_integrations_edit_schedule">Edit automation</string>
     <string name="remote_integrations_run_now">Run now</string>
-    <string name="remote_integrations_delete_schedule">Delete schedule</string>
-    <string name="remote_integrations_delete_schedule_title">Delete schedule?</string>
-    <string name="remote_integrations_delete_schedule_message">This removes the schedule and all its saved run results.</string>
-    <string name="remote_integrations_run_schedule_title">Run schedule now?</string>
+    <string name="remote_integrations_delete_schedule">Delete automation</string>
+    <string name="remote_integrations_delete_schedule_title">Delete automation?</string>
+    <string name="remote_integrations_delete_schedule_message">This removes the automation and all its saved run results.</string>
+    <string name="remote_integrations_run_schedule_title">Run automation now?</string>
     <string name="remote_integrations_run_schedule_message">Run “%1$s” once now?</string>
     <string name="remote_integrations_delete">Delete</string>
     <string name="remote_integrations_disabled">Disabled</string>
@@ -105,7 +105,7 @@
     <string name="remote_integrations_run_history">Run history</string>
     <string name="remote_integrations_close">Close</string>
     <string name="remote_integrations_no_runs">No runs yet</string>
-    <string name="remote_integrations_no_runs_message">Run this schedule to see its thread history.</string>
+    <string name="remote_integrations_no_runs_message">Run this automation to see its history.</string>
     <string name="remote_integrations_open_thread">Open thread</string>
     <string name="remote_integrations_status_interrupted">Interrupted</string>
 </resources>

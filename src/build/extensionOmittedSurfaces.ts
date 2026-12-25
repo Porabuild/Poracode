@@ -14,6 +14,7 @@ const OMITTED_SURFACES = new Set([
   "@/renderer/views/MainView/parts/ProjectAuxiliaryPanel",
   "@/renderer/views/MainView/parts/MobileWorkspacePage",
   "@/renderer/views/PullRequestsOverlay/PullRequestsOverlay",
+  "@/renderer/views/AutomationsView/AutomationsView",
   // The sidebar lists only GUI chats, so it never shows a terminal thread.
   "@/renderer/components/terminal/XTermSurface",
 ]);

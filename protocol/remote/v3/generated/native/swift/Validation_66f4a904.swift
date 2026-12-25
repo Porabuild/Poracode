@@ -217,6 +217,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_4a97fb0af6d9a9e3 = RemoteSchema(type: "object", required: Set(["runs", "schedules", "unreadCount"]), properties: ["runs": RemoteSchemas.schema_eb554ac9a11ff625, "schedules": RemoteSchemas.schema_69c492d48f289c98, "unreadCount": RemoteSchemas.schema_56aa0e45cbdce0d0], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_4afb4354d1183334 = RemoteSchema(type: "object", required: Set(["itemId", "role", "state", "type"]), properties: ["itemId": RemoteSchemas.schema_36fea325bf1aca70, "role": RemoteSchemas.schema_ff05783d57039aa1, "state": RemoteSchemas.schema_2472eab79ad4b307, "text": RemoteSchemas.schema_bf0b727f7b1c6d07, "truncated": RemoteSchemas.schema_d2dd3595e1b5e5dc, "type": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: false, unknownPolicy: .reject)
 }
 

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_SCHEDULE_AUTOMATION,
+  scheduleAutomationSchema,
   scheduledTaskConfigSchema,
   scheduledTaskInputSchema,
   scheduledTaskSchema,
@@ -115,6 +117,28 @@ describe("scheduled task config canonical selection", () => {
       lastError: null,
     });
     expect(stored.config).toEqual(fullTuple);
+  });
+});
+
+describe("schedule automation options", () => {
+  it("accepts automations saved before actions and end dates existed", () => {
+    expect(scheduleAutomationSchema.parse(DEFAULT_SCHEDULE_AUTOMATION)).toEqual(
+      DEFAULT_SCHEDULE_AUTOMATION,
+    );
+  });
+
+  it("accepts a shell action and an end, but not a shell heartbeat", () => {
+    const shell = { ...DEFAULT_SCHEDULE_AUTOMATION, action: "shell", endsAt: null };
+    expect(scheduleAutomationSchema.parse(shell)).toEqual(shell);
+    expect(
+      scheduleAutomationSchema.safeParse({
+        ...shell,
+        mode: { kind: "heartbeat", targetThreadId: "thread" },
+      }).success,
+    ).toBe(false);
+    expect(scheduleAutomationSchema.safeParse({ ...shell, endsAt: "tomorrow" }).success).toBe(
+      false,
+    );
   });
 });
 

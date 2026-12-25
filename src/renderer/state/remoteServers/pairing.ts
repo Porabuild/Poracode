@@ -7,6 +7,7 @@ import type { StandaloneAttachInfo } from "@/shared/standaloneAttach";
 import { msg } from "@lingui/core/macro";
 import { filterKnownRemoteAccessScopes, REMOTE_OPERATOR_SCOPES } from "@/shared/remote";
 import { REMOTE_MEMORY_CATALOG_VERSION } from "@/shared/memory";
+import { hostSupportsAutomationOptions } from "@/shared/remote/protocol/core";
 import { i18n } from "@/renderer/i18n/i18n";
 import { readBridge } from "@/renderer/bridge";
 import {
@@ -303,6 +304,9 @@ export function createPairingActions(deps: PairingActionDeps) {
       memoryCatalogAvailable:
         environment.capabilities?.memoryCatalog?.versions.includes(REMOTE_MEMORY_CATALOG_VERSION) ??
         false,
+      automationOptionsAvailable: hostSupportsAutomationOptions(
+        environment.capabilities?.automationOptions,
+      ),
       ...(environment.platform ? { platform: environment.platform } : {}),
       ...(environment.hostMode ? { hostMode: environment.hostMode } : {}),
       transport: input.transport,

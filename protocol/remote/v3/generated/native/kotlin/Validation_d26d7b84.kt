@@ -125,10 +125,6 @@ internal val schema_b6142ba25d79ada9: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("version"), properties = mapOf("version" to schema_e8e263641a801757), additionalSchema = schema_ca3d163bab055381, unknownPolicy = RemoteUnknownFieldPolicy.PASSTHROUGH)
 }
 
-internal val schema_b6411354a37352f2: RemoteSchema by lazy {
-    RemoteSchema(unionKind = "anyOf", options = listOf(schema_38754692c8b5ebef, schema_b7c373d0981a5441), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_b6587f8e609b1452: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("driver", "id"), properties = mapOf("accentColor" to schema_bf0b727f7b1c6d07, "authAcknowledged" to schema_d7851314b0afd031, "config" to schema_ca3d163bab055381, "displayName" to schema_f355c9e66a3091a2, "driver" to schema_682526ffe765f76a, "enabled" to schema_feeb8bb50144d96d, "environment" to schema_3deec5ec51dee40a, "icon" to schema_bf0b727f7b1c6d07, "id" to schema_fa4a387c10f5125f, "version" to schema_bf0b727f7b1c6d07), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -275,6 +271,10 @@ internal val schema_bb92475a93f16082: RemoteSchema by lazy {
 
 internal val schema_bbc648a6c540c254: RemoteSchema by lazy {
     RemoteSchema(type = "array", minItems = 1, maxItems = 32, items = schema_9b9783ff6af74430, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_bc4ba2cea1cfbf46: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("kind", "task"), properties = mapOf("kind" to schema_1f4518886240126e, "task" to schema_87fe9abb96151d71), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_bc6c91ba1621863d: RemoteSchema by lazy {

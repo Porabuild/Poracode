@@ -32,7 +32,9 @@ fn create_normalizes_the_definition_and_assigns_a_uuid() {
     new["id"] = json!("chosen-by-client");
     new["lastStatus"] = json!("succeeded");
 
-    let task = svc.create_schedule(&new).expect("create");
+    let task = svc
+        .create_schedule(&new, ScheduleCaller::Host)
+        .expect("create");
 
     assert!(Uuid::parse_str(id(&task)).is_ok());
     assert_eq!(task["name"], "Morning check");
@@ -45,9 +47,12 @@ fn create_normalizes_the_definition_and_assigns_a_uuid() {
     assert!(task["nextRunAt"].is_string());
 
     let cron = svc
-        .create_schedule(&input(json!({
-            "kind": "cron", "expression": "  0  9 * *  1-5 ", "timeZone": "utc"
-        })))
+        .create_schedule(
+            &input(json!({
+                "kind": "cron", "expression": "  0  9 * *  1-5 ", "timeZone": "utc"
+            })),
+            ScheduleCaller::Host,
+        )
         .expect("create cron");
     assert_eq!(cron["recurrence"]["expression"], "0 9 * * 1-5");
     assert_eq!(cron["recurrence"]["timeZone"], "UTC");
@@ -78,7 +83,10 @@ fn definitions_the_clients_would_refuse_are_not_stored() {
         let mut bad = input(every(5));
         bad[field] = value.clone();
         assert!(
-            matches!(svc.create_schedule(&bad), Err(ScheduleError::Invalid(_))),
+            matches!(
+                svc.create_schedule(&bad, ScheduleCaller::Host),
+                Err(ScheduleError::Invalid(_))
+            ),
             "{field} {value}"
         );
     }
@@ -94,11 +102,15 @@ fn an_edit_keeps_cadence_and_saved_fields_until_the_recurrence_changes() {
     let mut automation = serde_json::to_value(Automation::default()).expect("automation");
     automation["stopOnError"] = json!(true);
     new["automation"] = automation.clone();
-    let task = svc.create_schedule(&new).expect("create");
+    let task = svc
+        .create_schedule(&new, ScheduleCaller::Host)
+        .expect("create");
 
     let mut edit = input(every(30));
     edit["prompt"] = json!("Changed");
-    let edited = svc.update_schedule(id(&task), &edit).expect("edit");
+    let edited = svc
+        .update_schedule(id(&task), &edit, ScheduleCaller::Host)
+        .expect("edit");
     assert_eq!(edited["nextRunAt"], task["nextRunAt"]);
     assert_eq!(edited["automation"], automation);
     assert_eq!(edited["config"]["runtimeVariant"], "sdk");
@@ -107,17 +119,41 @@ fn an_edit_keeps_cadence_and_saved_fields_until_the_recurrence_changes() {
 
     edit["agentKind"] = json!("other");
     edit["recurrence"] = every(90);
-    let changed = svc.update_schedule(id(&task), &edit).expect("change");
+    let changed = svc
+        .update_schedule(id(&task), &edit, ScheduleCaller::Host)
+        .expect("change");
     assert_ne!(changed["nextRunAt"], task["nextRunAt"]);
     assert!(changed["config"].get("runtimeVariant").is_none());
 
     edit["enabled"] = json!(false);
-    let paused = svc.update_schedule(id(&task), &edit).expect("pause");
+    let paused = svc
+        .update_schedule(id(&task), &edit, ScheduleCaller::Host)
+        .expect("pause");
     assert_eq!(paused["nextRunAt"], Value::Null);
     assert_eq!(
-        svc.update_schedule("missing", &edit),
+        svc.update_schedule("missing", &edit, ScheduleCaller::Host),
         Err(ScheduleError::NotFound)
     );
+}
+
+#[test]
+fn an_end_before_the_kept_next_run_finishes_the_schedule() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (svc, _lease) = test_services(tmp.path());
+    let mut edit = input(every(30));
+    let task = svc
+        .create_schedule(&edit, ScheduleCaller::Host)
+        .expect("create");
+    assert!(task["nextRunAt"].is_string());
+
+    let mut automation = serde_json::to_value(Automation::default()).expect("automation");
+    automation["endsAt"] = json!(format_iso_ms(now_ms() + 60_000));
+    edit["automation"] = automation;
+    let ended = svc
+        .update_schedule(id(&task), &edit, ScheduleCaller::Host)
+        .expect("edit");
+    assert_eq!(ended["nextRunAt"], Value::Null);
+    assert_eq!(ended["enabled"], false);
 }
 
 #[test]
@@ -128,11 +164,15 @@ fn a_manual_run_counts_an_iteration_and_leaves_the_next_run_alone() {
     let mut automation = serde_json::to_value(Automation::default()).expect("automation");
     automation["maxIterations"] = json!(2);
     new["automation"] = automation;
-    let task = svc.create_schedule(&new).expect("create");
+    let task = svc
+        .create_schedule(&new, ScheduleCaller::Host)
+        .expect("create");
 
     let mut counts = Vec::new();
     for _ in 0..3 {
-        let after = svc.run_schedule_now(id(&task)).expect("run");
+        let after = svc
+            .run_schedule_now(id(&task), ScheduleCaller::Host)
+            .expect("run");
         // Reaching the iteration limit stops the schedule, and a later manual
         // run does not turn it back on.
         if counts.is_empty() {
@@ -158,7 +198,7 @@ fn a_manual_run_counts_an_iteration_and_leaves_the_next_run_alone() {
 
     svc.delete_schedule(id(&task)).expect("delete");
     assert_eq!(
-        svc.run_schedule_now(id(&task)),
+        svc.run_schedule_now(id(&task), ScheduleCaller::Host),
         Err(ScheduleError::NotFound)
     );
 }
