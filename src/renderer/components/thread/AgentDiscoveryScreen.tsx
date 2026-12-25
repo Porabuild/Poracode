@@ -7,6 +7,7 @@ import type { MessageDescriptor } from "@lingui/core";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { OverlayShell } from "@/renderer/components/layout/OverlayShell";
+import { nativeTitlebarHeight } from "@/renderer/components/layout/sidebarChrome";
 import { WelcomeBackdrop } from "@/renderer/components/common/WelcomeBackdrop";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { getProviderManifests } from "@/renderer/components/providers/providerManifest";
@@ -371,7 +372,7 @@ export function AgentDiscoveryScreen(props: { onHide: () => void; onCancel: () =
           {isBrowserClientRuntime() ? null : (
             <div
               className="agent-discovery-dragstrip shrink-0"
-              style={{ height: "env(titlebar-area-height, 32px)" }}
+              style={{ height: nativeTitlebarHeight() }}
             />
           )}
           <div className="flex shrink-0 flex-col items-center px-6 pt-2 text-center">

@@ -34,7 +34,7 @@ export function PrStateMenu() {
       <Button
         size="sm"
         variant="ghost"
-        className={className}
+        className={`poracode-overlay-header__controls ${className}`}
         aria-label={t`Change state`}
         isDisabled={change.busy}
       >

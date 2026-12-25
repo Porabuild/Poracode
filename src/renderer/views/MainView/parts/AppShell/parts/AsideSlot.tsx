@@ -30,6 +30,8 @@ export function AsideSlot(props: {
   overlayTop?: string;
   /** Skip the open/close motion, for changes caused by switching threads. */
   instant?: boolean;
+  /** Mount a full-titlebar-height drag strip behind the top of an open vertical panel. */
+  contentDragRegion?: boolean;
 }) {
   const {
     children,
@@ -46,6 +48,7 @@ export function AsideSlot(props: {
     overlayReady = false,
     overlayTop = "0px",
     instant = false,
+    contentDragRegion = false,
   } = props;
 
   const isHorizontal = orientation === "horizontal";
@@ -71,6 +74,7 @@ export function AsideSlot(props: {
   // lives *inside* the aside on the left edge instead of as a flex sibling —
   // that way it slides with the panel and needs no separate positioning.
   const showOverlayHandle = isOpen && overlay && !isHorizontal;
+  const showContentDragRegion = contentDragRegion && isOpen && !isHorizontal;
 
   // Docked path: width/height animates open <-> closed.
   const dockedDisplayWidth = !isHorizontal ? (isOpen ? targetWidth : 0) : undefined;
@@ -195,11 +199,15 @@ export function AsideSlot(props: {
         key="aside"
         ref={panelRef}
         data-aside-orientation={orientation}
+        data-content-drag-region={showContentDragRegion ? "" : undefined}
         className={asideClassName}
         style={asideStyle}
         onTransitionEnd={onSizeTransitionEnd}
         inert={!isOpen}
       >
+        {showContentDragRegion ? (
+          <div aria-hidden="true" className="poracode-content-drag-region" />
+        ) : null}
         {showOverlayHandle && (
           <div
             key="overlay-handle"
@@ -214,7 +222,11 @@ export function AsideSlot(props: {
             aria-label={ariaLabel}
           />
         )}
-        <div ref={panelInnerRef} className="h-full w-full" style={innerStyle}>
+        <div
+          ref={panelInnerRef}
+          className={`h-full w-full${showContentDragRegion ? " relative z-[1]" : ""}`}
+          style={innerStyle}
+        >
           <PanelContentDeferredContext value={!isOpen || opening || !contentVisible}>
             {children}
           </PanelContentDeferredContext>
