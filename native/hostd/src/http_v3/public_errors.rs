@@ -75,12 +75,62 @@ fn retry_after_seconds(status: u16, code: &str, detail: &str) -> Option<u64> {
     }
 }
 
+/// What the source-control code itself words for the person reviewing.
+const FORGE_REFUSALS: [&str; 40] = [
+    "A review or comment body is required.",
+    "Attach only image or video files inside the checkout.",
+    "Configure credentials scoped to this exact source host in the project's runtime.",
+    "Could not read pull request merge queue state.",
+    "Git is required to generate Azure patches.",
+    "GitHub CLI (gh) is not installed or not on PATH. Install it from https://cli.github.com",
+    "GitHub CLI is not authenticated. Run \"gh auth login\" in the terminal.",
+    "GitHub returned an unreadable repository list.",
+    "Multiple source remotes are configured. Set the branch upstream before reviewing.",
+    "Only your own comments on this pull request can be edited.",
+    "Select a guide writer that supports an enforced read-only workspace.",
+    "Some line comments were posted, but the review did not finish. Refresh before submitting again.",
+    "Source host login configuration could not be read.",
+    "Source host must be an HTTPS URL without credentials.",
+    "Source host pagination did not complete. Narrow the review query.",
+    "Source host request failed. Check its connection and login.",
+    "That commit is not part of this pull request. Refresh and choose a commit from its history.",
+    "That file is not part of the pull request.",
+    "That label does not exist in this repository. Refresh the label list and try again.",
+    "The WSL source host helper is not installed.",
+    "The guide did not cover every changed file or contained an invalid excerpt. Rewrite the guide.",
+    "The pull request changed after these line comments were drafted. Refresh and check them before submitting.",
+    "The pull request head changed or is unavailable. Refresh and review it before merging.",
+    "The review was submitted, but its comment failed. Refresh before posting the comment separately.",
+    "The selected repository no longer matches this project's source remote. Refresh before continuing.",
+    "The selected source account does not match the project's remote.",
+    "The source credential belongs to a different account. Select the correct account and retry.",
+    "The source host did not answer in time.",
+    "The source host omitted this file's diff content. Open the review on its source host.",
+    "The source host rejected the merge. Refresh the pull request before retrying.",
+    "The source host returned a link outside the selected API.",
+    "The source host returned an invalid response. Update the integration or open the review on its source host.",
+    "The workflow file is not valid YAML.",
+    "This comment changed while you were editing it. Refresh before saving.",
+    "This host cannot run a review guide writer.",
+    "This project has no supported source-host remote.",
+    "This source host does not support safe automatic merge.",
+    "Use a checkout-relative attachment path.",
+    "WSL bridge unavailable for source control.",
+    "You have an unfinished review on the source host. Submit or discard it there before submitting this one.",
+];
+
 /// Why GitHub could not be read or written, when the failure is one a client can
-/// act on. Each sentence is rebuilt from the repository or login it names, so
-/// nothing else a tool printed (paths, addresses, credentials) goes with it.
+/// act on. Each sentence is rebuilt from the name or the single-line server
+/// reason it matched, so nothing else a tool printed (paths, addresses,
+/// credentials) goes with it.
 pub(super) fn github_failure(detail: &str) -> Option<String> {
+    if FORGE_REFUSALS.contains(&detail) {
+        return Some(detail.to_owned());
+    }
     for (rule, sentence) in GITHUB_FAILURES.iter() {
-        if let Some(found) = rule.captures(detail) {
+        if let Some(found) = rule.captures(detail)
+            && found.get(1).is_none_or(|name| name.len() <= 300)
+        {
             let name = found.get(1).map_or("", |name| name.as_str());
             return Some(sentence.replace("{}", name));
         }
@@ -107,8 +157,50 @@ static GITHUB_FAILURES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
             "GitHub's rate limit was reached. Try again later.",
         ),
         (
-            r"(?m)^error connecting to [\w.-]+$",
+            r#"(?m)^error connecting to [\w.-]+$|^(?:Get|Post|Put|Patch|Delete) "https?://[^"]+": "#,
             "Source host request failed. Check its connection and login.",
+        ),
+        (
+            r"^This operation is not supported by the ([\w -]+) integration\. Open the review on its source host\.$",
+            "This operation is not supported by the {} integration. Open the review on its source host.",
+        ),
+        (
+            r"^Source control command (\w+) failed\. Check its installation and host login\.$",
+            "Source control command {} failed. Check its installation and host login.",
+        ),
+        (
+            r"^Source host ([\w.:-]+ returned HTTP \d{3})\.$",
+            "Source host {}.",
+        ),
+        (
+            r"^Pull request (#\d+) was created, but marking it as draft failed\. ",
+            "Pull request {} was created, but marking it as draft failed. Refresh before changing its state.",
+        ),
+        (
+            r#"a pull request for branch "([\w./#-]+)" into branch "[\w./#-]+" already exists"#,
+            "A pull request for {} already exists.",
+        ),
+        // The refusal in GitHub's own words, which gh ends with the operation
+        // or the status. These come from the server, never from this computer.
+        (
+            r"GraphQL: (?:Review )?([A-Za-z][\w ,.;:'#/-]+?)\.? \([a-z]\w*(?:\.\w+)*\)",
+            "GitHub: {}.",
+        ),
+        (
+            r"(?m)^gh: ([A-Za-z][\w ,.;:'#/-]+?)\.? \(HTTP 4\d\d\)$",
+            "GitHub: {}.",
+        ),
+        (
+            r"(?m)^X (Cannot update PR branch due to conflicts)$",
+            "GitHub: {}.",
+        ),
+        (
+            r"(?m)^X Pull request \S+ is not mergeable: ([a-z][\w ,'-]+)\.$",
+            "This pull request can't be merged: {}.",
+        ),
+        (
+            r"(?m)^(?:failed to update [^\n]+: )?'([\w .:/-]+)' not found$",
+            "GitHub has no \"{}\" in this repository.",
         ),
     ]
     .into_iter()

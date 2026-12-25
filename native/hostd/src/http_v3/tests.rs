@@ -1376,12 +1376,59 @@ fn github_failures_reach_the_client_as_a_reason_without_other_detail() {
             "error connecting to api.github.com\ncheck your internet connection",
             "Source host request failed. Check its connection and login.",
         ),
+        (
+            "Post \"https://api.github.com/graphql\": dial tcp: connection refused",
+            "Source host request failed. Check its connection and login.",
+        ),
+        (
+            "a pull request for branch \"qa/one\" into branch \"main\" already exists:",
+            "A pull request for qa/one already exists.",
+        ),
+        (
+            "failed to create review: GraphQL: Review Can not approve your own pull request (addPullRequestReview)",
+            "GitHub: Can not approve your own pull request.",
+        ),
+        (
+            "GraphQL: Pull Request is still a draft (mergePullRequest)",
+            "GitHub: Pull Request is still a draft.",
+        ),
+        (
+            "GraphQL: Could not resolve to a PullRequest with the number of 999. (repository.pullRequest)",
+            "GitHub: Could not resolve to a PullRequest with the number of 999.",
+        ),
+        (
+            "gh: Must have admin rights to Repository. (HTTP 403)",
+            "GitHub: Must have admin rights to Repository.",
+        ),
+        (
+            "X Cannot update PR branch due to conflicts",
+            "GitHub: Cannot update PR branch due to conflicts.",
+        ),
+        (
+            "X Pull request acme/app#4 is not mergeable: the base branch policy prohibits the merge.",
+            "This pull request can't be merged: the base branch policy prohibits the merge.",
+        ),
+        (
+            "failed to update https://github.com/acme/app/pull/4: 'no-label' not found",
+            "GitHub has no \"no-label\" in this repository.",
+        ),
     ] {
         assert_eq!(shown(detail), reason);
         assert_eq!(
             shown(&format!("{detail}\n/Users/someone/private {token}")),
             reason
         );
+    }
+    // The source-control code's own refusals say what to do next.
+    for own in [
+        "The pull request head changed or is unavailable. Refresh and review it before merging.",
+        "GitHub CLI (gh) is not installed or not on PATH. Install it from https://cli.github.com",
+        "GitHub CLI is not authenticated. Run \"gh auth login\" in the terminal.",
+        "This operation is not supported by the gitea integration. Open the review on its source host.",
+        "Source control command gh failed. Check its installation and host login.",
+        "Source host git.acme.dev returned HTTP 502.",
+    ] {
+        assert_eq!(shown(own), own);
     }
     // Another subsystem's failure is not GitHub's.
     let other = map_supervisor_reply_error("sendThreadInput", "API rate limit exceeded for org 1");
