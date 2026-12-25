@@ -43,15 +43,15 @@ export function ThreadTodoDock(props: ThreadTodoDockProps) {
   const activeRowKey = `${state.sourceItemId}:${state.activeIndex}`;
 
   useEffect(() => {
-    if (collapsed) return;
-    // No rows, no active row to reveal.
-    if (state.steps.length === 0) return;
+    // Only composer placement has an inner scrollable step list; right
+    // placement expands inline and must not scroll the outer Thread info panel.
+    if (collapsed || placement !== "composer" || state.steps.length === 0) return;
     const list = activeRowRef.current?.parentElement;
     const row = list?.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(activeRowKey)}"]`);
     if (typeof row?.scrollIntoView === "function") {
       row.scrollIntoView({ block: "nearest" });
     }
-  }, [collapsed, activeRowKey, state.steps.length]);
+  }, [collapsed, activeRowKey, state.steps.length, placement]);
 
   const inProgressStepIndices = state.steps
     .map((s, i) => (s.status === "in_progress" ? i : -1))

@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { DragDropProvider, type DragEndEvent } from "@dnd-kit/react";
 import { isSortable, useSortable } from "@dnd-kit/react/sortable";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -13,7 +20,7 @@ import {
 } from "@/shared/settings";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useThread } from "@/renderer/state/useThread";
-import { usePanelStore, type ThreadDockFocus } from "@/renderer/state/panelStore";
+import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadGoalDockStore } from "@/renderer/state/threadGoalDockStore";
 import { useThreadTodoDockStore } from "@/renderer/state/threadTodoDockStore";
@@ -36,7 +43,7 @@ import {
 } from "./ThreadDetailsDocks";
 import { useThreadFilesAndArtifacts } from "./threadArtifacts";
 import { ThreadTodoDock } from "./ThreadTodoDock";
-import { PanelActivity } from "@/renderer/components/layout/panelMotion";
+import { PanelActivity, usePanelVisible } from "@/renderer/components/layout/panelMotion";
 import { useThreadVideos } from "./threadVideos";
 import { useThreadGalleryImages } from "./useThreadGalleryImages";
 import {
@@ -91,7 +98,6 @@ function ThreadDocksContent({
   const setOrder = useSharedSettings((s) => s.setThreadDocksOrder);
   const agentKindCounts = useRightPanelAgentKindCounts(threadId);
   const hasBackgroundTasks = useHasVisibleBackgroundTasks(threadId);
-  const docksShowing = usePanelStore((s) => s.threadDocksPanelOpen && s.rightPanelTab === "docks");
   const [visionCollapse, setVisionCollapse] = useState({ threadId, collapsed: false });
   const visionCollapsed = visionCollapse.threadId === threadId && visionCollapse.collapsed;
   const { vision, reconnecting: visionReconnecting } = useThreadAgentVision(
@@ -109,10 +115,17 @@ function ThreadDocksContent({
   const threadExists = thread !== undefined;
   const hasChangesDock = useHasThreadChangesDock(threadId);
   const usage = useThreadAgentUsage(threadId);
-  const focus = usePanelStore((s) => s.threadDocksFocus);
-  const openRequest = usePanelStore((s) => s.threadDocksOpenRequest);
+  const filesOpenRequested = usePanelStore(
+    (s) =>
+      s.threadDocksFocus === "files" &&
+      (s.threadDocksFocusThreadId === null || s.threadDocksFocusThreadId === threadId),
+  );
+  const artifactsOpenRequested = usePanelStore(
+    (s) =>
+      s.threadDocksFocus === "artifacts" &&
+      (s.threadDocksFocusThreadId === null || s.threadDocksFocusThreadId === threadId),
+  );
   const containerRef = useRef<HTMLDivElement>(null);
-  const lastScrolledFocusRef = useRef<ThreadDockFocus | null>(null);
 
   const agentTileProps = {
     threadId,
@@ -189,7 +202,7 @@ function ThreadDocksContent({
           key={threadId}
           files={files}
           threadId={threadId}
-          openRequested={openRequest === "files"}
+          openRequested={filesOpenRequested}
         />
       ) : null,
     artifacts:
@@ -198,7 +211,7 @@ function ThreadDocksContent({
           key={threadId}
           artifacts={artifacts}
           threadId={threadId}
-          openRequested={openRequest === "artifacts"}
+          openRequested={artifactsOpenRequested}
         />
       ) : null,
     changes: hasChangesDock ? <ThreadChangesDock key={threadId} threadId={threadId} /> : null,
@@ -207,13 +220,6 @@ function ThreadDocksContent({
     usage: usage ? <ThreadAgentUsageDock key={threadId} usage={usage} /> : null,
   };
 
-  // The layer stays mounted while another right-panel tab shows; forgetting
-  // the last scroll target when hidden lets the same bubble scroll again on
-  // reopen.
-  useEffect(() => {
-    if (!docksShowing) lastScrolledFocusRef.current = null;
-  }, [docksShowing]);
-
   const indexMissing = historyIndex === undefined;
   useEffect(() => {
     if (visible && loadedItemIds !== undefined && indexMissing)
@@ -221,34 +227,6 @@ function ThreadDocksContent({
   }, [visible, threadId, loadedItemIds, indexMissing]);
 
   const visibleOrder = order.filter((kind) => content[kind] !== null);
-
-  // A bubble click names the active section. Scroll only when that selection
-  // changes (once its members mount) so later updates do not fight scrolling.
-  const resolvedFocus: ThreadDockKind | null =
-    focus === null
-      ? null
-      : focus === "agents"
-        ? (visibleOrder.find(
-            (kind) => kind === "agents" || kind === "crossagents" || kind === "workflows",
-          ) ?? null)
-        : content[focus] !== null
-          ? focus
-          : null;
-  useEffect(() => {
-    if (!focus || !resolvedFocus || lastScrolledFocusRef.current === focus) return;
-    const target = containerRef.current?.querySelector<HTMLElement>(
-      `[data-dock-kind="${resolvedFocus}"]`,
-    );
-    if (typeof target?.scrollIntoView === "function") {
-      target.scrollIntoView({ block: "start" });
-      lastScrolledFocusRef.current = focus;
-    }
-  }, [focus, resolvedFocus]);
-
-  const openRequestShown = openRequest !== null && content[openRequest] !== null;
-  useEffect(() => {
-    if (openRequestShown) usePanelStore.getState().clearThreadDocksOpenRequest();
-  }, [openRequestShown]);
 
   function handleDragEnd(event: DragEndEvent) {
     if (event.canceled) return;
@@ -303,8 +281,80 @@ function ThreadDocksContent({
           </div>
         ) : null}
       </div>
+      <ThreadDocksScrollEffect
+        containerRef={containerRef}
+        threadId={threadId}
+        visibleOrder={visibleOrder}
+      />
     </div>
   );
+}
+
+/**
+ * Owns one-shot section focus scrolling and start-of-panel scroll resets in a
+ * leaf so live `PanelExitContent` visibility transitions and focus clearing
+ * never re-render all dock cards.
+ */
+function ThreadDocksScrollEffect({
+  containerRef,
+  threadId,
+  visibleOrder,
+}: {
+  containerRef: RefObject<HTMLDivElement | null>;
+  threadId: string;
+  visibleOrder: readonly ThreadDockKind[];
+}) {
+  const liveVisible = usePanelVisible();
+  const focus = usePanelStore((s) => s.threadDocksFocus);
+  const focusThreadId = usePanelStore((s) => s.threadDocksFocusThreadId);
+  const lastVisibleThreadIdRef = useRef<string | null>(null);
+
+  const focusBelongsToOtherThread =
+    focus !== null && focusThreadId !== null && focusThreadId !== threadId;
+  const focusForThisThread = focusBelongsToOtherThread ? null : focus;
+  const resolvedFocus: ThreadDockKind | null =
+    focusForThisThread === null
+      ? null
+      : focusForThisThread === "agents"
+        ? (visibleOrder.find(
+            (kind) => kind === "agents" || kind === "crossagents" || kind === "workflows",
+          ) ?? null)
+        : visibleOrder.includes(focusForThisThread)
+          ? focusForThisThread
+          : null;
+
+  useLayoutEffect(() => {
+    if (!liveVisible) {
+      lastVisibleThreadIdRef.current = null;
+      return;
+    }
+    const shouldResetScroll = lastVisibleThreadIdRef.current !== threadId;
+    lastVisibleThreadIdRef.current = threadId;
+
+    if (focus !== null) {
+      if (resolvedFocus !== null) {
+        const target = containerRef.current?.querySelector<HTMLElement>(
+          `[data-dock-kind="${resolvedFocus}"]`,
+        );
+        if (target) {
+          if (typeof target.scrollIntoView === "function") {
+            target.scrollIntoView({ block: "start" });
+          }
+          usePanelStore.getState().clearThreadDocksFocus();
+          return;
+        }
+      }
+      // Consume foreign or missing-section focus immediately so a late-arriving
+      // dock cannot hijack scroll after the panel has already opened.
+      usePanelStore.getState().clearThreadDocksFocus();
+    }
+
+    if (shouldResetScroll && containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+  }, [liveVisible, threadId, focus, resolvedFocus, containerRef]);
+
+  return null;
 }
 
 function DockSection({
