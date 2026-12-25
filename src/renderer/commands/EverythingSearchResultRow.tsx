@@ -1,6 +1,6 @@
 import { useId, useRef, type ReactNode } from "react";
 import { Button } from "@heroui/react";
-import { IconButton } from "@/renderer/components/common";
+import { IconButton } from "@/renderer/components/common/IconButton";
 import { useLingui } from "@lingui/react/macro";
 import { useDraggable } from "@dnd-kit/react";
 import { GripVertical } from "lucide-react";

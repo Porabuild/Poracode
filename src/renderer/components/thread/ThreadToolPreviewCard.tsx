@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Button } from "@heroui/react";
-import { IconButton } from "@/renderer/components/common";
+import { IconButton } from "@/renderer/components/common/IconButton";
 import type { LucideIcon } from "lucide-react";
 import { CopyValueButton } from "./CopyValueButton";
 

@@ -4,7 +4,7 @@ import { Monitor, X } from "lucide-react";
 import { msg } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import { isRemoteSession } from "@/renderer/bridge";
-import { iconButtonClass } from "@/renderer/components/common";
+import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { getEntryIconUrl } from "@/renderer/components/common/fileIcons";
 import { isPdfPath } from "@/shared/promptContent";
 import type { ComposerMcpServerDescriptor } from "./composerMcpServers";

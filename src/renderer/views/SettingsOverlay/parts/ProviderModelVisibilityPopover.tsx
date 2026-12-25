@@ -6,7 +6,7 @@ import {
   ResponsiveMenuSurface,
   useResponsiveMenu,
 } from "@/renderer/components/common/ResponsiveMenuSurface";
-import { iconButtonClass } from "@/renderer/components/common";
+import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { useMenuSearchAutofocus } from "@/renderer/components/common/ProviderModelMenu/parts/useMenuSearchAutofocus";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import {

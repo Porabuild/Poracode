@@ -13,7 +13,8 @@ import { useAppStore } from "@/renderer/state/appStore";
 import { useProject, useThread } from "@/renderer/state/useThread";
 import { useThreadRuntimeItem } from "@/renderer/state/useThreadRuntimeItem";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { IconButton, PixelLoader } from "@/renderer/components/common";
+import { IconButton } from "@/renderer/components/common/IconButton";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useThreadTranscriptImageActions } from "../../useThreadTranscriptImageActions";
 import {
   getRuntimeItemPayload,

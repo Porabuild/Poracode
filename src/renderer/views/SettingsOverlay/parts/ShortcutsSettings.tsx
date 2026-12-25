@@ -9,7 +9,8 @@ import {
   type KeybindingEntry,
 } from "@/shared/keybindings";
 import { readBridge } from "@/renderer/bridge";
-import { iconButtonClass, Input } from "@/renderer/components/common";
+import { Input } from "@/renderer/components/common";
+import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { useKeybindingStore } from "@/renderer/commands/keybindingStore";
 import { setCapturingKeybinding } from "@/renderer/commands/keybindingCapture";
 import {

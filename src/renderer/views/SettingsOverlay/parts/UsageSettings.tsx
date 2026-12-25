@@ -6,7 +6,8 @@ import { Disclosure, NumberField, Tooltip } from "@heroui/react";
 import { RefreshCw, Search, X } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
-import { Button, iconButtonClass, Select, ToggleSwitch } from "@/renderer/components/common";
+import { Button, Select, ToggleSwitch } from "@/renderer/components/common";
+import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { refreshAndMergeProviderUsage } from "@/renderer/components/providers/refreshProviderUsageSnapshot";
 import {

@@ -2,7 +2,8 @@ import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { type ReactNode, startTransition, useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Lock, Trash2 } from "lucide-react";
-import { Button, iconButtonClass, Input, ToggleSwitch } from "@/renderer/components/common";
+import { Button, Input, ToggleSwitch } from "@/renderer/components/common";
+import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { LOCKED_SEARCH_EXCLUDE } from "@/shared/searchExclude";
 
 interface SearchExcludeBodyProps {

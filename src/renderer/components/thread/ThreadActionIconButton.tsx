@@ -1,4 +1,4 @@
-import { IconButton, type IconButtonProps } from "@/renderer/components/common";
+import { IconButton, type IconButtonProps } from "@/renderer/components/common/IconButton";
 
 export function ThreadActionIconButton({ className, ...props }: IconButtonProps) {
   return (

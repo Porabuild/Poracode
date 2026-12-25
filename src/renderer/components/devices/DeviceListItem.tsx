@@ -2,7 +2,7 @@ import { Dropdown, Label } from "@heroui/react";
 import { Ellipsis, Eye, MousePointer2, Play, Smartphone } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import type { DeviceTarget } from "@/shared/deviceWorkspace";
-import { iconButtonClass } from "@/renderer/components/common";
+import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { SidebarButton } from "@/renderer/components/common/SidebarButton";
 
 export type DeviceListAction = "open-view" | "open-control" | "start";
