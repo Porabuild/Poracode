@@ -144,7 +144,8 @@ pub fn check_procedure(db: &EmbeddedDb, procedure: &str, payload: &Value) -> Out
             "gitSwitchBranch" => {
                 unplaced
                     || checkout.is_at(project)
-                    || (same_project && branch == Some(&checkout.branch))
+                    || (branch == Some(&checkout.branch)
+                        && (same_project || takes_held_branch(procedure, payload)))
             }
             "gitDeleteBranch" => same_project && branch == Some(&checkout.branch),
             "gitRemoveWorktree" => {
@@ -164,6 +165,13 @@ pub fn check_procedure(db: &EmbeddedDb, procedure: &str, payload: &Value) -> Out
         }
     });
     if owned { Err(owned_error()) } else { Ok(()) }
+}
+
+/// Whether a branch switch may detach another worktree. The request can come
+/// from any checkout of the repository, and no experiment control sends it, so
+/// the app's own window is checked too.
+pub fn takes_held_branch(procedure: &str, payload: &Value) -> bool {
+    procedure == "gitSwitchBranch" && payload["detachOtherWorktree"] == true
 }
 
 /// The project whose removal an experiment intent has to stay out of. `None`

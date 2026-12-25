@@ -21597,6 +21597,10 @@ msgstr "l’utilisateur Windows"
 msgid "the winner"
 msgstr "le gagnant"
 
+#: src/renderer/actions/switchBranch.ts
+msgid "The worktree \"{name}\" was using {branch}, so it was detached and kept its files."
+msgstr "L'arbre de travail « {name} » utilisait {branch} ; il en a été détaché et conserve ses fichiers."
+
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Theme"
@@ -23445,6 +23449,7 @@ msgid "Updated"
 msgstr "Mis à jour"
 
 #. placeholder {0}: formatUpdatedAgo(lastUpdated, nowTick, t)
+#. placeholder {0}: formatUpdatedAgo(snapshot.fetchedAt, nowTick, t)
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
 msgid "Updated {0}"
 msgstr "{0} mis à jour"

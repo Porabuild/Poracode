@@ -13,7 +13,7 @@ object RemoteContractMetadata {
     const val protocolVersion = 17
     const val bindingFormatVersion = 2
     const val generatorVersion = 9
-    const val sourceHash = "sha256:694edb071cdc8cf08fd2984394cc6c373c7a6dda06230d5c854f1d86364f5faf"
+    const val sourceHash = "sha256:91edb3b12dcac632df8094abe567c465488121876268995ee89ed4f0c95a8080"
     const val manifestHash = "sha256:2b332def5b5762e8efa85694c92fece352c1bf44bd70dff6ff3f044aa198fdd1"
     val validationBoundary = RemoteValidationBoundary.ROOT_CODEC_ONLY
     val generatedModelSerializationSemantics = RemoteGeneratedSerializerSemantics.NON_VALIDATING_REPRESENTATION_ONLY
@@ -289,7 +289,7 @@ object RemoteContractMetadata {
         RemoteProcedureDescriptor("gitRevertAll", "session:operate", "projectLocation", "omitted", "ProceduredetectSetupScriptRequest_5e3a19fb85", "RemoteUnit"),
         RemoteProcedureDescriptor("gitStage", "session:operate", "projectLocation", "omitted", "ProceduregitRevertRequest_39f0b40d9d", "RemoteUnit"),
         RemoteProcedureDescriptor("gitStageAll", "session:operate", "projectLocation", "omitted", "ProceduredetectSetupScriptRequest_5e3a19fb85", "RemoteUnit"),
-        RemoteProcedureDescriptor("gitSwitchBranch", "session:operate", "projectLocation", "json", "ProceduregitSwitchBranchRequest_2e6d7dedeb", "ProceduregitSwitchBranchResult_4eb37bd43c"),
+        RemoteProcedureDescriptor("gitSwitchBranch", "session:operate", "projectLocation", "json", "ProceduregitSwitchBranchRequest_c53af7ceab", "ProceduregitSwitchBranchResult_4eb37bd43c"),
         RemoteProcedureDescriptor("gitSync", "session:operate", "projectLocation", "json", "ProceduregitSyncRebaseRequest_2a7c0f6300", "ProceduregitSyncRebaseResult_a8dfb6388d"),
         RemoteProcedureDescriptor("gitSyncRebase", "session:operate", "projectLocation", "json", "ProceduregitSyncRebaseRequest_2a7c0f6300", "ProceduregitSyncRebaseResult_a8dfb6388d"),
         RemoteProcedureDescriptor("gitUnstage", "session:operate", "projectLocation", "omitted", "ProceduregitRevertRequest_39f0b40d9d", "RemoteUnit"),

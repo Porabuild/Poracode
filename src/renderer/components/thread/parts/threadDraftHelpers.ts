@@ -7,7 +7,6 @@ import type {
   ThreadConfig,
   ThreadPresentationMode,
 } from "@/shared/contracts";
-import type { GitStatusResult, GitSwitchBranchResult } from "@/shared/contracts/git";
 import type { BuiltInMcpServerId } from "@/shared/contracts/mcpServer";
 import type { ThreadCrewBinding } from "@/shared/crew";
 import type { ProviderModelPreference } from "@/shared/settings";
@@ -137,18 +136,6 @@ export function draftWorktreeMode(input: {
   worktreeMode: boolean;
 }): boolean {
   return input.isHomeScope || input.chatOnly ? false : input.worktreeMode;
-}
-
-/** Paint a completed branch switch immediately instead of awaiting the watcher. */
-export function branchSwitchStatusPatch(
-  result: GitSwitchBranchResult,
-): Pick<GitStatusResult, "branch" | "tracking" | "ahead" | "behind"> {
-  return {
-    branch: result.branch,
-    tracking: result.tracking,
-    ahead: result.ahead,
-    behind: result.behind,
-  };
 }
 
 /** Approval ids only resolve once the provider advertises a catalog. */

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitStatusResult, ProjectLocation } from "@/shared/contracts";
 import { useGitStore } from "@/renderer/state/gitStore";
 
-const { toastDangerMock, bridgeMock } = vi.hoisted(() => ({
+const { toastDangerMock, toastInfoMock, bridgeMock } = vi.hoisted(() => ({
+  toastInfoMock: vi.fn<(message: string) => void>(),
   toastDangerMock: vi.fn<(message: string) => void>(),
   bridgeMock: {
     gitSwitchBranch: vi.fn<
@@ -13,6 +14,8 @@ const { toastDangerMock, bridgeMock } = vi.hoisted(() => ({
         behind: number;
       }>
     >(),
+    gitListBranches: vi.fn<(input: unknown) => Promise<unknown>>(),
+    gitListWorktrees: vi.fn<(input: unknown) => Promise<unknown>>(),
   },
 }));
 
@@ -27,7 +30,7 @@ vi.mock("@heroui/react", async (importOriginal) => {
     toast: Object.assign(vi.fn<() => void>(), {
       danger: toastDangerMock,
       success: vi.fn<() => void>(),
-      info: vi.fn<() => void>(),
+      info: toastInfoMock,
     }),
   };
 });
@@ -184,5 +187,35 @@ describe("switchBranchOptimistically", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(useGitStore.getState().statuses["p1"]?.branch).toBe("branch-c");
+  });
+
+  it("takes a branch from its worktree only when asked, then names that worktree", async () => {
+    const result = { branch: "main", tracking: "origin/main", ahead: 0, behind: 0 };
+    gitSwitchBranch.mockResolvedValue(result);
+    const branches = { current: "main", branches: [], defaultBranch: "main" };
+    const worktrees = [{ path: "/wt", branch: "", commit: "abc", isMain: false }];
+    bridgeMock.gitListBranches.mockResolvedValue(branches);
+    bridgeMock.gitListWorktrees.mockResolvedValue({ worktrees });
+    const input = { projectId: "p1", projectLocation, branch: "main", createNew: false };
+
+    switchBranchOptimistically(input);
+    await vi.waitFor(() => expect(gitSwitchBranch).toHaveBeenCalledTimes(1));
+    expect(gitSwitchBranch).toHaveBeenLastCalledWith({
+      projectLocation,
+      branch: "main",
+      createNew: false,
+    });
+    expect(bridgeMock.gitListWorktrees).not.toHaveBeenCalled();
+
+    switchBranchOptimistically({ ...input, takeFromWorktree: "/wt" });
+    expect(gitSwitchBranch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ detachOtherWorktree: true }),
+    );
+    await vi.waitFor(() =>
+      expect(useGitStore.getState().worktrees["p1"]).toMatchObject([{ path: "/wt", branch: "" }]),
+    );
+    await vi.waitFor(() =>
+      expect(toastInfoMock).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('"wt"')),
+    );
   });
 });

@@ -21598,6 +21598,10 @@ msgstr "Windows 사용자"
 msgid "the winner"
 msgstr "우승자"
 
+#: src/renderer/actions/switchBranch.ts
+msgid "The worktree \"{name}\" was using {branch}, so it was detached and kept its files."
+msgstr "작업 트리 “{name}”에서 {branch} 브랜치를 사용 중이어서 파일을 유지한 채 분리했습니다."
+
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Theme"
@@ -23446,6 +23450,7 @@ msgid "Updated"
 msgstr "업데이트됨"
 
 #. placeholder {0}: formatUpdatedAgo(lastUpdated, nowTick, t)
+#. placeholder {0}: formatUpdatedAgo(snapshot.fetchedAt, nowTick, t)
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
 msgid "Updated {0}"
 msgstr "{0} 업데이트됨"

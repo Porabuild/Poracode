@@ -144,15 +144,17 @@ data class ProceduregitRevertRequest_39f0b40d9d(
 }
 
 @Serializable
-data class ProceduregitSwitchBranchRequest_2e6d7dedeb(
+data class ProceduregitSwitchBranchRequest_c53af7ceab(
     @SerialName("branch") val branch: String,
     @SerialName("createNew") val createNew: RemoteField<Boolean> = RemoteField.Missing,
+    @SerialName("detachOtherWorktree") val detachOtherWorktree: RemoteField<Boolean> = RemoteField.Missing,
     @SerialName("projectLocation") val projectLocation: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DLocation_080f9cc154,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
             RemoteFieldDescriptor("branch", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("createNew", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("detachOtherWorktree", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("projectLocation", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DLocation_080f9cc154", true, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
@@ -430,21 +432,4 @@ data class ProcedurehexVoiceRequestU2DOptionU2D5_0aacda6901(
 @Serializable
 enum class ProcedurehexVoiceRequestU2DOptionU2D6U2DAction_d6b726f850 {
     @SerialName("prepare") PREPARE,
-}
-
-@Serializable
-data class ProcedurehexVoiceRequestU2DOptionU2D6_f8fde013f7(
-    @SerialName("action") val action: ProcedurehexVoiceRequestU2DOptionU2D6U2DAction_d6b726f850,
-    @SerialName("id") val id: String,
-    @SerialName("language") val language: String,
-    @SerialName("model") val model: String,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("action", "ProcedurehexVoiceRequestU2DOptionU2D6U2DAction_d6b726f850", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("id", "String", true, false, null, null, null, null, null, null, "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)\$", "uuid", listOf()),
-            RemoteFieldDescriptor("language", "String", true, false, null, null, 1, 32, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("model", "String", true, false, null, null, 1, 128, null, null, null, null, listOf()),
-        ), listOf())
-    }
 }

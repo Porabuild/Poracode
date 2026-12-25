@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -34,6 +34,11 @@ export async function startProtocolHost(
   const location = { kind: process.platform === "win32" ? "windows" : "posix", path: root };
   const token = randomUUID();
   const calls: SupervisorCall[] = [];
+  // Each host reads its recent checkouts once at startup, ending with a project
+  // snapshot. Tests compare exact calls, so that read has to finish first.
+  const startup = new EventEmitter();
+  const startupRead = once(startup, "read", { signal: AbortSignal.timeout(15_000) });
+  startupRead.catch(() => {});
   let transport: FramedIpcTransport | undefined;
   let host: StartedTestHostd | undefined;
   const server = createServer((socket) => {
@@ -50,6 +55,7 @@ export async function startProtocolHost(
           ? { replyTo: id, ok: false, error: data.message }
           : { replyTo: id, ok: true, data: data ?? null },
       );
+      if (type === "gitProjectSnapshot") startup.emit("read");
     });
   });
   async function dispose() {
@@ -111,6 +117,7 @@ export async function startProtocolHost(
     if (!host.pairingToken) throw new Error("Missing pairing token");
     const session = await exchangeToken(host.httpBaseUrl, host.pairingToken, scopes);
     if (session.status !== 200) throw new Error(`Pairing failed with HTTP ${session.status}`);
+    await startupRead;
     const headers = {
       authorization: `Bearer ${session.accessToken}`,
       [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,

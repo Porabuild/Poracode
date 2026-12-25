@@ -31138,6 +31138,9 @@
             "default": false,
             "type": "boolean"
           },
+          "detachOtherWorktree": {
+            "type": "boolean"
+          },
           "projectLocation": {
             "oneOf": [
               {
@@ -108039,7 +108042,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:694edb071cdc8cf08fd2984394cc6c373c7a6dda06230d5c854f1d86364f5faf",
+  "sourceHash": "sha256:91edb3b12dcac632df8094abe567c465488121876268995ee89ed4f0c95a8080",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [

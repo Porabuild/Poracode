@@ -1,10 +1,19 @@
 import { toast } from "@heroui/react";
+import { msg } from "@lingui/core/macro";
 import type { GitStatusResult, ProjectLocation } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
+import { getBasename } from "@/shared/pathUtils";
+import { i18n } from "@/renderer/i18n/i18n";
 import { readBridge } from "@/renderer/bridge";
+import { refreshGitRefs } from "@/renderer/state/gitRefs";
 import { useGitStore } from "@/renderer/state/gitStore";
 
-interface SwitchBranchInput {
+export interface SwitchBranchOptions {
+  /** The worktree that holds the branch; it is detached so this checkout can take it. */
+  takeFromWorktree?: string;
+}
+
+interface SwitchBranchInput extends SwitchBranchOptions {
   projectId: string;
   /** Set when the panel shows a worktree's status instead of the project's. */
   statusKey?: string | undefined;
@@ -31,15 +40,30 @@ function writeStatus(projectId: string, statusKey: string | undefined, status: G
   else state.setStatus(projectId, status);
 }
 
+/** Names the worktree that lost its branch, once the host confirms that it did. */
+async function reportDetached(input: SwitchBranchInput, worktreePath: string) {
+  const { projectId, projectLocation, branch } = input;
+  await refreshGitRefs(projectId, projectLocation);
+  const worktree = useGitStore
+    .getState()
+    .worktrees[projectId]?.find((candidate) => candidate.path === worktreePath);
+  if (worktree?.branch !== "") return;
+  const name = getBasename(worktreePath);
+  toast.info(
+    i18n._(msg`The worktree "${name}" was using ${branch}, so it was detached and kept its files.`),
+  );
+}
+
 /**
- * Checks out `branch` from the Git review surfaces. The branch label changes in
- * the store before the host answers, so a remote host's round-trip does not leave
- * the old name on screen; the host's tracking and ahead/behind then replace the
- * guess. Overlapping switches preserve the initial baseline and ignore superseded
- * replies so rapid selection never settles on a stale or failed branch.
+ * Checks out `branch` from the Git review surfaces and the draft composer. The
+ * branch label changes in the store before the host answers, so a remote host's
+ * round-trip does not leave the old name on screen; the host's tracking and
+ * ahead/behind then replace the guess. Overlapping switches preserve the initial
+ * baseline and ignore superseded replies so rapid selection never settles on a
+ * stale or failed branch.
  */
 export function switchBranchOptimistically(input: SwitchBranchInput): void {
-  const { projectId, statusKey, projectLocation, branch, createNew } = input;
+  const { projectId, statusKey, projectLocation, branch, createNew, takeFromWorktree } = input;
   const key = statusKey ?? projectId;
   const existing = pendingSwitches.get(key);
   const current = readStatus(projectId, statusKey);
@@ -52,8 +76,14 @@ export function switchBranchOptimistically(input: SwitchBranchInput): void {
     optimistic = readStatus(projectId, statusKey);
   }
   readBridge()
-    .gitSwitchBranch({ projectLocation, branch, createNew })
+    .gitSwitchBranch({
+      projectLocation,
+      branch,
+      createNew,
+      ...(takeFromWorktree ? { detachOtherWorktree: true } : {}),
+    })
     .then((result) => {
+      if (takeFromWorktree) void reportDetached(input, takeFromWorktree);
       if (pendingSwitches.get(key)?.seq !== seq) return;
       pendingSwitches.delete(key);
       const status = readStatus(projectId, statusKey);

@@ -600,4 +600,33 @@ describe("BranchSelector", () => {
     expect(screen.queryByText("Create branch")).not.toBeInTheDocument();
     expect(prefetchBranchPrData).not.toHaveBeenCalled();
   });
+
+  it("switches to a branch that another worktree holds without asking", async () => {
+    const onSwitchBranch = vi.fn<(...args: unknown[]) => void>();
+    const onSelect = vi.fn<(selection: BranchSelection) => void>();
+    useBranchListMock.mockReturnValue({
+      ...emptyBranchList,
+      items: localBranchItems(["feature", "master"]),
+      hasLocal: true,
+      worktreeBranches: new Set(["master"]),
+      branchWorktreePath: new Map([["master", "/worktrees/ios-ui"]]),
+    });
+    render(
+      <BranchSelector
+        projectId="p1"
+        currentBranch="feature"
+        value="feature"
+        onSwitchBranch={onSwitchBranch}
+        onSelect={onSelect}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Select branch" }));
+    fireEvent.click(screen.getByRole("option", { name: /master/ }));
+
+    expect(onSwitchBranch).toHaveBeenCalledWith("master", false, {
+      takeFromWorktree: "/worktrees/ios-ui",
+    });
+    expect(onSelect).toHaveBeenCalledWith({ branch: "master", isWorktree: false });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
 });

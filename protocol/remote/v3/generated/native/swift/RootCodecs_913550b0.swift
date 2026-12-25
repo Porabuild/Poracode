@@ -413,7 +413,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EGitSwitchBranchU2ERequest: RemoteRootCodec<ProceduregitSwitchBranchRequest_2e6d7dedeb> = .init(id: "procedure.gitSwitchBranch.request", schema: RemoteSchemas.schema_2e6d7dedeb6dc9a6)
+  static let procedureU2EGitSwitchBranchU2ERequest: RemoteRootCodec<ProceduregitSwitchBranchRequest_c53af7ceab> = .init(id: "procedure.gitSwitchBranch.request", schema: RemoteSchemas.schema_c53af7ceab05ba97)
 }
 
 public extension RemoteRootCodecs {

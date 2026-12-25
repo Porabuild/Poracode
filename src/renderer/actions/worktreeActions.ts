@@ -49,7 +49,17 @@ export async function performWorktreeRemoval(
   expectedOwnerToken?: string,
   consent: RepositoryWorkConsent = {},
 ): Promise<boolean> {
-  const resolvedWorktreeBranch = resolveWorktreeBranch(project.id, worktreePath, worktreeBranch);
+  const isDetached = useGitStore
+    .getState()
+    .worktrees[project.id]?.some(
+      (worktree) => worktree.path === worktreePath && worktree.branch === "",
+    );
+  // A detached worktree no longer owns the branch its threads remember, which
+  // another checkout may be using. An owner token still has to name its branch.
+  const resolvedWorktreeBranch =
+    isDetached && !expectedOwnerToken
+      ? undefined
+      : resolveWorktreeBranch(project.id, worktreePath, worktreeBranch);
 
   if (
     mayHoldRepositories(project.id, worktreePath) &&

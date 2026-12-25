@@ -6,12 +6,14 @@ import type { GitBranchInfo } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { useAppStore } from "@/renderer/state/appStore";
+import { refreshGitRefs } from "@/renderer/state/gitRefs";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { prefetchBranchPrData, refreshGitProject } from "@/renderer/state/gitRefresh";
 import { buildBranchNamePrKey } from "@/renderer/state/gitSelectors";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { openNewThreadInWorktree } from "@/renderer/actions/threadActions";
 import { deleteWorktreeGroup, linkedWorktreeThreadIds } from "@/renderer/actions/worktreeActions";
+import type { SwitchBranchOptions } from "@/renderer/actions/switchBranch";
 import { toggleProjectPinnedBranch } from "@/renderer/actions/projectActions";
 import { Button } from "../Button";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -46,7 +48,7 @@ export interface BranchSelectorProps {
   worktreeMode?: boolean;
   onWorktreeModeChange?: (value: boolean) => void;
   onSelect?: (selection: BranchSelection) => void;
-  onSwitchBranch?: (branch: string, createNew: boolean) => void;
+  onSwitchBranch?: (branch: string, createNew: boolean, options?: SwitchBranchOptions) => void;
   isDisabled?: boolean;
   trigger?: ReactNode;
   hideWorktreeToggle?: boolean;
@@ -164,26 +166,18 @@ export function BranchSelector(props: BranchSelectorProps) {
   }, [isCreating]);
 
   function handleSelectBranch(branch: string) {
+    const holderPath = branchWorktreePath.get(branch);
     if (worktreeMode) {
       onSelect?.({
         branch,
         baseBranch: branch,
         isWorktree: true,
       });
-    } else if (branchWorktreePath.has(branch)) {
-      const existingWorktreePath = branchWorktreePath.get(branch);
-      if (existingWorktreePath) {
-        onSelect?.({
-          branch,
-          baseBranch: branch,
-          isWorktree: true,
-          worktreePath: existingWorktreePath,
-        });
-      } else {
-        onSelect?.({ branch, isWorktree: false });
-      }
+    } else if (holderPath && branch !== currentBranch && !onSwitchBranch) {
+      onSelect?.({ branch, baseBranch: branch, isWorktree: true, worktreePath: holderPath });
     } else if (branch !== currentBranch && onSwitchBranch) {
-      onSwitchBranch(branch, false);
+      // Another worktree on this branch must not keep the project from using it.
+      onSwitchBranch(branch, false, holderPath ? { takeFromWorktree: holderPath } : undefined);
       onSelect?.({ branch, isWorktree: false });
     } else {
       onSelect?.({ branch, isWorktree: false });
@@ -284,19 +278,8 @@ export function BranchSelector(props: BranchSelectorProps) {
       }
       toast.danger(friendlyError(error));
     }
-    try {
-      const [branches, wts] = await Promise.all([
-        readBridge().gitListBranches({ projectLocation, includeRemote: true }),
-        readBridge().gitListWorktrees({ projectLocation }),
-      ]);
-      const store = useGitStore.getState();
-      store.setBranches(projectId, branches);
-      store.setWorktrees(projectId, wts.worktrees);
-    } catch {
-      // ignore refresh errors
-    } finally {
-      setDeletingBranch(null);
-    }
+    await refreshGitRefs(projectId, projectLocation);
+    setDeletingBranch(null);
   }
 
   async function handleMoveBranchToWorktree() {

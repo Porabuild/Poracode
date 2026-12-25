@@ -6,6 +6,7 @@ import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
 import { initializeCreatedWorktree } from "@/renderer/actions/worktreeInitialization";
 import { openNewThreadInWorktree } from "@/renderer/actions/threadActions";
+import { refreshGitRefs } from "@/renderer/state/gitRefs";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
@@ -13,12 +14,7 @@ import { isRemoteProjectStatusUnreachable } from "@/renderer/state/remoteServers
 import { useProject } from "@/renderer/state/useThread";
 import { createWorktree } from "@/renderer/actions/worktreeLaunchActions";
 import { usePrDetailScope, type PrDetailScope } from "../prDetailScope";
-import {
-  hasLocalBranch,
-  hasUncommittedWork,
-  headMismatch,
-  refreshProjectRefs,
-} from "./checkoutGit";
+import { hasLocalBranch, hasUncommittedWork, headMismatch } from "./checkoutGit";
 
 export { commitMatchesHead, headMismatch } from "./checkoutGit";
 
@@ -171,7 +167,7 @@ export function usePrCheckout(): PrCheckout {
   // until the next full git refresh, so read the branches and worktrees once per review.
   const refreshedFor = project && !unreachable ? `${scope.cacheKey}` : null;
   const refreshForReview = useEffectEvent((reviewKey: string | null) => {
-    if (reviewKey && project) void refreshProjectRefs(project);
+    if (reviewKey && project) void refreshGitRefs(project.id, project.location);
   });
   useEffect(() => {
     refreshForReview(refreshedFor);
@@ -257,7 +253,7 @@ export function usePrCheckout(): PrCheckout {
       });
       // The worktree has no thread, so the host would refuse a status read of it.
       initializeCreatedWorktree(project, created.path, { trackGitState: false });
-      await refreshProjectRefs(project);
+      await refreshGitRefs(project.id, project.location);
       selectReviewWorktree(scope, created.path);
       toast.success(t`Checked out ${headBranch} in a new worktree`);
     } catch (error) {
@@ -311,7 +307,7 @@ export function usePrCheckout(): PrCheckout {
           behind: result.behind,
         });
       }
-      await refreshProjectRefs(project);
+      await refreshGitRefs(project.id, project.location);
       toast.success(t`Switched to ${headBranch}`);
     } catch (error) {
       console.error("[renderer] failed to switch the repository to the pull request branch", error);

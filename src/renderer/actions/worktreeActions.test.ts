@@ -5,6 +5,7 @@ import { RemoteClientError } from "@/shared/remote/client";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { resetDevTerminalStore, useDevTerminalStore } from "@/renderer/state/devTerminalStore";
+import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { rememberRepositories } from "@/renderer/state/projectRepositories/knownRepositoryProjects";
 import {
@@ -304,4 +305,18 @@ it("falls back to onThreadsChanged when the project is missing or snapshotted th
   expect(toastDanger).toHaveBeenCalledWith(
     "The threads linked to this worktree changed. Refresh and try again.",
   );
+});
+
+it("removes a detached worktree without touching the branch its thread remembers", async () => {
+  const { project, thread } = pairedWorktree();
+  const path = thread.worktreePath!;
+  useAppStore.setState({ threads: [{ ...thread, worktreeBranch: "feature" }] });
+  bridge.gitDeleteBranch.mockClear();
+  useGitStore
+    .getState()
+    .setWorktrees(project.id, [{ path, branch: "", commit: "abc", isMain: false }]);
+
+  expect(await performWorktreeRemoval(project, path, "feature")).toBe(true);
+  expect(bridge.gitRemoveWorktree.mock.calls[0]?.[0]).not.toHaveProperty("expectedBranch");
+  expect(bridge.gitDeleteBranch).not.toHaveBeenCalled();
 });

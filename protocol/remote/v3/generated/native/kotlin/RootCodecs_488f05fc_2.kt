@@ -206,8 +206,8 @@ val RemoteRootCodecs.procedureU2EGitStageU2ERequest: RemoteRootCodec<Proceduregi
 val RemoteRootCodecs.procedureU2EGitStageAllU2ERequest: RemoteRootCodec<ProceduredetectSetupScriptRequest_5e3a19fb85>
     get() = RemoteRootCodec("procedure.gitStageAll.request", serializer<ProceduredetectSetupScriptRequest_5e3a19fb85>(), schema_5e3a19fb856f8915)
 
-val RemoteRootCodecs.procedureU2EGitSwitchBranchU2ERequest: RemoteRootCodec<ProceduregitSwitchBranchRequest_2e6d7dedeb>
-    get() = RemoteRootCodec("procedure.gitSwitchBranch.request", serializer<ProceduregitSwitchBranchRequest_2e6d7dedeb>(), schema_2e6d7dedeb6dc9a6)
+val RemoteRootCodecs.procedureU2EGitSwitchBranchU2ERequest: RemoteRootCodec<ProceduregitSwitchBranchRequest_c53af7ceab>
+    get() = RemoteRootCodec("procedure.gitSwitchBranch.request", serializer<ProceduregitSwitchBranchRequest_c53af7ceab>(), schema_c53af7ceab05ba97)
 
 val RemoteRootCodecs.procedureU2EGitSwitchBranchU2EResult: RemoteRootCodec<ProceduregitSwitchBranchResult_4eb37bd43c>
     get() = RemoteRootCodec("procedure.gitSwitchBranch.result", serializer<ProceduregitSwitchBranchResult_4eb37bd43c>(), schema_4eb37bd43cbe100e)
