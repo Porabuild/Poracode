@@ -1502,6 +1502,42 @@ fn served_images_are_sandboxed_and_host_paths_are_revalidated() {
 }
 
 #[test]
+fn a_burst_of_local_images_releases_every_finished_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap();
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = EventBus::new();
+    let images = std::sync::Mutex::new(crate::local_image::LocalImages::default());
+    let mut ctx = test_ctx(&db, &auth, &events);
+    ctx.local_images = Some(&images);
+    let token = mint_token(&auth, &OPERATOR_SCOPES);
+    let headers = vec![
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    let png = std::fs::canonicalize(dir.path()).unwrap().join("shot.png");
+    std::fs::write(&png, b"image bytes").unwrap();
+    // More reads than the store keeps open at once, well inside its idle expiry.
+    for read in 1..=40 {
+        let response = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/files/image",
+                query: &[("path".to_owned(), png.to_string_lossy().into_owned())],
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(response.status, 200, "read {read}");
+    }
+}
+
+#[test]
 fn live_option_pickers_overlay_only_their_own_providers_row() {
     let entries = serde_json::json!({
         "a": { "agentKind": "sample", "options": [{ "id": "web" }] },

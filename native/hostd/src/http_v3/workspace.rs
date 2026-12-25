@@ -1560,8 +1560,11 @@ fn handle_local_image(
             }
             {
                 let mut local_images = local_images_mutex.lock().unwrap_or_else(|p| p.into_inner());
-                let _ =
-                    local_images.dispatch("host.localImage.close", &json!({ "readId": read_id }));
+                // `dispatch` only returns the job: without running it, the read keeps
+                // its slot until it expires, and a burst of images is answered 404.
+                let _ = local_images
+                    .dispatch("host.localImage.close", &json!({ "readId": read_id }))
+                    .and_then(resolve_host_reply);
             }
             if offset == total_size {
                 return image_response(mime, bytes, HOST_PATH_IMAGE_CACHE);

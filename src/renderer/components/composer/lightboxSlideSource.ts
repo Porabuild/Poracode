@@ -121,13 +121,13 @@ function previewCandidateSrc(
 }
 
 /**
- * Counts every notification of a slide's resource subscriptions. The request
- * effects depend on it: a failed or evicted image notifies when its retry
- * window lapses with its URL still "" on both sides, so no snapshot changes,
- * and only this count makes the effect ask again. Unrelated renders leave it
- * alone, so they never re-request. `bump` is stable.
+ * Counts every notification of a slide's or strip tile's resource
+ * subscriptions. The request effects depend on it: a failed or evicted image
+ * notifies when its retry window lapses with its URL still "" on both sides, so
+ * no snapshot changes, and only this count makes the effect ask again. Unrelated
+ * renders leave it alone, so they never re-request. `bump` is stable.
  */
-function useNotifyRevision(): readonly [revision: number, bump: () => void] {
+export function useNotifyRevision(): readonly [revision: number, bump: () => void] {
   const [revision, bump] = useReducer((count: number) => count + 1, 0);
   return [revision, bump];
 }
