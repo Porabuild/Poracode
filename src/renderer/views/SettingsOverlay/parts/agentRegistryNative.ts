@@ -244,17 +244,17 @@ export interface NativeAgentRegistryEntry {
 }
 
 const POSIX_MISSING_CURL_NPM_MESSAGE =
-  "printf 'No supported installer found. Install curl or Node.js/npm first, then refresh detected agents.\\n'";
+  "printf 'No supported installer found. Install curl or Node.js/npm first, then refresh detected agents.\\n' && false";
 const MAC_MISSING_CURL_BREW_NPM_MESSAGE =
-  "printf 'No supported installer found. Install curl, Homebrew, or Node.js/npm first, then refresh detected agents.\\n'";
+  "printf 'No supported installer found. Install curl, Homebrew, or Node.js/npm first, then refresh detected agents.\\n' && false";
 const MAC_MISSING_BREW_NPM_MESSAGE =
-  "printf 'No supported installer found. Install Homebrew or Node.js/npm first, then refresh detected agents.\\n'";
+  "printf 'No supported installer found. Install Homebrew or Node.js/npm first, then refresh detected agents.\\n' && false";
 const MAC_MISSING_CURL_BREW_MESSAGE =
-  "printf 'No supported installer found. Install curl or Homebrew first, then refresh detected agents.\\n'";
+  "printf 'No supported installer found. Install curl or Homebrew first, then refresh detected agents.\\n' && false";
 const POSIX_MISSING_CURL_MESSAGE =
-  "printf 'curl is required to install this agent. Install curl, then refresh detected agents.\\n'";
+  "printf 'curl is required to install this agent. Install curl, then refresh detected agents.\\n' && false";
 const POSIX_MISSING_NPM_MESSAGE =
-  "printf 'npm is required to install this agent. Install Node.js/npm first, then refresh detected agents.\\n'";
+  "printf 'npm is required to install this agent. Install Node.js/npm first, then refresh detected agents.\\n' && false";
 
 function isWslProject(project: Project): boolean {
   return project.location.kind === "wsl";
@@ -291,12 +291,12 @@ const grokCliInstallCommand = (project: Project) =>
   nativeInstallCommand(project, {
     mac:
       "if command -v curl >/dev/null 2>&1; then curl -fsSL https://grok.com/product/build/install.sh | bash; " +
-      "else printf 'curl is required to install Grok Build CLI. Install curl, then refresh detected agents.\\n'; fi",
+      "else printf 'curl is required to install Grok Build CLI. Install curl, then refresh detected agents.\\n' && false; fi",
     posix:
       "if command -v curl >/dev/null 2>&1; then curl -fsSL https://grok.com/product/build/install.sh | bash; " +
-      "else printf 'curl is required to install Grok Build CLI. Install curl, then refresh detected agents.\\n'; fi",
+      "else printf 'curl is required to install Grok Build CLI. Install curl, then refresh detected agents.\\n' && false; fi",
     windows:
-      "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://grok.com/product/build/install.ps1 | iex } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod first, then refresh detected agents.' }",
+      "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://grok.com/product/build/install.ps1 | iex } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod first, then refresh detected agents.'; cmd /c exit 1 }",
   });
 
 const grokCliSlot = {
@@ -321,7 +321,7 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
         "if command -v npm >/dev/null 2>&1; then npm install -g @deepseek-ai/dsh@next; else " +
           POSIX_MISSING_NPM_MESSAGE +
           "; fi",
-        "if (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @deepseek-ai/dsh@next } else { Write-Host 'No supported installer found. Install Node.js/npm first, then refresh detected agents.' }",
+        "if (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @deepseek-ai/dsh@next } else { Write-Host 'No supported installer found. Install Node.js/npm first, then refresh detected agents.'; cmd /c exit 1 }",
       ),
   },
   {
@@ -343,7 +343,7 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
           POSIX_MISSING_CURL_NPM_MESSAGE +
           "; fi",
         windows:
-          "if (Get-Command powershell -ErrorAction SilentlyContinue) { powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\" } elseif (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @openai/codex } else { Write-Host 'No supported installer found. Install Windows PowerShell or Node.js/npm first, then refresh detected agents.' }",
+          "if (Get-Command powershell -ErrorAction SilentlyContinue) { powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\" } elseif (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @openai/codex } else { Write-Host 'No supported installer found. Install Windows PowerShell or Node.js/npm first, then refresh detected agents.'; cmd /c exit 1 }",
       }),
     settingsPanel: CodexAgentSettingsPanel,
     profiles: codexProfileSupport,
@@ -365,7 +365,7 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
           POSIX_MISSING_CURL_MESSAGE +
           "; fi",
         windows:
-          "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://claude.ai/install.ps1 | iex } elseif (Get-Command curl.exe -ErrorAction SilentlyContinue) { cmd /c \"curl -fsSL https://claude.ai/install.cmd -o install.cmd && install.cmd && del install.cmd\" } elseif (Get-Command winget -ErrorAction SilentlyContinue) { winget install Anthropic.ClaudeCode } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod, curl, or WinGet first, then refresh detected agents.' }",
+          "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://claude.ai/install.ps1 | iex } elseif (Get-Command curl.exe -ErrorAction SilentlyContinue) { cmd /c \"curl -fsSL https://claude.ai/install.cmd -o install.cmd && install.cmd && del install.cmd\" } elseif (Get-Command winget -ErrorAction SilentlyContinue) { winget install Anthropic.ClaudeCode } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod, curl, or WinGet first, then refresh detected agents.'; cmd /c exit 1 }",
       }),
     settingsPanel: ClaudeAgentSettingsPanel,
     profiles: claudeProfileSupport,
@@ -403,7 +403,7 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
           POSIX_MISSING_CURL_NPM_MESSAGE +
           "; fi",
         windows:
-          "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://pi.dev/install.ps1 | iex } elseif (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @earendil-works/pi-coding-agent } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod or Node.js/npm first, then refresh detected agents.' }",
+          "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://pi.dev/install.ps1 | iex } elseif (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @earendil-works/pi-coding-agent } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod or Node.js/npm first, then refresh detected agents.'; cmd /c exit 1 }",
       }),
   },
   {
@@ -428,8 +428,8 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
       posixOrWindows(
         project,
         "if command -v curl >/dev/null 2>&1; then curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash; " +
-          "else printf 'curl is required to install Kimi Code. Install curl, then refresh detected agents.\\n'; fi",
-        "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://code.kimi.com/kimi-code/install.ps1 | iex } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod first, then refresh detected agents.' }",
+          "else printf 'curl is required to install Kimi Code. Install curl, then refresh detected agents.\\n' && false; fi",
+        "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://code.kimi.com/kimi-code/install.ps1 | iex } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod first, then refresh detected agents.'; cmd /c exit 1 }",
       ),
   },
   {
@@ -442,8 +442,8 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
       posixOrWindows(
         project,
         "if command -v curl >/dev/null 2>&1; then curl -fsSL https://dev.meta.ai/install.sh | bash; " +
-          "else printf 'curl is required to install Muse Code. Install curl, then refresh detected agents.\\n'; fi",
-        "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://dev.meta.ai/install.ps1 | iex } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod first, then refresh detected agents.' }",
+          "else printf 'curl is required to install Muse Code. Install curl, then refresh detected agents.\\n' && false; fi",
+        "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://dev.meta.ai/install.ps1 | iex } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod first, then refresh detected agents.'; cmd /c exit 1 }",
       ),
   },
   {
@@ -458,7 +458,7 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
           "elif command -v npm >/dev/null 2>&1; then npm install -g droid; else " +
           POSIX_MISSING_CURL_NPM_MESSAGE +
           "; fi",
-        "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://app.factory.ai/cli/windows | iex } elseif (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g droid } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod or Node.js/npm first, then refresh detected agents.' }",
+        "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://app.factory.ai/cli/windows | iex } elseif (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g droid } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod or Node.js/npm first, then refresh detected agents.'; cmd /c exit 1 }",
       ),
   },
   {
@@ -482,14 +482,14 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
       nativeInstallCommand(project, {
         mac:
           "if command -v npm >/dev/null 2>&1; then npm install -g command-code@latest; else " +
-          "printf 'npm is required to install Command Code. Install Node.js/npm first, then refresh detected agents.\\n'; fi",
+          "printf 'npm is required to install Command Code. Install Node.js/npm first, then refresh detected agents.\\n' && false; fi",
         posix:
           "if command -v npm >/dev/null 2>&1; then npm install -g command-code@latest && " +
           'prefix="$(npm config get prefix)" && mkdir -p "$HOME/.local/bin" && ' +
           'ln -sf "$prefix/bin/command-code" "$HOME/.local/bin/command-code"; else ' +
-          "printf 'npm is required to install Command Code. Install Node.js/npm first, then refresh detected agents.\\n'; fi",
+          "printf 'npm is required to install Command Code. Install Node.js/npm first, then refresh detected agents.\\n' && false; fi",
         windows:
-          "if (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g command-code@latest } else { Write-Host 'No supported installer found. Install Node.js/npm first, then refresh detected agents.' }",
+          "if (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g command-code@latest } else { Write-Host 'No supported installer found. Install Node.js/npm first, then refresh detected agents.'; cmd /c exit 1 }",
       }),
   },
   {
@@ -509,7 +509,7 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
           POSIX_MISSING_NPM_MESSAGE +
           "; fi",
         windows:
-          "if (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @google/gemini-cli } else { Write-Host 'No supported installer found. Install Node.js/npm first, then refresh detected agents.' }",
+          "if (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @google/gemini-cli } else { Write-Host 'No supported installer found. Install Node.js/npm first, then refresh detected agents.'; cmd /c exit 1 }",
       }),
     settingsPanel: GeminiAgentSettingsPanel,
     profiles: geminiProfileSupport,
@@ -537,7 +537,7 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
           "elif command -v npm >/dev/null 2>&1; then npm install -g @qoder-ai/qodercli@latest; else " +
           POSIX_MISSING_CURL_NPM_MESSAGE +
           "; fi",
-        "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://qoder.com/install.ps1 | iex } elseif (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @qoder-ai/qodercli@latest } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod or Node.js/npm first, then refresh detected agents.' }",
+        "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://qoder.com/install.ps1 | iex } elseif (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @qoder-ai/qodercli@latest } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod or Node.js/npm first, then refresh detected agents.'; cmd /c exit 1 }",
       ),
   },
   {
@@ -577,7 +577,7 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
           POSIX_MISSING_CURL_NPM_MESSAGE +
           "; fi",
         windows:
-          "if (Get-Command winget -ErrorAction SilentlyContinue) { winget install GitHub.Copilot } elseif (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @github/copilot } else { Write-Host 'No supported installer found. Install WinGet or Node.js/npm first, then refresh detected agents.' }",
+          "if (Get-Command winget -ErrorAction SilentlyContinue) { winget install GitHub.Copilot } elseif (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @github/copilot } else { Write-Host 'No supported installer found. Install WinGet or Node.js/npm first, then refresh detected agents.'; cmd /c exit 1 }",
       }),
   },
   {
@@ -593,7 +593,7 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
         "if command -v curl >/dev/null 2>&1; then curl -fsSL https://fx.sh/setup.sh | bash; else " +
           POSIX_MISSING_CURL_MESSAGE +
           "; fi",
-        "Write-Host 'fx runs on macOS and Linux. Open this project in WSL to install fx, then refresh detected agents.'",
+        "Write-Host 'fx runs on macOS and Linux. Open this project in WSL to install fx, then refresh detected agents.'; cmd /c exit 1",
       ),
   },
 ];
