@@ -270,6 +270,25 @@ fn a_refused_model_leaves_the_turn_to_run_with_the_rest() {
 }
 
 #[test]
+fn a_copilot_model_the_account_lost_fails_the_turn_until_another_is_picked() {
+    let agent = Agent::open("copilot", |mut config| {
+        config.model = Some("retired-model".to_owned());
+        config
+    });
+    assert_eq!(agent.turn(1, "go", None), "failed");
+    assert_eq!(agent.requests(), Vec::<String>::new());
+    assert_eq!(
+        agent.errors(),
+        [
+            "The model \"retired-model\" is not available for this account. Choose another model and try again."
+        ]
+    );
+    let listed = json!({"model": "model-b"});
+    assert_eq!(agent.turn(2, "go", Some(&listed)), "completed");
+    assert_eq!(agent.requests(), ["model=model-b", "prompt"]);
+}
+
+#[test]
 fn a_refused_mode_runs_the_turn_only_in_a_stricter_one() {
     let refusing = |modes: &str| {
         let modes = modes.to_owned();

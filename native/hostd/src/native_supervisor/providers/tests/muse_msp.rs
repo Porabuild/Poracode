@@ -51,9 +51,15 @@ pub(super) struct Events {
     changed: Condvar,
     /// What the agent changed in the thread config.
     config: Mutex<serde_json::Map<String, Value>>,
+    /// Every command list the session published.
+    commands: Mutex<Vec<Value>>,
 }
 
 impl ProviderEventSink for Events {
+    fn on_slash_commands(&self, commands: Value) {
+        lock_unpoisoned(&self.commands).push(commands);
+    }
+
     fn update_config(&self, change: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {
         change(&mut lock_unpoisoned(&self.config));
     }
@@ -91,6 +97,10 @@ impl Events {
             event["type"] == "turn.completed" && event["turnId"] == turn_id
         });
         ended["state"].as_str().unwrap_or_default().to_owned()
+    }
+
+    pub(super) fn latest_commands(&self) -> Option<Value> {
+        lock_unpoisoned(&self.commands).last().cloned()
     }
 
     pub(super) fn all(&self) -> Vec<Value> {
@@ -1174,6 +1184,19 @@ fn a_command_keeps_its_prompt_and_context_stays_out_of_the_display_text() {
     assert_eq!(muse.events.turn_ended("one"), "completed");
     let turn = muse.params("turn/start");
     assert_eq!(turn["input"][0]["text"], "Saved notes\n\nhello");
+    assert_eq!(turn["displayText"], "hello");
+}
+
+#[test]
+fn a_turn_asked_about_again_keeps_what_the_user_typed() {
+    let muse = muse_host(COMMANDS_OR_PROMPT, |_| {});
+    let composed = "hello\n\n[client context] page";
+    assert!(muse.session.accepts_turn_context("one", "hello"));
+    assert!(muse.session.accepts_turn_context("one", composed));
+    muse.start("one", composed);
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    let turn = muse.params("turn/start");
+    assert_eq!(turn["input"][0]["text"], composed);
     assert_eq!(turn["displayText"], "hello");
 }
 

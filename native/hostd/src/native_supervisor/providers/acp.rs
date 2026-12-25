@@ -652,6 +652,14 @@ fn kept_selection(
     kept(ladder, effort).then_some("effort")
 }
 
+/// Whether the agent offers `model`. One that offers no choice cannot tell.
+fn lists_model(options: Option<&Value>, model: &str) -> bool {
+    model_option(options).is_none_or(|option| {
+        matches!(model, "default" | "auto")
+            || acp_select_value(option.get("options"), model).is_some()
+    })
+}
+
 pub(super) fn acp_select_value(options: Option<&Value>, desired: &str) -> Option<String> {
     for option in options?.as_array()? {
         if let Some(value) = option.get("value").and_then(Value::as_str) {
@@ -1416,6 +1424,7 @@ fn open_acp_process(
         None
     };
     let strict_selection = acp_profiles::confirms_selection(provider);
+    let needs_listed_model = acp_profiles::needs_listed_model(provider);
     let stop_ends_process = acp_profiles::stop_ends_process(provider);
     let withdrawn = Arc::new(AtomicBool::new(false));
     let worker_withdrawn = Arc::clone(&withdrawn);
@@ -1834,9 +1843,17 @@ fn open_acp_process(
                                 if matches!(dropped, acp_recovery::Dropped::Reopened) {
                                     continue;
                                 }
+                                let unlisted = model.filter(|model| {
+                                    needs_listed_model && !lists_model(acp_options.as_ref(), model)
+                                });
+                                let error = unlisted.map_or(error, |model| {
+                                    format!("The model \"{model}\" is not available for this account. Choose another model and try again.")
+                                });
                                 // Otherwise the turn runs with what the agent
                                 // has, and the next one asks again.
-                                if strict_selection || !matches!(dropped, acp_recovery::Dropped::No)
+                                if strict_selection
+                                    || unlisted.is_some()
+                                    || !matches!(dropped, acp_recovery::Dropped::No)
                                 {
                                     lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
                                     let sink = worker_sink.as_ref();

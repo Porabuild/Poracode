@@ -216,16 +216,17 @@ impl ThreadSessionInner {
                 .insert(thread_id.to_owned());
         }
         let mut input = turn_prep::prepare(prompt, segments, client_context);
-        if let Some(context) = self.app_model_context(thread_id) {
-            input.append_unless_command(&context);
-        }
-        let crew = self.owed_crew_brief(thread_id, handle, config);
-        let before = input.prompt.len();
-        if let Some(crew) = &crew {
-            input.append_unless_command(&crew.text);
-        }
         // A command goes out alone, so the crew text is still owed.
-        let crew = crew.filter(|_| input.prompt.len() != before);
+        let mut crew = None;
+        if self.takes_host_text(thread_id, handle, turn_id, prompt) {
+            if let Some(context) = self.app_model_context(thread_id) {
+                input.append(&context);
+            }
+            crew = self.owed_crew_brief(thread_id, handle, config);
+            if let Some(crew) = &crew {
+                input.append(&crew.text);
+            }
+        }
         let (prompt, segments) =
             self.with_inline_skills(thread_id, &input.prompt, input.segments.as_ref());
         match self

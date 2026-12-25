@@ -132,6 +132,31 @@ fn spent(stats: &Value, scope: &mut usage::Cumulative, model: Option<&str>) -> O
     Some(sample)
 }
 
+/// Publishes Pi's own commands (extensions, prompt templates and skills), so a
+/// turn that starts with one goes without the host's text. An extension can add
+/// one during a run, so this is asked again after each.
+fn publish_commands<R: Read, W: Write>(client: &mut PiClient<R, W>, sink: &dyn ProviderEventSink) {
+    let data = client.request("get_commands", Value::Null).ok().flatten();
+    let commands = data
+        .as_ref()
+        .and_then(|data| data["commands"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry["name"].as_str().filter(|name| !name.is_empty())?;
+            let description = entry["description"]
+                .as_str()
+                .filter(|text| !text.is_empty());
+            Some(match description {
+                Some(description) => json!({"id":name,
+                    "label":format!("{name} \u{2014} {description}"),"description":description}),
+                None => json!({"id":name,"label":name}),
+            })
+        })
+        .collect();
+    sink.on_slash_commands(Value::Array(commands));
+}
+
 fn images(
     segments: Option<&Value>,
     cwd: &str,
@@ -206,6 +231,7 @@ pub(super) fn open_pi_session(
         let _ = writer_for_handle.close();
         format!("Pi did not report its session identity: {err}")
     })?;
+    publish_commands(&mut client, sink.as_ref());
     broker.resume();
     sink.on_session_ref(&session_id);
     let mut scope = usage::Cumulative::new(&session_id, config.resume_session_id.is_none());
@@ -316,6 +342,10 @@ pub(super) fn open_pi_session(
                                     &mut no_more,
                                 )
                             });
+                        // Published before the turn ends, so a queued message sees them.
+                        if !matches!(result, Err(PiClientError::Io(_) | PiClientError::Closed)) {
+                            publish_commands(&mut client, worker_sink.as_ref());
+                        }
                         match result {
                             Ok(_) => {
                                 let state = if aborted || worker_cancel.load(Ordering::Acquire) {

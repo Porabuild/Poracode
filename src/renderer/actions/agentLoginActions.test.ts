@@ -652,6 +652,8 @@ describe("runAgentLoginCommand", () => {
 
     const innerScript = unwrapBashScript(script);
     expect(innerScript).toContain("https://opencode.ai/install | bash");
+    // A download that fails must not end as a successful empty script.
+    expect(innerScript.startsWith("set -o pipefail; ")).toBe(true);
     expect(innerScript).toContain("printf '\\033]777;poracode-login-complete=lc_");
     expect(innerScript).toContain('"$__lc_exit"');
   });

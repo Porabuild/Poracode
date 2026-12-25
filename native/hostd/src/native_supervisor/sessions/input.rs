@@ -128,7 +128,13 @@ impl ThreadSessionService {
                     &formatted,
                     segments.as_ref(),
                     &config,
-                    client_context,
+                    self.inner.turn_client_context(
+                        thread_id,
+                        &handle,
+                        turn_id,
+                        &formatted,
+                        client_context,
+                    ),
                     &user_item_id,
                 )
             {
@@ -286,6 +292,9 @@ impl ThreadSessionService {
                     session.thread_mention_tools_available,
                 )
             });
+        let client_context =
+            self.inner
+                .turn_client_context(thread_id, &handle, turn_id, prompt, client_context);
         // Only a fork gets here with a mention it cannot follow; it starts on
         // the rest of what it was asked.
         let unreadable = (!readable)
@@ -300,7 +309,17 @@ impl ThreadSessionService {
             None => turn_prep::prepare(prompt, segments, client_context),
         };
         if let Some(note) = handoff {
-            input.append_unless_command(&note);
+            // It goes with a skill or `/word` too: a later message would leave
+            // the new agent answering this one blind. A command the session
+            // answers itself takes no text, so the note waits for the next.
+            if handle.accepts_turn_context(turn_id, &input.prompt) {
+                input.append(&note);
+            } else if let Some(session) = lock_unpoisoned(&self.inner.state)
+                .sessions
+                .get_mut(thread_id)
+            {
+                session.handoff_note = Some(note);
+            }
         }
         if let Err(err) = self.inner.start_structured_turn(
             &handle,

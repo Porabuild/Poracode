@@ -1571,3 +1571,68 @@ fn containment_follows_links_before_it_judges() {
         "1\n1\n0\n0\n0\n0\n"
     );
 }
+
+#[test]
+fn a_tool_that_fails_without_saying_why_speaks_the_message_catalog() {
+    let refusal = "Source control command gh failed. Check its installation and host login.";
+    let (service, _runtime, _dir) = fake(|_, _| fail(1, ""));
+    let place = Place::Host(PathBuf::from("."));
+    let error = service
+        .run_tool(&place, &Invocation::new("gh", &["pr", "list"]))
+        .unwrap_err();
+    assert_eq!(error, refusal);
+
+    // A tool that could not be run at all: its folder is gone.
+    let dir = tempfile::tempdir().unwrap();
+    let gone = Place::Host(dir.path().join("gone"));
+    let run = SystemRuntime::default().run(&gone, &Invocation::new("git", &["--version"]));
+    let message = match run {
+        Err(RunError::Failed(message)) => Some(message),
+        _ => None,
+    };
+    assert_eq!(
+        message.as_deref(),
+        Some("Source control command git failed. Check its installation and host login.")
+    );
+
+    let catalog = include_str!("../../../../../src/shared/messages.ts");
+    for message in [
+        "Source control command {command} failed. Check its installation and host login.",
+        "WSL bridge unavailable for source control.",
+    ] {
+        assert!(catalog.contains(message), "{message}");
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_wsl_project_on_a_host_without_wsl_speaks_the_message_catalog() {
+    let place = Place::Wsl {
+        distro: "Ubuntu".into(),
+        cwd: "/home/me/repo".into(),
+    };
+    let run = SystemRuntime::default().run(&place, &Invocation::new("git", &["--version"]));
+    let message = match run {
+        Err(RunError::Failed(message)) => Some(message),
+        _ => None,
+    };
+    assert_eq!(
+        message.as_deref(),
+        Some("WSL bridge unavailable for source control.")
+    );
+}
+
+#[test]
+fn a_failed_request_from_a_distro_keeps_what_the_shell_printed() {
+    let (service, _runtime, _dir) = fake(|_, invocation| match invocation.program.as_str() {
+        "/bin/sh" => fail(2, "sh: 1: /home/me/.poracode/forge-http: not found"),
+        _ => gitlab(invocation),
+    });
+    let error = service
+        .dispatch("forgeGetPrDetails", &on_host(json!({ "prNumber": 2 })))
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "Source host request failed. Check its connection and login."
+    );
+}

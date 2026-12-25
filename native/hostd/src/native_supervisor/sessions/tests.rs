@@ -963,6 +963,11 @@ impl ProviderSessionHandle for MockProviderHandle {
         lock_unpoisoned(&self.state).supports_native_steer
     }
 
+    /// Like a provider that answers one command itself, without a turn's text.
+    fn accepts_turn_context(&self, _turn_id: &str, prompt: &str) -> bool {
+        !prompt.starts_with("/own-command")
+    }
+
     fn takes_turn_context(&self) -> bool {
         lock_unpoisoned(&self.state).takes_turn_context
     }
@@ -4513,6 +4518,24 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     assert!(prompt.contains("[MCP App context]"), "{prompt}");
     assert!(prompt.contains("READY") && prompt.ends_with("hello"));
     assert_eq!(prompt.matches("[MCP App context]").count(), 1);
+
+    // A steer keeps it too, behind a slash word that runs no command.
+    lock_unpoisoned(&handle.state).supports_native_steer = true;
+    assert!(h.service.inner.try_native_steer(
+        "t",
+        &current,
+        "turn",
+        "/unlisted now",
+        None,
+        &json!({}),
+        None,
+        "steered",
+    ));
+    let Some(RecordedCall::SteerTurn { prompt, .. }) = handle.calls().pop() else {
+        panic!("not steered");
+    };
+    assert!(prompt.starts_with("/unlisted now"), "{prompt}");
+    assert!(prompt.contains("[MCP App context]"), "{prompt}");
 
     h.service
         .dispatch("closeThread", &json!({"threadId":"t"}))
