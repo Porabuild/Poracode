@@ -170,7 +170,7 @@ describe("ThreadBackgroundTasksDock", () => {
     );
   });
 
-  it("keeps finished tasks in right placement with 4 inline + More, supports row removal/collapse/clear, and omits them in composer", () => {
+  it("starts collapsed for finished tasks in right placement, reveals 4 inline + More on expand, supports row removal/collapse/clear, and omits them in composer", () => {
     const finished = Array.from({ length: 6 }, (_, i) => makeFinishedTask(i + 1));
     useThreadBackgroundTasksDockStore.setState({
       finishedByThread: { "thread-idle": finished },
@@ -190,7 +190,14 @@ describe("ThreadBackgroundTasksDock", () => {
       </AppProvider>,
     );
     const region = screen.getByRole("region", { name: "Background tasks" });
+    expect(region).toHaveAttribute("data-collapsed", "true");
     expect(region).toHaveTextContent("6");
+    expect(screen.queryByText("Finished task 1")).not.toBeInTheDocument();
+
+    // Expanding an idle finished card reveals 4 newest inline + More without mutating the active collapse preference.
+    fireEvent.click(screen.getByRole("button", { name: "Expand background tasks" }));
+    expect(region).toHaveAttribute("data-collapsed", "false");
+    expect(useThreadBackgroundTasksDockStore.getState().collapsed).toBe(false);
     for (const i of [1, 2, 3, 4]) {
       expect(screen.getByText(`Finished task ${i}`)).toBeInTheDocument();
     }
@@ -202,15 +209,16 @@ describe("ThreadBackgroundTasksDock", () => {
     expect(screen.getByText("Finished task 5")).toBeInTheDocument();
     expect(screen.getByText("Finished task 6")).toBeInTheDocument();
 
-    // Removing one finished row updates the list and the More count.
+    // Removing one finished row keeps the card expanded and updates the More count.
     fireEvent.click(screen.getByRole("button", { name: "Remove Finished task 2 from panel" }));
     expect(screen.queryByText("Finished task 2")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "More, 1 task" })).toBeInTheDocument();
     expect(region).toHaveTextContent("5");
 
-    // Collapsing an idle finished card hides the entire list cleanly.
+    // Collapsing an idle finished card hides the entire list cleanly without flipping the active store flag.
     fireEvent.click(screen.getByRole("button", { name: "Collapse background tasks" }));
     expect(screen.queryByText("Finished task 1")).not.toBeInTheDocument();
+    expect(useThreadBackgroundTasksDockStore.getState().collapsed).toBe(false);
 
     // Re-expanding and pressing Close permanently clears finished tasks for the thread.
     fireEvent.click(screen.getByRole("button", { name: "Expand background tasks" }));
@@ -222,8 +230,15 @@ describe("ThreadBackgroundTasksDock", () => {
     expect(screen.queryByRole("region", { name: "Background tasks" })).not.toBeInTheDocument();
   });
 
-  it("folds finished tasks behind Older while active tasks run, auto-expands on new active task, and switches back to More on settle", () => {
+  it("folds finished tasks behind Older while active tasks run, auto-expands on new active task, and auto-collapses once all tasks finish", () => {
     const finished = Array.from({ length: 5 }, (_, i) => makeFinishedTask(i + 1));
+    const secondTask: BackgroundTask = {
+      ...pendingTask,
+      taskId: "worker-2",
+      description: "Second active task",
+      stopAction: { id: STOP_ACTION_ID, payload: { runKey: "two" } },
+      outputAction: { id: OUTPUT_ACTION_ID, payload: { runKey: "two" } },
+    };
     useThreadBackgroundTasksDockStore.setState({
       collapsed: true,
       finishedByThread: { "thread-mixed": finished },
@@ -239,22 +254,37 @@ describe("ThreadBackgroundTasksDock", () => {
     );
     expect(screen.queryByText("Finished task 1")).not.toBeInTheDocument();
 
-    // Starting an active task auto-expands the right-panel card and moves finished tasks under Older.
+    // Starting active tasks auto-expands the right-panel card and moves finished tasks under Older.
     act(() => {
       useAppStore.setState({
-        runtimeBackgroundTasksByThread: { "thread-mixed": [pendingTask] },
+        runtimeBackgroundTasksByThread: { "thread-mixed": [pendingTask, secondTask] },
       });
     });
     expect(useThreadBackgroundTasksDockStore.getState().collapsed).toBe(false);
     expect(screen.getByText("Pending task")).toBeInTheDocument();
+    expect(screen.getByText("Second active task")).toBeInTheDocument();
     expect(screen.queryByText("Finished task 1")).not.toBeInTheDocument();
     const olderButton = screen.getByRole("button", { name: "Older, 5 tasks" });
     expect(olderButton).toHaveTextContent("Older·5");
-    expect(screen.getByRole("region", { name: "Background tasks" })).toHaveTextContent("1");
+    expect(screen.getByRole("region", { name: "Background tasks" })).toHaveTextContent("2");
     fireEvent.click(olderButton);
     expect(screen.getByText("Finished task 1")).toBeInTheDocument();
 
-    // When the active task settles, all 6 finished tasks partition into 4 inline + More · 2.
+    // Finishing only one of two active tasks keeps the card expanded while another still runs.
+    act(() => {
+      useAppStore.getState().applyRuntimeEvent("thread-mixed", {
+        type: "background_tasks.changed",
+        threadId: "thread-mixed",
+        tasks: [pendingTask],
+      });
+    });
+    expect(screen.getByRole("region", { name: "Background tasks" })).toHaveAttribute(
+      "data-collapsed",
+      "false",
+    );
+    expect(screen.getByText("Pending task")).toBeInTheDocument();
+
+    // When the last active task settles, the card auto-collapses without mutating global active collapsed state.
     act(() => {
       useAppStore.getState().applyRuntimeEvent("thread-mixed", {
         type: "background_tasks.changed",
@@ -262,11 +292,19 @@ describe("ThreadBackgroundTasksDock", () => {
         tasks: [],
       });
     });
+    const region = screen.getByRole("region", { name: "Background tasks" });
+    expect(region).toHaveAttribute("data-collapsed", "true");
+    expect(region).toHaveTextContent("7");
+    expect(screen.queryByText("Pending task")).not.toBeInTheDocument();
+    expect(useThreadBackgroundTasksDockStore.getState().collapsed).toBe(false);
+
+    // Expanding after settle shows the 4 newest finished tasks inline + More · 3.
+    fireEvent.click(screen.getByRole("button", { name: "Expand background tasks" }));
     expect(screen.getByText("Pending task")).toBeInTheDocument();
-    expect(screen.getByText("Finished task 3")).toBeInTheDocument();
-    expect(screen.queryByText("Finished task 4")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "More, 2 tasks" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Background tasks" })).toHaveTextContent("6");
+    expect(screen.getByText("Second active task")).toBeInTheDocument();
+    expect(screen.getByText("Finished task 2")).toBeInTheDocument();
+    expect(screen.queryByText("Finished task 3")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More, 3 tasks" })).toBeInTheDocument();
   });
 
   it("restores Older finished rows when a new active task arrives after dismissing an active right-panel dock", () => {
@@ -345,13 +383,20 @@ describe("ThreadBackgroundTasksDock", () => {
     expect(useThreadBackgroundTasksDockStore.getState().collapsed).toBe(true);
 
     // Starting an active task on the same mounted thread still auto-expands, and
-    // colliding finished item ids across threads do not leak row expanded state.
-    useThreadBackgroundTasksDockStore.setState({ collapsed: false });
+    // idle finished cards start collapsed per thread without leaking row expanded state.
+    act(() => {
+      useThreadBackgroundTasksDockStore.setState({ collapsed: false });
+    });
     rerender(
       <AppProvider>
         <ThreadBackgroundTasksDock threadId="thread-b" placement="right" />
       </AppProvider>,
     );
+    expect(screen.getByRole("region", { name: "Background tasks" })).toHaveAttribute(
+      "data-collapsed",
+      "true",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Expand background tasks" }));
     fireEvent.click(screen.getByRole("button", { name: "Finished task 1" }));
     expect(screen.getByText("Output isn’t available for this task.")).toBeInTheDocument();
 
@@ -360,10 +405,32 @@ describe("ThreadBackgroundTasksDock", () => {
         <ThreadBackgroundTasksDock threadId="thread-c" placement="right" />
       </AppProvider>,
     );
+    expect(screen.getByRole("region", { name: "Background tasks" })).toHaveAttribute(
+      "data-collapsed",
+      "true",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Expand background tasks" }));
     expect(screen.queryByText("Output isn’t available for this task.")).not.toBeInTheDocument();
 
-    useThreadBackgroundTasksDockStore.setState({ collapsed: true });
+    // Switching back to active Thread A preserves its uncollapsed active preference.
+    rerender(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-a" placement="right" />
+      </AppProvider>,
+    );
+    expect(screen.getByRole("region", { name: "Background tasks" })).toHaveAttribute(
+      "data-collapsed",
+      "false",
+    );
+    expect(screen.getByText("Pending task")).toBeInTheDocument();
+
+    rerender(
+      <AppProvider>
+        <ThreadBackgroundTasksDock threadId="thread-c" placement="right" />
+      </AppProvider>,
+    );
     act(() => {
+      useThreadBackgroundTasksDockStore.setState({ collapsed: true });
       useAppStore.setState({
         runtimeBackgroundTasksByThread: { "thread-c": [pendingTask] },
       });

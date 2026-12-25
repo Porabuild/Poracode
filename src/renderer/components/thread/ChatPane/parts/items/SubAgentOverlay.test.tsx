@@ -1265,7 +1265,7 @@ describe("SubAgentContent", () => {
     };
   }
 
-  it("shows a settled run inline when idle and keeps settled runs under collapsed Older while active", () => {
+  it("starts collapsed for settled runs when idle, shows them inline on expand, and keeps settled runs under collapsed Older while active", () => {
     const threadId = "thread-1";
     const settled = makeSettledSubAgentItem("sub:settled-1", "Audit the dock");
     seedRuntimeItems(threadId, [settled]);
@@ -1277,8 +1277,15 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    // No active rows and <= 4 settled runs: visible immediately inline with no disclosure.
-    expect(screen.getByText("Subagents")).toBeInTheDocument();
+    // No active rows: card starts collapsed to save vertical space.
+    const header = screen.getByRole("button", { name: "Subagents" });
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    expect(header).toHaveTextContent("1");
+    expect(screen.queryByText("Audit the dock")).not.toBeInTheDocument();
+
+    // Expanding reveals <= 4 settled runs inline with no disclosure.
+    fireEvent.click(header);
+    expect(header).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByRole("button", { name: /^(Older|More)/ })).not.toBeInTheDocument();
     const inlineRow = screen.getByRole("button", {
       name: "Audit the dock · Explore · completed",
@@ -1327,8 +1334,11 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    // Header badge reflects all 6 settled runs.
-    expect(screen.getByRole("button", { name: "Subagents" })).toHaveTextContent("6");
+    // Header badge reflects all 6 settled runs and starts collapsed.
+    const header = screen.getByRole("button", { name: "Subagents" });
+    expect(header).toHaveTextContent("6");
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(header);
 
     // 4 newest runs are visible inline (newest-first).
     const inlineButtons = [...container.querySelectorAll("ul button.poracode-subagent-dock-row")];
@@ -1375,6 +1385,7 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
     expect(screen.getByText("Fourth run")).toBeInTheDocument();
     expect(screen.getByText("Third run")).toBeInTheDocument();
     expect(screen.getByText("Second run")).toBeInTheDocument();
@@ -1402,6 +1413,7 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
     const moreNoWhisper = screen.getByRole("button", { name: "More, 2 runs" });
     expect(moreNoWhisper.querySelector("span[class*='text-danger']")).toBeNull();
 
@@ -1440,6 +1452,7 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
     expect(screen.queryByText("Oldest fifth")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "More, 1 run" })).toBeInTheDocument();
 
@@ -1450,7 +1463,7 @@ describe("SubAgentContent", () => {
     expect(screen.queryByRole("button", { name: /^(Older|More)/ })).not.toBeInTheDocument();
   });
 
-  it("folds inline settled runs under Older when a live run starts and resurfaces 4 newest on completion", () => {
+  it("auto-expands when a live run starts, stays expanded until the last finishes, then auto-collapses and resurfaces 4 newest on expand", () => {
     const threadId = "thread-1";
     const base = [
       makeSettledSubAgentItem("sub:1", "First run"),
@@ -1468,34 +1481,114 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
-    // Expand More while idle so we verify switching to active ("older") resets to collapsed.
+    // Starts collapsed while idle; expand the card and More to verify switching to active ("older") resets it.
+    const header = screen.getByRole("button", { name: "Subagents" });
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(header);
     fireEvent.click(screen.getByRole("button", { name: "More, 1 run" }));
     expect(screen.getByText("First run")).toBeInTheDocument();
 
-    // Start a live run: all 5 settled runs collapse behind Older.
+    // Start two live runs: all 5 settled runs collapse behind Older and card stays expanded.
     act(() => {
-      seedRuntimeItems(threadId, [...base, makeLiveSubAgentItem("sub:6", "Live task")]);
+      seedRuntimeItems(threadId, [
+        ...base,
+        makeLiveSubAgentItem("sub:6", "Live task A"),
+        makeLiveSubAgentItem("sub:7", "Live task B"),
+      ]);
     });
 
-    expect(screen.getByText("Live task")).toBeInTheDocument();
+    expect(header).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Live task A")).toBeInTheDocument();
+    expect(screen.getByText("Live task B")).toBeInTheDocument();
     expect(screen.queryByText("Fifth run")).not.toBeInTheDocument();
     expect(screen.queryByText("First run")).not.toBeInTheDocument();
     const older = screen.getByRole("button", { name: "Older, 5 runs" });
     expect(older).toHaveAttribute("aria-expanded", "false");
 
-    // Complete the live run: newest 4 resurface inline and oldest 2 fold under collapsed More.
+    // Complete one of the two live runs: card remains expanded while the second is still running.
     act(() => {
-      seedRuntimeItems(threadId, [...base, makeSettledSubAgentItem("sub:6", "Sixth run")]);
+      seedRuntimeItems(threadId, [
+        ...base,
+        makeSettledSubAgentItem("sub:6", "Sixth run"),
+        makeLiveSubAgentItem("sub:7", "Live task B"),
+      ]);
     });
+    expect(header).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Live task B")).toBeInTheDocument();
 
+    // Complete the last live run: card auto-collapses so settled runs don't take vertical space.
+    act(() => {
+      seedRuntimeItems(threadId, [
+        ...base,
+        makeSettledSubAgentItem("sub:6", "Sixth run"),
+        makeSettledSubAgentItem("sub:7", "Seventh run"),
+      ]);
+    });
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    expect(header).toHaveTextContent("7");
+    expect(screen.queryByText("Seventh run")).not.toBeInTheDocument();
+
+    // Expanding after settle shows newest 4 inline and oldest 3 under collapsed More.
+    fireEvent.click(header);
+    expect(screen.getByText("Seventh run")).toBeInTheDocument();
     expect(screen.getByText("Sixth run")).toBeInTheDocument();
     expect(screen.getByText("Fifth run")).toBeInTheDocument();
     expect(screen.getByText("Fourth run")).toBeInTheDocument();
-    expect(screen.getByText("Third run")).toBeInTheDocument();
-    expect(screen.queryByText("Second run")).not.toBeInTheDocument();
+    expect(screen.queryByText("Third run")).not.toBeInTheDocument();
     expect(screen.queryByText("First run")).not.toBeInTheDocument();
-    const more = screen.getByRole("button", { name: "More, 2 runs" });
+    const more = screen.getByRole("button", { name: "More, 3 runs" });
     expect(more).toHaveAttribute("aria-expanded", "false");
+
+    // Starting a new live run from the collapsed idle card auto-expands it again.
+    fireEvent.click(header);
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    act(() => {
+      seedRuntimeItems(threadId, [
+        ...base,
+        makeSettledSubAgentItem("sub:6", "Sixth run"),
+        makeSettledSubAgentItem("sub:7", "Seventh run"),
+        makeLiveSubAgentItem("sub:8", "Fresh live run"),
+      ]);
+    });
+    expect(header).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Fresh live run")).toBeInTheDocument();
+  });
+
+  it("resets idle subagent expansion when switching to another thread", () => {
+    const first = makeSettledSubAgentItem("sub:1", "Thread 1 settled");
+    const second = makeSettledSubAgentItem("sub:2", "Thread 2 settled");
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-1": [first.id], "thread-2": [second.id] },
+      runtimeItemsByIdByThread: {
+        "thread-1": { [first.id]: first },
+        "thread-2": { [second.id]: second },
+      },
+      runtimeStructuralVersionByThread: { "thread-1": 1, "thread-2": 1 },
+    });
+    useThreadSubAgentDockStore.getState().reset("thread-1");
+    useThreadSubAgentDockStore.getState().reset("thread-2");
+
+    const { rerender } = render(
+      <AppProvider>
+        <ActiveSubAgentTile threadId="thread-1" placement="right" />
+      </AppProvider>,
+    );
+
+    const header = screen.getByRole("button", { name: "Subagents" });
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(header);
+    expect(header).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Thread 1 settled")).toBeInTheDocument();
+
+    rerender(
+      <AppProvider>
+        <ActiveSubAgentTile threadId="thread-2" placement="right" />
+      </AppProvider>,
+    );
+
+    const threadTwoHeader = screen.getByRole("button", { name: "Subagents" });
+    expect(threadTwoHeader).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Thread 2 settled")).not.toBeInTheDocument();
   });
 
   it("partitions settled agent rows consistently across idle and active states", () => {
@@ -1572,15 +1665,17 @@ describe("SubAgentContent", () => {
     );
 
     const header = screen.getByRole("button", { name: "Subagents" });
-    fireEvent.click(header);
-    // Icon + visible count stay compact while the sr-only text contributes
-    // "1 failed" to the header's accessible description.
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    // Older-only cards start collapsed with the failure whisper visible immediately:
+    // icon + visible count stay compact while sr-only text contributes "1 failed"
+    // to the header's accessible description.
     const whisper = header.querySelector("span[class*='text-danger']");
     expect(whisper).not.toBeNull();
     expect(whisper?.querySelector("span[aria-hidden='true']")).toHaveTextContent("1");
     expect(header).toHaveAccessibleDescription(/1 failed/);
 
     fireEvent.click(header);
+    expect(header).toHaveAttribute("aria-expanded", "true");
     expect(header.querySelector("span[class*='text-danger']")).toBeNull();
 
     // Variant-A glyph mapping on the settled rows: failed keeps full danger,
@@ -1756,10 +1851,11 @@ describe("SubAgentContent", () => {
     );
 
     // Active section keeps indexed-only rows under Older, while an idle section
-    // surfaces up to 4 directly inline without an Older disclosure.
+    // starts collapsed and surfaces up to 4 inline once expanded.
     const olderButtons = screen.getAllByRole("button", { name: /Older/ });
     expect(olderButtons).toHaveLength(1);
     fireEvent.click(olderButtons[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "Crossagents" }));
 
     expect(
       screen.getByRole("button", { name: "Digested old session · Explore · completed" }),
@@ -1864,6 +1960,9 @@ describe("SubAgentContent", () => {
       </AppProvider>,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Crossagents" }));
+
     // <= 4 settled rows per idle section render directly inline without an Older/More button.
     expect(screen.queryByRole("button", { name: /^(Older|More)/ })).not.toBeInTheDocument();
 
@@ -1950,6 +2049,7 @@ describe("SubAgentContent", () => {
         <ActiveSubAgentTile threadId={threadId} placement="right" />
       </AppProvider>,
     );
+    fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
     expect(screen.queryByRole("button", { name: /^(Older|More)/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Audit the dock · Explore · completed" }));
 
@@ -2239,6 +2339,8 @@ describe("SubAgentContent", () => {
         <ActiveSubAgentTile threadId={threadId} placement="right" />
       </AppProvider>,
     );
+
+    fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
 
     // ACP persists a paused run as tool status "success"; subAgentStatus must
     // win over that fallback so the row is not mislabeled completed.

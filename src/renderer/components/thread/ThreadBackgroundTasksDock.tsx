@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Activity, X } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import type { BackgroundTask } from "@/shared/contracts";
@@ -49,8 +49,13 @@ export function ThreadBackgroundTasksDock({
   const clearFinished = useThreadBackgroundTasksDockStore((s) => s.clearFinished);
 
   const hasActive = activeTasks.length > 0;
+  const [idleExpandedThreadId, setIdleExpandedThreadId] = useState<string | null>(null);
+  if (idleExpandedThreadId !== null && (idleExpandedThreadId !== threadId || hasActive)) {
+    setIdleExpandedThreadId(null);
+  }
+  const idleExpanded = idleExpandedThreadId === threadId;
   const prevActiveStateRef = useRef({ threadId, hasActive });
-  useEffect(() => {
+  useLayoutEffect(() => {
     const prev = prevActiveStateRef.current;
     prevActiveStateRef.current = { threadId, hasActive };
     if (
@@ -72,13 +77,16 @@ export function ThreadBackgroundTasksDock({
     disclosureVariant,
   } = partitionOlderDockRows(hasActive, finishedTasks);
 
-  const canCollapse =
-    placement === "right"
-      ? hasActive
-        ? activeTasks.length + finishedTasks.length > 1
-        : finishedTasks.length > 0
-      : activeTasks.length > 1;
-  const isCollapsed = canCollapse && collapsed;
+  const isIdleRightCard = placement === "right" && !hasActive;
+  const canCollapse = isIdleRightCard || activeTasks.length + finishedTasks.length > 1;
+  const isCollapsed = canCollapse && (isIdleRightCard ? !idleExpanded : collapsed);
+  const toggleCollapsed = () => {
+    if (isIdleRightCard) {
+      setIdleExpandedThreadId((current) => (current === threadId ? null : threadId));
+    } else {
+      setCollapsed(!isCollapsed);
+    }
+  };
   const headerCount = hasActive ? activeTasks.length : finishedTasks.length;
 
   const closeButton = (
@@ -89,6 +97,7 @@ export function ThreadBackgroundTasksDock({
         if (hasActive) {
           dismiss(threadId, activeTasks, finishedTasks);
         } else {
+          setIdleExpandedThreadId(null);
           clearFinished(threadId);
         }
         onDismiss?.();
@@ -101,7 +110,7 @@ export function ThreadBackgroundTasksDock({
     <ThreadDockCollapseButton
       collapsed={isCollapsed}
       label={isCollapsed ? t`Expand background tasks` : t`Collapse background tasks`}
-      onPress={() => setCollapsed(!isCollapsed)}
+      onPress={toggleCollapsed}
     />
   ) : null;
 
@@ -153,7 +162,7 @@ export function ThreadBackgroundTasksDock({
         icon={Activity}
         title={t`Background tasks`}
         {...(placement === "right" && canCollapse
-          ? { collapse: { collapsed: isCollapsed, onToggle: () => setCollapsed(!isCollapsed) } }
+          ? { collapse: { collapsed: isCollapsed, onToggle: toggleCollapsed } }
           : {})}
         {...(placement === "composer" ? { countLabel: <span>{headerCount}</span> } : {})}
         actions={
