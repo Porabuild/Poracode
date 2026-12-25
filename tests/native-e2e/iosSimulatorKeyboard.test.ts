@@ -1,6 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import type { Stats } from "node:fs";
+import { readdirSync, readFileSync, type Stats } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -10,6 +10,7 @@ import { ProcessCleanup } from "./harness/processCleanup.ts";
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
+  execFile: vi.fn<typeof execFile>(),
   spawn: vi.fn<typeof spawn>(),
 }));
 
@@ -44,6 +45,27 @@ function startKeyboard(cleanup = new ProcessCleanup()) {
   });
 }
 
+describe("iOS UI test key presses", () => {
+  // XCTest's typeKey detaches the simulated hardware keyboard. The app then stops
+  // registering its shortcuts, and every later test in the batch can lose them.
+  // The one allowed call is typeNativeE2EKey's fallback for runs without the harness.
+  it("go through the harness instead of typeKey", () => {
+    const root = join(import.meta.dirname, "../../ios/App/NativeE2ETests");
+    const calls = readdirSync(root, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".swift"))
+      .flatMap((file) =>
+        readFileSync(join(root, file), "utf8")
+          .split(/\r?\n/)
+          .map((line) => line.replace(/\/\/.*/, "").trim())
+          .filter((line) => /\b(?:typeKey|withKeyModifiers)\b/.test(line))
+          .map((line) => `${file}: ${line}`),
+      );
+    expect(calls).toEqual([
+      "NativeFamilyJourneyUITests.swift: app.typeKey(XCUIKeyboardKey(rawValue: key), modifierFlags: modifiers)",
+    ]);
+  });
+});
+
 describe("iOS simulator keyboard readiness", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -77,6 +99,33 @@ describe("iOS simulator keyboard readiness", () => {
     expect(vi.mocked(spawn).mock.calls[1]?.[1]).toContain(join(socketRoot, "r.sock"));
     second.stdout.write(`${JSON.stringify({ grpc_path: join(socketRoot, "r.sock") })}\n`);
     await expect(ready).resolves.toHaveProperty("pressSimulatorKey");
+  });
+
+  it("holds Control instead of Command when the key press asks for it", async () => {
+    const child = companion();
+    const ready = startKeyboard();
+    await vi.advanceTimersByTimeAsync(0);
+    child.stdout.write(`${JSON.stringify({ grpc_path: join(socketRoot, "c.sock") })}\n`);
+    const keyboard = await ready;
+    vi.mocked(execFile).mockImplementation(((...args: unknown[]) => {
+      (args.at(-1) as (error: Error | null) => void)(null);
+      return Object.assign(new EventEmitter(), { pid: 2, exitCode: 0, signalCode: null });
+    }) as unknown as typeof execFile);
+
+    await keyboard.pressSimulatorKey("g", true, false);
+    await keyboard.pressSimulatorKey("v", true, true);
+    await keyboard.pressSimulatorKey("`", false, true);
+    await keyboard.pressSimulatorKey("\t", true, true);
+    await keyboard.pressSimulatorKey("a", false, false);
+
+    const flags = vi.mocked(execFile).mock.calls.map((call) => (call[1] as string[]).slice(4));
+    expect(flags).toEqual([
+      ["10", "--command", "--shift"],
+      ["25", "--control", "--shift"],
+      ["53", "--control"],
+      ["43", "--control", "--shift"],
+      ["4", "--command"],
+    ]);
   });
 
   it("retries when a killed companion takes seconds to close", async () => {
