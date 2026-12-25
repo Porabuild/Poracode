@@ -13,6 +13,7 @@ export * from "./FlyingLightball";
 export * from "./LightballTabs";
 export * from "./MultiSelect";
 export * from "./FileStatusBadge";
+export * from "./IconButton";
 export * from "./InfoTooltip";
 export * from "./Input";
 export * from "./OptionMenu";

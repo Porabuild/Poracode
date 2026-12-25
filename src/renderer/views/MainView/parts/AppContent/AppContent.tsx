@@ -52,6 +52,7 @@ import {
   nativeTitlebarHeight,
   rightWindowControlsPadClass,
 } from "@/renderer/components/layout/sidebarChrome";
+import { ThreadActionIconButton } from "@/renderer/components/thread/ThreadActionIconButton";
 import { ThreadDraftView } from "@/renderer/components/thread/ThreadDraftView";
 import { LiveStreamCapacityAlert } from "@/renderer/components/thread/LiveStreamCapacityAlert";
 import type {
@@ -492,17 +493,16 @@ export function AppContent() {
         {activeGroupId && activeGroupName && (
           <div
             className={`poracode-content-over-drag-region--drag poracode-top-row-drag ${macosTrafficLightPadClass} ${rightWindowControlsPadClass} flex shrink-0 items-center gap-1 border-b border-[var(--hairline)] px-2`}
-            style={{ height: nativeTitlebarHeight() }}
+            style={{ minHeight: nativeTitlebarHeight() }}
           >
             <span className="truncate text-xs font-medium text-muted">{activeGroupName}</span>
-            <button
-              type="button"
+            <ThreadActionIconButton
               aria-label={t`Close group`}
-              className="poracode-overlay-header__controls shrink-0 rounded p-0.5 text-muted/60 transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
-              onClick={() => useAppStore.getState().closeGroupView()}
+              className="text-muted/60 hover:text-foreground"
+              onPress={() => useAppStore.getState().closeGroupView()}
             >
               <X className="size-3.5" />
-            </button>
+            </ThreadActionIconButton>
           </div>
         )}
         <LiveStreamCapacityAlert />

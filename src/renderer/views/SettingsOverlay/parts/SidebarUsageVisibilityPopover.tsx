@@ -6,6 +6,7 @@ import {
   ResponsiveMenuSurface,
   useResponsiveMenu,
 } from "@/renderer/components/common/ResponsiveMenuSurface";
+import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { useMenuSearchAutofocus } from "@/renderer/components/common/ProviderModelMenu/parts/useMenuSearchAutofocus";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { VisibilityCheckIndicator } from "./VisibilityCheckIndicator";
@@ -135,7 +136,7 @@ export function SidebarUsageVisibilityPopover(props: {
               type="button"
               aria-label={t`Clear search`}
               onClick={() => setSearch("")}
-              className="flex size-5 shrink-0 items-center justify-center rounded text-muted hover:text-foreground"
+              className={iconButtonClass({ iconSize: "xs" })}
             >
               <X className="size-3.5" />
             </button>

@@ -3,6 +3,7 @@ import { Tooltip } from "@heroui/react";
 import { LogIn, LogOut } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Button, Input } from "@/renderer/components/common";
+import { IconButton } from "@/renderer/components/common/IconButton";
 import { browserSessionAddsDetails } from "@/renderer/components/providers/usageProviders";
 import { useProviderUsageRefresh } from "@/renderer/components/providers/useProviderUsageRefresh";
 import { useUsageProviderLogin } from "@/renderer/components/providers/useUsageProviderLogin";
@@ -51,19 +52,14 @@ export function UsageProviderCard(props: {
         <>
           {optionalBrowserSignIn ? (
             <Tooltip>
-              <Button
-                isIconOnly
-                size="sm"
-                variant="ghost"
+              <IconButton
+                compact={compact}
                 aria-label={signingIn ? t`Signing in…` : t`Browser sign-in`}
                 onPress={() => void handleSignIn()}
                 isDisabled={signingIn}
-                className={`min-w-0 shrink-0 rounded-md p-0 text-muted/60 hover:text-foreground ${
-                  compact ? "size-11" : "size-5"
-                }`}
               >
                 <LogIn className="size-3.5" />
-              </Button>
+              </IconButton>
               <Tooltip.Content placement="top">
                 {signingIn ? <Trans>Signing in…</Trans> : <Trans>Browser sign-in</Trans>}
               </Tooltip.Content>
@@ -71,19 +67,14 @@ export function UsageProviderCard(props: {
           ) : null}
           {canSignOut ? (
             <Tooltip>
-              <Button
-                isIconOnly
-                size="sm"
-                variant="ghost"
+              <IconButton
+                compact={compact}
                 aria-label={t`Sign out ${label}`}
                 onPress={() => void handleSignOut()}
                 isDisabled={signingOut}
-                className={`min-w-0 shrink-0 rounded-md p-0 text-muted/60 hover:text-foreground ${
-                  compact ? "size-11" : "size-5"
-                }`}
               >
                 <LogOut className="size-3.5" />
-              </Button>
+              </IconButton>
               <Tooltip.Content placement="top">
                 <Trans>Sign out</Trans>
               </Tooltip.Content>

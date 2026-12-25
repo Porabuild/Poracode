@@ -8,6 +8,7 @@ import { readBridge } from "@/renderer/bridge";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { refreshGitProject } from "@/renderer/state/gitRefresh";
 import { BranchSelector } from "@/renderer/components/common";
+import { IconButton } from "@/renderer/components/common/IconButton";
 import { PageLayout } from "@/renderer/components/layout/PageLayout";
 import { switchBranchOptimistically } from "./switchBranch";
 import { GitReviewSidebar } from "./parts/GitReviewSidebar/GitReviewSidebar";
@@ -306,35 +307,45 @@ export function DesktopGitReview(
             </div>
           )}
 
-          <div className="poracode-overlay-header__controls flex items-center gap-1">
-            <button
-              type="button"
-              className="rounded p-1 text-muted hover:text-foreground"
-              title={t`Split view`}
-              onClick={() => setDiffMode(DIFF_MODE.Split)}
-            >
-              <Columns2
-                className={`size-4 ${diffMode === DIFF_MODE.Split ? "text-foreground" : ""}`}
-              />
-            </button>
-            <button
-              type="button"
-              className="rounded p-1 text-muted hover:text-foreground"
-              title={t`Unified view`}
-              onClick={() => setDiffMode(DIFF_MODE.Unified)}
-            >
-              <Rows2
-                className={`size-4 ${diffMode === DIFF_MODE.Unified ? "text-foreground" : ""}`}
-              />
-            </button>
-            <button
-              type="button"
-              className="rounded p-1 text-muted hover:text-foreground"
-              title={t`Refresh`}
-              onClick={() => void handleRefresh()}
-            >
-              <RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} />
-            </button>
+          <div className="poracode-overlay-header__controls flex items-center gap-0.5">
+            <Tooltip delay={0}>
+              <IconButton
+                tone="muted"
+                aria-label={t`Split view`}
+                aria-pressed={diffMode === DIFF_MODE.Split}
+                onPress={() => setDiffMode(DIFF_MODE.Split)}
+              >
+                <Columns2
+                  className={`size-4 ${diffMode === DIFF_MODE.Split ? "text-foreground" : ""}`}
+                />
+              </IconButton>
+              <Tooltip.Content>
+                <Trans>Split view</Trans>
+              </Tooltip.Content>
+            </Tooltip>
+            <Tooltip delay={0}>
+              <IconButton
+                tone="muted"
+                aria-label={t`Unified view`}
+                aria-pressed={diffMode === DIFF_MODE.Unified}
+                onPress={() => setDiffMode(DIFF_MODE.Unified)}
+              >
+                <Rows2
+                  className={`size-4 ${diffMode === DIFF_MODE.Unified ? "text-foreground" : ""}`}
+                />
+              </IconButton>
+              <Tooltip.Content>
+                <Trans>Unified view</Trans>
+              </Tooltip.Content>
+            </Tooltip>
+            <Tooltip delay={0}>
+              <IconButton tone="muted" aria-label={t`Refresh`} onPress={() => void handleRefresh()}>
+                <RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} />
+              </IconButton>
+              <Tooltip.Content>
+                <Trans>Refresh</Trans>
+              </Tooltip.Content>
+            </Tooltip>
           </div>
         </>
       }

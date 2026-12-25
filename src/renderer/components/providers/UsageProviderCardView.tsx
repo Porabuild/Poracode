@@ -9,6 +9,7 @@ import { ChevronDown, ChevronRight, RefreshCw, TriangleAlert } from "lucide-reac
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { UsageSnapshot } from "@poracode/agents-usage/types";
 import { Button } from "@/renderer/components/common";
+import { IconButton } from "@/renderer/components/common/IconButton";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { UsageWindowBars } from "@/renderer/components/providers/UsageWindowBars";
 import { LocalActivityLine, UsageCostLine } from "@/renderer/components/providers/UsageCostLine";
@@ -56,19 +57,27 @@ export function UsageRefreshWarning(props: {
 
   return (
     <Tooltip delay={0}>
-      <Button
-        isIconOnly
-        variant="ghost"
-        aria-label={t`Usage refresh failed`}
-        className={
-          buttonClassName ??
-          `min-w-0 shrink-0 rounded-md p-0 text-warning hover:bg-transparent ${
-            compact ? "size-11" : "size-5"
-          }`
-        }
-      >
-        <TriangleAlert aria-hidden="true" className="size-3.5" />
-      </Button>
+      {buttonClassName ? (
+        <Button
+          isIconOnly
+          size="sm"
+          variant="ghost"
+          aria-label={t`Usage refresh failed`}
+          className={buttonClassName}
+        >
+          <TriangleAlert aria-hidden="true" className="size-3.5" />
+        </Button>
+      ) : (
+        <IconButton
+          compact={compact}
+          tone="inherit"
+          hoverWash={false}
+          aria-label={t`Usage refresh failed`}
+          className="text-warning"
+        >
+          <TriangleAlert aria-hidden="true" className="size-3.5" />
+        </IconButton>
+      )}
       <Tooltip.Content placement="top" className="max-w-72 text-xs">
         <div className="space-y-1">
           <p>
@@ -184,7 +193,7 @@ export function UsageProviderCardView(props: {
         className={
           compact
             ? "flex min-h-[3.25rem] items-center gap-0 pl-3 pr-1"
-            : "flex items-center gap-1.5 py-1.5 pl-3 pr-2.5"
+            : "flex items-center gap-1.5 py-1.5 pl-3 pr-2"
         }
       >
         <button
@@ -227,47 +236,41 @@ export function UsageProviderCardView(props: {
             ) : null}
           </span>
         </button>
-        {refreshFailed && snapshot ? (
-          <UsageRefreshWarning
-            id={id}
-            label={label}
-            snapshot={snapshot}
-            hasUsage={hasUsage}
-            compact={compact}
-          />
-        ) : null}
-        <Tooltip>
-          <Button
-            isIconOnly
-            size="sm"
-            variant="ghost"
-            aria-label={t`Refresh ${label}`}
-            onPress={onRefresh}
-            isDisabled={refreshing || refreshDisabled}
-            className={`min-w-0 shrink-0 rounded-md p-0 text-muted/60 hover:text-foreground ${
-              compact ? "size-11" : "size-5"
-            }`}
-          >
-            <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          </Button>
-          <Tooltip.Content placement="top">
-            <Trans>Refresh</Trans>
-          </Tooltip.Content>
-        </Tooltip>
-        {props.credentialActions}
-        <Button
-          isIconOnly
-          size="sm"
-          variant="ghost"
-          aria-expanded={!collapsed}
-          aria-label={collapsed ? t`Expand ${label}` : t`Collapse ${label}`}
-          onPress={() => onToggleCollapse(id)}
-          className={`min-w-0 shrink-0 rounded-md p-0 text-muted/60 hover:text-foreground ${
-            compact ? "size-11" : "size-5"
-          }`}
+        <div
+          className={compact ? "flex shrink-0 items-center" : "flex shrink-0 items-center gap-0.5"}
         >
-          <Chevron className="size-4" />
-        </Button>
+          {refreshFailed && snapshot ? (
+            <UsageRefreshWarning
+              id={id}
+              label={label}
+              snapshot={snapshot}
+              hasUsage={hasUsage}
+              compact={compact}
+            />
+          ) : null}
+          <Tooltip>
+            <IconButton
+              compact={compact}
+              aria-label={t`Refresh ${label}`}
+              onPress={onRefresh}
+              isDisabled={refreshing || refreshDisabled}
+            >
+              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            </IconButton>
+            <Tooltip.Content placement="top">
+              <Trans>Refresh</Trans>
+            </Tooltip.Content>
+          </Tooltip>
+          {props.credentialActions}
+          <IconButton
+            compact={compact}
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? t`Expand ${label}` : t`Collapse ${label}`}
+            onPress={() => onToggleCollapse(id)}
+          >
+            <Chevron className="size-4" />
+          </IconButton>
+        </div>
       </div>
       {collapsed && hasWindows && snapshot ? (
         <div className="px-2.5 pb-2">
