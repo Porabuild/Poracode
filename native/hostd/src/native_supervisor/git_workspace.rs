@@ -963,6 +963,38 @@ struct WorktreeSourceBranchResult {
     source_ahead: usize,
 }
 
+/// Fills the submodule folders that a clone leaves empty.
+pub(super) const DOWNLOAD_SUBMODULES: [&str; 6] = [
+    "submodule",
+    "update",
+    "--init",
+    "--recursive",
+    "--jobs",
+    "4",
+];
+
+fn cloned_location(parent: &ProjectLocation, name: &str) -> ProjectLocation {
+    parent.with_worktree_path(&resolve_cloned_project_path(parent, name))
+}
+
+fn has_submodules(checkout: &ProjectLocation) -> bool {
+    repository_set::submodule_checkout_paths(checkout).is_ok_and(|paths| !paths.is_empty())
+}
+
+fn download_submodules(checkout: &ProjectLocation, env: &[(&str, &str)]) -> Result<(), String> {
+    let options = GitExecOptions {
+        timeout: GIT_CLONE_TIMEOUT,
+        env,
+        ..GitExecOptions::default()
+    };
+    exec_git_opts(checkout, &DOWNLOAD_SUBMODULES, &options).map(drop)
+}
+
+/// The clone itself is complete. The project lists what is not downloaded.
+fn submodules_left_out(error: &str) {
+    eprintln!("[git] a clone is missing submodules: {error}");
+}
+
 impl GitWorkspaceService {
     /// `cloneRepo`. A GitHub source is cloned through the account that listed it.
     pub(super) fn clone_repo(
@@ -995,6 +1027,12 @@ impl GitWorkspaceService {
                         ..GitExecOptions::default()
                     },
                 )?;
+                let checkout = cloned_location(&parent, &name);
+                if has_submodules(&checkout)
+                    && let Err(error) = download_submodules(&checkout, &[])
+                {
+                    submodules_left_out(&error);
+                }
             }
             "github" => {
                 let name_with_owner = source
@@ -1006,14 +1044,20 @@ impl GitWorkspaceService {
                 if name_with_owner.starts_with('-') || name.starts_with('-') {
                     return Err("The repository or folder name is not valid.".to_owned());
                 }
-                forges
-                    .ok_or_else(|| "GitHub is not available.".to_owned())?
-                    .clone_github(
-                        &payload["parentLocation"],
-                        &source["account"],
-                        name_with_owner,
-                        &name,
-                    )?;
+                let forges = forges.ok_or_else(|| "GitHub is not available.".to_owned())?;
+                forges.clone_github(
+                    &payload["parentLocation"],
+                    &source["account"],
+                    name_with_owner,
+                    &name,
+                )?;
+                let checkout = cloned_location(&parent, &name);
+                if has_submodules(&checkout)
+                    && let Err(error) =
+                        forges.download_github_submodules(&json!(checkout), &source["account"])
+                {
+                    submodules_left_out(&error);
+                }
             }
             other => return Err(format!("Unsupported clone source kind: {other}")),
         }
