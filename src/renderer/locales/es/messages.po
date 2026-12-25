@@ -35,10 +35,6 @@ msgstr "\"{name}\" supera los 2 GB, el máximo que puedes adjuntar."
 msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Poracode on the host to send larger files."
 msgstr "\"{name}\" supera los 20 MB, el máximo que acepta este host. Actualiza Poracode en el host para enviar archivos más grandes."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-#~ msgid "(Draft)"
-#~ msgstr "(Borrador)"
-
 #: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
 msgid "(no branch)"
 msgstr "(sin rama)"
@@ -727,7 +723,7 @@ msgstr "Intervalo de actualización automática de {label} en minutos"
 msgid "{label} can't lead a crew. Pick another model first."
 msgstr "{label} no puede liderar un equipo. Elige otro modelo primero."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/useCopyValue.ts
 msgid "{label} copied."
 msgstr "Se copió {label}."
 
@@ -1289,6 +1285,10 @@ msgstr "Acerca de la longitud de contexto"
 msgid "About cost breakdown"
 msgstr "Acerca del desglose de costes"
 
+#: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
+msgid "About host-owned environments"
+msgstr "Acerca de los entornos propiedad del host"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About model sources"
 msgstr "Acerca de las fuentes de modelos"
@@ -1296,6 +1296,14 @@ msgstr "Acerca de las fuentes de modelos"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "About recorded token categories"
 msgstr "Acerca de las categorías de tokens registradas"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+msgid "About remote projects"
+msgstr "Acerca de los proyectos remotos"
+
+#: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
+msgid "About SSH connections"
+msgstr "Acerca de las conexiones SSH"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "About subscription bill"
@@ -1490,7 +1498,7 @@ msgstr "La actividad en <0>{0}</0> subió un {1}% esta semana"
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Add"
 msgstr "Añadir"
@@ -1625,7 +1633,7 @@ msgid "Add files, drop here, or paste an image"
 msgstr "Añade archivos, suéltalos aquí o pega una imagen"
 
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add folder"
 msgstr "Añadir carpeta"
 
@@ -1665,6 +1673,7 @@ msgid "Add profile"
 msgstr "Agregar perfil"
 
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add project"
 msgstr "Agregar proyecto"
 
@@ -3340,6 +3349,8 @@ msgstr "No se puede usar esta selección de modelo en esta interfaz"
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
@@ -3792,7 +3803,7 @@ msgstr "Elige un turno completado desde el que bifurcar."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/GeneralSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose a folder"
 msgstr "Elige una carpeta"
 
@@ -3803,7 +3814,7 @@ msgstr "Elige una carpeta en {machine}"
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose a folder…"
 msgstr "Elige una carpeta…"
 
@@ -3946,6 +3957,10 @@ msgstr "Elige si los mensajes de chat enviados mientras un agente está trabajan
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
 msgstr "Elige si los enlaces de Poracode y las ventanas emergentes del navegador permanecen en Poracode o se abren de forma externa."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+msgid "Choose which projects appear in your sidebar."
+msgstr "Elige qué proyectos aparecen en la barra lateral."
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
@@ -4132,7 +4147,7 @@ msgstr "Haz clic en un atajo para registrar una nueva tecla, o en ＋ para añad
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Clone"
 msgstr "Clonar"
 
@@ -4142,7 +4157,7 @@ msgstr "Clonar"
 msgid "Clone a repository"
 msgstr "Clonar un repositorio"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Clone repo"
 msgstr "Clonar repo"
 
@@ -4687,7 +4702,6 @@ msgid "Commit message (Ctrl+Enter)"
 msgstr "Mensaje del commit (Ctrl+Enter)"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Commit Message Generation"
 msgstr "Generación del mensaje del commit"
@@ -4900,7 +4914,6 @@ msgid "Confirm merge"
 msgstr "Confirmar fusión"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Conflict Resolver"
 msgstr "Resolutor de conflictos"
@@ -4940,10 +4953,6 @@ msgstr "Conecta un agente antes de supervisar PR."
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Connect an agent to create schedules."
 msgstr "Conecta un agente para crear programaciones."
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
-msgid "Connect directly, through a relay, or over SSH. Every transport uses the same Poracode remote protocol, projects, threads, and agent runtimes."
-msgstr "Conéctate directamente, mediante un relé o por SSH. Todos los transportes usan el mismo protocolo remoto de Poracode, los mismos proyectos, hilos y entornos de ejecución de agentes."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -5011,6 +5020,7 @@ msgid "Connection"
 msgstr "Conexión"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Connection details"
 msgstr "Detalles de conexión"
 
@@ -5244,6 +5254,10 @@ msgstr "Copiar (recomendado)"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 msgid "Copy {0} device code {1}"
 msgstr "Copiar el código de dispositivo de {0} {1}"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Copy {label}"
+msgstr "Copiar {label}"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Copy accessibility tree"
@@ -5662,7 +5676,7 @@ msgstr "Informes de fallos"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Create"
 msgstr "Crear"
 
@@ -7667,7 +7681,6 @@ msgstr "Introduce un JSON válido."
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Environment"
 msgstr "Entorno"
 
@@ -7808,7 +7821,6 @@ msgid "Exactly what is collected, and how to turn it off."
 msgstr "Exactamente qué se recopila y cómo desactivarlo."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Exclude from sync"
 msgstr "Excluir de la sincronización"
 
@@ -8622,7 +8634,7 @@ msgid "Folder no longer exists — imports into the project chosen above."
 msgstr "La carpeta ya no existe: se importa en el proyecto elegido arriba."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
 msgstr "Ruta de carpeta en el servidor"
 
@@ -8896,13 +8908,11 @@ msgid "Generated image"
 msgstr "Imagen generada"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates commit messages from staged changes."
 msgstr "Genera mensajes de commit a partir de los cambios preparados."
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates short titles for new threads."
 msgstr "Genera títulos cortos para los nuevos hilos."
@@ -9102,6 +9112,7 @@ msgid "Grant"
 msgstr "Conceder"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Granted permissions"
 msgstr "Permisos concedidos"
 
@@ -9543,18 +9554,11 @@ msgstr "Host sin conexión. No hay datos de uso en caché disponibles."
 msgid "Host offline. Showing last known usage."
 msgstr "Host sin conexión. Se muestra el último uso conocido."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "Host settings"
-msgstr "Configuración del host"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
 msgid "Host update failed."
 msgstr "No se pudo actualizar el host."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
-msgid "Host version: {currentVersion}"
-msgstr "Versión del host: {currentVersion}"
-
+#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Host-owned environment"
@@ -9871,7 +9875,6 @@ msgid "Inactive"
 msgstr "Inactivo"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Include in sync"
 msgstr "Incluir en la sincronización"
 
@@ -10521,6 +10524,10 @@ msgstr "Últimos 30 días"
 msgid "Last 7 days"
 msgstr "Últimos 7 días"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Last connected {lastConnected}"
+msgstr "Última conexión: {lastConnected}"
+
 #. placeholder {0}: formatSessionTime(session.lastConnectedAt)
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Last connected: {0}"
@@ -10848,7 +10855,6 @@ msgstr "Cargar las notas guardadas"
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Loading"
 msgstr "Cargando"
@@ -10889,10 +10895,6 @@ msgstr "Cargando fuentes…"
 #: src/renderer/components/composer/ImageLightboxOriginalStatus.tsx
 msgid "Loading full resolution…"
 msgstr "Cargando resolución completa…"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "Loading host settings…"
-msgstr "Cargando la configuración del host…"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Loading jobs"
@@ -12329,7 +12331,7 @@ msgstr "my-mcp-server"
 #: src/renderer/components/workspace/WorkspaceNameDialog.tsx
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 msgid "Name"
 msgstr "Nombre"
 
@@ -12882,10 +12884,6 @@ msgstr "Aún no hay historial"
 msgid "No host location is available for this machine."
 msgstr "No hay una ubicación del host disponible para esta máquina."
 
-#: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-msgid "No host-owned environments on this server yet."
-msgstr "Aún no hay entornos propiedad del host en este servidor."
-
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "No icons found"
 msgstr "No se encontraron iconos"
@@ -13375,7 +13373,6 @@ msgid "Not supported"
 msgstr "No compatible"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "Sin sincronizar"
 
@@ -13750,7 +13747,6 @@ msgid "Open comment by {0}"
 msgstr "Abrir el comentario de {0}"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Open conflict resolver in"
 msgstr "Abrir el resolutor de conflictos en"
 
@@ -14351,10 +14347,6 @@ msgstr "Empareja con Poracode en tu escritorio para sincronizar hilos, proyectos
 msgid "Paired {0} on this device."
 msgstr "{0} vinculado en este dispositivo."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
-msgid "Paired connection"
-msgstr "Conexión emparejada"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Paired devices"
 msgstr "Dispositivos emparejados"
@@ -14407,7 +14399,7 @@ msgid "Parallel builders"
 msgstr "Constructores en paralelo"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Parent folder"
 msgstr "Carpeta principal"
 
@@ -15349,7 +15341,7 @@ msgstr "Servidores MCP del proyecto"
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/GeneralSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Project name"
 msgstr "Nombre del proyecto"
 
@@ -15393,7 +15385,7 @@ msgstr "Anulaciones específicas del proyecto sobre los ajustes de búsqueda glo
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Projects"
 msgstr "Proyectos"
@@ -15962,6 +15954,8 @@ msgstr "Recientes"
 
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Reconnect"
 msgstr "Reconectar"
 
@@ -15970,11 +15964,11 @@ msgid "Reconnect live preview"
 msgstr "Reconectar la vista previa en directo"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Reconnect the server to add projects."
 msgstr "Vuelve a conectar el servidor para agregar proyectos."
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
+#: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Reconnecting"
 msgstr "Reconectando"
 
@@ -16062,7 +16056,6 @@ msgstr "Referencia"
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Refresh"
@@ -16203,6 +16196,7 @@ msgid "Remote access port {occupiedPort} is already in use. Stop the other serve
 msgstr "El puerto de acceso remoto {occupiedPort} ya está en uso. Detén el otro servidor y vuelve a intentarlo."
 
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerBreadcrumb.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote Environments"
@@ -16318,12 +16312,12 @@ msgid "Remove comment"
 msgstr "Quitar comentario"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove connection"
 msgstr "Eliminar conexión"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove connection and environments"
 msgstr "Quitar conexión y entornos"
 
@@ -16450,8 +16444,7 @@ msgstr "Elimina los experimentos del proyecto antes de eliminarlo."
 msgid "Remove the saved credential for this provider? You can connect it again from Add provider."
 msgstr "¿Eliminar las credenciales guardadas de este proveedor? Puedes volver a conectarlo desde «Añadir proveedor»."
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove this connection?"
 msgstr "¿Quitar esta conexión?"
 
@@ -16507,8 +16500,7 @@ msgstr "Eliminado de la cola de fusión."
 msgid "Removed pull request #{0} from the merge queue."
 msgstr "Pull request #{0} eliminado de la cola de fusión."
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Removes this device's saved connection and credentials. It does not stop the host or revoke access on other devices."
 msgstr "Elimina la conexión y las credenciales guardadas en este dispositivo. No detiene el host ni revoca el acceso en otros dispositivos."
 
@@ -16545,6 +16537,7 @@ msgstr "Eliminando…"
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Rename"
 msgstr "Renombrar"
@@ -16688,7 +16681,7 @@ msgstr "Origen del repositorio"
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Repository URL"
 msgstr "URL del repositorio"
 
@@ -16869,7 +16862,6 @@ msgid "Resolved"
 msgstr "Resuelto"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Resolves merge conflicts during rebase or merge."
 msgstr "Resuelve conflictos de fusión durante el rebase o la fusión."
@@ -17024,7 +17016,6 @@ msgstr "Solo el uso conservado en este host."
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/windowApps/ThreadWindowApp.tsx
 msgid "Retry"
 msgstr "Reintentar"
@@ -17638,7 +17629,7 @@ msgstr "Saturación y brillo"
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Save"
 msgstr "Guardar"
@@ -17667,7 +17658,6 @@ msgid "Save as new crew:"
 msgstr "Guardar como equipo nuevo:"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Save changes"
 msgstr "Guardar cambios"
 
@@ -18622,6 +18612,10 @@ msgstr "Mostrar {label}"
 msgid "Show {machine} as its own project"
 msgstr "Mostrar {machine} como proyecto propio"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
+msgid "Show {projectName} in sidebar"
+msgstr "Mostrar {projectName} en la barra lateral"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Show a confirmation before permanently deleting a thread."
@@ -19530,7 +19524,7 @@ msgid "Start from a template"
 msgstr "Empezar con una plantilla"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Start from scratch"
 msgstr "Empezar desde cero"
 
@@ -19972,6 +19966,10 @@ msgstr "Cambiar de agente…"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "Switch branch"
 msgstr "Cambiar de rama"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerBreadcrumb.tsx
+msgid "Switch connection"
+msgstr "Cambiar de conexión"
 
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Switch mode"
@@ -21172,10 +21170,6 @@ msgstr "Tema y tamaño de fuente del chat"
 msgid "Theme name"
 msgstr "Nombre del tema"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "These AI helpers run on this host for its projects. Changes apply to the host, not this desktop."
-msgstr "Estos asistentes de IA se ejecutan en este host para sus proyectos. Los cambios se aplican al host, no a este equipo."
-
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "These choices apply to Chat. In CLI mode, configure the workspace from the terminal."
 msgstr "Estas opciones se aplican al chat. En modo CLI, configura el espacio de trabajo desde la terminal."
@@ -21268,10 +21262,6 @@ msgstr "Este ordenador"
 msgid "This connection can view projects but not manage them. Re-pair to enable."
 msgstr "Esta conexión puede ver proyectos, pero no administrarlos. Vuelve a emparejarla para habilitarlo."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
-msgid "This connection can't manage projects."
-msgstr "Esta conexión no puede gestionar proyectos."
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "This connection does not allow terminal access on the selected host."
@@ -21291,7 +21281,7 @@ msgstr "Esta conexión no tiene permiso para actualizar el uso."
 msgid "This connection is read-only."
 msgstr "Esta conexión es de solo lectura."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "This connection owns host-owned environment records on this device. Removing it also removes those local records and their device grants. The host keeps its environments."
 msgstr "Esta conexión posee registros de entornos propiedad del host en este dispositivo. Quitarla también elimina esos registros locales y sus concesiones del dispositivo. El host conserva sus entornos."
 
@@ -21895,7 +21885,6 @@ msgid "Title"
 msgstr "Título"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Title Generation"
 msgstr "Generación de títulos"
@@ -22221,6 +22210,10 @@ msgstr "No se pueden comparar los candidatos: {0}"
 #: src/renderer/sidebar/ChatSidebarView.tsx
 msgid "Unable to connect. Retrying…"
 msgstr "No se pudo conectar. Reintentando…"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Unable to copy {label}."
+msgstr "No se pudo copiar {label}."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy desktop endpoint."
@@ -23402,6 +23395,8 @@ msgstr "Verificar"
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Version"
 msgstr "Versión"
 
@@ -23467,10 +23462,6 @@ msgstr "Ver resultado de {0}"
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
 msgstr "Ver el registro de cambios"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "View-only — this connection can't change host settings."
-msgstr "Solo lectura: esta conexión no puede cambiar la configuración del host."
 
 #: src/renderer/views/PullRequestsOverlay/changes/FileDiffCard.tsx
 msgid "Viewed"
@@ -23875,7 +23866,6 @@ msgstr "Se ejecutará en este entorno:"
 #: src/renderer/components/mcp/McpProjectDestinationDropdown.tsx
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Windows"
 msgstr "Windows"
 
@@ -24132,7 +24122,6 @@ msgid "Writing guide. You can leave this review and return when it is ready."
 msgstr "Creando la guía. Puedes salir de esta revisión y volver cuando esté lista."
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "WSL"
 msgstr "WSL"
 

@@ -632,6 +632,7 @@ export function AppShell(props: {
   const rightPanelAsOverlay = rightOverlayDisplayed && displayedRightOverlaySlot === "right";
   const gitPanelAsOverlay = rightOverlayDisplayed && displayedRightOverlaySlot === "git";
   const rightWindowChromeActive = !compactLayout && hasRightWindowChrome() && !hasContentHeader;
+  const hasContentDragRegion = hasNativeWindowChrome() && !hasContentHeader;
   const rightChromeOwner = rightWindowChromeActive
     ? (dockedRightPanelOpen || gitPanelOpen) && !rightOverlayActive
       ? "panel"
@@ -733,11 +734,17 @@ export function AppShell(props: {
           <div
             className={`relative flex min-h-0 min-w-0 flex-1 overflow-hidden ${isBottom && rightPanel ? "flex-col" : ""}`}
           >
-            <main ref={mainRef} className="relative h-full min-h-0 min-w-0 flex-1 overflow-hidden">
-              {hasNativeWindowChrome() && !contentHeader && (
+            <main
+              ref={mainRef}
+              data-content-drag-region={hasContentDragRegion ? "" : undefined}
+              className="relative h-full min-h-0 min-w-0 flex-1 overflow-hidden"
+            >
+              {hasContentDragRegion && (
                 <div aria-hidden="true" className="poracode-content-drag-region" />
               )}
-              <div className="relative h-full min-h-0">{content}</div>
+              <div className={`relative h-full min-h-0${hasContentDragRegion ? " z-[1]" : ""}`}>
+                {content}
+              </div>
             </main>
 
             {rightPanel ? (
@@ -757,6 +764,7 @@ export function AppShell(props: {
                 overlayReady={rightOverlayReadyForDisplay}
                 overlayTop={rightOverlayTop}
                 instant={!isBottom && sidePanelInstant}
+                contentDragRegion={hasContentDragRegion}
               >
                 {rightPanel}
               </AsideSlot>
@@ -777,6 +785,7 @@ export function AppShell(props: {
               overlayReady={rightOverlayReadyForDisplay}
               overlayTop={rightOverlayTop}
               instant={sidePanelInstant}
+              contentDragRegion={hasContentDragRegion}
             >
               {gitPanel}
             </AsideSlot>

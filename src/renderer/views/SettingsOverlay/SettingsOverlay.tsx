@@ -38,7 +38,7 @@ import { PrivacySettings } from "./parts/PrivacySettings";
 import { AISettings } from "./parts/AISettings";
 import { AgentsOverviewSettings } from "./parts/AgentsOverviewSettings";
 import { RemoteAccessSettings } from "./parts/RemoteAccessSettings";
-import { RemoteServersSettings } from "./parts/RemoteServersSettings";
+import { RemoteServersSettings, type RemoteServersPageProps } from "./parts/RemoteServersSettings";
 import { SearchSettings } from "./parts/SearchSettings";
 import { ShortcutsSettings } from "./parts/ShortcutsSettings";
 import { TerminalSettings } from "./parts/TerminalSettings";
@@ -103,7 +103,6 @@ const SECTION_VIEWS: Partial<Record<SettingsSection, () => ReactNode>> = {
   privacy: () => <PrivacySettings />,
   ai: () => <AISettings />,
   remoteAccess: () => <RemoteAccessSettings />,
-  remoteServers: () => <RemoteServersSettings />,
   shortcuts: () => <ShortcutsSettings />,
   skills: () => <SkillsSettings />,
   memory: () => <MemorySettings />,
@@ -152,6 +151,7 @@ function renderSection(
   archiveScope: ArchivedThreadsScopeProps,
   mcpMachine: MachineDescriptor | undefined,
   hasMultipleHosts: boolean,
+  remoteServerPage: RemoteServersPageProps,
 ): ReactNode {
   let section: ReactNode;
   // A paired host is reached through its own client; this client's bridge host
@@ -256,7 +256,9 @@ function renderSection(
       : (mcpMachine?.id ?? "unavailable");
     section = <CrewsSettings key={key} machineKey={key} />;
   } else if (activeSection === "remoteServers") {
-    section = <RemoteServersSettings onOpenDesktopSettings={onOpenDesktopSettings} />;
+    section = (
+      <RemoteServersSettings {...remoteServerPage} onOpenDesktopSettings={onOpenDesktopSettings} />
+    );
   } else {
     section = SECTION_VIEWS[activeSection]?.() ?? null;
   }
@@ -331,6 +333,9 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
   const [archiveMachineId, setArchiveMachineId] = useState(LOCAL_ARCHIVE_MACHINE_ID);
   const remoteSession = isRemoteSession();
   const [mcpMachineId, setMcpMachineId] = useState(LOCAL_NATIVE_MACHINE_KEY);
+  // The connection whose page is open under Remote Environments. Any section
+  // navigation, including to Remote Environments itself, returns to the list.
+  const [openServerKey, setOpenServerKey] = useState<string | null>(null);
   const [crewsMachineId, setCrewsMachineId] = useState(
     requestedSection === "crews" && requestedMachineId
       ? requestedMachineId
@@ -381,6 +386,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
       );
       const nextSection = primarySettingsSection(requestedSection as SettingsSection);
       setActiveSection(nextSection);
+      setOpenServerKey(null);
       setMobileDetailParent(
         hadInitialRequest
           ? "main"
@@ -453,6 +459,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     (section: SettingsSection, anchor?: string, parent: MobileSettingsParent = "root") => {
       const next = primarySettingsSection(section);
       setActiveSection(next);
+      setOpenServerKey(null);
       setMobileDetailParent(parent);
       setMobileScreen("detail");
       if (anchor) {
@@ -463,6 +470,14 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     },
     [],
   );
+
+  // The list and a connection's page share one scroll area; each opens at its top.
+  const prevOpenServerKeyRef = useRef(openServerKey);
+  useLayoutEffect(() => {
+    if (prevOpenServerKeyRef.current === openServerKey) return;
+    prevOpenServerKeyRef.current = openServerKey;
+    if (detailScrollAreaRef.current) detailScrollAreaRef.current.scrollTop = 0;
+  }, [openServerKey]);
 
   const handleBackToAgents = useCallback(
     () => navigateToSection("agentsGeneral", undefined, mobileDetailParent),
@@ -582,6 +597,10 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     archiveScope,
     mcpMachine,
     hosts.length > 1,
+    {
+      openServerKey,
+      onOpenServer: setOpenServerKey,
+    },
   );
   const showMobileDesktopPicker =
     compactLayout && remoteSession && selectedDesktop !== undefined && mobileScreen === "desktop";

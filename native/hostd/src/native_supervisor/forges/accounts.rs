@@ -11,7 +11,7 @@ pub(super) fn is_account_unavailable(error: &str) -> bool {
     error.starts_with(ACCOUNT_UNAVAILABLE)
 }
 
-const ACCOUNT_TTL: Duration = Duration::from_secs(10);
+pub(super) const ACCOUNT_TTL: Duration = Duration::from_secs(10);
 pub(super) const ACCOUNT_MISMATCH: &str =
     "The source credential belongs to a different account. Select the correct account and retry.";
 pub(super) const HOST_MISMATCH: &str =
@@ -28,6 +28,7 @@ pub(super) const AMBIENT_TOKENS: [&str; 4] = [
 /// Verified tokens, logins and credentials, kept briefly.
 #[derive(Default)]
 pub(super) struct AccountCache {
+    /// Each value with the time it expires.
     entries: Mutex<HashMap<String, (Instant, String)>>,
 }
 
@@ -36,7 +37,7 @@ impl AccountCache {
         let entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         entries
             .get(key)
-            .filter(|(at, _)| at.elapsed() < ACCOUNT_TTL)
+            .filter(|(expires, _)| Instant::now() < *expires)
             .map(|(_, value)| value.clone())
     }
 
@@ -47,9 +48,19 @@ impl AccountCache {
     }
 
     pub(super) fn put(&self, key: String, value: String) {
+        self.put_for(key, value, ACCOUNT_TTL);
+    }
+
+    pub(super) fn put_for(&self, key: String, value: String, ttl: Duration) {
+        let now = Instant::now();
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        entries.retain(|_, (at, _)| at.elapsed() < ACCOUNT_TTL);
-        entries.insert(key, (Instant::now(), value));
+        entries.retain(|_, (expires, _)| now < *expires);
+        entries.insert(key, (now + ttl, value));
+    }
+
+    pub(super) fn forget_prefix(&self, prefix: &str) {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        entries.retain(|key, _| !key.starts_with(prefix));
     }
 }
 
@@ -60,6 +71,10 @@ pub(super) fn gh_host(host: &str) -> Result<String, String> {
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .ok_or_else(|| "Source host must be an HTTPS URL without credentials.".to_owned())
+}
+
+fn active_login_key_prefix(place: &Place) -> String {
+    format!("gh-active\0{place:?}\0")
 }
 
 /// The variables that make `gh` use `token` on `host`.
@@ -127,10 +142,14 @@ impl ForgeService {
         Ok(login)
     }
 
+    pub(super) fn forget_active_login(&self, place: &Place) {
+        self.accounts.forget_prefix(&active_login_key_prefix(place));
+    }
+
     /// The account `gh` would use on `host` when none was selected.
     pub(super) fn gh_active_login(&self, place: &Place, host: &str) -> Option<String> {
         let host = gh_host(host).ok()?;
-        let key = format!("gh-active\0{place:?}\0{host}");
+        let key = format!("{}{host}", active_login_key_prefix(place));
         if let Some(login) = self.accounts.get(&key) {
             return (!login.is_empty()).then_some(login);
         }

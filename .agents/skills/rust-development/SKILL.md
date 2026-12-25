@@ -7,7 +7,7 @@ description: Required for Poracode Rust changes, reviews, TypeScript migrations,
 
 ## Use current stable Rust
 
-- Read `native/rust-toolchain.toml` for the exact compiler and `native/Cargo.toml` for the edition and minimum supported Rust version. From `native/`, check `rustc -Vv` and `cargo -V`. A global stable alias can lag the workspace. The current baseline is Rust 1.100.1, Edition 2024, with a Rust 1.100 minimum.
+- Read `native/rust-toolchain.toml` for the exact compiler and `native/Cargo.toml` for the edition and minimum supported Rust version. From `native/`, check `rustc -Vv` and `cargo -V`. A global stable alias can lag the workspace. The current baseline is Rust 1.101.0, Edition 2024, with a Rust 1.101 minimum.
 - When reviewing the baseline or upgrading, compare the pin with [Rust releases](https://doc.rust-lang.org/stable/releases.html) and `rustup check`. Review the intervening language, library, Clippy, compatibility and platform changes. Keep the toolchain, minimum version, CI, packaging, cache keys and this baseline aligned. Qualify changes on all supported systems. Keep nightly confined to isolated tools such as Miri and fuzzing.
 - Prefer stable features that remove a concrete failure mode or simplify the touched code. Examples include Rust 2024 let chains, fallible integer conversions, scoped threads, owned handles, and Rust 1.100's `DropGuard` for rollback and `ChildExt::main_thread_handle` for safe Windows job assignment before resume. Check cancellation, drop order and lock lifetimes. Measure allocation and speed changes before claiming a benefit.
 

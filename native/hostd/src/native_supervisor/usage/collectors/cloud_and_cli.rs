@@ -159,12 +159,9 @@ pub fn parse_grok_usage(billing: &Value, settings: Option<&Value>, now_ms: u64) 
     let used = json_f64(&cfg["used"]["val"]);
     let used_pct = json_f64(&cfg["creditUsagePercent"])
         .filter(|p| (0.0..=100.0).contains(p))
-        .or_else(|| {
-            if let (Some(l), Some(u)) = (limit, used) {
-                Some((u / l) * 100.0)
-            } else {
-                None
-            }
+        .or(match (limit, used) {
+            (Some(l), Some(u)) => Some((u / l) * 100.0),
+            _ => None,
         })
         .unwrap_or(0.0);
     let period_start = to_epoch_ms(&cfg["currentPeriod"]["start"])
@@ -1110,14 +1107,9 @@ pub fn parse_qoder_usage(payload: &Value, now_ms: u64) -> Value {
 
     let pct_direct = json_f64(&data["totalUsagePercentage"])
         .or_else(|| json_f64(&data["total_usage_percentage"]));
-    let used_pct = pct_direct.or_else(|| {
-        if let (Some(u), Some(l)) = (used, limit)
-            && l > 0.0
-        {
-            Some((u / l) * 100.0)
-        } else {
-            None
-        }
+    let used_pct = pct_direct.or(match (used, limit) {
+        (Some(u), Some(l)) if l > 0.0 => Some((u / l) * 100.0),
+        _ => None,
     });
     let Some(pct) = used_pct else {
         return simple_snapshot("qoder", "error", now_ms, Some("missing usage data"), None);
@@ -1935,6 +1927,7 @@ pub fn parse_antigravity_usage(body: &Value, now_ms: u64) -> Option<Value> {
             windows.push(Value::Object(w));
         }
     }
+    sort_antigravity_windows(&mut windows);
     (!windows.is_empty()).then(|| {
         json!({
             "providerId": "antigravity",
@@ -1943,6 +1936,44 @@ pub fn parse_antigravity_usage(body: &Value, now_ms: u64) -> Option<Value> {
             "fetchedAt": now_ms,
         })
     })
+}
+
+/// The CLI lists weekly limits first. Clients show windows in snapshot order,
+/// so keep the reported group order and put the shortest cadence first in each.
+fn sort_antigravity_windows(windows: &mut [Value]) {
+    fn split_id(window: &Value) -> (&str, &str) {
+        let id = window["id"].as_str().unwrap_or("");
+        id.rsplit_once(':').unwrap_or((id, ""))
+    }
+    let mut groups: Vec<String> = Vec::new();
+    for window in windows.iter() {
+        let group = split_id(window).0;
+        if !groups.iter().any(|known| known == group) {
+            groups.push(group.to_owned());
+        }
+    }
+    windows.sort_by_key(|window| {
+        let (group, cadence) = split_id(window);
+        (
+            groups.iter().position(|known| known == group),
+            antigravity_cadence_seconds(cadence).unwrap_or(u64::MAX),
+        )
+    });
+}
+
+fn antigravity_cadence_seconds(cadence: &str) -> Option<u64> {
+    const HOUR: u64 = 3600;
+    const DAY: u64 = 24 * HOUR;
+    let (digits, unit) = match cadence {
+        "session-5h" => return Some(5 * HOUR),
+        "daily" => return Some(DAY),
+        "weekly" => return Some(7 * DAY),
+        "monthly" => return Some(30 * DAY),
+        other => [('s', 1), ('m', 60), ('h', HOUR), ('d', DAY), ('w', 7 * DAY)]
+            .into_iter()
+            .find_map(|(suffix, unit)| Some((other.strip_suffix(suffix)?, unit)))?,
+    };
+    Some(digits.parse::<u64>().ok()?.saturating_mul(unit))
 }
 
 fn is_fast_antigravity_cadence(cadence: &str) -> bool {
@@ -2112,6 +2143,7 @@ fn parse_antigravity_usage_report(body: &Value, now: u64) -> Option<Value> {
         }
         windows.push(window);
     }
+    sort_antigravity_windows(&mut windows);
     (!windows.is_empty()).then(|| {
         json!({"providerId": "antigravity", "status": "ok",
         "windows": windows, "fetchedAt": now})
@@ -2914,6 +2946,52 @@ fn collect_fx_on(ctx: &CollectorContext, windows: bool) -> Value {
 #[cfg(test)]
 mod antigravity_tests {
     use super::*;
+
+    #[test]
+    fn quota_windows_list_the_five_hour_limit_before_weekly_in_each_group() {
+        let expected = [
+            "antigravity:gemini:session-5h",
+            "antigravity:gemini:weekly",
+            "antigravity:claude:session-5h",
+            "antigravity:claude:weekly",
+        ];
+        let ids = |snapshot: Option<Value>| -> Vec<String> {
+            snapshot
+                .iter()
+                .filter_map(|quota| quota["windows"].as_array())
+                .flatten()
+                .filter_map(|w| w["id"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let buckets = json!([
+            {"window":"weekly", "remainingFraction":0.94},
+            {"window":"5h", "remainingFraction":1},
+        ]);
+        let structured = json!({"groups":[
+            {"displayName":"Gemini Models", "buckets":buckets},
+            {"displayName":"Claude and GPT models", "buckets":buckets},
+        ]});
+        assert_eq!(ids(parse_antigravity_usage(&structured, 1)), expected);
+        let text = json!({"status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t94%\t\nGemini Models\tFive Hour Limit Remaining\t100%\t\nClaude and GPT models\tWeekly Limit Remaining\t100%\t\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\n"});
+        assert_eq!(ids(parse_antigravity_usage_report(&text, 1)), expected);
+
+        let buckets = ["rolling", "monthly", "720m", "weekly", "3d", "5h", "5ч"]
+            .map(|window| json!({"window":window, "remainingFraction":1}));
+        let unusual = json!({"groups":[{"displayName":"Gemini Models", "buckets":buckets}]});
+        assert_eq!(
+            ids(parse_antigravity_usage(&unusual, 1)),
+            [
+                "session-5h",
+                "720m",
+                "3d",
+                "weekly",
+                "monthly",
+                "rolling",
+                "5ч"
+            ]
+            .map(|cadence| format!("antigravity:gemini:{cadence}"))
+        );
+    }
 
     #[test]
     fn native_quota_report_requires_success_and_valid_rows() -> Result<(), &'static str> {

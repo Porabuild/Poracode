@@ -225,6 +225,61 @@ fn vision_watch_streams_one_frame_and_unwatch_drops_inflight_read() {
 }
 
 #[test]
+fn vision_watch_keeps_its_frame_when_a_shell_request_fails() {
+    let (_dir, db) = fixture();
+    let vision = |n: u64| {
+        json!({
+            "version":1,"streamVersion":1,"source":"browser","toolName":"click",
+            "status":"running","updatedAt":n,"image":"data:image/jpeg;base64,anBlZw=="
+        })
+    };
+    let answers = Mutex::new(std::collections::VecDeque::from([
+        Ok(vision(1)),
+        Err("shell busy".to_owned()),
+        Ok(vision(2)),
+    ]));
+    let mut opts = options();
+    opts.notice_db = Some(db);
+    opts.native_request = Some(Arc::new(move |_, _| {
+        let mut answers = answers.lock().expect("answers lock");
+        answers.pop_front().unwrap_or(Ok(Value::Null))
+    }));
+    let mut pair = spawn_pair_options(Arc::new(EventBus::new()), None, None, opts);
+    pair.send_json(json!({"type":"agent-vision-watch","threadId":"t","watchId":"v","version":1}));
+    // The failure sends nothing; an answered empty view still clears it.
+    for expected in [vision(1), vision(2), Value::Null] {
+        assert_eq!(pair.receive_json()["vision"], expected);
+    }
+    pair.send_json(json!({"type":"agent-vision-unwatch","watchId":"v"}));
+    pair.barrier();
+    pair.finish();
+}
+
+#[test]
+fn vision_watch_clears_its_frame_when_the_shell_never_answers() {
+    let (_dir, db) = fixture();
+    let vision = json!({
+        "version":1,"streamVersion":1,"source":"browser","toolName":"click",
+        "status":"running","updatedAt":1,"image":"data:image/jpeg;base64,anBlZw=="
+    });
+    let answer = Mutex::new(Some(vision.clone()));
+    let mut opts = options();
+    opts.notice_db = Some(db);
+    opts.native_request = Some(Arc::new(move |_, _| {
+        let mut answer = answer.lock().expect("answer lock");
+        answer.take().ok_or_else(|| "shell gone".to_owned())
+    }));
+    let mut pair = spawn_pair_options(Arc::new(EventBus::new()), None, None, opts);
+    pair.send_json(json!({"type":"agent-vision-watch","threadId":"t","watchId":"v","version":1}));
+    for expected in [vision, Value::Null] {
+        assert_eq!(pair.receive_json()["vision"], expected);
+    }
+    pair.send_json(json!({"type":"agent-vision-unwatch","watchId":"v"}));
+    pair.barrier();
+    pair.finish();
+}
+
+#[test]
 fn paired_replay_has_all_nineteen_types_and_no_internal_sequence_holes() {
     let bus = Arc::new(EventBus::new());
     let mut opts = options();

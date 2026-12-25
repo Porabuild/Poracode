@@ -202,7 +202,7 @@ impl ForgeService {
     fn poll_once(&self, scope: &str, params: &Value) -> Result<Value, String> {
         let retry = params["retry"].as_bool().unwrap_or(false);
         if retry && let Ok(place) = Place::from_location(&params["projectLocation"]) {
-            self.picker.forget(&place);
+            self.forget_gh_choice(&place);
         }
         if !retry
             && let Ok(guard) = self.polling_problems.lock()
@@ -322,7 +322,18 @@ impl ForgeService {
             args.push("--head");
             args.push(b);
         }
-        let stdout = self.run_gh(repo, &args)?;
+        // Someone waits for the open list, so its queue states load beside it.
+        // Other lists only ask once they know a review is open.
+        let (stdout, queue) = if branch.is_none() && state == "open" {
+            std::thread::scope(|scope| {
+                let queue = scope.spawn(|| self.gh_open_pr_queue(repo));
+                let listed = self.run_gh(repo, &args);
+                (listed, queue.join().ok())
+            })
+        } else {
+            (self.run_gh(repo, &args), None)
+        };
+        let stdout = stdout?;
         let raw_rows: Vec<Value> = if stdout.trim().is_empty() {
             Vec::new()
         } else {
@@ -334,7 +345,7 @@ impl ForgeService {
             .map(|row| map_gh_pr_summary(&row, repo, viewer_login))
             .collect();
         if !matches!(state, "closed" | "merged") {
-            self.gh_enrich_open_pr_merge_queue(repo, &mut summaries, branch.is_some());
+            self.gh_enrich_open_pr_merge_queue(repo, &mut summaries, branch.is_some(), queue);
         }
         Ok(summaries)
     }

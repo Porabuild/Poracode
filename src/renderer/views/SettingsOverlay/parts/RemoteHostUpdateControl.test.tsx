@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
@@ -19,6 +19,7 @@ describe("RemoteHostUpdateControl", () => {
   beforeEach(() => {
     useRemoteServersStore.setState({
       hostUpdates: {},
+      hostUpdateChecks: {},
       hostUpdateRestarts: {},
     });
   });
@@ -35,5 +36,27 @@ describe("RemoteHostUpdateControl", () => {
     );
     expect(screen.queryByRole("button", { name: /check for update/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /install/i })).not.toBeInTheDocument();
+  });
+
+  it("reports a failure only after the user asks for a check, with the host's reason", async () => {
+    const failed = {
+      currentVersion: "1.0.0",
+      status: { type: "error" as const, messageKey: "update.serviceUnavailable" },
+    };
+    useRemoteServersStore.setState({
+      hostUpdates: { "desktop-1": failed },
+      getHostUpdateState: async () => failed,
+      checkHostUpdate: async () => {
+        useRemoteServersStore.setState({ hostUpdateChecks: { "desktop-1": failed.status } });
+        return failed;
+      },
+    });
+    render(<RemoteHostUpdateControl server={server} isOnline />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Check for update" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The update service is temporarily unavailable.",
+    );
   });
 });
