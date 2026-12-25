@@ -62,15 +62,14 @@ export function useUsageProviderLogin(id: string) {
   const canSignOut = supportsLogin && hasStoredSession;
   const handleSignIn = async () => {
     setSigningIn(true);
-    // Open the browser-overlay drawer (not maximized) so the login tab renders
-    // there. Force-clear maximized in case a prior session left it fullscreen.
-    usePanelStore.getState().setBrowserOverlayMaximized(false);
-    usePanelStore.getState().setBrowserOverlayOpen(true);
 
-    // Successful capture closes the login tab, which dismisses the overlay when
-    // it was the last tab. Treat overlay close as a cancel *signal* only — never
-    // as the login outcome — so "Use Session" can still finish sealing the secret
-    // and refresh usage afterward. Cancel is a no-op once capture has settled.
+    // Main publishes the login tab before emitting open-panel("drawer"), so we
+    // don't open an empty overlay ahead of the login tab (which would trigger
+    // the clear-browser default page and steal focus). Successful capture closes
+    // the login tab, which dismisses the overlay when it was the last tab. Treat
+    // overlay close as a cancel *signal* only — never as the login outcome — so
+    // "Use Session" can still finish sealing the secret and refresh usage
+    // afterward. Cancel is a no-op once capture has settled.
     const unsubscribe = usePanelStore.subscribe((state, prev) => {
       if (prev.browserOverlayOpen && !state.browserOverlayOpen) {
         void readBridge()

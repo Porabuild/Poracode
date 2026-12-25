@@ -85,7 +85,13 @@ vi.mock("./parts/BrowserToolbar", () => ({
 }));
 
 vi.mock("./parts/BrowserTabStrip", () => ({
-  BrowserTabStrip: () => <div data-testid="browser-tab-strip" />,
+  BrowserTabStrip: ({ onCreateTab }: { onCreateTab?: () => void }) => (
+    <div data-testid="browser-tab-strip">
+      <button type="button" data-testid="browser-new-tab-btn" onClick={onCreateTab}>
+        New tab
+      </button>
+    </div>
+  ),
 }));
 
 vi.mock("./parts/BrowserDownloadsPage", () => ({
@@ -179,6 +185,76 @@ describe("BrowserPanel", () => {
   it("renders the empty state when there are no tabs", () => {
     const { getByText } = render(<BrowserPanel visible />);
     expect(getByText("No browser tab open")).toBeTruthy();
+  });
+
+  it("opens the default home page with ifEmpty when opening a clear initialized browser", async () => {
+    useBrowserPanelStore.getState().setState({ tabs: [], activeTabId: null });
+
+    await act(async () => {
+      render(<BrowserPanel visible />);
+    });
+
+    expect(bridge.browserCreateTab).toHaveBeenCalledTimes(1);
+    expect(bridge.browserCreateTab).toHaveBeenCalledWith({
+      url: "https://duckduckgo.com",
+      activate: true,
+      ifEmpty: true,
+    });
+  });
+
+  it("does not open a default home page when the browser already has a linked tab or is offscreen", () => {
+    useBrowserPanelStore.getState().setState({ tabs: [], activeTabId: null });
+    const { unmount } = render(<BrowserPanel visible offscreen />);
+    expect(bridge.browserCreateTab).not.toHaveBeenCalled();
+    unmount();
+
+    useBrowserPanelStore.getState().setState({
+      tabs: [
+        {
+          tabId: "tab-link",
+          url: "https://example.com/linked",
+          title: "Linked",
+          loading: false,
+          canGoBack: false,
+          canGoForward: false,
+        },
+      ],
+      activeTabId: "tab-link",
+    });
+    const { getByTestId } = render(<BrowserPanel visible />);
+    expect(bridge.browserCreateTab).not.toHaveBeenCalled();
+
+    // Explicit user "+" new-tab requests stay unconditional (no ifEmpty).
+    fireEvent.click(getByTestId("browser-new-tab-btn"));
+    expect(bridge.browserCreateTab).toHaveBeenCalledWith({
+      url: "https://duckduckgo.com",
+      activate: true,
+    });
+  });
+
+  it("does not seed a default tab while an optimistic close is in flight", () => {
+    const tab = {
+      tabId: "tab-closing",
+      url: "https://example.com/closing",
+      title: "Closing",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+    };
+    useBrowserPanelStore.setState({
+      initialized: true,
+      tabs: [],
+      residentTabs: [tab],
+      activeTabId: null,
+    });
+
+    render(<BrowserPanel visible />);
+    expect(bridge.browserCreateTab).not.toHaveBeenCalled();
+
+    act(() => {
+      useBrowserPanelStore.getState().setState({ tabs: [], activeTabId: null });
+    });
+    expect(bridge.browserCreateTab).not.toHaveBeenCalled();
   });
 
   it("keeps an emulated preview in the guest viewport without replacing the webview", () => {

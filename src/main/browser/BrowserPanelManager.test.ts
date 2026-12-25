@@ -93,6 +93,10 @@ vi.mock("./BrowserTab", () => ({
       return false;
     }
 
+    isDestroyed() {
+      return false;
+    }
+
     attach = browserTabHarness.attach;
 
     whenAttached = browserTabHarness.whenAttached;
@@ -352,6 +356,140 @@ describe("BrowserPanelManager", () => {
       }
     },
   );
+
+  it("creates an ifEmpty default tab only when the browser has no tabs", async () => {
+    const { BrowserPanelManager } = await import("./BrowserPanelManager");
+    const manager = new BrowserPanelManager(
+      { settingsPath: "settings.json" } as never,
+      "Mozilla/5.0",
+      stateStore,
+    );
+    try {
+      const initial = await manager.createTab(
+        { url: "https://duckduckgo.com", activate: true, ifEmpty: true },
+        { awaitAttach: false },
+      );
+      expect(manager.snapshot().tabs).toHaveLength(1);
+      expect(manager.snapshot().activeTabId).toBe(initial.tabId);
+      expect(initial.url).toBe("https://duckduckgo.com");
+
+      await manager.closeTab(initial.tabId);
+      const linked = await manager.createTab(
+        { url: "https://example.com/sign-in", activate: true },
+        { awaitAttach: false },
+      );
+      const skipped = await manager.createTab(
+        { url: "https://duckduckgo.com", activate: true, ifEmpty: true },
+        { awaitAttach: false },
+      );
+
+      expect(skipped.tabId).toBe(linked.tabId);
+      expect(manager.snapshot().tabs).toHaveLength(1);
+      expect(manager.snapshot().activeTabId).toBe(linked.tabId);
+      expect(manager.snapshot().tabs[0]?.url).toBe("https://example.com/sign-in");
+
+      // Active internal pages are also preserved as the returned active tab.
+      const downloads = await manager.openInternalPage("downloads");
+      const skippedInternal = await manager.createTab(
+        { url: "https://duckduckgo.com", activate: true, ifEmpty: true },
+        { awaitAttach: false },
+      );
+      expect(skippedInternal.tabId).toBe(downloads.tabId);
+      expect(manager.snapshot().tabs).toHaveLength(2);
+      expect(manager.snapshot().activeTabId).toBe(downloads.tabId);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it("cancels a usage login cleanly when cancelled before webview attach completes and does not clobber a replacement login", async () => {
+    const { BrowserPanelManager } = await import("./BrowserPanelManager");
+    const manager = new BrowserPanelManager(
+      { settingsPath: "settings.json" } as never,
+      "Mozilla/5.0",
+      stateStore,
+    );
+    const firstAttach = Promise.withResolvers<void>();
+    const secondAttach = Promise.withResolvers<void>();
+    browserTabHarness.whenAttached
+      .mockReturnValueOnce(firstAttach.promise)
+      .mockReturnValueOnce(secondAttach.promise);
+    try {
+      const { host } = createManagerWithTab();
+      manager.bindHost(host as never);
+
+      const first = manager.captureLoginValues({
+        loginUrl: "https://app.factory.ai/login",
+        requiredKey: "token",
+        read: async () => ({}),
+        timeoutMs: 60_000,
+        providerLabel: "Droid",
+      });
+      // Cancel while the first tab is still waiting to attach.
+      manager.cancelLoginCapture();
+
+      // Start a second login before the first attach settles.
+      const second = manager.captureLoginValues({
+        loginUrl: "https://example.org/login",
+        requiredKey: "token",
+        read: async () => ({}),
+        timeoutMs: 60_000,
+        providerLabel: "Other",
+      });
+
+      firstAttach.resolve();
+      await expect(first).resolves.toEqual({ ok: false, cancelled: true });
+
+      // Cancelling now must still cancel the second login, proving the first
+      // settling did not clear the second login's cancel handler.
+      manager.cancelLoginCapture();
+      secondAttach.resolve();
+      await expect(second).resolves.toEqual({ ok: false, cancelled: true });
+      expect(manager.snapshot().tabs).toHaveLength(0);
+    } finally {
+      browserTabHarness.whenAttached.mockReset().mockImplementation(() => Promise.resolve());
+      manager.dispose();
+    }
+  });
+
+  it("publishes and selects a usage login tab before revealing the browser drawer", async () => {
+    const { BrowserPanelManager } = await import("./BrowserPanelManager");
+    const manager = new BrowserPanelManager(
+      { settingsPath: "settings.json" } as never,
+      "Mozilla/5.0",
+      stateStore,
+    );
+    try {
+      const { host } = createManagerWithTab();
+      manager.bindHost(host as never);
+      let latestState = manager.snapshot();
+      const reveals: Array<{ mode: string | undefined; state: typeof latestState }> = [];
+      manager.addEventListener((event) => {
+        if (event.type === "state") latestState = event.state;
+        if (event.type === "open-panel") reveals.push({ mode: event.mode, state: latestState });
+      });
+
+      const loginPromise = manager.captureLoginValues({
+        loginUrl: "https://app.factory.ai/login",
+        requiredKey: "token",
+        read: async () => ({}),
+        timeoutMs: 60_000,
+        providerLabel: "Droid",
+      });
+      await vi.waitFor(() => expect(reveals).toHaveLength(1));
+
+      expect(reveals[0]?.mode).toBe("drawer");
+      expect(reveals[0]?.state.tabs).toHaveLength(1);
+      expect(
+        reveals[0]?.state.tabs.find((tab) => tab.tabId === reveals[0]?.state.activeTabId)?.url,
+      ).toBe("https://app.factory.ai/login");
+
+      manager.cancelLoginCapture();
+      await expect(loginPromise).resolves.toEqual({ ok: false, cancelled: true });
+    } finally {
+      manager.dispose();
+    }
+  });
 
   it("opens app-owned download history once and reuses the existing tab", async () => {
     const { BrowserPanelManager } = await import("./BrowserPanelManager");
