@@ -135,6 +135,28 @@ pub(super) fn replace(conn: &Connection, params: &Value, create: bool) -> OpResu
             params![id, json_string(&params["items"])],
         )
         .map_err(sql_failed)?;
+        // Inherit the parent thread's memory privacy mode (e.g. incognito) and
+        // advance the capture cursor past all copied inherited turns so forking
+        // neither leaks incognito history nor re-captures parent turns.
+        let updated_at = params["createdAt"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map_or_else(super::now_iso, str::to_owned);
+        tx.execute(
+            "INSERT INTO memory_thread_state(thread_id,mode,last_item_position,updated_at)
+             VALUES (
+               ?1,
+               COALESCE((SELECT mode FROM memory_thread_state WHERE thread_id=?2), 'learn'),
+               COALESCE((SELECT MAX(position) FROM thread_runtime_items WHERE thread_id=?1), -1),
+               ?3
+             )
+             ON CONFLICT(thread_id) DO UPDATE SET
+               mode = excluded.mode,
+               last_item_position = MAX(last_item_position, excluded.last_item_position),
+               updated_at = excluded.updated_at",
+            params![id, source, updated_at],
+        )
+        .map_err(sql_failed)?;
     }
     tx.commit().map_err(sql_failed)?;
     Ok(json!("applied"))

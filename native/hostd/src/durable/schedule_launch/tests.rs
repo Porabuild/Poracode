@@ -36,6 +36,17 @@ pub(crate) fn launching(
     crate::ownership::OwnerLease,
     Receiver<(String, Value)>,
 ) {
+    launching_with_payload(dir, move |method, _| reply(method))
+}
+
+pub(crate) fn launching_with_payload(
+    dir: &Path,
+    mut reply: impl FnMut(&str, &Value) -> Result<Value, &'static str> + Send + 'static,
+) -> (
+    Arc<DurableServices>,
+    crate::ownership::OwnerLease,
+    Receiver<(String, Value)>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind supervisor");
     let address = listener.local_addr().expect("supervisor address");
     let (send, requests) = channel();
@@ -48,7 +59,7 @@ pub(crate) fn launching(
         );
         while let Some(request) = read_frame(&mut stream) {
             let method = request["type"].as_str().unwrap_or_default().to_owned();
-            let answer = match reply(&method) {
+            let answer = match reply(&method, &request["payload"]) {
                 Ok(data) => json!({"replyTo": request["id"], "ok": true, "data": data}),
                 Err(error) => json!({"replyTo": request["id"], "ok": false, "error": error}),
             };

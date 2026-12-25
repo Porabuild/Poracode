@@ -54,8 +54,49 @@ fn collect<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
     }
 }
 
+/// Bound each assistant reply tightly after redaction so assistant turns act as
+/// brief disambiguation context rather than implementation recaps that the
+/// capture model mistakes for durable user memories.
+const MAX_ASSISTANT_MESSAGE_UTF16: usize = 360;
+const ASSISTANT_HEAD_UTF16: usize = 220;
+const ASSISTANT_TAIL_UTF16: usize = 120;
+
+pub(super) fn utf16_prefix(text: &str, limit: usize) -> &str {
+    let mut units = 0usize;
+    let mut end = 0usize;
+    for (index, ch) in text.char_indices() {
+        let next = units + ch.len_utf16();
+        if next > limit {
+            break;
+        }
+        units = next;
+        end = index + ch.len_utf8();
+    }
+    &text[..end]
+}
+
+fn utf16_suffix(text: &str, limit: usize) -> &str {
+    let mut remaining = limit;
+    for (index, ch) in text.char_indices().rev() {
+        if ch.len_utf16() > remaining {
+            return &text[index + ch.len_utf8()..];
+        }
+        remaining -= ch.len_utf16();
+    }
+    text
+}
+
+fn trim_assistant_message(text: &str) -> String {
+    if text.encode_utf16().count() <= MAX_ASSISTANT_MESSAGE_UTF16 {
+        return text.to_owned();
+    }
+    let head = utf16_prefix(text, ASSISTANT_HEAD_UTF16).trim_end();
+    let tail = utf16_suffix(text, ASSISTANT_TAIL_UTF16).trim_start();
+    format!("{head} … {tail}")
+}
+
 #[derive(Default)]
-pub(super) struct Transcript(String);
+pub(super) struct Transcript(Vec<(bool, String)>);
 
 impl Transcript {
     pub(super) fn push(&mut self, kind: &str, payload: Option<&str>, stream: Option<&str>) {
@@ -77,24 +118,18 @@ impl Transcript {
         let Some(first) = words.next() else {
             return;
         };
-        if !self.0.is_empty() {
-            self.0.push('\n');
-        }
-        self.0.push_str(if kind == "user_message" {
-            "User: "
-        } else {
-            "Assistant: "
-        });
-        self.0.push_str(first);
+        let mut normalized = String::with_capacity(text.len());
+        normalized.push_str(first);
         for word in words {
-            self.0.push(' ');
-            self.0.push_str(word);
+            normalized.push(' ');
+            normalized.push_str(word);
         }
+        self.0.push((kind == "user_message", normalized));
     }
 
     pub(super) fn finish(self) -> String {
         if self.0.is_empty() {
-            return self.0;
+            return String::new();
         }
         // Truncate only after sanitizing. Cutting through a credential can
         // leave a fragment that no longer matches the redaction pattern.
@@ -102,17 +137,26 @@ impl Transcript {
         let (Ok(secret), Ok(injection)) = (&*SECRET, &*INJECTION) else {
             return String::new();
         };
-        let redacted = secret.replace_all(&self.0, "[REDACTED]");
-        let clean = injection.replace_all(&redacted, "");
-        let text = clean.trim();
-        let mut remaining = 16_000;
-        for (index, ch) in text.char_indices().rev() {
-            if ch.len_utf16() > remaining {
-                return text[index + ch.len_utf8()..].to_owned();
+        let mut rendered = String::new();
+        for (is_user, body) in self.0 {
+            let redacted = secret.replace_all(&body, "[REDACTED]");
+            let clean = injection.replace_all(&redacted, "");
+            let trimmed = clean.trim();
+            if trimmed.is_empty() {
+                continue;
             }
-            remaining -= ch.len_utf16();
+            if !rendered.is_empty() {
+                rendered.push('\n');
+            }
+            if is_user {
+                rendered.push_str("User: ");
+                rendered.push_str(trimmed);
+            } else {
+                rendered.push_str("Assistant: ");
+                rendered.push_str(&trim_assistant_message(trimmed));
+            }
         }
-        text.to_owned()
+        utf16_suffix(rendered.trim(), 16_000).to_owned()
     }
 }
 
@@ -132,6 +176,7 @@ pub(in super::super) fn spool_deletions(
             "SELECT t.project_id,COALESCE(s.last_item_position,-1)
       FROM threads t LEFT JOIN memory_thread_state s ON s.thread_id=t.id WHERE t.id=?1
       AND t.parent_thread_id IS NULL AND COALESCE(s.mode,'learn')='learn'
+      AND NOT EXISTS (SELECT 1 FROM scheduled_task_runs r WHERE r.thread_id=t.id)
       AND NOT COALESCE(unixepoch(COALESCE(t.last_turn_ended_at,t.updated_at),'subsec') <
         (SELECT unixepoch(value,'subsec') FROM memory_meta WHERE key='captureCutoffAt'),0)",
         )
@@ -180,4 +225,24 @@ fn protects_secrets_and_tags_before_trimming_and_keeps_display_text() {
         None,
     );
     assert_eq!(big.finish(), "User: [REDACTED] safe");
+
+    // Long assistant summaries are redacted first, then bounded so user turns
+    // are not crowded out of the capture window.
+    let mut verbose = Transcript::default();
+    verbose.push("user_message", Some("Always prefer small diffs."), None);
+    verbose.push(
+        "assistant_message",
+        None,
+        Some(&format!(
+            "Summary start {} token=secret123 {} summary end",
+            "alpha ".repeat(200),
+            "beta ".repeat(200)
+        )),
+    );
+    let rendered = verbose.finish();
+    assert!(rendered.starts_with("User: Always prefer small diffs.\nAssistant: Summary start "));
+    assert!(rendered.contains(" … "));
+    assert!(rendered.ends_with("summary end"));
+    assert!(!rendered.contains("secret123"));
+    assert!(rendered.encode_utf16().count() < 1_000);
 }

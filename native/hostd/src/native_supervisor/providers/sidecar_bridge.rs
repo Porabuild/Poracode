@@ -221,6 +221,35 @@ impl SidecarProviderSessionHandle {
     }
 }
 
+fn sidecar_accepts_turn_context(provider_id: &str, prompt: &str) -> bool {
+    let trimmed = prompt.trim();
+    let Some(after_slash) = trimmed.strip_prefix('/') else {
+        return true;
+    };
+    let mut parts = after_slash.split_whitespace();
+    let Some(token) = parts.next() else {
+        return true;
+    };
+    let has_args = parts.next().is_some();
+    let support = super::sidecar_support(super::sidecar_provider_id(provider_id));
+    if support
+        .slash_commands
+        .iter()
+        .any(|command| command.eq_ignore_ascii_case(token))
+    {
+        return false;
+    }
+    if !has_args
+        && support
+            .bare_slash_commands
+            .iter()
+            .any(|command| command.eq_ignore_ascii_case(token))
+    {
+        return false;
+    }
+    true
+}
+
 impl ProviderSessionHandle for SidecarProviderSessionHandle {
     fn provider_id(&self) -> &str {
         &self.provider_id
@@ -236,6 +265,10 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
 
     fn lane(&self) -> RuntimeLane {
         RuntimeLane::NodeSidecar
+    }
+
+    fn accepts_turn_context(&self, _turn_id: &str, prompt: &str) -> bool {
+        sidecar_accepts_turn_context(&self.provider_id, prompt)
     }
 
     fn host_read_attachments(&self) -> Option<fn(&Value) -> bool> {
@@ -802,10 +835,33 @@ mod attachment_tests {
     fn a_sidecar_gets_only_what_its_provider_declares() {
         let claude = super::super::sidecar_support("claude");
         assert!(claude.documents && claude.wsl_mcp);
-        for provider in ["cursor", "undeclared"] {
-            let support = super::super::sidecar_support(provider);
-            assert!(!support.documents && !support.wsl_mcp, "{provider}");
-        }
+        assert!(claude.slash_commands.contains(&"compact"));
+        assert!(claude.slash_commands.contains(&"goal"));
+        let cursor = super::super::sidecar_support("cursor");
+        assert!(!cursor.documents && !cursor.wsl_mcp);
+        assert!(cursor.bare_slash_commands.contains(&"summarize"));
+        let undeclared = super::super::sidecar_support("undeclared");
+        assert!(
+            !undeclared.documents
+                && !undeclared.wsl_mcp
+                && undeclared.slash_commands.is_empty()
+                && undeclared.bare_slash_commands.is_empty()
+        );
         assert!(sidecar_reaches_wsl_mcp("claude") && !sidecar_reaches_wsl_mcp("cursor"));
+
+        // Direct accepts_turn_context semantics for Claude and Cursor SDK.
+        assert!(!sidecar_accepts_turn_context("claude", "/goal ship it"));
+        assert!(!sidecar_accepts_turn_context("claude", "/compact focus"));
+        assert!(!sidecar_accepts_turn_context("claude", "/clear"));
+        assert!(sidecar_accepts_turn_context(
+            "claude",
+            "/simplify this page"
+        ));
+        assert!(sidecar_accepts_turn_context("claude", "hello world"));
+        assert!(!sidecar_accepts_turn_context("grok", "/summarize"));
+        assert!(sidecar_accepts_turn_context(
+            "grok",
+            "/summarize keep the API notes"
+        ));
     }
 }

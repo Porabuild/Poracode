@@ -142,7 +142,7 @@ pub(crate) fn repo_key_of(db: &EmbeddedDb, request: &Value) -> Option<String> {
         .and_then(|id| repo_key(db, id).ok().flatten())
 }
 
-fn project_repo_keys(db: &EmbeddedDb) -> Result<Map<String, Value>, String> {
+pub(crate) fn project_repo_keys(db: &EmbeddedDb) -> Result<Map<String, Value>, String> {
     let projects = db.projects()?;
     Ok(projects
         .as_array()
@@ -171,11 +171,13 @@ pub(crate) fn consolidate(
     let mut input = json!({
         "runId": uuid::Uuid::new_v4().to_string(),
         "now": poracode_hostdb_writer::writer::now_iso(),
-        "projectRepoKeys": project_repo_keys(db)?,
         "suggestSkills": settings.suggest_skills,
         "skillThreshold": settings.skill_threshold,
         "archiveUnusedDays": settings.archive_unused_days,
     });
+    if review.get("projectRepoKeys").is_none() {
+        input["projectRepoKeys"] = Value::Object(project_repo_keys(db)?);
+    }
     if let (Value::Object(input), Some(review)) = (&mut input, review.as_object()) {
         input.extend(review.clone());
     }

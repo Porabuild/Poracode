@@ -489,4 +489,62 @@ describe("MemoryCatalogDialog", () => {
       }),
     );
   });
+
+  it("chunks large catalogs to 100 rows with Show more while searching across all entries", async () => {
+    const many = Array.from({ length: 130 }, (_, index) =>
+      makeEntry({
+        id: `m-${index}`,
+        summary: `Catalog memory entry #${index + 1}`,
+      }),
+    );
+    catalogMock.runMemoryCatalogCommand.mockResolvedValueOnce(many);
+
+    renderWithI18n(
+      <MemoryCatalogDialog
+        connectionKey={undefined}
+        onChanged={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "Memories" });
+    expect(within(dialog).getByTestId("memory-count")).toHaveTextContent("130");
+    expect(within(dialog).getByText("Catalog memory entry #1")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Catalog memory entry #125")).toBeNull();
+
+    // Searching finds entries beyond the first rendered page immediately.
+    const search = within(dialog).getByRole("searchbox", { name: "Search memories" });
+    fireEvent.change(search, { target: { value: "#125" } });
+    expect(within(dialog).getByText("Catalog memory entry #125")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Show more" })).toBeNull();
+
+    // Clearing search restores the paged view and Show more reveals the remaining rows
+    // while keeping focus inside the dialog rather than dropping it to document.body.
+    fireEvent.change(search, { target: { value: "" } });
+    expect(within(dialog).queryByText("Catalog memory entry #125")).toBeNull();
+    const showMore = within(dialog).getByRole("button", { name: "Show more" });
+    fireEvent.click(showMore);
+    expect(within(dialog).getByText("Catalog memory entry #125")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Show more" })).toBeNull();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // Pinning an entry past row 100 refreshes the catalog without losing the expanded page.
+    catalogMock.runMemoryCatalogCommand
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce(many);
+    const row125 = within(dialog).getByText("Catalog memory entry #125").closest("li");
+    expect(row125).not.toBeNull();
+    fireEvent.click(within(row125 as HTMLElement).getByRole("button", { name: "Pin to top" }));
+    await waitFor(() =>
+      expect(catalogMock.runMemoryCatalogCommand).toHaveBeenCalledWith(undefined, {
+        action: "save",
+        entry: expect.objectContaining({
+          id: "m-124",
+          pinned: true,
+        }),
+      }),
+    );
+    expect(within(dialog).getByText("Catalog memory entry #125")).toBeInTheDocument();
+  });
 });

@@ -6,7 +6,7 @@ use super::super::detection::probe_scope::{self, ProbeDistro};
 use super::super::hook_plugins::HookFile;
 use super::super::sidecar_host::{SidecarHostConfig, build_sidecar_command};
 use super::super::wsl_launch::WslTarget;
-use super::SidecarAccount;
+use super::{SidecarAccount, SidecarSupport};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -19,6 +19,14 @@ use presence::Machine;
 
 pub(super) const PROVIDER: &str = "grok";
 pub(super) const DRIVER: &str = "cursor";
+
+pub(super) const SUPPORT: SidecarSupport = SidecarSupport {
+    documents: false,
+    wsl_mcp: false,
+    context_steers: false,
+    slash_commands: &[],
+    bare_slash_commands: &["summarize"],
+};
 
 /// An earlier host merged status hooks into Cursor's own file. Nothing installs
 /// them now; the entry is here so that dead ones are cleared.

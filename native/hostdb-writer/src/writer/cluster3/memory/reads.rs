@@ -1,6 +1,6 @@
 //! Bound capture before crossing the host bridge. Read one eligible thread at
 //! a time, so inference cannot race a prefetched batch of now-private threads.
-use super::{parse, value};
+use super::{BUCKET_SOFT_LIMIT, SCHEDULED_LEARNED_THRESHOLD, parse, value};
 use crate::migrations::transforms::is_home_project_id;
 use crate::reader::{assemble_streams, assistant_display_text};
 use crate::writer::{OpResult, sql_failed};
@@ -42,24 +42,19 @@ pub(in super::super) fn spool(db: &Connection) -> OpResult<Value> {
 
 /// The tallies of a report that `dream` wrote.
 fn dream_counts(report: Option<&str>) -> Value {
-    let count = |label: &str| {
-        let rest = report?.split_once(label)?.1;
-        let end = rest.find(|digit: char| !digit.is_ascii_digit());
-        rest[..end.unwrap_or(rest.len())].parse::<u64>().ok()
-    };
-    let [promoted, suggested, retired] = ["Promoted ", "Suggested ", "Retired "].map(count);
-    if promoted.or(suggested).or(retired).is_none() {
-        return Value::Null;
+    match report.and_then(super::dream::parse_report_counts) {
+        Some((promoted, suggested, retired)) => {
+            json!({"promoted": promoted, "suggested": suggested, "retired": retired})
+        }
+        None => Value::Null,
     }
-    json!({"promoted": promoted.unwrap_or(0), "suggested": suggested.unwrap_or(0),
-        "retired": retired.unwrap_or(0)})
 }
 
 pub(in super::super) fn status(db: &Connection, input: &Value) -> OpResult<Value> {
     let project = input["projectId"].as_str();
     let scoped = project.filter(|id| !is_home_project_id(id));
     db.query_row("SELECT
-       (SELECT COUNT(*) FROM memory_candidates WHERE status='pending'),
+       (SELECT COUNT(*) FROM memory_candidates WHERE status IN ('pending','conflict')),
        (SELECT COUNT(*) FROM memory_entries WHERE archived=0 AND
           (?1 IS NULL OR scope='global' OR (scope='project' AND (project_id=?2 OR repo_key=?3)))),
        (SELECT COUNT(*) FROM memory_skill_suggestions WHERE status='suggested'),
@@ -122,6 +117,7 @@ fn pending(db: &Connection, b: &Budget) -> OpResult<Option<Pending>> {
         t.done OR t.archived OR round(unixepoch(t.last_turn_ended_at,'subsec')*1000)<=?3 AS settled
         FROM threads t LEFT JOIN memory_thread_state s ON s.thread_id=t.id
         WHERE t.id>?1 AND t.parent_thread_id IS NULL AND COALESCE(s.mode,'learn')='learn'
+          AND NOT EXISTS (SELECT 1 FROM scheduled_task_runs r WHERE r.thread_id=t.id)
           AND COALESCE(round(unixepoch(s.next_attempt_at,'subsec')*1000)>?2,0)=0
           AND (t.done OR t.archived OR t.status IN ('idle','finished','inactive')))
         SELECT id,project_id,cursor,historical FROM pending p
@@ -199,11 +195,48 @@ pub(in super::super) fn next_slice(db: &Connection, input: &Value) -> OpResult<V
     )
 }
 
+pub(in super::super) fn capture_hints(db: &Connection, input: &Value) -> OpResult<Value> {
+    let entries = super::scoped(db, input["projectId"].as_str(), input["repoKey"].as_str())?;
+    let mut lines = Vec::new();
+    let mut used = 0usize;
+    const MAX_HINTS: usize = 30;
+    const MAX_CHARS: usize = 3_500;
+    for entry in entries {
+        if lines.len() >= MAX_HINTS {
+            break;
+        }
+        let clean = super::transcript::sanitize_memory_summary(&entry.summary);
+        if clean.is_empty() {
+            continue;
+        }
+        let line = format!("- [{}/{}] {}", entry.category, entry.scope, clean);
+        let len = line.encode_utf16().count();
+        if used + len + 1 > MAX_CHARS {
+            break;
+        }
+        used += len + 1;
+        lines.push(line);
+    }
+    Ok(Value::String(lines.join("\n")))
+}
+
 pub(in super::super) fn schedule(db: &Connection) -> OpResult<Value> {
+    // Scheduled Dream runs when pending/conflict candidates wait, or when any
+    // single scope bucket has accumulated enough unconsolidated `learned`
+    // entries or exceeded the editable soft limit.
     db.query_row(
         "SELECT (SELECT value FROM memory_meta WHERE key='lastDreamAt')
-      WHERE EXISTS (SELECT 1 FROM memory_candidates WHERE status='pending')",
-        [],
+      WHERE EXISTS (SELECT 1 FROM memory_candidates WHERE status IN ('pending','conflict'))
+         OR EXISTS (
+           SELECT 1 FROM memory_entries
+           WHERE archived=0 AND locked_by_user=0 AND pinned=0
+           GROUP BY scope, CASE WHEN scope='global' THEN '' ELSE COALESCE(NULLIF(TRIM(repo_key),''), project_id, '') END
+           HAVING SUM(CASE WHEN source='learned' THEN 1 ELSE 0 END) >= ?1 OR COUNT(*) > ?2
+         )",
+        (
+            SCHEDULED_LEARNED_THRESHOLD as i64,
+            BUCKET_SOFT_LIMIT as i64,
+        ),
         |r| r.get::<_, Option<String>>(0),
     )
     .optional()

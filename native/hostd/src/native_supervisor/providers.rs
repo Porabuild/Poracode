@@ -306,15 +306,24 @@ pub(super) struct SidecarSupport {
     pub(super) wsl_mcp: bool,
     /// The SDK's running turn can be handed text without being steered.
     pub(super) context_steers: bool,
+    /// Built-in slash commands this SDK handles directly (with or without
+    /// trailing arguments), even before an advertised command list arrives.
+    pub(super) slash_commands: &'static [&'static str],
+    /// Built-in slash commands that this SDK intercepts only when sent bare
+    /// (with no trailing arguments, e.g. Cursor's `/summarize`).
+    pub(super) bare_slash_commands: &'static [&'static str],
 }
 
 pub(super) fn sidecar_support(provider: &str) -> &'static SidecarSupport {
     match provider {
         claude_sidecar::PROVIDER => &claude_sidecar::SUPPORT,
+        cursor_sdk::DRIVER => &cursor_sdk::SUPPORT,
         _ => &SidecarSupport {
             documents: false,
             wsl_mcp: false,
             context_steers: false,
+            slash_commands: &[],
+            bare_slash_commands: &[],
         },
     }
 }

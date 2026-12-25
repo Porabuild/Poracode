@@ -306,3 +306,47 @@ fn suggestion_approval_writes_the_skill_into_the_callers_project() {
     let left = manage(&mcp, "t", json!({ "action": "suggestions" })).unwrap();
     assert_eq!(left["count"], 0);
 }
+
+#[test]
+fn search_memory_matches_multi_word_non_contiguous_queries() {
+    let (_dir, mcp) = seeded();
+    save(
+        &mcp,
+        "t",
+        note(
+            "project",
+            "Poracode's fast check:changed gate runs locally.",
+        ),
+    );
+    save(&mcp, "t", note("project", "Unrelated note about icons."));
+    let found = search(&mcp, &verified("t"), "check gate").unwrap();
+    let entries = found["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(
+        entries[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("check:changed")
+    );
+
+    // Non-ASCII multi-word query works and English stop-word substrings do not pollute results.
+    save(
+        &mcp,
+        "t",
+        note("project", "Сборка проекта всегда запускает быстрые тесты."),
+    );
+    save(
+        &mcp,
+        "t",
+        note("project", "Keep button config clean into layout."),
+    );
+    let cyrillic = search(&mcp, &verified("t"), "тесты сборка").unwrap();
+    assert_eq!(cyrillic["entries"].as_array().unwrap().len(), 1);
+
+    let deploy = search(&mcp, &verified("t"), "how to deploy").unwrap();
+    assert_eq!(
+        deploy["entries"].as_array().unwrap().len(),
+        0,
+        "stop-word substrings ('to' in 'into', 'on' in 'button') must not match: {deploy}"
+    );
+}
