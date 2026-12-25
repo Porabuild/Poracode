@@ -244,6 +244,7 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) initial_model: Option<String>,
     pub(super) initial_effort: Option<String>,
     pub(super) applied_model: Mutex<Option<(String, String, Option<String>)>>,
+    pub(super) usage_fallback_model: Arc<Mutex<Option<String>>>,
     /// The agent the session had when it opened, which may be the user's own,
     /// or the one `/agent/<id>` chose since.
     pub(super) session_agent: Mutex<Option<String>>,
@@ -305,6 +306,10 @@ impl OpenCodeSessionHandle {
                 .map_err(|err| err.to_string())?;
             *applied = Some(key);
         }
+        opencode_usage::update_fallback_model(
+            &self.usage_fallback_model,
+            Some(&format!("{provider}/{id}")),
+        );
         Ok(())
     }
 
@@ -1143,7 +1148,12 @@ pub(super) fn open_opencode_session(
     let sse_sink = Arc::clone(&sink);
     let sse_thread_id = config.thread_id.clone();
     let sse_sid = opencode_session_id.clone();
-    let mut steps = opencode_usage::Steps::new(config.resume_session_id.is_none());
+    let usage_fallback_model = Arc::new(Mutex::new(None));
+    opencode_usage::update_fallback_model(&usage_fallback_model, config.model.as_deref());
+    let mut steps = opencode_usage::Steps::with_fallback_model(
+        config.resume_session_id.is_none(),
+        Arc::clone(&usage_fallback_model),
+    );
     let sse_turn_slot = Arc::clone(&active_turn_id);
     let sse_interrupted_turns = Arc::clone(&interrupted_turns);
     let sse_requests = Arc::clone(&pending_requests);
@@ -1565,6 +1575,7 @@ pub(super) fn open_opencode_session(
         initial_model: config.model.clone(),
         initial_effort: config.reasoning_effort.clone(),
         applied_model: Mutex::new(None),
+        usage_fallback_model,
         applied_agent: Mutex::new(session_agent.clone()),
         session_agent: Mutex::new(session_agent),
         commands,

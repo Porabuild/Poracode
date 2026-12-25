@@ -28,9 +28,13 @@ fn categories(sample: &Value, total: u64) -> Option<Value> {
     let read = optional("cachedReadTokens", "cacheReadTokens")?;
     let write = optional("cachedWriteTokens", "cacheWriteTokens")?;
     let thought = optional("thoughtTokens", "reasoningTokens")?;
-    for uncached in [Some(input), input.checked_sub(read + write)]
-        .into_iter()
-        .flatten()
+    for uncached in [
+        Some(input),
+        input.checked_sub(read + write),
+        (write > 0).then(|| input.checked_sub(read)).flatten(),
+    ]
+    .into_iter()
+    .flatten()
     {
         let sum = uncached + output + read + write;
         let billed_output = if sum == total && thought <= output {
@@ -212,5 +216,13 @@ mod tests {
             );
             assert!(categories(&sample, 1).is_none());
         }
+        // Input inclusive of cachedReadTokens only (excluding cachedWriteTokens).
+        assert_eq!(
+            categories(
+                &json!({"inputTokens":10,"outputTokens":5,"cachedReadTokens":4,"cachedWriteTokens":3}),
+                18
+            ),
+            Some(json!({"input":6,"output":5,"cacheRead":4,"cacheWrite":3}))
+        );
     }
 }

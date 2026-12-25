@@ -1,13 +1,10 @@
 import { useState } from "react";
+import { Tabs } from "@heroui/react";
 import { Pencil, Share2 } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import type {
-  ProfileBreakdownEntry,
-  ProfileStatsWindow,
-  ProfileTokenProvider,
-} from "@/shared/contracts";
+import type { ProfileBreakdownEntry, ProfileTokenProvider } from "@/shared/contracts";
 import { isRemoteSession } from "@/renderer/bridge";
-import { Button, LightballTabs, type LightballTab } from "@/renderer/components/common";
+import { Button } from "@/renderer/components/common";
 import { useProfileData } from "@/renderer/views/ProfileOverlay/useProfileData";
 import {
   ProfileHeader,
@@ -21,14 +18,16 @@ import {
 import { ActivityInsights } from "@/renderer/views/ProfileOverlay/parts/ActivityInsights";
 import { PluginUsage } from "@/renderer/views/ProfileOverlay/parts/PluginUsage";
 import { ModelUsage } from "@/renderer/views/ProfileOverlay/parts/ModelUsage";
-import { BreakdownBars } from "@/renderer/views/ProfileOverlay/parts/BreakdownBars";
+import {
+  BreakdownBars,
+  ProfileEntryLabel,
+} from "@/renderer/views/ProfileOverlay/parts/BreakdownBars";
 import { AccountFilter } from "@/renderer/views/ProfileOverlay/parts/AccountFilter";
 import { AiActions } from "@/renderer/views/ProfileOverlay/parts/AiActions";
 import { EditProfileDialog } from "@/renderer/views/ProfileOverlay/parts/EditProfileDialog";
 import { ShareDialog } from "@/renderer/views/ProfileOverlay/parts/ShareDialog";
 import { formatCompact } from "@/renderer/views/ProfileOverlay/format";
 import { CostHistory } from "@/renderer/views/ProfileOverlay/parts/CostHistory";
-import { ProfileAccountBillingCycles } from "@/renderer/views/ProfileOverlay/parts/AccountBillingCycles";
 
 /** Token-weighted bars show compact counts (e.g. "2.8M"); spread when by-tokens. */
 const tokenFormat = { formatValue: formatCompact };
@@ -54,6 +53,8 @@ export function ProfileSettings() {
   const { core, coreLoading, tokens, tokensLoading } = data;
   const identity = data.identity ?? null;
   const corePending = coreLoading && !core;
+  const tokensPending = tokensLoading && !tokens;
+  const modelsPending = corePending || tokensPending;
   const hasError =
     (tab === "activity" && !core && !coreLoading) || (tab === "costs" && !tokens && !tokensLoading);
 
@@ -73,15 +74,6 @@ export function ProfileSettings() {
       ? "prompts"
       : (pickedMetric ?? (tokensAvailable ? "tokens" : "prompts"));
   const handleMetricChange = (next: ActivityMetric) => setPickedMetric(next);
-  const windowTabs: ReadonlyArray<LightballTab<ProfileStatsWindow>> = [
-    { id: "7d", label: t`7d` },
-    { id: "30d", label: t`30d` },
-    { id: "all", label: t`All` },
-  ];
-  const profileTabs: ReadonlyArray<LightballTab<"activity" | "costs">> = [
-    { id: "activity", label: t`Activity` },
-    { id: "costs", label: t`Costs` },
-  ];
 
   // Follow the Prompts/Tokens toggle for the breakdown sections: token-weighted
   // when "tokens" is active and token data exists, else prompt-weighted activity
@@ -157,30 +149,67 @@ export function ProfileSettings() {
         ? "poracode-tab-panel-from-left"
         : "";
 
+  const showSkills = corePending || (core?.skills.length ?? 0) > 0;
+  const showMcps = corePending || (core?.mcps.length ?? 0) > 0;
+  const showModels =
+    modelsPending ||
+    (metricIsTokens && (tokens?.models.length ?? 0) > 0) ||
+    (core?.models.length ?? 0) > 0;
+  const showModes = corePending || (core?.modes.length ?? 0) > 0;
+  const showAiActions = corePending || (core?.aiActions.length ?? 0) > 0;
+  const renderProviderBarLabel = (entry: ProfileBreakdownEntry) => (
+    <ProfileEntryLabel providerKey={entry.key} fallbackLabel={entry.label} label={entry.label} />
+  );
+
   return (
     <div className="mx-auto w-full max-w-[1080px] pb-8">
       <div className="flex flex-col gap-6">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] pb-3">
           <div className="flex flex-wrap items-center gap-2">
-            <LightballTabs
-              tabs={profileTabs}
-              active={tab}
-              onChange={handleTabChange}
-              ariaLabel={t`Profile tabs`}
-              className="shrink-0"
-              shape="rounded"
-              delayActiveText
-            />
-            <LightballTabs
-              tabs={windowTabs}
-              active={data.selection.window}
-              onChange={(window) => data.setSelection({ ...data.selection, window })}
-              ariaLabel={t`Profile stats range`}
-              className="w-[180px] shrink-0"
-              equalWidth
-              shape="rounded"
-              delayActiveText
-            />
+            <Tabs
+              selectedKey={tab}
+              onSelectionChange={(key) => {
+                if (key === "activity" || key === "costs") handleTabChange(key);
+              }}
+            >
+              <Tabs.ListContainer className="form-tablist form-tablist-inline w-fit max-w-full shrink-0">
+                <Tabs.List aria-label={t`Profile tabs`}>
+                  <Tabs.Tab id="activity" className="whitespace-nowrap">
+                    <Trans>Activity</Trans>
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                  <Tabs.Tab id="costs" className="whitespace-nowrap">
+                    <Trans>Costs</Trans>
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                </Tabs.List>
+              </Tabs.ListContainer>
+            </Tabs>
+            <Tabs
+              selectedKey={data.selection.window}
+              onSelectionChange={(key) => {
+                if (key === "7d" || key === "30d" || key === "all") {
+                  data.setSelection({ ...data.selection, window: key });
+                }
+              }}
+            >
+              <Tabs.ListContainer className="form-tablist form-tablist-inline w-fit max-w-full shrink-0">
+                <Tabs.List aria-label={t`Profile stats range`}>
+                  <Tabs.Tab id="7d" className="whitespace-nowrap">
+                    <Trans>7d</Trans>
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                  <Tabs.Tab id="30d" className="whitespace-nowrap">
+                    <Trans>30d</Trans>
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                  <Tabs.Tab id="all" className="whitespace-nowrap">
+                    <Trans>All</Trans>
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                </Tabs.List>
+              </Tabs.ListContainer>
+            </Tabs>
           </div>
           <ProfileHeader
             devices={data.devices}
@@ -244,46 +273,50 @@ export function ProfileSettings() {
                   envs={data.envSummaries ?? []}
                   window={data.selection.window}
                   loading={corePending}
-                  skillsAvailable={!core?.incompleteDetails?.skills}
                 />
-                <div className="grid grid-cols-1 gap-6 @min-[640px]:grid-cols-2">
-                  <PluginUsage
-                    items={core?.skills ?? []}
-                    title={t`Skills`}
-                    emptyText={
-                      core?.incompleteDetails?.skills
-                        ? t`Select a device to view these details.`
-                        : t`No skills used yet.`
-                    }
-                    loading={corePending}
-                  />
-                  <PluginUsage
-                    items={core?.mcps ?? []}
-                    title={t`MCP servers`}
-                    emptyText={
-                      core?.incompleteDetails?.mcps
-                        ? t`Select a device to view these details.`
-                        : t`No MCP tools used yet.`
-                    }
-                    loading={corePending}
-                  />
-                </div>
-                <div className="grid grid-cols-1 gap-6 @min-[640px]:grid-cols-2">
+                {showSkills || showMcps ? (
+                  <div
+                    className={`grid grid-cols-1 gap-6 ${showSkills && showMcps ? "@min-[640px]:grid-cols-2" : ""}`}
+                  >
+                    {showSkills ? (
+                      <PluginUsage
+                        items={core?.skills ?? []}
+                        title={t`Skills`}
+                        emptyText={t`No skills used yet.`}
+                        loading={corePending}
+                      />
+                    ) : null}
+                    {showMcps ? (
+                      <PluginUsage
+                        items={core?.mcps ?? []}
+                        title={t`MCP servers`}
+                        emptyText={t`No MCP tools used yet.`}
+                        loading={corePending}
+                      />
+                    ) : null}
+                  </div>
+                ) : null}
+                <div
+                  className={`grid grid-cols-1 gap-6 ${showModels ? "@min-[640px]:grid-cols-2" : ""}`}
+                >
                   <BreakdownBars
                     title={t`Providers`}
                     caption={providersByTokens ? t`by tokens` : t`by prompts`}
                     entries={providerEntries}
-                    loading={corePending || (tokensLoading && !tokens)}
+                    loading={modelsPending}
                     loadingRows={Math.min(4, Math.max(1, (core?.providers.length ?? 0) || 4))}
                     emptyText={t`No activity yet.`}
+                    renderLabel={renderProviderBarLabel}
                     {...(providersByTokens ? tokenFormat : {})}
                   />
-                  <ModelUsage
-                    tokens={tokens}
-                    coreModels={core?.models ?? []}
-                    tokensLoading={tokensLoading || corePending}
-                    metric={metric}
-                  />
+                  {showModels ? (
+                    <ModelUsage
+                      tokens={tokens}
+                      coreModels={core?.models ?? []}
+                      loading={modelsPending}
+                      metric={metric}
+                    />
+                  ) : null}
                 </div>
                 {hasMultipleAccounts ? (
                   <BreakdownBars
@@ -291,19 +324,28 @@ export function ProfileSettings() {
                     caption={accountsByTokens ? t`by tokens` : t`by prompts`}
                     entries={accountEntries}
                     limit={12}
+                    renderLabel={renderProviderBarLabel}
                     {...(accountsByTokens ? tokenFormat : {})}
                   />
                 ) : null}
-                <div className="grid grid-cols-1 gap-6 @min-[640px]:grid-cols-2">
-                  <BreakdownBars
-                    title={t`Modes`}
-                    entries={core?.modes ?? []}
-                    loading={corePending}
-                    loadingRows={2}
-                    emptyText={t`No threads yet.`}
-                  />
-                  <AiActions actions={core?.aiActions ?? []} loading={corePending} />
-                </div>
+                {showModes || showAiActions ? (
+                  <div
+                    className={`grid grid-cols-1 gap-6 ${showModes && showAiActions ? "@min-[640px]:grid-cols-2" : ""}`}
+                  >
+                    {showModes ? (
+                      <BreakdownBars
+                        title={t`Modes`}
+                        entries={core?.modes ?? []}
+                        loading={corePending}
+                        loadingRows={2}
+                        emptyText={t`No threads yet.`}
+                      />
+                    ) : null}
+                    {showAiActions ? (
+                      <AiActions actions={core?.aiActions ?? []} loading={corePending} />
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             )}
             {tab === "costs" && (
@@ -318,10 +360,6 @@ export function ProfileSettings() {
                   loading={tokensLoading && !tokens?.costs}
                   locale={i18n.locale}
                   allDevices={data.selection.scope === "all" && data.devices.length > 1}
-                />
-                <ProfileAccountBillingCycles
-                  selection={data.selection}
-                  currentDeviceId={data.currentDeviceId}
                 />
               </div>
             )}

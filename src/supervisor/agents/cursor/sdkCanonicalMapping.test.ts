@@ -1902,6 +1902,43 @@ describe("Cursor SDK canonical mapping — auxiliary updates and usage", () => {
     expect(result.filter((event) => event.type === "usage.spent")).toEqual([]);
   });
 
+  it("falls back to the configured turn model when the SDK omits model.id, without overriding SDK-reported models", () => {
+    const state = createCursorSdkMapperState("thread-1");
+    startCursorSdkTurn(state, "turn-1", undefined, { model: "gemini-4-neon" });
+    const fallbackEvents = mapCursorSdkInteractionUpdate(
+      {
+        type: "turn-ended",
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        },
+      },
+      state,
+    );
+    expect(fallbackEvents.find((event) => event.type === "usage.spent")).toMatchObject({
+      usage: { model: "gemini-4-neon" },
+    });
+
+    startCursorSdkTurn(state, "turn-2", undefined, { model: "auto" });
+    const autoEvents = mapCursorSdkInteractionUpdate(
+      {
+        type: "turn-ended",
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        },
+      },
+      state,
+    );
+    expect(autoEvents.find((event) => event.type === "usage.spent")?.type).toBe("usage.spent");
+    const autoSpent = autoEvents.find((event) => event.type === "usage.spent");
+    expect(autoSpent && "usage" in autoSpent ? autoSpent.usage.model : "missing").toBeUndefined();
+  });
+
   it("resets result-usage fallback accounting for each Poracode turn", () => {
     const state = createCursorSdkMapperState("thread-1");
     startCursorSdkTurn(state, "turn-1");
@@ -2281,5 +2318,27 @@ describe("Cursor SDK canonical mapping — terminal outcomes and cleanup", () =>
       (event) => event.type === "item.started" || event.type === "item.updated",
     ) as { payload?: Record<string, unknown> } | undefined;
     expect(startedOrUpdated?.payload?.images).toBeUndefined();
+  });
+
+  it("clears configuredModel on a later turn when model is omitted from turn options", () => {
+    const state = createCursorSdkMapperState("cursor-clear-model");
+    startCursorSdkTurn(state, "turn-1", undefined, { model: "gemini-4-neon" });
+    startCursorSdkTurn(state, "turn-2", undefined, {});
+    const events = mapCursorSdkInteractionUpdate(
+      {
+        type: "turn-ended",
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        },
+      },
+      state,
+    );
+    const spent = events.find((event) => event.type === "usage.spent") as
+      | { usage?: { model?: string } }
+      | undefined;
+    expect(spent?.usage?.model).toBeUndefined();
   });
 });

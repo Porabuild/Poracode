@@ -47,6 +47,8 @@ export interface CursorSdkMapperState {
   currentRunId?: string;
   agentId?: string;
   model?: string;
+  /** Session-configured concrete model fallback when SDK omits model.id on a turn. */
+  configuredModel?: string;
   sessionStarted: boolean;
   optimisticUserItemId?: string;
   userEchoSeen: boolean;

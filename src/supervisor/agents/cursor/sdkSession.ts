@@ -519,7 +519,10 @@ export class CursorSdkSession implements StructuredSessionHandle {
     const turn = createActiveTurn(`turn-${this.dependencies.newId()}`);
     this.activeTurn = turn;
     this.emitRuntimeEvents(
-      startCursorSdkTurn(this.mapperState, turn.turnId, options?.userMessageItemId, turnOptions),
+      startCursorSdkTurn(this.mapperState, turn.turnId, options?.userMessageItemId, {
+        ...turnOptions,
+        ...(config.model ? { model: config.model } : {}),
+      }),
     );
     this.emitUpdate({ status: "working", attention: "working", config });
 

@@ -311,6 +311,42 @@ fn strip_cursor_variant_suffix(value: &str) -> Option<&str> {
     (suffix.len() < value.len()).then(|| &value[..value.len() - suffix.len()])
 }
 
+fn strip_muse_version_suffix(value: &str) -> Option<&str> {
+    if !value.starts_with("muse-") {
+        return None;
+    }
+    let stripped = value
+        .strip_suffix("-full-1.0")
+        .or_else(|| value.strip_suffix("-1.0"))?;
+    (!stripped.is_empty()).then_some(stripped)
+}
+
+/// Swap single-digit minor version separators (`5-5` <-> `5.5`) without touching dates.
+fn minor_version_variant(id: &str, from: u8, to: u8) -> Option<String> {
+    let bytes = id.as_bytes();
+    if !bytes.contains(&from) {
+        return None;
+    }
+    let mut changed = false;
+    let mut out = Vec::with_capacity(bytes.len());
+    for (i, &b) in bytes.iter().enumerate() {
+        let replace = b == from
+            && i > 0
+            && i + 1 < bytes.len()
+            && bytes[i - 1].is_ascii_digit()
+            && bytes[i + 1].is_ascii_digit()
+            && !(i >= 2 && bytes[i - 2].is_ascii_digit())
+            && !(i + 2 < bytes.len() && bytes[i + 2].is_ascii_digit());
+        if replace {
+            changed = true;
+            out.push(to);
+        } else {
+            out.push(b);
+        }
+    }
+    changed.then(|| String::from_utf8(out).unwrap_or_else(|_| id.to_string()))
+}
+
 fn push_candidate(candidates: &mut Vec<String>, id: &str) {
     if id.is_empty() || is_unpriceable(id) || candidates.iter().any(|existing| existing == id) {
         return;
@@ -337,12 +373,22 @@ pub(crate) fn candidate_historical_model_ids(model: Option<&str>) -> Vec<String>
     push_candidate(&mut candidates, &trimmed);
 
     let mut unwrapped = trimmed;
+    let mut stripped_known_prefix = false;
     for prefix in KNOWN_PROVIDER_PREFIXES {
         if let Some(rest) = unwrapped.strip_prefix(prefix) {
             unwrapped = rest.to_string();
             push_candidate(&mut candidates, &unwrapped);
+            stripped_known_prefix = true;
             break;
         }
+    }
+    if !stripped_known_prefix
+        && let Some(slash) = unwrapped.find('/')
+        && slash > 0
+        && slash == unwrapped.rfind('/').unwrap_or(0)
+    {
+        unwrapped = unwrapped[slash + 1..].to_string();
+        push_candidate(&mut candidates, &unwrapped);
     }
 
     if let Some(stripped) = strip_bedrock_version_suffix(&unwrapped) {
@@ -351,7 +397,23 @@ pub(crate) fn candidate_historical_model_ids(model: Option<&str>) -> Vec<String>
     }
 
     if let Some(stripped) = strip_cursor_variant_suffix(&unwrapped) {
-        push_candidate(&mut candidates, stripped);
+        unwrapped = stripped.to_string();
+        push_candidate(&mut candidates, &unwrapped);
+    }
+
+    if let Some(stripped) = strip_muse_version_suffix(&unwrapped) {
+        unwrapped = stripped.to_string();
+        push_candidate(&mut candidates, &unwrapped);
+    }
+
+    let base_count = candidates.len();
+    for idx in 0..base_count {
+        if let Some(dotted) = minor_version_variant(&candidates[idx], b'-', b'.') {
+            push_candidate(&mut candidates, &dotted);
+        }
+        if let Some(hyphenated) = minor_version_variant(&candidates[idx], b'.', b'-') {
+            push_candidate(&mut candidates, &hyphenated);
+        }
     }
 
     candidates
@@ -830,18 +892,89 @@ mod tests {
             input: 100_001,
             ..haiku_short
         };
-        let short = estimate("claude-haiku-5.5", &haiku_short, NOV_21_NOON).unwrap();
-        assert_eq!(
-            short.pricing.id,
-            "openrouter:anthropic/claude-haiku-5.5:2026-11-21"
-        );
+        let short = estimate("claude-haiku-5-5", &haiku_short, NOV_21_NOON).unwrap();
+        assert_eq!(short.pricing.id, "claude-haiku-5-5:2026-11-21");
         assert!((short.amount - (90_000.0 * 0.1 + 10_000.0 * 0.5) / 1e6).abs() < 1e-12);
         let long = estimate("claude-haiku-5.5", &haiku_long, NOV_21_NOON).unwrap();
-        assert_eq!(
-            long.pricing.id,
-            "openrouter:anthropic/claude-haiku-5.5:2026-11-21:long-context"
-        );
+        assert_eq!(long.pricing.id, "claude-haiku-5-5:2026-11-21:long-context");
         assert!((long.amount - (100_001.0 * 0.5 + 10_000.0 * 2.5) / 1e6).abs() < 1e-12);
+
+        let seed_short = PricingTokens {
+            input: 100_000,
+            output: 10_000,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: None,
+        };
+        let seed_long = PricingTokens {
+            input: 128_001,
+            ..seed_short
+        };
+        assert_eq!(
+            estimate("seed-2.0-lite", &seed_short, NOV_21_NOON)
+                .unwrap()
+                .pricing
+                .id,
+            "openrouter:bytedance-seed/seed-2.0-lite:2026-11-21"
+        );
+        assert_eq!(
+            estimate("seed-2.0-lite", &seed_long, NOV_21_NOON)
+                .unwrap()
+                .pricing
+                .id,
+            "openrouter:bytedance-seed/seed-2.0-lite:2026-11-21:long-context"
+        );
+        // Custom gateway prefixes, Devin hyphenated versions, Muse suffixes, and Dec 2026 models.
+        const DEC_25_NOON: i64 = 1_798_200_000_000;
+        assert_eq!(
+            estimate("google-ai-plan/gemini-4-neon", &tokens(), DEC_25_NOON)
+                .unwrap()
+                .pricing
+                .model,
+            "gemini-4-neon"
+        );
+        assert_eq!(
+            estimate("zai-coding-plan/glm-5.4", &tokens(), DEC_25_NOON)
+                .unwrap()
+                .pricing
+                .model,
+            "glm-5.4"
+        );
+        assert_eq!(
+            estimate("gpt-6-2-astra-medium", &tokens(), DEC_25_NOON)
+                .unwrap()
+                .pricing
+                .model,
+            "gpt-6.2-astra"
+        );
+        assert_eq!(
+            estimate("muse-wonder-full-1.0", &tokens(), DEC_25_NOON)
+                .unwrap()
+                .pricing
+                .model,
+            "meta/muse-wonder"
+        );
+        assert_eq!(
+            estimate("claude-opus-5-6", &tokens(), DEC_25_NOON)
+                .unwrap()
+                .pricing
+                .model,
+            "claude-opus-5-6"
+        );
+        assert_eq!(
+            estimate("gpt-6.3-astra", &tokens(), DEC_25_NOON)
+                .unwrap()
+                .pricing
+                .model,
+            "gpt-6.3-astra"
+        );
+        assert_eq!(
+            estimate("gemini-helium", &tokens(), DEC_25_NOON)
+                .unwrap()
+                .pricing
+                .model,
+            "gemini-helium"
+        );
     }
 
     #[test]

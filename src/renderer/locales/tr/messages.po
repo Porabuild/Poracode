@@ -377,12 +377,12 @@ msgstr "{0}, v{1} sürümüne güncellenmek üzere sırada"
 msgid "{0} reasoning"
 msgstr "{0} akıl yürütmesi"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
 msgid "{0} run"
 msgstr "{0} çalıştırma"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #. placeholder {0}: runs.length
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
@@ -410,7 +410,6 @@ msgstr "{0} atlandı"
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 msgid "{0} tokens"
 msgstr "{0} jeton"
 
@@ -1278,10 +1277,6 @@ msgstr "Birleştirmeyi İptal Et"
 msgid "About"
 msgstr "Hakkında"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "About account billing cycles"
-msgstr "Hesap fatura dönemleri hakkında"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "About context length"
 msgstr "Bağlam uzunluğu hakkında"
@@ -1309,10 +1304,6 @@ msgstr "Uzak projeler hakkında"
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "About SSH connections"
 msgstr "SSH bağlantıları hakkında"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "About subscription bill"
-msgstr "Abonelik faturası hakkında"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About the served model ID"
@@ -1358,10 +1349,6 @@ msgstr "Erişilebilirlik denetleyicisi"
 msgid "Account"
 msgstr "Hesap"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account billing cycles"
-msgstr "Hesap fatura dönemleri"
-
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Account changes apply to new threads."
 msgstr "Hesap değişiklikleri yeni konulara uygulanır."
@@ -1382,10 +1369,6 @@ msgstr "Hesap seçenekleri"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Account sharing and launch defaults."
 msgstr "Hesap paylaşımı ve başlangıç varsayılanları."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account-wide · current cycle"
-msgstr "Hesap genelinde · mevcut dönem"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -2945,10 +2928,6 @@ msgstr "Daha iyi (Whisper base)"
 msgid "Better status updates while agents run."
 msgstr "Temsilciler çalışırken daha iyi durum güncellemeleri."
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Billed spend"
-msgstr "Faturalandırılan harcama"
-
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Binary"
@@ -3288,7 +3267,6 @@ msgstr "önbellek"
 msgid "Cache hit"
 msgstr "Önbellek isabeti"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache read"
@@ -3298,7 +3276,6 @@ msgstr "Önbellek okuma"
 msgid "Cache savings"
 msgstr "Önbellek tasarrufu"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache write"
@@ -3517,6 +3494,10 @@ msgstr "döngü"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Categories cover {0} of {1} retained tokens. Missing categories, prices and older history remain unknown."
 msgstr "Kategoriler, saklanan {1} tokenın {0} tanesini kapsar. Eksik kategoriler, fiyatlar ve eski geçmiş bilinmiyor olarak kalır."
+
+#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+msgid "categorized"
+msgstr "kategorize edildi"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -5449,10 +5430,6 @@ msgid "Cost history is unavailable from this host."
 msgstr "Bu sunucuda maliyet geçmişi kullanılamıyor."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Cost source"
-msgstr "Maliyet kaynağı"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cost trend"
 msgstr "Maliyet eğilimi"
 
@@ -5710,14 +5687,6 @@ msgstr "Bu konuşmanın bellek modu değiştirilemedi."
 #: src/renderer/components/skills/SkillViewModal.tsx
 msgid "Couldn't update the skill."
 msgstr "Beceri güncellenemedi."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage"
-msgstr "Kapsam"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage across reported currencies"
-msgstr "Bildirilen para birimlerinin kapsamı"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -7816,12 +7785,8 @@ msgid "Estimated at list prices. Some usage has no known price."
 msgstr "Liste fiyatlarına göre tahmin. Kullanımın bir kısmının fiyatı bilinmiyor."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates and provider-reported costs are separate views of usage; do not add them together. Subscription invoices are not collected."
-msgstr "Tahminler ve sağlayıcının bildirdiği maliyetler kullanımın ayrı görünümleridir; bunları toplamayın. Abonelik faturaları toplanmaz."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
-msgstr "Tahminler, tam model kimlikleri için standart API hızındaki tarihli ve kaydedilmiş USD liste fiyatlarını kullanır. Abonelikler, anlaşmalı indirimler, hız ek ücretleri, araçlar ve vergiler hariçtir. Fiyatlar ilk doğrulanmış fiyat kaydından önceki tarihlere uygulanmaz."
+msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
+msgstr "Tahminler, milyon token başına kaydedilmiş tarihli USD API liste fiyatlarını uygular; abonelikler, indirimler, araçlar ve vergiler hariçtir."
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9913,10 +9878,6 @@ msgstr "İçe aktarılan parolalar: {0}. İçe aktarılan çerezler: {1}."
 msgid "Imported session"
 msgstr "İçe aktarılan oturum"
 
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Imported sessions contribute only recorded usage. Deleted threads keep their ledger history. Account dashboard snapshots and external log estimates are not added, preventing overlapping totals across hosts or accounts."
-msgstr "İçe aktarılan oturumlar yalnızca kaydedilen kullanımı içerir. Silinen konular kullanım geçmişini korur. Sunucular veya hesaplar arasında çakışan toplamları önlemek için hesap panosu anlık görüntüleri ve harici günlük tahminleri eklenmez."
-
 #: src/renderer/components/changelog/ChangelogView.tsx
 msgid "Improved"
 msgstr "İyileştirildi"
@@ -10040,7 +10001,6 @@ msgstr "Depoyu Başlat"
 msgid "Inner display"
 msgstr "İç ekran"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Input"
@@ -10903,10 +10863,6 @@ msgstr "Canlı önizleme kullanılamıyor. Yeniden deneyin veya ekran görüntü
 #: src/renderer/components/thread/LiveStreamCapacityAlert.tsx
 msgid "Live updates are paused for {droppedRuntimeThreadCount, plural, one {# thread} other {# threads}} because this window exceeds the {MANAGED_ITEM_INTERESTS_MAX}-thread live streaming limit. Close or reopen a thread to resume the paused ones."
 msgstr "Bu pencere {MANAGED_ITEM_INTERESTS_MAX} konu canlı akış sınırını aştığı için {droppedRuntimeThreadCount, plural, one {# konu} other {# konu}} için canlı güncellemeler duraklatıldı. Duraklatılanları sürdürmek için bir konuyu kapatın veya yeniden açın."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Live usage reported by connected provider accounts for their active billing cycle. Includes activity outside Poracode and is kept separate from ledger totals above."
-msgstr "Bağlı sağlayıcı hesaplarının etkin fatura dönemi için bildirdiği canlı kullanım. Poracode dışındaki etkinlikleri de içerir ve yukarıdaki kayıt toplamlarından ayrı tutulur."
 
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "Live voice"
@@ -14326,7 +14282,6 @@ msgstr "Dış ekran"
 msgid "Outlook"
 msgstr "Outlook"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Output"
@@ -14516,8 +14471,17 @@ msgid "Part of this conversation's history was lost on the server and could not 
 msgstr "Bu konuşmanın geçmişinin bir kısmı sunucuda kayboldu ve gösterilemedi. En az {refusedEvents} olay / {refusedBytes} bayt etkilendi."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Partial"
 msgstr "Kısmi"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — covers part of recorded usage"
+msgstr "Kısmi — kaydedilen kullanımın bir kısmını kapsar"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — includes unpriced tokens"
+msgstr "Kısmi — fiyatı bilinmeyen token içerir"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
@@ -16895,10 +16859,6 @@ msgstr "Yakınlaştırmayı sıfırla"
 msgid "resets in {countdown}"
 msgstr "{countdown} sonra sıfırlanır"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Resets in {resetLabel}"
-msgstr "{resetLabel} içinde sıfırlanır"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserHost.tsx
 msgid "Resize browser drawer"
 msgstr "Tarayıcı çekmecesini yeniden boyutlandır"
@@ -18248,10 +18208,6 @@ msgstr "{1} içinden {0} seç"
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Select {serverName} from {providerLabel}"
 msgstr "{providerLabel} kaynağından {serverName} sunucusunu seç"
-
-#: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-msgid "Select a device to view these details."
-msgstr "Bu ayrıntıları görmek için bir cihaz seçin."
 
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorModal.tsx
 msgid "Select a file from the tree"
@@ -19939,10 +19895,6 @@ msgstr "Git formunu gönder"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Submit review"
 msgstr "İncelemeyi gönder"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Subscription bill"
-msgstr "Abonelik faturası"
 
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
@@ -22071,11 +22023,6 @@ msgstr "Token"
 msgid "Tokens by type"
 msgstr "Türe göre tokenler"
 
-#. placeholder {0}: tokens!.providers.map((p) => p.label).join(", ")
-#: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
-msgid "Tokens from {0}"
-msgstr "{0} kaynağından token"
-
 #: src/renderer/components/crew/CrewMemberRow.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "Dosyaları düzenlememesi söylendi. Zorunlu değildir."
@@ -22120,12 +22067,10 @@ msgstr "Toplam"
 msgid "Total installs"
 msgstr "Toplam yükleme"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total prompts"
 msgstr "Toplam istem"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total threads"
 msgstr "Toplam konuşma"
@@ -23216,10 +23161,6 @@ msgstr "Bilinmeyen kullanım"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Usage: /goal edit <objective>"
 msgstr "Kullanım: /goal edit <objective>"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "USD per million tokens"
-msgstr "Milyon token başına USD"
 
 #. placeholder {0}: branch.name
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx

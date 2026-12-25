@@ -81,7 +81,6 @@ export function ActivityInsights(props: {
   window?: ProfileStatsWindow;
   loading?: boolean;
   className?: string;
-  skillsAvailable?: boolean;
 }) {
   const { t, i18n } = useLingui();
   const { core, tokens = null, envs = [], window = "all", loading = false, className = "" } = props;
@@ -223,13 +222,6 @@ export function ActivityInsights(props: {
   if (topMode) rhythmSubParts.push(`${topMode.label} ${Math.round(topMode.percent)}%`);
   if (insights.fastModePercent > 0) rhythmSubParts.push(t`${insights.fastModePercent}% fast`);
 
-  const reasoning = insights.topReasoning
-    ? `${insights.topReasoning.label} - ${insights.topReasoning.percent}%`
-    : "-";
-  const provider = insights.topProvider
-    ? `${insights.topProvider.label} - ${insights.topProvider.percent}%`
-    : "-";
-  const activeHour = insights.mostActiveHour ? insights.mostActiveHour.label : "-";
   const tokenRecentPeriod = tokens?.recent
     ? compareMonthly
       ? tokens.recent.last30d
@@ -246,32 +238,61 @@ export function ActivityInsights(props: {
       : null;
 
   const rows: Array<{ label: string; value: string }> = [
-    { label: t`Most used provider`, value: provider },
-    { label: t`Most used reasoning`, value: reasoning },
-    { label: t`Fast mode`, value: `${insights.fastModePercent}%` },
-    { label: t`Most active hour`, value: activeHour },
+    ...(insights.topProvider
+      ? [
+          {
+            label: t`Most used provider`,
+            value: `${insights.topProvider.label} - ${insights.topProvider.percent}%`,
+          },
+        ]
+      : []),
+    ...(insights.topReasoning
+      ? [
+          {
+            label: t`Most used reasoning`,
+            value: `${insights.topReasoning.label} - ${insights.topReasoning.percent}%`,
+          },
+        ]
+      : []),
+    ...(insights.fastModePercent > 0
+      ? [{ label: t`Fast mode`, value: `${insights.fastModePercent}%` }]
+      : []),
+    ...(insights.mostActiveHour
+      ? [{ label: t`Most active hour`, value: insights.mostActiveHour.label }]
+      : []),
     ...(avgTurnMs >= 1000
       ? [{ label: t`Avg task duration`, value: formatDuration(avgTurnMs) }]
       : []),
     ...(cachePercent ? [{ label: t`Prompt cache hit`, value: cachePercent }] : []),
-    { label: t`Messages sent`, value: totals.messagesSent.toLocaleString() },
-    { label: t`Goals set`, value: totals.goalsSet.toLocaleString() },
-    {
-      label: t`Skills explored`,
-      value: props.skillsAvailable === false ? "-" : String(insights.skillsExplored),
-    },
-    { label: t`Skill runs`, value: insights.totalSkillsUsed.toLocaleString() },
-    { label: t`Workflow runs`, value: insights.workflowRuns.toLocaleString() },
-    { label: t`Subagent runs`, value: insights.subagentRuns.toLocaleString() },
-    { label: t`MCP tool calls`, value: insights.mcpToolCalls.toLocaleString() },
-    { label: t`Total threads`, value: totals.totalThreads.toLocaleString() },
-    { label: t`Total prompts`, value: totals.totalPrompts.toLocaleString() },
+    ...(totals.messagesSent > 0
+      ? [{ label: t`Messages sent`, value: totals.messagesSent.toLocaleString() }]
+      : []),
+    ...(totals.goalsSet > 0
+      ? [{ label: t`Goals set`, value: totals.goalsSet.toLocaleString() }]
+      : []),
+    ...(insights.skillsExplored > 0
+      ? [{ label: t`Skills explored`, value: String(insights.skillsExplored) }]
+      : []),
+    ...(insights.totalSkillsUsed > 0
+      ? [{ label: t`Skill runs`, value: insights.totalSkillsUsed.toLocaleString() }]
+      : []),
+    ...(insights.workflowRuns > 0
+      ? [{ label: t`Workflow runs`, value: insights.workflowRuns.toLocaleString() }]
+      : []),
+    ...(insights.subagentRuns > 0
+      ? [{ label: t`Subagent runs`, value: insights.subagentRuns.toLocaleString() }]
+      : []),
+    ...(insights.mcpToolCalls > 0
+      ? [{ label: t`MCP tool calls`, value: insights.mcpToolCalls.toLocaleString() }]
+      : []),
   ];
   const midpoint = Math.ceil(rows.length / 2);
   const groups = [
     { key: "primary", rows: rows.slice(0, midpoint) },
     { key: "secondary", rows: rows.slice(midpoint) },
-  ];
+  ].filter((group) => group.rows.length > 0);
+
+  if (!recent && visibleFacts.length === 0 && groups.length === 0) return null;
 
   return (
     <section className={`flex min-w-0 flex-col gap-3 ${className}`}>
@@ -404,20 +425,24 @@ export function ActivityInsights(props: {
         </div>
       ) : null}
 
-      <ContentSurface className="grid grid-cols-1 px-4 py-1 @min-[640px]:grid-cols-2 @min-[640px]:gap-x-8">
-        {groups.map((group, index) => (
-          <div
-            key={group.key}
-            className={`divide-y divide-[var(--hairline-soft)] ${
-              index > 0 ? "border-t border-[var(--hairline-soft)] @min-[640px]:border-t-0" : ""
-            }`}
-          >
-            {group.rows.map((row) => (
-              <Row key={row.label} label={row.label} value={row.value} />
-            ))}
-          </div>
-        ))}
-      </ContentSurface>
+      {groups.length > 0 ? (
+        <ContentSurface
+          className={`grid grid-cols-1 px-4 py-1 ${groups.length > 1 ? "@min-[640px]:grid-cols-2 @min-[640px]:gap-x-8" : ""}`}
+        >
+          {groups.map((group, index) => (
+            <div
+              key={group.key}
+              className={`divide-y divide-[var(--hairline-soft)] ${
+                index > 0 ? "border-t border-[var(--hairline-soft)] @min-[640px]:border-t-0" : ""
+              }`}
+            >
+              {group.rows.map((row) => (
+                <Row key={row.label} label={row.label} value={row.value} />
+              ))}
+            </div>
+          ))}
+        </ContentSurface>
+      ) : null}
     </section>
   );
 }

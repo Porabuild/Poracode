@@ -377,12 +377,12 @@ msgstr "{0} у черзі на оновлення до v{1}"
 msgid "{0} reasoning"
 msgstr "Міркування: {0}"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
 msgid "{0} run"
 msgstr "{0} запуск"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #. placeholder {0}: runs.length
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
@@ -410,7 +410,6 @@ msgstr "{0} пропущено"
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 msgid "{0} tokens"
 msgstr "{0} токенів"
 
@@ -1278,10 +1277,6 @@ msgstr "Перервати злиття"
 msgid "About"
 msgstr "Про програму"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "About account billing cycles"
-msgstr "Про розрахункові цикли акаунтів"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "About context length"
 msgstr "Про довжину контексту"
@@ -1309,10 +1304,6 @@ msgstr "Про віддалені проєкти"
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "About SSH connections"
 msgstr "Про підключення через SSH"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "About subscription bill"
-msgstr "Про рахунок за підписку"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About the served model ID"
@@ -1358,10 +1349,6 @@ msgstr "Інспектор доступності"
 msgid "Account"
 msgstr "Обліковий запис"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account billing cycles"
-msgstr "Розрахункові цикли акаунтів"
-
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Account changes apply to new threads."
 msgstr "Зміни облікових записів застосовуються до нових тредів."
@@ -1382,10 +1369,6 @@ msgstr "Параметри облікового запису"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Account sharing and launch defaults."
 msgstr "Спільний доступ до облікового запису й типові параметри запуску."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account-wide · current cycle"
-msgstr "Весь акаунт · поточний цикл"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -2945,10 +2928,6 @@ msgstr "Краще (Whisper base)"
 msgid "Better status updates while agents run."
 msgstr "Кращі оновлення статусу під час роботи агентів."
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Billed spend"
-msgstr "Виставлені витрати"
-
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Binary"
@@ -3288,7 +3267,6 @@ msgstr "кеш"
 msgid "Cache hit"
 msgstr "Попадання в кеш"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache read"
@@ -3298,7 +3276,6 @@ msgstr "Читання кешу"
 msgid "Cache savings"
 msgstr "Економія на кеші"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache write"
@@ -3517,6 +3494,10 @@ msgstr "карусель"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Categories cover {0} of {1} retained tokens. Missing categories, prices and older history remain unknown."
 msgstr "Категорії охоплюють {0} із {1} збережених токенів. Відсутні категорії, ціни та давніша історія залишаються невідомими."
+
+#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+msgid "categorized"
+msgstr "розбито за категоріями"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -5449,10 +5430,6 @@ msgid "Cost history is unavailable from this host."
 msgstr "Історія витрат недоступна на цьому хості."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Cost source"
-msgstr "Джерело витрат"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cost trend"
 msgstr "Динаміка витрат"
 
@@ -5710,14 +5687,6 @@ msgstr "Не вдалося змінити режим пам’яті для ц�
 #: src/renderer/components/skills/SkillViewModal.tsx
 msgid "Couldn't update the skill."
 msgstr "Не вдалося оновити навичку."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage"
-msgstr "Охоплення"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage across reported currencies"
-msgstr "Охоплення всіх зазначених валют"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -7816,12 +7785,8 @@ msgid "Estimated at list prices. Some usage has no known price."
 msgstr "Оцінка за прейскурантними цінами. Для частини використання ціна невідома."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates and provider-reported costs are separate views of usage; do not add them together. Subscription invoices are not collected."
-msgstr "Оцінки та витрати за даними провайдера — окремі подання використання; не додавайте їх. Рахунки за підписку не збираються."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
-msgstr "Оцінки використовують збережені датовані прейскурантні ціни в USD для точних ідентифікаторів моделей за стандартної швидкості API. Підписки, узгоджені знижки, доплати за швидкість, інструменти та податки не враховуються. Ціни ніколи не застосовуються до дат перед першим перевіреним знімком цін."
+msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
+msgstr "Оцінки використовують збережені датовані тарифи API у USD за мільйон токенів і не включають підписки, знижки, інструменти та податки."
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9913,10 +9878,6 @@ msgstr "Імпортовано паролів: {0}. Імпортовано фа�
 msgid "Imported session"
 msgstr "Імпортована сесія"
 
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Imported sessions contribute only recorded usage. Deleted threads keep their ledger history. Account dashboard snapshots and external log estimates are not added, preventing overlapping totals across hosts or accounts."
-msgstr "Імпортовані сеанси враховують лише записане використання. Видалені треди зберігають історію використання. Знімки панелей облікових записів та оцінки із зовнішніх журналів не додаються, щоб уникнути перекриття підсумків між хостами або обліковими записами."
-
 #: src/renderer/components/changelog/ChangelogView.tsx
 msgid "Improved"
 msgstr "Покращено"
@@ -10040,7 +10001,6 @@ msgstr "Ініціалізувати репозиторій"
 msgid "Inner display"
 msgstr "Внутрішній екран"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Input"
@@ -10903,10 +10863,6 @@ msgstr "Перегляд наживо недоступний. Спробуйте
 #: src/renderer/components/thread/LiveStreamCapacityAlert.tsx
 msgid "Live updates are paused for {droppedRuntimeThreadCount, plural, one {# thread} other {# threads}} because this window exceeds the {MANAGED_ITEM_INTERESTS_MAX}-thread live streaming limit. Close or reopen a thread to resume the paused ones."
 msgstr "Живі оновлення призупинено для {droppedRuntimeThreadCount, plural, one {# треда} few {# тредів} many {# тредів} other {# треда}}, тому що це вікно перевищує ліміт у {MANAGED_ITEM_INTERESTS_MAX} тредів живої трансляції. Закрийте або відкрийте тред заново, щоб відновити призупинені."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Live usage reported by connected provider accounts for their active billing cycle. Includes activity outside Poracode and is kept separate from ledger totals above."
-msgstr "Поточне використання, про яке повідомляють підключені акаунти провайдерів за активний розрахунковий цикл. Включає активність поза Poracode та відображається окремо від підсумків журналу вище."
 
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "Live voice"
@@ -14326,7 +14282,6 @@ msgstr "Зовнішній екран"
 msgid "Outlook"
 msgstr "Outlook"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Output"
@@ -14516,8 +14471,17 @@ msgid "Part of this conversation's history was lost on the server and could not 
 msgstr "Частину історії цієї розмови втрачено на сервері, і її не вдалося показати. Щонайменше {refusedEvents} подій / {refusedBytes} байтів зачеплено."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Partial"
 msgstr "Частково"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — covers part of recorded usage"
+msgstr "Частково — охоплює частину зафіксованого використання"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — includes unpriced tokens"
+msgstr "Частково — містить токени без ціни"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
@@ -16895,10 +16859,6 @@ msgstr "Скинути масштаб"
 msgid "resets in {countdown}"
 msgstr "скидання через {countdown}"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Resets in {resetLabel}"
-msgstr "Скидання через {resetLabel}"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserHost.tsx
 msgid "Resize browser drawer"
 msgstr "Змінити розмір панелі браузера"
@@ -18248,10 +18208,6 @@ msgstr "Вибрати {0} з {1}"
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Select {serverName} from {providerLabel}"
 msgstr "Вибрати {serverName} з {providerLabel}"
-
-#: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-msgid "Select a device to view these details."
-msgstr "Виберіть пристрій, щоб переглянути ці відомості."
 
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorModal.tsx
 msgid "Select a file from the tree"
@@ -19939,10 +19895,6 @@ msgstr "Надіслати форму Git"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Submit review"
 msgstr "Надіслати рецензію"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Subscription bill"
-msgstr "Рахунок за підписку"
 
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
@@ -22071,11 +22023,6 @@ msgstr "Токени"
 msgid "Tokens by type"
 msgstr "Токени за типом"
 
-#. placeholder {0}: tokens!.providers.map((p) => p.label).join(", ")
-#: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
-msgid "Tokens from {0}"
-msgstr "Токени з {0}"
-
 #: src/renderer/components/crew/CrewMemberRow.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "Вказівка не редагувати файли. Не примусово."
@@ -22120,12 +22067,10 @@ msgstr "Разом"
 msgid "Total installs"
 msgstr "Усього встановлень"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total prompts"
 msgstr "Усього запитів"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total threads"
 msgstr "Усього гілок"
@@ -23216,10 +23161,6 @@ msgstr "Використання невідоме"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Usage: /goal edit <objective>"
 msgstr "Використання: /goal edit <objective>"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "USD per million tokens"
-msgstr "USD за мільйон токенів"
 
 #. placeholder {0}: branch.name
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx

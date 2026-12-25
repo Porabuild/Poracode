@@ -377,12 +377,12 @@ msgstr "{0}: v{1}(으)로 업데이트 대기 중"
 msgid "{0} reasoning"
 msgstr "{0} 추론"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
 msgid "{0} run"
 msgstr "{0}회 실행"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #. placeholder {0}: runs.length
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
@@ -410,7 +410,6 @@ msgstr "{0}개 건너뜀"
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 msgid "{0} tokens"
 msgstr "{0} 토큰"
 
@@ -1278,10 +1277,6 @@ msgstr "병합 중단"
 msgid "About"
 msgstr "정보"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "About account billing cycles"
-msgstr "계정 결제 주기 정보"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "About context length"
 msgstr "컨텍스트 길이 정보"
@@ -1309,10 +1304,6 @@ msgstr "원격 프로젝트 안내"
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "About SSH connections"
 msgstr "SSH 연결 안내"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "About subscription bill"
-msgstr "구독 청구 안내"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About the served model ID"
@@ -1358,10 +1349,6 @@ msgstr "접근성 검사기"
 msgid "Account"
 msgstr "계정"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account billing cycles"
-msgstr "계정 결제 주기"
-
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Account changes apply to new threads."
 msgstr "계정 변경 사항은 새 스레드에 적용됩니다."
@@ -1382,10 +1369,6 @@ msgstr "계정 옵션"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Account sharing and launch defaults."
 msgstr "계정 공유 및 시작 기본 설정입니다."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account-wide · current cycle"
-msgstr "계정 전체 · 현재 주기"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -2945,10 +2928,6 @@ msgstr "Better (위스퍼 베이스)"
 msgid "Better status updates while agents run."
 msgstr "에이전트 실행 중 더 나은 상태 업데이트"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Billed spend"
-msgstr "청구된 사용액"
-
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Binary"
@@ -3288,7 +3267,6 @@ msgstr "캐시"
 msgid "Cache hit"
 msgstr "캐시 적중률"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache read"
@@ -3298,7 +3276,6 @@ msgstr "캐시 읽기"
 msgid "Cache savings"
 msgstr "캐시 절감액"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache write"
@@ -3517,6 +3494,10 @@ msgstr "캐러셀"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Categories cover {0} of {1} retained tokens. Missing categories, prices and older history remain unknown."
 msgstr "범주는 보관된 토큰 {1}개 중 {0}개를 포함합니다. 누락된 범주, 가격 및 이전 기록은 알 수 없음으로 유지됩니다."
+
+#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+msgid "categorized"
+msgstr "분류됨"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -5449,10 +5430,6 @@ msgid "Cost history is unavailable from this host."
 msgstr "이 호스트에서 비용 기록을 사용할 수 없습니다."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Cost source"
-msgstr "비용 출처"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cost trend"
 msgstr "비용 추이"
 
@@ -5710,14 +5687,6 @@ msgstr "이 스레드의 메모리 모드를 변경하지 못했습니다."
 #: src/renderer/components/skills/SkillViewModal.tsx
 msgid "Couldn't update the skill."
 msgstr "스킬을 업데이트하지 못했습니다."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage"
-msgstr "포함 범위"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage across reported currencies"
-msgstr "보고된 통화 전체의 집계 범위"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -7816,12 +7785,8 @@ msgid "Estimated at list prices. Some usage has no known price."
 msgstr "정가 기준 추정치입니다. 일부 사용량은 가격 정보가 없습니다."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates and provider-reported costs are separate views of usage; do not add them together. Subscription invoices are not collected."
-msgstr "추정액과 공급자가 보고한 비용은 사용량을 보는 별개의 방식이므로 합산하지 마세요. 구독 청구서는 수집하지 않습니다."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
-msgstr "추정에는 정확한 모델 ID의 표준 API 속도에 해당하는 날짜가 지정된 저장된 USD 정가를 사용합니다. 구독, 협상 할인, 속도 할증, 도구 및 세금은 제외됩니다. 최초 확인된 가격 기록 이전 날짜에는 가격을 적용하지 않습니다."
+msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
+msgstr "추정치는 저장된 날짜별 100만 토큰당 USD API 정가를 적용하며 구독, 할인, 도구 및 세금은 제외됩니다."
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9913,10 +9878,6 @@ msgstr "가져온 암호: {0}. 가져온 쿠키: {1}."
 msgid "Imported session"
 msgstr "가져온 세션"
 
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Imported sessions contribute only recorded usage. Deleted threads keep their ledger history. Account dashboard snapshots and external log estimates are not added, preventing overlapping totals across hosts or accounts."
-msgstr "가져온 세션은 기록된 사용량만 반영합니다. 삭제된 스레드의 사용 기록은 유지됩니다. 호스트나 계정 간 중복 집계를 방지하기 위해 계정 대시보드 스냅샷과 외부 로그 추정액은 합산하지 않습니다."
-
 #: src/renderer/components/changelog/ChangelogView.tsx
 msgid "Improved"
 msgstr "개선됨"
@@ -10040,7 +10001,6 @@ msgstr "저장소 초기화"
 msgid "Inner display"
 msgstr "안쪽 디스플레이"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Input"
@@ -10903,10 +10863,6 @@ msgstr "실시간 미리보기를 사용할 수 없습니다. 다시 시도하�
 #: src/renderer/components/thread/LiveStreamCapacityAlert.tsx
 msgid "Live updates are paused for {droppedRuntimeThreadCount, plural, one {# thread} other {# threads}} because this window exceeds the {MANAGED_ITEM_INTERESTS_MAX}-thread live streaming limit. Close or reopen a thread to resume the paused ones."
 msgstr "이 창이 {MANAGED_ITEM_INTERESTS_MAX}개 스레드 실시간 스트리밍 한도를 초과하여 {droppedRuntimeThreadCount, plural, other {#개 스레드}}의 실시간 업데이트가 일시중지되었습니다. 스레드를 닫거나 다시 열면 일시중지된 업데이트가 재개됩니다."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Live usage reported by connected provider accounts for their active billing cycle. Includes activity outside Poracode and is kept separate from ledger totals above."
-msgstr "연결된 공급자 계정이 현재 결제 주기에 대해 보고한 실시간 사용량입니다. Poracode 외부의 활동도 포함되며 위의 기록 합계와 별도로 표시됩니다."
 
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "Live voice"
@@ -14326,7 +14282,6 @@ msgstr "바깥쪽 디스플레이"
 msgid "Outlook"
 msgstr "Outlook"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Output"
@@ -14516,8 +14471,17 @@ msgid "Part of this conversation's history was lost on the server and could not 
 msgstr "이 대화 기록의 일부가 서버에서 손실되어 표시할 수 없습니다. 최소 {refusedEvents}개 이벤트 / {refusedBytes}바이트가 영향을 받았습니다."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Partial"
 msgstr "일부"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — covers part of recorded usage"
+msgstr "부분적 — 기록된 사용량의 일부만 포함됨"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — includes unpriced tokens"
+msgstr "부분적 — 가격이 없는 토큰이 포함됨"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
@@ -16895,10 +16859,6 @@ msgstr "확대/축소 재설정"
 msgid "resets in {countdown}"
 msgstr "{countdown} 후 초기화"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Resets in {resetLabel}"
-msgstr "{resetLabel} 후 초기화"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserHost.tsx
 msgid "Resize browser drawer"
 msgstr "브라우저 서랍 크기 조정"
@@ -18248,10 +18208,6 @@ msgstr "{1}에서 {0} 선택"
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Select {serverName} from {providerLabel}"
 msgstr "{providerLabel}에서 {serverName} 선택"
-
-#: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-msgid "Select a device to view these details."
-msgstr "이 세부 정보를 보려면 기기를 선택하세요."
 
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorModal.tsx
 msgid "Select a file from the tree"
@@ -19939,10 +19895,6 @@ msgstr "Git 양식 제출"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Submit review"
 msgstr "리뷰 제출"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Subscription bill"
-msgstr "구독 청구액"
 
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
@@ -22071,11 +22023,6 @@ msgstr "토큰"
 msgid "Tokens by type"
 msgstr "유형별 토큰"
 
-#. placeholder {0}: tokens!.providers.map((p) => p.label).join(", ")
-#: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
-msgid "Tokens from {0}"
-msgstr "{0}의 토큰"
-
 #: src/renderer/components/crew/CrewMemberRow.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "파일을 편집하지 않도록 지시. 강제되지 않습니다."
@@ -22120,12 +22067,10 @@ msgstr "합계"
 msgid "Total installs"
 msgstr "총 설치 수"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total prompts"
 msgstr "전체 프롬프트"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total threads"
 msgstr "전체 스레드"
@@ -23216,10 +23161,6 @@ msgstr "사용량을 알 수 없음"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Usage: /goal edit <objective>"
 msgstr "사용법: /goal edit <objective>"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "USD per million tokens"
-msgstr "백만 토큰당 USD"
 
 #. placeholder {0}: branch.name
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx

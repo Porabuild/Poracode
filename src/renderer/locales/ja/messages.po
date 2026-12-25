@@ -377,12 +377,12 @@ msgstr "{0}はv{1}への更新待ち"
 msgid "{0} reasoning"
 msgstr "{0}の推論"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
 msgid "{0} run"
 msgstr "{0}回の実行"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #. placeholder {0}: runs.length
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
@@ -410,7 +410,6 @@ msgstr "{0} 件スキップ"
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 msgid "{0} tokens"
 msgstr "{0}トークン"
 
@@ -1277,10 +1276,6 @@ msgstr "マージの中止"
 msgid "About"
 msgstr "バージョン情報"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "About account billing cycles"
-msgstr "アカウントの請求サイクルについて"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "About context length"
 msgstr "コンテキスト長について"
@@ -1308,10 +1303,6 @@ msgstr "リモートプロジェクトについて"
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "About SSH connections"
 msgstr "SSH 接続について"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "About subscription bill"
-msgstr "サブスクリプション請求について"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About the served model ID"
@@ -1357,10 +1348,6 @@ msgstr "アクセシビリティインスペクター"
 msgid "Account"
 msgstr "アカウント"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account billing cycles"
-msgstr "アカウントの請求サイクル"
-
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Account changes apply to new threads."
 msgstr "アカウントの変更は新しいスレッドに適用されます。"
@@ -1381,10 +1368,6 @@ msgstr "アカウントオプション"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Account sharing and launch defaults."
 msgstr "アカウントの共有と起動時のデフォルト設定。"
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account-wide · current cycle"
-msgstr "アカウント全体 · 現在のサイクル"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -2944,10 +2927,6 @@ msgstr "ベター (ウィスパーベース)"
 msgid "Better status updates while agents run."
 msgstr "エージェントの実行中のステータス更新が改善されました。"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Billed spend"
-msgstr "請求済み利用額"
-
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Binary"
@@ -3287,7 +3266,6 @@ msgstr "キャッシュ"
 msgid "Cache hit"
 msgstr "キャッシュヒット"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache read"
@@ -3297,7 +3275,6 @@ msgstr "キャッシュ読み取り"
 msgid "Cache savings"
 msgstr "キャッシュ節約額"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache write"
@@ -3516,6 +3493,10 @@ msgstr "カルーセル"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Categories cover {0} of {1} retained tokens. Missing categories, prices and older history remain unknown."
 msgstr "カテゴリには保存済み{1}トークンのうち{0}トークンが含まれます。不足しているカテゴリ、料金、過去の履歴は不明のままです。"
+
+#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+msgid "categorized"
+msgstr "分類済み"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -5448,10 +5429,6 @@ msgid "Cost history is unavailable from this host."
 msgstr "このホストでは費用履歴を利用できません。"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Cost source"
-msgstr "費用の情報源"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cost trend"
 msgstr "費用の推移"
 
@@ -5709,14 +5686,6 @@ msgstr "このスレッドのメモリモードを変更できませんでした
 #: src/renderer/components/skills/SkillViewModal.tsx
 msgid "Couldn't update the skill."
 msgstr "スキルを更新できませんでした。"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage"
-msgstr "対象範囲"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage across reported currencies"
-msgstr "報告された通貨全体のカバー範囲"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -7815,12 +7784,8 @@ msgid "Estimated at list prices. Some usage has no known price."
 msgstr "定価で見積もり。一部の利用には価格情報がありません。"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates and provider-reported costs are separate views of usage; do not add them together. Subscription invoices are not collected."
-msgstr "推定額とプロバイダー報告の費用は同じ使用量の別の表示なので、合算しないでください。サブスクリプションの請求書は収集されません。"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
-msgstr "推定には、正確なモデルIDに対応する標準API速度の保存済み・日付付きUSD定価を使用します。サブスクリプション、個別割引、速度追加料金、ツール、税金は含まれません。最初に確認された料金の記録日より前には適用されません。"
+msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
+msgstr "推定値には保存された日付付きの100万トークンあたりのUSD API定価が適用され、サブスクリプション、割引、ツール、税金は含まれません。"
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9912,10 +9877,6 @@ msgstr "インポートしたパスワード：{0}。インポートした Cooki
 msgid "Imported session"
 msgstr "インポートしたセッション"
 
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Imported sessions contribute only recorded usage. Deleted threads keep their ledger history. Account dashboard snapshots and external log estimates are not added, preventing overlapping totals across hosts or accounts."
-msgstr "インポートしたセッションは記録済みの使用量のみを加算します。削除したスレッドの使用履歴は保持されます。ホストやアカウント間の重複集計を避けるため、アカウントダッシュボードのスナップショットや外部ログの推定額は加算しません。"
-
 #: src/renderer/components/changelog/ChangelogView.tsx
 msgid "Improved"
 msgstr "改善"
@@ -10039,7 +10000,6 @@ msgstr "リポジトリの初期化"
 msgid "Inner display"
 msgstr "内側ディスプレイ"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Input"
@@ -10902,10 +10862,6 @@ msgstr "ライブプレビューを利用できません。再試行するか、
 #: src/renderer/components/thread/LiveStreamCapacityAlert.tsx
 msgid "Live updates are paused for {droppedRuntimeThreadCount, plural, one {# thread} other {# threads}} because this window exceeds the {MANAGED_ITEM_INTERESTS_MAX}-thread live streaming limit. Close or reopen a thread to resume the paused ones."
 msgstr "このウィンドウが {MANAGED_ITEM_INTERESTS_MAX} スレッドのライブ配信上限を超えているため、{droppedRuntimeThreadCount, plural, other {# 件のスレッド}}のライブ更新が一時停止しています。スレッドを閉じるか開き直すと、一時停止した更新が再開します。"
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Live usage reported by connected provider accounts for their active billing cycle. Includes activity outside Poracode and is kept separate from ledger totals above."
-msgstr "接続中のプロバイダーアカウントから報告された現在の請求サイクルのリアルタイム使用量です。Poracode 以外での利用も含まれるため、上記の記録合計とは分けて表示されます。"
 
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "Live voice"
@@ -14324,7 +14280,6 @@ msgstr "外側ディスプレイ"
 msgid "Outlook"
 msgstr "Outlook"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Output"
@@ -14514,8 +14469,17 @@ msgid "Part of this conversation's history was lost on the server and could not 
 msgstr "この会話の履歴の一部がサーバー上で失われ、表示できませんでした。少なくとも {refusedEvents} 件のイベント / {refusedBytes} バイトが影響を受けています。"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Partial"
 msgstr "一部のみ"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — covers part of recorded usage"
+msgstr "部分的 — 記録された使用量の一部をカバーしています"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — includes unpriced tokens"
+msgstr "部分的 — 価格未設定のトークンを含みます"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
@@ -16893,10 +16857,6 @@ msgstr "ズームをリセット"
 msgid "resets in {countdown}"
 msgstr "{countdown} 後にリセット"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Resets in {resetLabel}"
-msgstr "{resetLabel}後にリセット"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserHost.tsx
 msgid "Resize browser drawer"
 msgstr "ブラウザドロワーのサイズを変更する"
@@ -18246,10 +18206,6 @@ msgstr "{1} から {0} を選択"
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Select {serverName} from {providerLabel}"
 msgstr "{providerLabel} から {serverName} を選択"
-
-#: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-msgid "Select a device to view these details."
-msgstr "これらの詳細を表示するにはデバイスを選択してください。"
 
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorModal.tsx
 msgid "Select a file from the tree"
@@ -19937,10 +19893,6 @@ msgstr "Git フォームを送信"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Submit review"
 msgstr "レビューを送信する"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Subscription bill"
-msgstr "サブスクリプションの請求額"
 
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
@@ -22069,11 +22021,6 @@ msgstr "トークン"
 msgid "Tokens by type"
 msgstr "種別ごとのトークン"
 
-#. placeholder {0}: tokens!.providers.map((p) => p.label).join(", ")
-#: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
-msgid "Tokens from {0}"
-msgstr "{0}からのトークン"
-
 #: src/renderer/components/crew/CrewMemberRow.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "ファイルを編集しないよう指示。強制ではありません。"
@@ -22118,12 +22065,10 @@ msgstr "合計"
 msgid "Total installs"
 msgstr "合計インストール数"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total prompts"
 msgstr "プロンプト総数"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total threads"
 msgstr "スレッド総数"
@@ -23214,10 +23159,6 @@ msgstr "使用量不明"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Usage: /goal edit <objective>"
 msgstr "使用法: /goal edit <objective>"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "USD per million tokens"
-msgstr "100万トークンあたりのUSD"
 
 #. placeholder {0}: branch.name
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx

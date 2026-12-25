@@ -300,7 +300,14 @@ impl CodexSubAgents {
         let wsl_distro = parent.codex_items.wsl_distro.clone();
         let mut mapper = CanonicalTurnMapper::new(host);
         mapper.codex_items.wsl_distro = wsl_distro;
-        mapper.codex_usage = Some(codex_usage::CodexUsage::new(thread, true));
+        let mut codex_usage = codex_usage::CodexUsage::new(thread, true);
+        let child_model = self
+            .rows
+            .get(row)
+            .and_then(|entry| entry.payload["progress"]["model"].as_str())
+            .or_else(|| self.defaults.get("model").and_then(Value::as_str));
+        codex_usage.set_model(child_model);
+        mapper.codex_usage = Some(codex_usage);
         self.children.push(Child {
             thread: thread.to_owned(),
             row: row.to_owned(),

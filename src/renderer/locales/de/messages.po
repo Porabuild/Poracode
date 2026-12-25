@@ -377,12 +377,12 @@ msgstr "{0} ist für das Update auf v{1} eingereiht"
 msgid "{0} reasoning"
 msgstr "Denkaufwand für {0}"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
 msgid "{0} run"
 msgstr "{0} Ausführung"
 
-#. placeholder {0}: item.runCount.toLocaleString()
+#. placeholder {0}: count.toLocaleString()
 #. placeholder {0}: runs.length
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
@@ -410,7 +410,6 @@ msgstr "{0} übersprungen"
 #: src/renderer/components/providers/UsageCostLine.tsx
 #: src/renderer/components/providers/UsageWindowBars.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 msgid "{0} tokens"
 msgstr "{0}-Token"
 
@@ -1278,10 +1277,6 @@ msgstr "Zusammenführung abbrechen"
 msgid "About"
 msgstr "Über"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "About account billing cycles"
-msgstr "Über Abrechnungszyklen der Konten"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "About context length"
 msgstr "Über Kontextlänge"
@@ -1309,10 +1304,6 @@ msgstr "Über Remote-Projekte"
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "About SSH connections"
 msgstr "Über SSH-Verbindungen"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "About subscription bill"
-msgstr "Über die Abo-Rechnung"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About the served model ID"
@@ -1358,10 +1349,6 @@ msgstr "Barrierefreiheits-Inspektor"
 msgid "Account"
 msgstr "Konto"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account billing cycles"
-msgstr "Abrechnungszyklen der Konten"
-
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Account changes apply to new threads."
 msgstr "Kontoänderungen gelten für neue Threads."
@@ -1382,10 +1369,6 @@ msgstr "Kontooptionen"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Account sharing and launch defaults."
 msgstr "Gemeinsame Kontonutzung und Startvorgaben."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Account-wide · current cycle"
-msgstr "Kontoweit · aktueller Zyklus"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -2945,10 +2928,6 @@ msgstr "Besser (Whisper base)"
 msgid "Better status updates while agents run."
 msgstr "Bessere Statusaktualisierungen während der Agentenausführung."
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Billed spend"
-msgstr "Abgerechnete Ausgaben"
-
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Binary"
@@ -3288,7 +3267,6 @@ msgstr "Cache"
 msgid "Cache hit"
 msgstr "Cache-Treffer"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache read"
@@ -3298,7 +3276,6 @@ msgstr "Cache-Lesen"
 msgid "Cache savings"
 msgstr "Cache-Ersparnis"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cache write"
@@ -3517,6 +3494,10 @@ msgstr "Karussell"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Categories cover {0} of {1} retained tokens. Missing categories, prices and older history remain unknown."
 msgstr "Die Kategorien decken {0} von {1} gespeicherten Tokens ab. Fehlende Kategorien, Preise und ältere Verlaufsdaten bleiben unbekannt."
+
+#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+msgid "categorized"
+msgstr "kategorisiert"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -5449,10 +5430,6 @@ msgid "Cost history is unavailable from this host."
 msgstr "Auf diesem Host ist kein Kostenverlauf verfügbar."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Cost source"
-msgstr "Kostenquelle"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Cost trend"
 msgstr "Kostenverlauf"
 
@@ -5710,14 +5687,6 @@ msgstr "Der Gedächtnismodus für diesen Thread konnte nicht geändert werden."
 #: src/renderer/components/skills/SkillViewModal.tsx
 msgid "Couldn't update the skill."
 msgstr "Der Skill konnte nicht aktualisiert werden."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage"
-msgstr "Abdeckung"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Coverage across reported currencies"
-msgstr "Abdeckung der gemeldeten Währungen"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -7816,12 +7785,8 @@ msgid "Estimated at list prices. Some usage has no known price."
 msgstr "Geschätzt nach Listenpreisen. Für einen Teil der Nutzung ist kein Preis bekannt."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates and provider-reported costs are separate views of usage; do not add them together. Subscription invoices are not collected."
-msgstr "Schätzungen und vom Anbieter gemeldete Kosten sind getrennte Ansichten der Nutzung; addiere sie nicht. Abonnementrechnungen werden nicht erfasst."
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
-msgstr "Schätzungen verwenden gespeicherte, datierte USD-Listenpreise für exakte Modell-IDs bei normaler API-Geschwindigkeit. Abonnements, ausgehandelte Rabatte, Geschwindigkeitsaufschläge, Tools und Steuern sind ausgeschlossen. Preise gelten nie für Zeiträume vor ihrem ersten verifizierten Preisstand."
+msgid "Estimates apply saved dated USD API list rates per million tokens and exclude subscriptions, discounts, tools, and taxes."
+msgstr "Schätzungen basieren auf gespeicherten, datierten USD-API-Listenpreisen pro Million Token und schließen Abonnements, Rabatte, Tools und Steuern aus."
 
 #. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
@@ -9913,10 +9878,6 @@ msgstr "Importierte Passwörter: {0}. Importierte Cookies: {1}."
 msgid "Imported session"
 msgstr "Importierte Sitzung"
 
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Imported sessions contribute only recorded usage. Deleted threads keep their ledger history. Account dashboard snapshots and external log estimates are not added, preventing overlapping totals across hosts or accounts."
-msgstr "Importierte Sitzungen tragen nur erfasste Nutzung bei. Gelöschte Threads behalten ihren Nutzungsverlauf. Kontodashboard-Snapshots und Schätzungen aus externen Logs werden nicht addiert, um Überschneidungen zwischen Hosts oder Konten zu vermeiden."
-
 #: src/renderer/components/changelog/ChangelogView.tsx
 msgid "Improved"
 msgstr "Verbessert"
@@ -10040,7 +10001,6 @@ msgstr "Repository initialisieren"
 msgid "Inner display"
 msgstr "Innendisplay"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Input"
@@ -10903,10 +10863,6 @@ msgstr "Die Live-Vorschau ist nicht verfügbar. Versuchen Sie es erneut oder ver
 #: src/renderer/components/thread/LiveStreamCapacityAlert.tsx
 msgid "Live updates are paused for {droppedRuntimeThreadCount, plural, one {# thread} other {# threads}} because this window exceeds the {MANAGED_ITEM_INTERESTS_MAX}-thread live streaming limit. Close or reopen a thread to resume the paused ones."
 msgstr "Live-Aktualisierungen sind für {droppedRuntimeThreadCount, plural, one {# Thread} other {# Threads}} pausiert, weil dieses Fenster das Limit von {MANAGED_ITEM_INTERESTS_MAX} Threads für Live-Streaming überschreitet. Schließe einen Thread oder öffne ihn erneut, um die pausierten fortzusetzen."
-
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Live usage reported by connected provider accounts for their active billing cycle. Includes activity outside Poracode and is kept separate from ledger totals above."
-msgstr "Live-Nutzung, die von verbundenen Anbieterkonten für den aktuellen Abrechnungszyklus gemeldet wird. Umfasst auch Aktivitäten außerhalb von Poracode und wird getrennt von den obenstehenden Ledger-Summen angezeigt."
 
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "Live voice"
@@ -14326,7 +14282,6 @@ msgstr "Außendisplay"
 msgid "Outlook"
 msgstr "Outlook"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Output"
@@ -14516,8 +14471,17 @@ msgid "Part of this conversation's history was lost on the server and could not 
 msgstr "Ein Teil der Historie dieser Unterhaltung ging auf dem Server verloren und kann nicht angezeigt werden. Betroffen sind mindestens {refusedEvents} Ereignisse / {refusedBytes} Bytes."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Partial"
 msgstr "Teilweise"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — covers part of recorded usage"
+msgstr "Teilweise — deckt einen Teil der erfassten Nutzung ab"
+
+#: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
+msgid "Partial — includes unpriced tokens"
+msgstr "Teilweise — enthält unbewertete Token"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
@@ -16895,10 +16859,6 @@ msgstr "Zoom zurücksetzen"
 msgid "resets in {countdown}"
 msgstr "wird in {countdown} zurückgesetzt"
 
-#: src/renderer/views/ProfileOverlay/parts/AccountBillingCycles.tsx
-msgid "Resets in {resetLabel}"
-msgstr "Wird in {resetLabel} zurückgesetzt"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserHost.tsx
 msgid "Resize browser drawer"
 msgstr "Größe der Browser-Schublade ändern"
@@ -18248,10 +18208,6 @@ msgstr "{0} von {1} auswählen"
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Select {serverName} from {providerLabel}"
 msgstr "{serverName} von {providerLabel} auswählen"
-
-#: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-msgid "Select a device to view these details."
-msgstr "Wähle ein Gerät aus, um diese Details anzuzeigen."
 
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorModal.tsx
 msgid "Select a file from the tree"
@@ -19939,10 +19895,6 @@ msgstr "Git-Formular absenden"
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Submit review"
 msgstr "Bewertung abgeben"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "Subscription bill"
-msgstr "Abonnementrechnung"
 
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
@@ -22071,11 +22023,6 @@ msgstr "Tokens"
 msgid "Tokens by type"
 msgstr "Tokens nach Typ"
 
-#. placeholder {0}: tokens!.providers.map((p) => p.label).join(", ")
-#: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
-msgid "Tokens from {0}"
-msgstr "Tokens von {0}"
-
 #: src/renderer/components/crew/CrewMemberRow.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "Angewiesen, keine Dateien zu bearbeiten. Nicht erzwungen."
@@ -22120,12 +22067,10 @@ msgstr "Gesamt"
 msgid "Total installs"
 msgstr "Installationen insgesamt"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total prompts"
 msgstr "Prompts insgesamt"
 
-#: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 #: src/renderer/views/ProfileOverlay/parts/ActivitySection.tsx
 msgid "Total threads"
 msgstr "Threads insgesamt"
@@ -23216,10 +23161,6 @@ msgstr "Verwendung unbekannt"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Usage: /goal edit <objective>"
 msgstr "Verwendung: /goal edit <objective>"
-
-#: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-msgid "USD per million tokens"
-msgstr "USD pro Million Tokens"
 
 #. placeholder {0}: branch.name
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx

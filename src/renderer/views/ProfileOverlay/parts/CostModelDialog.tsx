@@ -1,5 +1,5 @@
 import { Modal } from "@heroui/react";
-import { X } from "lucide-react";
+import { CircleDashed, X } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ProfileCostStats, ProfileCostTotals } from "@/shared/contracts/costHistory";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
@@ -11,11 +11,30 @@ import {
   costPerMillionTokens,
   costTypeSegments,
   formatPercentShare,
-  providerKeyFromModelKey,
   tokenTypeSegments,
 } from "./costBreakdown";
 import { CostTypeShareSection } from "./CostShareBar";
 import { CostTrend, type CostTrendPoint } from "./CostTrend";
+import { formatProfileModelEntry, useProfileAgentStatuses } from "./profileModelLabel";
+
+export function PartialCostIcon({ reason = "unpriced" }: { reason?: "unpriced" | "coverage" }) {
+  const { t } = useLingui();
+  const label = t`Partial`;
+  const title =
+    reason === "unpriced"
+      ? t`Partial — includes unpriced tokens`
+      : t`Partial — covers part of recorded usage`;
+  return (
+    <span
+      className="inline-flex shrink-0 items-center text-muted/55"
+      title={title}
+      role="img"
+      aria-label={label}
+    >
+      <CircleDashed className="size-3" aria-hidden="true" />
+    </span>
+  );
+}
 
 export interface CostModelDialogProps {
   model: ProfileCostStats["models"][number] | null;
@@ -27,6 +46,7 @@ export interface CostModelDialogProps {
   locale: string;
   amount: (totals: ProfileCostTotals) => number | undefined;
   coverage: (totals: ProfileCostTotals) => number;
+  isPartial: (totals: ProfileCostTotals) => boolean;
   costValue: (totals: ProfileCostTotals) => string;
   onClose: () => void;
 }
@@ -38,6 +58,7 @@ export interface CostModelDialogProps {
  */
 export function CostModelDialog(props: CostModelDialogProps) {
   const { t } = useLingui();
+  const agentStatuses = useProfileAgentStatuses();
   const {
     model,
     days,
@@ -48,13 +69,16 @@ export function CostModelDialog(props: CostModelDialogProps) {
     locale,
     amount,
     coverage,
+    isPartial,
     costValue,
     onClose,
   } = props;
 
   if (!model) return null;
 
-  const providerKey = providerKeyFromModelKey(model.key);
+  const modelDisplay = formatProfileModelEntry(model, agentStatuses);
+  const providerKey = modelDisplay.providerKey;
+  const titleLabel = modelDisplay.modelLabel || model.label || t`Unknown`;
   const modelAmount = amount(model.totals);
   const costUnknown = modelAmount === undefined;
   const pricedTokens = coverage(model.totals);
@@ -103,8 +127,16 @@ export function CostModelDialog(props: CostModelDialogProps) {
   const costSegments = costTypeSegments(model.totals, modelAmount, activeBasisIsEstimate);
   const tokenSegments = tokenTypeSegments(model.totals);
 
-  const stats: Array<{ label: string; value: string }> = [
-    { label: t`Cost`, value: costUnknown ? t`Unpriced` : costValue(model.totals) },
+  const costIsPartial = !costUnknown && isPartial(model.totals);
+  const partialReason: "unpriced" | "coverage" =
+    model.totals.unpricedTokens > 0 ? "unpriced" : "coverage";
+
+  const stats: Array<{ label: string; value: string; partial?: boolean }> = [
+    {
+      label: t`Cost`,
+      value: costUnknown ? t`Unpriced` : formatCost(modelAmount, currency, locale),
+      ...(costIsPartial ? { partial: true } : {}),
+    },
     { label: t`Tokens`, value: formatCompact(model.totals.tokens) },
     ...(perMillion !== null
       ? [{ label: t`Per 1M tokens`, value: formatCost(perMillion, currency, locale) }]
@@ -115,7 +147,7 @@ export function CostModelDialog(props: CostModelDialogProps) {
   return (
     <Modal.Backdrop isOpen onOpenChange={(open) => !open && onClose()}>
       <Modal.Container scroll="inside">
-        <Modal.Dialog className="p-0 sm:max-w-[680px]" aria-label={model.label || t`Unknown`}>
+        <Modal.Dialog className="p-0 sm:max-w-[680px]" aria-label={titleLabel}>
           <div className="flex items-start justify-between gap-3 border-b border-[var(--hairline-soft)] px-5 py-4">
             <div className="flex min-w-0 items-center gap-2.5">
               {providerKey ? (
@@ -126,8 +158,13 @@ export function CostModelDialog(props: CostModelDialogProps) {
                 />
               ) : null}
               <div className="min-w-0">
-                <h2 className="truncate text-base font-semibold text-foreground">
-                  {model.label || t`Unknown`}
+                <h2 className="flex min-w-0 items-baseline gap-1.5 text-base font-semibold text-foreground">
+                  <span className="truncate">{titleLabel}</span>
+                  {modelDisplay.accountSuffix ? (
+                    <span className="shrink-0 text-xs font-normal text-muted">
+                      · {modelDisplay.accountSuffix}
+                    </span>
+                  ) : null}
                 </h2>
                 {costShare !== null ? (
                   <p className="mt-0.5 text-xs text-muted">
@@ -146,8 +183,9 @@ export function CostModelDialog(props: CostModelDialogProps) {
               {stats.map((stat) => (
                 <ContentSurface key={stat.label} className="min-w-0 px-3 py-2.5">
                   <dt className="text-[11px] text-muted">{stat.label}</dt>
-                  <dd className="mt-1 truncate text-lg font-semibold text-foreground tabular-nums">
-                    {stat.value}
+                  <dd className="mt-1 flex items-center gap-1.5 truncate text-lg font-semibold text-foreground tabular-nums">
+                    <span className="truncate">{stat.value}</span>
+                    {stat.partial ? <PartialCostIcon reason={partialReason} /> : null}
                   </dd>
                 </ContentSurface>
               ))}
