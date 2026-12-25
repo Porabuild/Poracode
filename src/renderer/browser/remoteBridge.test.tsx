@@ -592,4 +592,42 @@ describe("remote bridge", () => {
       setRemoteBridgeClient(null);
     }
   });
+
+  it("checks live host browserState before creating an ifEmpty tab when local mirror is empty", async () => {
+    installRemoteBridge();
+    const existingTab = {
+      tabId: "host-tab-1",
+      url: "https://example.com/from-desktop",
+      title: "From Desktop",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+    };
+    const browserState = vi
+      .fn<RemoteDesktopClient["browserState"]>()
+      .mockResolvedValue({ tabs: [existingTab], activeTabId: existingTab.tabId });
+    const browserCommand = vi.fn<RemoteDesktopClient["browserCommand"]>();
+    const client = {
+      browserState,
+      browserCommand,
+    } as unknown as RemoteDesktopClient;
+    setRemoteBridgeClient(client);
+    useBrowserPanelStore.setState({
+      initialized: true,
+      tabs: [],
+      residentTabs: [],
+      activeTabId: null,
+    });
+
+    const result = await window.poracode!.browserCreateTab({
+      url: "https://duckduckgo.com",
+      activate: true,
+      ifEmpty: true,
+    });
+
+    expect(result.tabId).toBe(existingTab.tabId);
+    expect(browserState).toHaveBeenCalledOnce();
+    expect(browserCommand).not.toHaveBeenCalled();
+    expect(useBrowserPanelStore.getState().tabs).toEqual([existingTab]);
+  });
 });

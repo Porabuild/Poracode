@@ -56,6 +56,7 @@ export {
   isAgentStatusSupervisorEvent,
   type AgentStatusSupervisorEvent,
   type BrowserEvent,
+  type BrowserRevealMode,
   type PrWatchMergedEvent,
   type PrWatchStatusEvent,
   type ThreadOpenRequestedEvent,
