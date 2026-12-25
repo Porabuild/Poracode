@@ -793,7 +793,7 @@ export function useGitReviewActions(args: UseGitReviewActionsArgs) {
   // cursor so the status line walks pushing → creating PR without blinking off
   // (and without re-enabling the other buttons) in between. The PR step always
   // auto-generates, mirroring handleCommitAndCreatePr.
-  async function handlePushAndCreatePr(): Promise<void> {
+  async function handlePushAndCreatePr(isDraft = false): Promise<void> {
     const phase = claimActionPhase("pushing");
     if (!phase) return;
     // Stay "syncing" for the whole chain: the push button owns the flow, so it
@@ -806,7 +806,7 @@ export function useGitReviewActions(args: UseGitReviewActionsArgs) {
         showGitActionError(err, { logPrefix: "[git] push failed" });
         return;
       }
-      await handleCreatePr(false, phase);
+      await handleCreatePr(isDraft, phase);
       onRefresh();
     } finally {
       setIsSyncing(false);

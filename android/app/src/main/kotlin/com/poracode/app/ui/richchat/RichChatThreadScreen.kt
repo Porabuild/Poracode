@@ -251,6 +251,7 @@ internal fun RichChatThreadScreen(
         onDismissPhoneThreadInfo = { showPhoneThreadInfo = false },
         onDismissPhoneSideChat = { showPhoneSideChat = false },
         onDismissAgentVision = { showAgentVision = false },
+        projectRuntime = projectRuntime, workspaceTarget = workspaceTarget,
     )
     RichChatThreadSurface(
         modifier = modifier.then(backModifier),

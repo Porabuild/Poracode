@@ -16,6 +16,10 @@ export function useSourceBranchData(params: {
   ghAvailable: boolean;
   /** When set (e.g. PR base), overrides the inferred source branch. */
   preferredSourceBranch?: string | undefined;
+  /** Whether to also list local/remote branches (needed for branch pickers). Defaults to true. */
+  fetchBranches?: boolean | undefined;
+  /** Whether to poll branch PR metadata on mount/refresh. Defaults to true. */
+  pollPr?: boolean | undefined;
   refreshKey: number;
   /** Checked-out commit; a new one refreshes the ahead counts in place. */
   headSha: string | undefined;
@@ -28,6 +32,8 @@ export function useSourceBranchData(params: {
     supportsReviews,
     ghAvailable,
     preferredSourceBranch,
+    fetchBranches = true,
+    pollPr = true,
     refreshKey,
     headSha,
   } = params;
@@ -52,9 +58,10 @@ export function useSourceBranchData(params: {
   // effect used to do on entry). Starts as null so the mount pass applies it
   // too — the old effect ran on mount and set the same values.
   const [prevSourceBranchesKey, setPrevSourceBranchesKey] = useState<string | null>(null);
+  const hasSourceBranchBridge = typeof readBridge().gitGetWorktreeSourceBranch === "function";
   if (prevSourceBranchesKey !== sourceBranchesKey) {
     setPrevSourceBranchesKey(sourceBranchesKey);
-    if (!effectiveBranch || !effectivePrKey) {
+    if (!effectiveBranch || !effectivePrKey || !hasSourceBranchBridge) {
       setSourceBranchLoading(false);
       setSourceBranches(null);
     } else {
@@ -90,9 +97,16 @@ export function useSourceBranchData(params: {
               path: projectLocationPath,
               ...(projectRemoteServerId ? { remoteServerId: projectRemoteServerId } : {}),
             };
+    const bridge = readBridge();
+    if (typeof bridge.gitGetWorktreeSourceBranch !== "function") {
+      return;
+    }
     const sourceBranchesRequest =
-      supportsReviews && ghAvailable
-        ? readBridge()
+      fetchBranches &&
+      supportsReviews &&
+      ghAvailable &&
+      typeof bridge.gitListBranches === "function"
+        ? bridge
             .gitListBranches({
               projectLocation: sourceProjectLocation,
               includeRemote: true,
@@ -112,7 +126,7 @@ export function useSourceBranchData(params: {
               return null;
             })
         : Promise.resolve(null);
-    readBridge()
+    bridge
       .gitGetWorktreeSourceBranch({
         projectLocation: sourceProjectLocation,
         branch: effectiveBranch,
@@ -148,6 +162,7 @@ export function useSourceBranchData(params: {
   }, [
     effectiveBranch,
     effectivePrKey,
+    fetchBranches,
     ghAvailable,
     supportsReviews,
     preferredSourceBranch,
@@ -165,15 +180,35 @@ export function useSourceBranchData(params: {
   // refreshGitProject cycle, but that cycle may not have run yet when the
   // panel is first opened — leaving the PR section blank after a "commit &
   // create PR" action or when reopening the panel.
-  const prDataRequestKey = `${effectiveBranch ?? ""}\0${effectivePrKey ?? ""}\0${refreshKey}`;
+  const prDataRequestKey = `${effectiveBranch ?? ""}\0${effectivePrKey ?? ""}\0${projectLocationKind}\0${projectLocationPath}\0${projectLocationDistro ?? ""}\0${projectLocationUncPath ?? ""}\0${projectRemoteServerId ?? ""}\0${refreshKey}`;
   const activePrDataKeyRef = useRef(prDataRequestKey);
   useEffect(() => {
     activePrDataKeyRef.current = prDataRequestKey;
-    if (!supportsReviews || !ghAvailable || !effectiveBranch || !effectivePrKey) return;
+    if (!pollPr || !supportsReviews || !ghAvailable || !effectiveBranch || !effectivePrKey) return;
     let isActive = true;
     const capturedKey = prDataRequestKey;
+    const pollLocation: ProjectLocation =
+      projectLocationKind === "wsl"
+        ? {
+            kind: "wsl",
+            distro: projectLocationDistro!,
+            linuxPath: projectLocationPath,
+            uncPath: projectLocationUncPath!,
+            ...(projectRemoteServerId ? { remoteServerId: projectRemoteServerId } : {}),
+          }
+        : projectLocationKind === "posix"
+          ? {
+              kind: "posix",
+              path: projectLocationPath,
+              ...(projectRemoteServerId ? { remoteServerId: projectRemoteServerId } : {}),
+            }
+          : {
+              kind: "windows",
+              path: projectLocationPath,
+              ...(projectRemoteServerId ? { remoteServerId: projectRemoteServerId } : {}),
+            };
     const previousPr = useGitStore.getState().prData[effectivePrKey];
-    pollBranchPr({ projectLocation: project.location, branch: effectiveBranch }, project.id)
+    pollBranchPr({ projectLocation: pollLocation, branch: effectiveBranch }, project.id)
       .then((pr) => {
         if (!isActive || activePrDataKeyRef.current !== capturedKey) return;
         if (isMergedPrRegression(useGitStore.getState().prData[effectivePrKey], pr, previousPr))
@@ -185,11 +220,16 @@ export function useSourceBranchData(params: {
       isActive = false;
     };
   }, [
+    pollPr,
     supportsReviews,
     ghAvailable,
     effectiveBranch,
     effectivePrKey,
-    project.location,
+    projectLocationKind,
+    projectLocationPath,
+    projectLocationDistro,
+    projectLocationUncPath,
+    projectRemoteServerId,
     project.id,
     prDataRequestKey,
   ]);

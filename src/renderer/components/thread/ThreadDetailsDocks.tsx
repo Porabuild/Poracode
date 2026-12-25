@@ -3,9 +3,19 @@ import { useShallow } from "zustand/shallow";
 import { Tooltip } from "@heroui/react";
 import { FolderGit2, GitBranch } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { PrData, PrMergeQueueEntry, PrMergeQueueRemoval, PrState } from "@/shared/contracts";
+import type {
+  ForgeRepository,
+  PrData,
+  PrMergeQueueEntry,
+  PrMergeQueueRemoval,
+  PrState,
+} from "@/shared/contracts";
 import { orderThreadPullRequestsForDisplay } from "@/shared/threadPullRequests";
 import { getProjectFsPath } from "@/shared/wsl";
+import {
+  repositoriesMatch,
+  resolveMatchingForgeSource,
+} from "@/renderer/actions/threadPrControlActions";
 import { useProject, useThread } from "@/renderer/state/useThread";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
@@ -13,6 +23,7 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import {
   aggregatePrChecksStatus,
   combineChecksStatus,
+  isPrActive,
   isPrVisible,
   summarizePrChecks,
   type PrCheckTone,
@@ -76,8 +87,11 @@ export interface ThreadWorkspacePullRequestItem {
   mergeable?: PrData["mergeable"] | undefined;
   mergeStateStatus?: PrData["mergeStateStatus"] | undefined;
   stack?: { position: number; size: number } | undefined;
+  stackDepth?: number | undefined;
   additions?: number | undefined;
   deletions?: number | undefined;
+  source?: ForgeRepository | undefined;
+  headSha?: string | undefined;
   canUnlink: boolean;
 }
 
@@ -121,9 +135,13 @@ export function useThreadPullRequests(threadId: string) {
     }),
   );
   const pullRequests: ThreadWorkspacePullRequestItem[] = orderedLinks.map(
-    ({ effective: link, stackPosition, stackSize }) => {
+    ({ effective: link, depth, stackPosition, stackSize }) => {
       const matchesLive = Boolean(
-        livePr && projectId && link.projectId === projectId && link.number === livePr.number,
+        livePr &&
+        projectId &&
+        link.projectId === projectId &&
+        link.number === livePr.number &&
+        repositoriesMatch(livePr.source?.repository, link.repository),
       );
       const details = prDetailsMap[`${link.projectId}#${link.number}`];
       const checksSummary =
@@ -150,6 +168,11 @@ export function useThreadPullRequests(threadId: string) {
               : undefined;
       const checksTotal =
         checksSummary && checksSummary.relevantTotal > 0 ? checksSummary.relevantTotal : undefined;
+      const sameRepoLiveSource = resolveMatchingForgeSource(link.repository, livePr?.source);
+      const source = matchesLive
+        ? (livePr?.source ?? details?.source)
+        : (details?.source ?? sameRepoLiveSource);
+      const headSha = matchesLive ? livePr?.headSha : undefined;
       return {
         projectId: link.projectId,
         repository: link.repository,
@@ -177,54 +200,70 @@ export function useThreadPullRequests(threadId: string) {
           ? (livePr?.mergeStateStatus ?? link.mergeStateStatus)
           : link.mergeStateStatus,
         stack: resolvedStack,
+        ...(depth > 0 ? { stackDepth: depth } : {}),
         additions: details?.additions ?? link.additions,
         deletions: details?.deletions ?? link.deletions,
+        ...(source ? { source } : {}),
+        ...(headSha ? { headSha } : {}),
         canUnlink: true,
       };
     },
   );
-  if (
-    pullRequests.length === 0 &&
-    projectId &&
-    livePr &&
-    isPrVisible(livePr.state, Boolean(worktreePath))
-  ) {
+  if (projectId && livePr && isPrVisible(livePr.state, Boolean(worktreePath))) {
     const liveDetails = prDetailsMap[`${projectId}#${livePr.number}`];
-    const checksSummary =
-      liveDetails?.checks && liveDetails.checks.length > 0
-        ? summarizePrChecks(liveDetails.checks)
-        : undefined;
-    const checksTotal =
-      checksSummary && checksSummary.relevantTotal > 0 ? checksSummary.relevantTotal : undefined;
-    pullRequests.push({
-      projectId,
-      repository: livePr.source?.repository ?? liveDetails?.source?.repository ?? "",
-      number: livePr.number,
-      url: livePr.url,
-      title: livePr.title,
-      state: livePr.state,
-      isDraft: livePr.isDraft,
-      isInMergeQueue: liveDetails?.isInMergeQueue ?? livePr.isInMergeQueue ?? false,
-      mergeQueue: liveDetails?.mergeQueue ?? livePr.mergeQueue,
-      mergeQueueRemoval: liveDetails?.mergeQueueRemoval,
-      checksStatus: combineChecksStatus(
-        aggregatePrChecksStatus(liveDetails?.checks),
-        livePr.checksStatus,
-      ),
-      checksPassed: checksTotal !== undefined ? checksSummary?.passed : undefined,
-      checksTotal,
-      checksTone: checksTotal !== undefined ? checksSummary?.tone : undefined,
-      reviewDecision: livePr.reviewDecision,
-      mergeable: livePr.mergeable,
-      mergeStateStatus: livePr.mergeStateStatus,
-      stack:
-        livePr.stack && livePr.stack.size > 1
-          ? { position: livePr.stack.position, size: livePr.stack.size }
-          : undefined,
-      additions: liveDetails?.additions,
-      deletions: liveDetails?.deletions,
-      canUnlink: false,
-    });
+    const liveRepo = livePr.source?.repository ?? liveDetails?.source?.repository ?? "";
+    const alreadyListed = pullRequests.some(
+      (item) =>
+        item.projectId === projectId &&
+        item.number === livePr.number &&
+        repositoriesMatch(item.repository, liveRepo),
+    );
+    if (!alreadyListed) {
+      const checksSummary =
+        liveDetails?.checks && liveDetails.checks.length > 0
+          ? summarizePrChecks(liveDetails.checks)
+          : undefined;
+      const checksTotal =
+        checksSummary && checksSummary.relevantTotal > 0 ? checksSummary.relevantTotal : undefined;
+      const liveSource = livePr.source ?? liveDetails?.source;
+      const liveHeadSha = livePr.headSha;
+      const liveItem: ThreadWorkspacePullRequestItem = {
+        projectId,
+        repository: liveRepo,
+        number: livePr.number,
+        url: livePr.url,
+        title: livePr.title,
+        state: livePr.state,
+        isDraft: livePr.isDraft,
+        isInMergeQueue: liveDetails?.isInMergeQueue ?? livePr.isInMergeQueue ?? false,
+        mergeQueue: liveDetails?.mergeQueue ?? livePr.mergeQueue,
+        mergeQueueRemoval: liveDetails?.mergeQueueRemoval,
+        checksStatus: combineChecksStatus(
+          aggregatePrChecksStatus(liveDetails?.checks),
+          livePr.checksStatus,
+        ),
+        checksPassed: checksTotal !== undefined ? checksSummary?.passed : undefined,
+        checksTotal,
+        checksTone: checksTotal !== undefined ? checksSummary?.tone : undefined,
+        reviewDecision: livePr.reviewDecision,
+        mergeable: livePr.mergeable,
+        mergeStateStatus: livePr.mergeStateStatus,
+        stack:
+          livePr.stack && livePr.stack.size > 1
+            ? { position: livePr.stack.position, size: livePr.stack.size }
+            : undefined,
+        additions: liveDetails?.additions,
+        deletions: liveDetails?.deletions,
+        ...(liveSource ? { source: liveSource } : {}),
+        ...(liveHeadSha ? { headSha: liveHeadSha } : {}),
+        canUnlink: false,
+      };
+      if (isPrActive(liveItem.state)) {
+        pullRequests.unshift(liveItem);
+      } else {
+        pullRequests.push(liveItem);
+      }
+    }
   }
   return {
     thread: selectedThread,

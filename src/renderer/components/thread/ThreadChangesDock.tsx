@@ -1,21 +1,40 @@
 import { useState } from "react";
-import { Button, ButtonGroup, Dropdown, Label } from "@heroui/react";
-import { ChevronDown, ChevronRight, FileDiff, Link2 } from "lucide-react";
+import { Button, ButtonGroup, Dropdown, Label, Separator } from "@heroui/react";
+import { ChevronDown, ChevronRight, FileDiff } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { ThreadPullRequestLink } from "@/shared/contracts";
+import type {
+  GitStatusResult,
+  PrData,
+  Project,
+  Thread,
+  ThreadPullRequestLink,
+} from "@/shared/contracts";
+import { buildWorktreeLocation } from "@/shared/worktree";
+import { refreshGitStatusForWorktree } from "@/renderer/actions/gitCommandRunner";
 import { showGitReviewPanel } from "@/renderer/actions/panelActions";
 import { linkThreadPullRequest, unlinkThreadPullRequest } from "@/renderer/actions/threadPrActions";
-import { DiffStat } from "@/renderer/components/common";
+import {
+  executeThreadPrAction,
+  repositoriesMatch,
+  resolveMatchingForgeSource,
+  resolveThreadPrCapabilities,
+  useProjectForgeRepository,
+  type ThreadPrControlAction,
+  type ThreadPrControlActionKind,
+} from "@/renderer/actions/threadPrControlActions";
+import { readBridge } from "@/renderer/bridge";
+import { DiffStat, PixelLoader } from "@/renderer/components/common";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { useLinkablePullRequests } from "@/renderer/hooks/useLinkablePullRequests";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
-import { resolvePrKey } from "@/renderer/state/gitSelectors";
+import { resolvePrKey, useCommitsAhead } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { refreshPrAfterForgeActivity } from "@/renderer/state/gitRefresh";
+import { useHostSetting } from "@/renderer/state/pairedHostSettings";
 import { useProject, useThread } from "@/renderer/state/useThread";
-import { reviewClient } from "@/renderer/utils/forgeReviews";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 import { isPrVisible, getPrStatusTone } from "@/renderer/utils/prStatus";
+import { ActionPhaseLabel } from "@/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ActionPhaseLabel";
 import { LinkPrModal } from "@/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal";
 import { useThreadPullRequests, type ThreadWorkspacePullRequestItem } from "./ThreadDetailsDocks";
 import { ThreadPrRow } from "./ThreadPrRow";
@@ -25,25 +44,31 @@ import {
   ThreadDockHeader,
   ThreadDockSection,
 } from "./ThreadDockUI";
+import { useThreadChangesQuickActions } from "./useThreadChangesQuickActions";
 import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
 const COLLAPSED_PR_LIMIT = 4;
 
-function useThreadChangesTotals(
+function hasCheckoutGitActivity(status: GitStatusResult | undefined): boolean {
+  if (!status) return false;
+  return (
+    status.totalInsertions > 0 ||
+    status.totalDeletions > 0 ||
+    status.staged.length > 0 ||
+    status.unstaged.length > 0 ||
+    status.ahead > 0 ||
+    status.behind > 0
+  );
+}
+
+function useCheckoutStatus(
   projectId: string | undefined,
   worktreePath: string | undefined,
-): { insertions: number; deletions: number } {
-  const insertions = useGitStore((state) => {
-    if (!projectId) return 0;
-    const status = worktreePath ? state.worktreeStatuses[worktreePath] : state.statuses[projectId];
-    return status?.totalInsertions ?? 0;
+): GitStatusResult | undefined {
+  return useGitStore((state) => {
+    if (!projectId) return undefined;
+    return worktreePath ? state.worktreeStatuses[worktreePath] : state.statuses[projectId];
   });
-  const deletions = useGitStore((state) => {
-    if (!projectId) return 0;
-    const status = worktreePath ? state.worktreeStatuses[worktreePath] : state.statuses[projectId];
-    return status?.totalDeletions ?? 0;
-  });
-  return { insertions, deletions };
 }
 
 export function useHasThreadChangesDock(threadId: string): boolean {
@@ -51,40 +76,58 @@ export function useHasThreadChangesDock(threadId: string): boolean {
   const project = useProject(thread?.projectId);
   const projectId = thread?.projectId;
   const worktreePath = thread?.worktreePath;
-  const { insertions, deletions } = useThreadChangesTotals(projectId, worktreePath);
+  const status = useCheckoutStatus(projectId, worktreePath);
+  const commitsAhead = useCommitsAhead(
+    projectId ? resolvePrKey(projectId, worktreePath) : undefined,
+  );
   const livePrState = useGitStore((state) =>
     projectId ? state.prData[resolvePrKey(projectId, worktreePath)]?.state : undefined,
   );
   if (!project) return false;
-  if (insertions > 0 || deletions > 0) return true;
+  if (hasCheckoutGitActivity(status) || commitsAhead > 0) return true;
   if ((thread?.pullRequests?.length ?? 0) > 0) return true;
   return isPrVisible(livePrState, Boolean(worktreePath));
 }
 
-/**
- * Standalone right-panel `Changes` dock block: shows workspace diff totals with
- * an `Open Git` split action, followed by linked and branch
- * pull requests with queue position, stack chip, check ratio, ejection alerts,
- * and whole-row right-click actions.
- */
-export function ThreadChangesDock({ threadId }: { threadId: string }) {
+function ThreadChangesExpandedContent(props: {
+  threadId: string;
+  thread: Thread | undefined;
+  project: Project;
+  projectId: string;
+  worktreePath: string | undefined;
+  branch: string | undefined;
+  livePr: PrData | null | undefined;
+  pullRequests: readonly ThreadWorkspacePullRequestItem[];
+  status: GitStatusResult | undefined;
+  insertions: number;
+  deletions: number;
+  hasChanges: boolean;
+}) {
+  const {
+    threadId,
+    thread,
+    project,
+    projectId,
+    worktreePath,
+    branch,
+    livePr,
+    pullRequests,
+    status,
+    insertions,
+    deletions,
+    hasChanges,
+  } = props;
   const { t } = useLingui();
-  const [collapsed, setCollapsed] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [linkPrModalOpen, setLinkPrModalOpen] = useState(false);
+  const [observedMergeQueueProjectId, setObservedMergeQueueProjectId] = useState<string | null>(
+    null,
+  );
   const { setScrollContainer, scrollFadeStyle } = useScrollFade({ maxFadePx: 18 });
 
-  const { thread, project, projectId, worktreePath, livePr, pullRequests } =
-    useThreadPullRequests(threadId);
-  const { insertions, deletions } = useThreadChangesTotals(projectId, worktreePath);
-  const ghAvailable = useGitStore((state) =>
-    projectId ? (state.ghAvailable[projectId] ?? false) : false,
-  );
-  const remotePlatform = useGitStore((state) => {
-    if (!projectId) return undefined;
-    const status = worktreePath ? state.worktreeStatuses[worktreePath] : state.statuses[projectId];
-    return status?.remoteInfo?.platform;
-  });
+  const ghAvailable = useGitStore((state) => state.ghAvailable[projectId] ?? false);
+  const remoteInfo = status?.remoteInfo;
+  const remotePlatform = remoteInfo?.platform;
   const supportsReviews =
     remotePlatform === undefined ||
     remotePlatform === "github" ||
@@ -92,30 +135,35 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
     remotePlatform === "bitbucket" ||
     livePr?.source !== undefined;
   const activePrSource = livePr?.source;
+  const hasKnownSource =
+    Boolean(activePrSource) || pullRequests.some((item) => item.source !== undefined);
+  const projectForgeSource = useProjectForgeRepository(
+    project.location,
+    Boolean(supportsReviews && pullRequests.length > 0 && !hasKnownSource),
+  );
+  const projectRepository =
+    activePrSource?.repository ??
+    projectForgeSource?.repository ??
+    (remoteInfo?.owner && remoteInfo?.repo ? `${remoteInfo.owner}/${remoteInfo.repo}` : undefined);
+  const preferredMergeMethod = useHostSetting(project.location.remoteServerId, "prMergeMethod");
   const supportsMergeQueue =
     activePrSource?.capabilities.mergeQueue ??
-    pullRequests.some((item) => item.isInMergeQueue || item.mergeQueue !== undefined);
+    projectForgeSource?.capabilities.mergeQueue ??
+    (observedMergeQueueProjectId === projectId ||
+      pullRequests.some(
+        (item) =>
+          item.isInMergeQueue ||
+          item.mergeQueue !== undefined ||
+          item.mergeQueueRemoval !== undefined,
+      ));
 
   const linkable = useLinkablePullRequests(
     project,
     linkPrModalOpen && supportsReviews && ghAvailable,
   );
 
-  if (!project || !projectId) return null;
-  const hasChanges = insertions > 0 || deletions > 0;
-  if (!hasChanges && pullRequests.length === 0) return null;
-
-  const hasPrOverflow = pullRequests.length > COLLAPSED_PR_LIMIT;
-  const visiblePrs =
-    showMore || !hasPrOverflow ? pullRequests : pullRequests.slice(0, COLLAPSED_PR_LIMIT);
-  const primaryPr = pullRequests[0];
-  const label = t`Changes`;
-  const linkedNumbers = new Set(pullRequests.map((item) => item.number));
-  const defaultRepo =
-    activePrSource?.repository ?? pullRequests.find((item) => item.repository)?.repository;
-
   function openGitPanel() {
-    showGitReviewPanel(projectId!, worktreePath, threadId);
+    showGitReviewPanel(projectId, worktreePath, threadId);
   }
 
   function openPullRequest(item: ThreadWorkspacePullRequestItem) {
@@ -126,13 +174,354 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
     if (item.url) openExternalWithFeedback(item.url);
   }
 
-  function refreshGitBranch(action: "enqueue" | "dequeue") {
+  function refreshGitBranch(action: ThreadPrControlActionKind | "refresh") {
     refreshPrAfterForgeActivity({
-      projectId: projectId!,
+      projectId,
       ...(worktreePath ? { worktreePath } : {}),
       action,
     });
   }
+
+  function refreshCheckoutAndPr() {
+    refreshGitBranch("refresh");
+    const bridge = readBridge();
+    if (worktreePath) {
+      if (typeof bridge.getGitStatus === "function") {
+        void refreshGitStatusForWorktree(
+          buildWorktreeLocation(project.location, worktreePath),
+          worktreePath,
+        ).catch(() => undefined);
+      }
+      return;
+    }
+    if (typeof bridge.getGitStatus === "function") {
+      void bridge
+        .getGitStatus({ projectLocation: project.location })
+        .then((nextStatus) => useGitStore.getState().setStatus(projectId, nextStatus))
+        .catch(() => undefined);
+    }
+  }
+
+  function runPullRequestAction(
+    item: ThreadWorkspacePullRequestItem,
+    action: ThreadPrControlAction,
+  ) {
+    if (action.kind === "dequeue" || action.kind === "enqueue") {
+      setObservedMergeQueueProjectId(projectId);
+    }
+    const itemSource =
+      item.projectId === projectId
+        ? resolveMatchingForgeSource(
+            item.repository,
+            item.source,
+            activePrSource,
+            projectForgeSource,
+          )
+        : undefined;
+    return executeThreadPrAction({
+      projectId,
+      projectLocation: project.location,
+      prNumber: item.number,
+      repository: item.repository,
+      ...(projectRepository ? { projectRepository } : {}),
+      prKey: resolvePrKey(projectId, worktreePath),
+      ...(item.headSha ? { headSha: item.headSha } : {}),
+      ...(itemSource ? { source: itemSource } : {}),
+      action,
+      onAfterAction: refreshGitBranch,
+    });
+  }
+
+  const quickActions = useThreadChangesQuickActions({
+    threadId,
+    thread,
+    project,
+    projectId,
+    worktreePath,
+    branch,
+    livePr,
+    pullRequests,
+    supportsReviews,
+    ghAvailable,
+    projectForgeSource,
+    projectRepository,
+    insertions,
+    deletions,
+    onOpenGit: openGitPanel,
+    onOpenPr: openPullRequest,
+    onRunPrAction: runPullRequestAction,
+    onLinkPr: () => setLinkPrModalOpen(true),
+    onRefreshGit: refreshCheckoutAndPr,
+  });
+
+  const hasPrOverflow = pullRequests.length > COLLAPSED_PR_LIMIT;
+  const visiblePrs =
+    showMore || !hasPrOverflow ? pullRequests : pullRequests.slice(0, COLLAPSED_PR_LIMIT);
+  const linkedNumbers = new Set(pullRequests.map((item) => item.number));
+  const defaultRepo = projectRepository ?? pullRequests.find((item) => item.repository)?.repository;
+  const distinctRepos = new Set(
+    pullRequests.map((item) => item.repository.trim().toLowerCase()).filter(Boolean),
+  );
+  const showRepoOnRows =
+    distinctRepos.size > 1 ||
+    (Boolean(projectRepository) &&
+      pullRequests.some(
+        (item) => item.repository && !repositoriesMatch(item.repository, projectRepository),
+      ));
+
+  return (
+    <>
+      <ThreadDockBody padding="compact" className="min-w-0">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={openGitPanel}
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-3xl px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--row-hover)] focus-visible:bg-[var(--row-hover)] focus-visible:outline-none"
+          >
+            <FileDiff className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+            <span className="truncate font-medium text-foreground">{project.name}</span>
+            {hasChanges ? (
+              <DiffStat
+                className="ml-0.5 flex shrink-0 items-center gap-1 text-[11px] font-medium tabular-nums"
+                insertions={insertions}
+                deletions={deletions}
+              />
+            ) : null}
+          </button>
+          {quickActions.menuItems.length > 0 ? (
+            <ButtonGroup className="shrink-0">
+              <Button
+                size="sm"
+                variant="tertiary"
+                className="h-6 min-w-0 gap-1 px-2 text-[11px] font-medium"
+                isDisabled={quickActions.isBusy}
+                onPress={quickActions.primary.onPress}
+              >
+                {quickActions.isBusy ? (
+                  <>
+                    <PixelLoader size="xxs" />
+                    {quickActions.actionPhase ? (
+                      <ActionPhaseLabel phase={quickActions.actionPhase} />
+                    ) : (
+                      quickActions.primary.label
+                    )}
+                  </>
+                ) : (
+                  quickActions.primary.label
+                )}
+              </Button>
+              <Dropdown>
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="tertiary"
+                  className="h-6 w-6 min-w-6"
+                  isDisabled={quickActions.isBusy}
+                  aria-label={t`More actions`}
+                >
+                  <ButtonGroup.Separator />
+                  <ChevronDown className="size-3" />
+                </Button>
+                <Dropdown.Popover placement="bottom end">
+                  <Dropdown.Menu
+                    aria-label={t`More actions`}
+                    onAction={(key) => {
+                      const chosen = quickActions.menuItems.find(
+                        (entry) => !("type" in entry) && entry.id === String(key),
+                      );
+                      if (chosen && !("type" in chosen)) chosen.onPress();
+                    }}
+                  >
+                    {quickActions.menuItems.map((entry) =>
+                      "type" in entry ? (
+                        <Separator key={entry.id} />
+                      ) : (
+                        <Dropdown.Item
+                          key={entry.id}
+                          id={entry.id}
+                          textValue={entry.label}
+                          {...(entry.variant === "danger" ? { variant: "danger" as const } : {})}
+                        >
+                          {entry.icon}
+                          <Label>{entry.label}</Label>
+                        </Dropdown.Item>
+                      ),
+                    )}
+                  </Dropdown.Menu>
+                </Dropdown.Popover>
+              </Dropdown>
+            </ButtonGroup>
+          ) : (
+            <Button
+              size="sm"
+              variant="tertiary"
+              className="h-6 shrink-0 px-2 text-[11px] font-medium"
+              isDisabled={quickActions.isBusy}
+              onPress={quickActions.primary.onPress}
+            >
+              {quickActions.primary.label}
+            </Button>
+          )}
+        </div>
+
+        {pullRequests.length > 0 ? (
+          <div className="mt-1.5">
+            <div
+              ref={showMore ? setScrollContainer : undefined}
+              style={showMore ? scrollFadeStyle : undefined}
+              className={
+                showMore
+                  ? "flex max-h-64 flex-col gap-0.5 overflow-y-auto overflow-x-hidden"
+                  : "flex flex-col gap-0.5"
+              }
+            >
+              {visiblePrs.map((item) => {
+                const canControlRow =
+                  item.projectId === projectId &&
+                  repositoriesMatch(item.repository, projectRepository);
+                const itemSource = canControlRow
+                  ? resolveMatchingForgeSource(
+                      item.repository,
+                      item.source,
+                      activePrSource,
+                      projectForgeSource,
+                    )
+                  : undefined;
+                const caps = resolveThreadPrCapabilities(itemSource);
+                const rowSupportsMergeQueue = itemSource
+                  ? caps.supportsMergeQueue
+                  : Boolean(supportsMergeQueue);
+                const runItemAction = (action: ThreadPrControlAction) =>
+                  runPullRequestAction(item, action);
+                return (
+                  <ThreadPrRow
+                    key={`${item.projectId}:${item.repository}#${item.number}`}
+                    item={item}
+                    currentProjectId={projectId}
+                    currentRepository={projectRepository}
+                    showRepository={showRepoOnRows}
+                    supportsMergeQueue={rowSupportsMergeQueue}
+                    mergeMethods={caps.mergeMethods}
+                    preferredMergeMethod={preferredMergeMethod}
+                    showStatusWhenNoDiff
+                    showChecksRatio
+                    onOpen={() => openPullRequest(item)}
+                    onMarkReady={
+                      canControlRow && caps.canMarkReady
+                        ? () => runItemAction({ kind: "ready" })
+                        : undefined
+                    }
+                    onConvertToDraft={
+                      canControlRow && caps.canConvertToDraft
+                        ? () => runItemAction({ kind: "draft" })
+                        : undefined
+                    }
+                    onClose={canControlRow ? () => runItemAction({ kind: "close" }) : undefined}
+                    onReopen={
+                      canControlRow && caps.canReopen
+                        ? () => runItemAction({ kind: "reopen" })
+                        : undefined
+                    }
+                    onUpdateBranch={
+                      canControlRow && caps.canUpdateBranch
+                        ? () =>
+                            runItemAction({
+                              kind: "update-branch",
+                              rebase: caps.updateBranchWithRebase,
+                            })
+                        : undefined
+                    }
+                    onMerge={
+                      canControlRow && caps.mergeMethods.length > 0
+                        ? (method) => runItemAction({ kind: "merge", method })
+                        : undefined
+                    }
+                    onEnqueue={canControlRow ? () => runItemAction({ kind: "enqueue" }) : undefined}
+                    onDequeue={canControlRow ? () => runItemAction({ kind: "dequeue" }) : undefined}
+                    onUnlink={
+                      item.canUnlink
+                        ? () =>
+                            unlinkThreadPullRequest({
+                              threadId,
+                              projectId: item.projectId,
+                              repository: item.repository,
+                              prNumber: item.number,
+                            })
+                        : undefined
+                    }
+                  />
+                );
+              })}
+            </div>
+            {hasPrOverflow ? (
+              <button
+                type="button"
+                onClick={() => setShowMore((prev) => !prev)}
+                className="mt-1 flex w-full cursor-pointer items-center gap-1 rounded-3xl px-2 py-1 text-left text-[11px] font-medium text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+              >
+                <ChevronRight
+                  aria-hidden="true"
+                  className={`size-3 shrink-0 transition-transform ${showMore ? "rotate-90" : ""}`}
+                />
+                {showMore ? (
+                  <Trans>Show less</Trans>
+                ) : (
+                  <>
+                    <Trans>Show more</Trans>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{pullRequests.length - COLLAPSED_PR_LIMIT}</span>
+                  </>
+                )}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </ThreadDockBody>
+
+      {thread && linkPrModalOpen ? (
+        <LinkPrModal
+          isOpen={linkPrModalOpen}
+          onOpenChange={setLinkPrModalOpen}
+          project={project}
+          repository={defaultRepo}
+          linkable={linkable}
+          linkedNumbers={linkedNumbers}
+          onLink={async (link: ThreadPullRequestLink) => {
+            await linkThreadPullRequest(thread.id, link);
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Standalone right-panel `Changes` dock block: shows workspace diff totals with
+ * a contextual next-action split button (commit, push, create PR, PR controls,
+ * or opt-in `Open Git`), followed by linked and branch pull requests with
+ * queue position, stack chip, check ratio, ejection alerts, and right-click controls.
+ */
+export function ThreadChangesDock({ threadId }: { threadId: string }) {
+  const { t } = useLingui();
+  const [collapsed, setCollapsed] = useState(false);
+
+  const { thread, project, projectId, worktreePath, branch, livePr, pullRequests } =
+    useThreadPullRequests(threadId);
+  const status = useCheckoutStatus(projectId, worktreePath);
+  const commitsAhead = useCommitsAhead(
+    projectId ? resolvePrKey(projectId, worktreePath) : undefined,
+  );
+
+  if (!project || !projectId) return null;
+  const insertions = status?.totalInsertions ?? 0;
+  const deletions = status?.totalDeletions ?? 0;
+  const hasChanges = insertions > 0 || deletions > 0;
+  if (!hasCheckoutGitActivity(status) && commitsAhead === 0 && pullRequests.length === 0) {
+    return null;
+  }
+
+  const primaryPr = pullRequests[0];
+  const label = t`Changes`;
 
   return (
     <ThreadDockSection placement="right" collapsed={collapsed} ariaLabel={label}>
@@ -179,162 +568,19 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
       </ThreadDockHeader>
 
       {!collapsed ? (
-        <ThreadDockBody padding="compact" className="min-w-0">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={openGitPanel}
-              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-3xl px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--row-hover)] focus-visible:bg-[var(--row-hover)] focus-visible:outline-none"
-            >
-              <FileDiff className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
-              <span className="truncate font-medium text-foreground">{project.name}</span>
-              {hasChanges ? (
-                <DiffStat
-                  className="ml-0.5 flex shrink-0 items-center gap-1 text-[11px] font-medium tabular-nums"
-                  insertions={insertions}
-                  deletions={deletions}
-                />
-              ) : null}
-            </button>
-            {supportsReviews && ghAvailable && thread ? (
-              <ButtonGroup className="shrink-0">
-                <Button
-                  size="sm"
-                  variant="tertiary"
-                  className="h-6 min-w-0 px-2 text-[11px] font-medium"
-                  onPress={openGitPanel}
-                >
-                  <Trans>Open Git</Trans>
-                </Button>
-                <Dropdown>
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="tertiary"
-                    className="h-6 w-6 min-w-6"
-                    aria-label={t`More pull request options`}
-                  >
-                    <ButtonGroup.Separator />
-                    <ChevronDown className="size-3" />
-                  </Button>
-                  <Dropdown.Popover placement="bottom end">
-                    <Dropdown.Menu
-                      aria-label={t`Pull request options`}
-                      onAction={(key) => {
-                        if (key === "link-pr") setLinkPrModalOpen(true);
-                      }}
-                    >
-                      <Dropdown.Item id="link-pr" textValue={t`Link PR…`}>
-                        <Link2 className="size-3.5" />
-                        <Label>
-                          <Trans>Link PR…</Trans>
-                        </Label>
-                      </Dropdown.Item>
-                    </Dropdown.Menu>
-                  </Dropdown.Popover>
-                </Dropdown>
-              </ButtonGroup>
-            ) : (
-              <Button
-                size="sm"
-                variant="tertiary"
-                className="h-6 shrink-0 px-2 text-[11px] font-medium"
-                onPress={openGitPanel}
-              >
-                <Trans>Open Git</Trans>
-              </Button>
-            )}
-          </div>
-
-          {pullRequests.length > 0 ? (
-            <div className="mt-1.5">
-              <div
-                ref={showMore ? setScrollContainer : undefined}
-                style={showMore ? scrollFadeStyle : undefined}
-                className={
-                  showMore
-                    ? "flex max-h-64 flex-col gap-0.5 overflow-y-auto overflow-x-hidden"
-                    : "flex flex-col gap-0.5"
-                }
-              >
-                {visiblePrs.map((item) => (
-                  <ThreadPrRow
-                    key={`${item.projectId}:${item.repository}#${item.number}`}
-                    item={item}
-                    currentProjectId={projectId}
-                    supportsMergeQueue={Boolean(supportsMergeQueue)}
-                    showStatusWhenNoDiff
-                    showChecksRatio
-                    onOpen={() => openPullRequest(item)}
-                    onEnqueue={() =>
-                      reviewClient(activePrSource)
-                        .enqueue({
-                          projectLocation: project.location,
-                          prNumber: item.number,
-                        })
-                        .then(() => refreshGitBranch("enqueue"))
-                    }
-                    onDequeue={() =>
-                      reviewClient(activePrSource)
-                        .dequeue({
-                          projectLocation: project.location,
-                          prNumber: item.number,
-                        })
-                        .then(() => refreshGitBranch("dequeue"))
-                    }
-                    onUnlink={
-                      item.canUnlink
-                        ? () =>
-                            unlinkThreadPullRequest({
-                              threadId,
-                              projectId: item.projectId,
-                              repository: item.repository,
-                              prNumber: item.number,
-                            })
-                        : undefined
-                    }
-                  />
-                ))}
-              </div>
-              {hasPrOverflow ? (
-                <button
-                  type="button"
-                  onClick={() => setShowMore((prev) => !prev)}
-                  className="mt-1 flex w-full cursor-pointer items-center gap-1 rounded-3xl px-2 py-1 text-left text-[11px] font-medium text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
-                >
-                  <ChevronRight
-                    aria-hidden="true"
-                    className={`size-3 shrink-0 transition-transform ${showMore ? "rotate-90" : ""}`}
-                  />
-                  {showMore ? (
-                    <Trans>Show less</Trans>
-                  ) : (
-                    <>
-                      <Trans>Show more</Trans>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">
-                        {pullRequests.length - COLLAPSED_PR_LIMIT}
-                      </span>
-                    </>
-                  )}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-        </ThreadDockBody>
-      ) : null}
-
-      {thread && linkPrModalOpen ? (
-        <LinkPrModal
-          isOpen={linkPrModalOpen}
-          onOpenChange={setLinkPrModalOpen}
+        <ThreadChangesExpandedContent
+          threadId={threadId}
+          thread={thread}
           project={project}
-          repository={defaultRepo}
-          linkable={linkable}
-          linkedNumbers={linkedNumbers}
-          onLink={async (link: ThreadPullRequestLink) => {
-            await linkThreadPullRequest(thread.id, link);
-          }}
+          projectId={projectId}
+          worktreePath={worktreePath}
+          branch={branch}
+          livePr={livePr}
+          pullRequests={pullRequests}
+          status={status}
+          insertions={insertions}
+          deletions={deletions}
+          hasChanges={hasChanges}
         />
       ) : null}
     </ThreadDockSection>
