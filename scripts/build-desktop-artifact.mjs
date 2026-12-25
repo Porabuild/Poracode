@@ -322,6 +322,22 @@ export function copyDesktopResources(resources, destination) {
   });
 }
 
+// Sizes the freedesktop hicolor theme declares. Desktops ignore an icon in any
+// other size folder and show a generic one in the dock and app menu.
+export const LINUX_ICON_SIZES = [16, 24, 32, 48, 64, 128, 256, 512];
+
+/** Render `source` at every Linux theme size, named the way electron-builder reads them. */
+export async function writeLinuxIcons(source, outputDir) {
+  const { default: sharp } = await import("sharp");
+  mkdirSync(outputDir, { recursive: true });
+  for (const size of LINUX_ICON_SIZES) {
+    await sharp(source)
+      .resize(size, size)
+      .png()
+      .toFile(join(outputDir, `${size}x${size}.png`));
+  }
+}
+
 function copyPackagedDist(stageRoot) {
   const stageDistRoot = join(stageRoot, "dist");
   mkdirSync(stageDistRoot, { recursive: true });
@@ -515,6 +531,10 @@ async function main() {
     // 3. Copy build artifacts.
     copyPackagedDist(stageRoot);
     copyDir(resolve(repoRoot, "build"), join(stageRoot, "build"));
+    if (platform === "linux") {
+      const source = channel === "nightly" ? "icon-nightly.png" : "icon.png";
+      await writeLinuxIcons(join(stageRoot, "build", source), join(stageRoot, "build/linux-icons"));
+    }
     copyDesktopResources(resolve(repoRoot, "resources"), join(stageRoot, "resources"));
     verifyRuntimeResources(runtimeClosure.resources, {
       agentPlugins: { path: join(stageRoot, "resources/agent-plugins"), layout: "staged" },
@@ -888,7 +908,7 @@ ${archListYaml("linux")}
     - target: pacman
       arch:
 ${archListYaml("linux")}
-  icon: build/icon${iconSuffix}.png
+  icon: build/linux-icons
   category: Development
   maintainer: Porabuild <${supportEmail}>
   artifactName: Poracode-\${version}-\${arch}.\${ext}
