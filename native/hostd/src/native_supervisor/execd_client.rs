@@ -61,7 +61,8 @@ pub const MAX_EXECD_INPUT_CHUNK_BYTES: usize = 48 * 1024;
 
 const MAX_EXECD_COMMANDS: usize = 4096;
 const MAX_EXECD_QUEUED_BYTES: usize = 16 * 1024 * 1024;
-const MAX_EXECD_EXECUTION_INPUT_BYTES: usize = 4 * 1024 * 1024;
+/// Unread input one execution may hold. The executor enforces the same limit.
+pub(super) const MAX_EXECD_EXECUTION_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const FRAME_LIMIT: FrameLimit = FrameLimit::new(MAX_EXECD_FRAME_BYTES);
 const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(20);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1687,7 +1688,8 @@ impl ExecdManagedExecution {
                 .checked_add(1)
                 .ok_or("Executor input sequence exhausted.")?;
         }
-        self.client.enqueue(batch, Some(&self.input_budget))?;
+        self.client
+            .enqueue(batch, Some((&self.input_budget, data.len())))?;
         *next = sequence;
         Ok(())
     }

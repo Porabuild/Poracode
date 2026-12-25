@@ -29,7 +29,9 @@ impl ExecdConnection {
     pub(super) fn enqueue(
         &self,
         bytes: Vec<u8>,
-        input: Option<&Arc<Semaphore>>,
+        // The execution's budget and the bytes its process will read, which is
+        // what the executor counts, not the larger encoded frames.
+        input: Option<(&Arc<Semaphore>, usize)>,
     ) -> Result<(), String> {
         let guard = lock_unpoisoned(&self.cmd_tx);
         if self.failed.load(Ordering::Acquire) {
@@ -45,15 +47,15 @@ impl ExecdConnection {
         {
             return Err(FULL.to_owned());
         }
-        let size = u32::try_from(bytes.len()).map_err(|_| FULL)?;
-        let reserve = |budget: &Arc<Semaphore>| {
+        let reserve = |(budget, size): (&Arc<Semaphore>, usize)| {
+            let size = u32::try_from(size).map_err(|_| FULL)?;
             Arc::clone(budget)
                 .try_acquire_many_owned(size)
                 .map_err(|_| FULL)
         };
         let command = IoCommand {
             _input: input.map(reserve).transpose()?,
-            _total: reserve(&self.queue_budget)?,
+            _total: reserve((&self.queue_budget, bytes.len()))?,
             bytes: bytes.into_boxed_slice(),
         };
         tx.try_send(command).map_err(|error| match error {
@@ -136,6 +138,18 @@ mod tests {
         }
         assert_eq!(pairs, 16);
         assert_eq!(next, 1 + 16 * 22);
+    }
+
+    #[test]
+    fn one_write_can_fill_the_whole_input_limit() {
+        let (conn, mut rx) = managed_test_connection();
+        let execution = managed_test_execution(&conn, 1);
+        execution
+            .write_input(&vec![0; MAX_EXECD_EXECUTION_INPUT_BYTES])
+            .unwrap();
+        assert!(execution.write_input(b"x").is_err());
+        drop(rx.try_recv().unwrap());
+        execution.write_input(b"x").unwrap();
     }
 
     #[test]

@@ -8,10 +8,15 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use poracode_supervisor::{ContentBlock, PromptCapabilities, ResourceContents};
 use serde_json::{Value, json};
 
+use crate::events::serialized_json_len;
+
+use super::super::execd_client::MAX_EXECD_EXECUTION_INPUT_BYTES;
 use super::super::wsl_launch::WslTarget;
 
-/// Most file bytes one prompt carries inline. Anything past it is linked.
-const INLINE_MAX_BYTES: u64 = 20 * 1024 * 1024;
+/// Most encoded bytes one prompt carries, files and text together. A file past
+/// it is linked: the executor refuses a larger message and the turn fails. The
+/// rest of the limit is for the request around the files.
+const INLINE_MAX_BYTES: usize = MAX_EXECD_EXECUTION_INPUT_BYTES - 256 * 1024;
 
 /// The files a message refers to, followed by its text.
 pub(super) fn prompt_blocks(
@@ -21,7 +26,7 @@ pub(super) fn prompt_blocks(
     wsl: Option<&WslTarget>,
     capabilities: &PromptCapabilities,
 ) -> Vec<ContentBlock> {
-    let mut budget = INLINE_MAX_BYTES;
+    let mut budget = INLINE_MAX_BYTES.saturating_sub(serialized_json_len(prompt));
     let mut blocks: Vec<_> = segments
         .and_then(Value::as_array)
         .into_iter()
@@ -74,7 +79,7 @@ fn file_block(
     cwd: &str,
     wsl: Option<&WslTarget>,
     capabilities: &PromptCapabilities,
-    budget: &mut u64,
+    budget: &mut usize,
 ) -> Option<ContentBlock> {
     let kind = segment["kind"].as_str()?;
     if !matches!(kind, "attachment" | "file") {
@@ -111,24 +116,25 @@ fn file_block(
     let readable = kind == "attachment" || is_within(&on_host(cwd), &host);
     if inline
         && readable
-        && let Some(bytes) = read_within_budget(Path::new(&host), budget)
+        && let Some(content) = read_within_budget(Path::new(&host), !(image || audio), budget)
     {
         let mime_type = mime.to_owned();
         return Some(if image {
             ContentBlock::Image {
-                data: BASE64.encode(bytes),
+                data: content.data,
                 mime_type,
                 uri: None,
             }
         } else if audio {
             ContentBlock::Audio {
-                data: BASE64.encode(bytes),
+                data: content.data,
                 mime_type,
             }
         } else {
-            let (text, blob) = match String::from_utf8(bytes) {
-                Ok(text) => (Some(text), None),
-                Err(binary) => (None, Some(BASE64.encode(binary.into_bytes()))),
+            let (text, blob) = if content.is_text {
+                (Some(content.data), None)
+            } else {
+                (None, Some(content.data))
             };
             ContentBlock::Resource {
                 resource: ResourceContents {
@@ -150,15 +156,33 @@ fn file_block(
     })
 }
 
-fn read_within_budget(path: &Path, budget: &mut u64) -> Option<Vec<u8>> {
+struct InlineContent {
+    /// The file's text, or its bytes in base64.
+    data: String,
+    is_text: bool,
+}
+
+/// A file as the prompt carries it, when its encoded size fits the budget.
+fn read_within_budget(path: &Path, allow_text: bool, budget: &mut usize) -> Option<InlineContent> {
     let file = std::fs::File::open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut bytes = Vec::new();
-    file.take(*budget + 1).read_to_end(&mut bytes).ok()?;
-    *budget = budget.checked_sub(bytes.len() as u64)?;
-    Some(bytes)
+    file.take(*budget as u64 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > *budget {
+        return None;
+    }
+    let (data, is_text) = if allow_text {
+        match String::from_utf8(bytes) {
+            Ok(text) => (text, true),
+            Err(binary) => (BASE64.encode(binary.into_bytes()), false),
+        }
+    } else {
+        (BASE64.encode(bytes), false)
+    };
+    *budget = budget.checked_sub(serialized_json_len(&data))?;
+    Some(InlineContent { data, is_text })
 }
 
 fn is_within(root: &str, path: &str) -> bool {
@@ -210,6 +234,9 @@ pub(super) fn mime_for(path: &str) -> &'static str {
         Some("ogg") => "audio/ogg",
         Some("m4a") => "audio/mp4",
         Some("flac") => "audio/flac",
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
         Some("pdf") => "application/pdf",
         Some("json") => "application/json",
         Some("md") => "text/markdown",
@@ -274,6 +301,65 @@ mod tests {
         assert_eq!(linked[0]["type"], "resource_link");
         assert_eq!(linked[0]["name"], "shot.png");
         assert_eq!(linked[1]["type"], "resource_link");
+    }
+
+    #[test]
+    fn files_the_executor_would_refuse_are_linked() {
+        let dir = tempfile::tempdir().unwrap();
+        // Under the limit as raw bytes, over it once encoded.
+        let raw = INLINE_MAX_BYTES * 4 / 5;
+        std::fs::write(dir.path().join("clip.mp4"), vec![0xff; raw]).unwrap();
+        std::fs::write(dir.path().join("lines.txt"), vec![b'\n'; raw]).unwrap();
+        std::fs::write(dir.path().join("huge.png"), vec![0xff; 7_000_000]).unwrap();
+        std::fs::write(
+            dir.path().join("fits.png"),
+            vec![0xff; INLINE_MAX_BYTES / 2],
+        )
+        .unwrap();
+        let segments = json!([
+            {"kind":"attachment", "path":"clip.mp4"},
+            {"kind":"attachment", "path":"lines.txt"},
+            {"kind":"attachment", "path":"huge.png"},
+            {"kind":"attachment", "path":"fits.png"},
+            {"kind":"attachment", "path":"fits.png"},
+        ]);
+
+        let sent = wire(&prompt_blocks(
+            "watch",
+            Some(&segments),
+            dir.path().to_str().unwrap(),
+            None,
+            &capabilities(true),
+        ));
+        assert_eq!(sent[0]["type"], "resource_link");
+        assert_eq!(sent[0]["mimeType"], "video/mp4");
+        assert_eq!(sent[1]["type"], "resource_link");
+        assert_eq!(sent[2]["type"], "resource_link");
+        assert_eq!(sent[3]["type"], "image");
+        assert_eq!(sent[4]["type"], "resource_link");
+        assert!(sent.to_string().len() < MAX_EXECD_EXECUTION_INPUT_BYTES);
+    }
+
+    #[test]
+    fn a_long_message_leaves_less_room_for_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("shot.png"),
+            vec![0xff; INLINE_MAX_BYTES / 2],
+        )
+        .unwrap();
+        let segments = json!([{"kind":"attachment", "path":"shot.png"}]);
+        let first_block = |prompt: &str| {
+            let cwd = dir.path().to_str().unwrap();
+            let blocks = prompt_blocks(prompt, Some(&segments), cwd, None, &capabilities(true));
+            wire(&blocks)[0]["type"].clone()
+        };
+
+        assert_eq!(first_block("look"), "image");
+        assert_eq!(
+            first_block(&"a".repeat(INLINE_MAX_BYTES / 2)),
+            "resource_link"
+        );
     }
 
     #[test]
