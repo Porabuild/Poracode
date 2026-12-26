@@ -2142,8 +2142,8 @@
     {
       "id": "procedure:createProjectEntry",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-files"]
     },
     {
       "id": "procedure:createProjectFromFolders",
@@ -2166,8 +2166,8 @@
     {
       "id": "procedure:deleteProjectEntry",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-files"]
     },
     {
       "id": "procedure:deleteSkill",
@@ -2988,7 +2988,7 @@
     {
       "id": "procedure:listProjectTree",
       "scope": "session:read",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["project-files"]
     },
     {
@@ -3096,7 +3096,7 @@
     {
       "id": "procedure:readProjectFile",
       "scope": "session:read",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["project-files"]
     },
     {
@@ -3174,8 +3174,8 @@
     {
       "id": "procedure:renameProjectEntry",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-files"]
     },
     {
       "id": "procedure:reorderQueuedThreadFollowUp",
@@ -3240,8 +3240,8 @@
     {
       "id": "procedure:searchProjectTree",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["search-file-names"]
     },
     {
       "id": "procedure:setAcpRegistryAgentAuth",
@@ -3336,7 +3336,7 @@
     {
       "id": "procedure:writeProjectFile",
       "scope": "session:operate",
-      "status": "partial",
+      "status": "verified",
       "proofs": ["project-files"]
     },
     {

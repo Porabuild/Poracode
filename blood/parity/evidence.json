@@ -1005,17 +1005,39 @@
     ]
   },
   "project-files": {
-    "complete": false,
+    "complete": true,
     "features": [
       "procedure:listProjectTree",
       "procedure:readProjectFile",
-      "procedure:writeProjectFile"
+      "procedure:writeProjectFile",
+      "procedure:createProjectEntry",
+      "procedure:renameProjectEntry",
+      "procedure:deleteProjectEntry"
     ],
     "implementation": [
       "packages/protocol/files.blood",
       "packages/state/files.blood",
       "packages/ui_app/file_actions.blood"
     ],
-    "checks": ["tests/mobile-workspace.test.mjs#mobile workspace uses a full Git page"]
+    "checks": [
+      "tests/mobile-workspace.test.mjs#mobile workspace uses a full Git page",
+      "tests/mobile-workspace.test.mjs#Files actions create, rename",
+      "packages/ui_app/file_model_tests.blood#host file navigation refuses traversal",
+      "packages/ui_app/file_model_tests.blood#file reads skip superseded paths",
+      "packages/ui_app/file_model_tests.blood#binary and oversized documents never offer"
+    ]
+  },
+  "search-file-names": {
+    "complete": false,
+    "features": ["procedure:searchProjectTree"],
+    "implementation": [
+      "packages/protocol/files.blood",
+      "packages/state/files.blood",
+      "packages/ui_app/file_actions.blood"
+    ],
+    "checks": [
+      "tests/mobile-workspace.test.mjs#mobile workspace uses a full Git page",
+      "tests/mobile-workspace.test.mjs#Files actions create, rename"
+    ]
   }
 }

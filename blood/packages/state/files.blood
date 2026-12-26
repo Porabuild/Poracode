@@ -22,6 +22,7 @@ pub struct Files {
     pub need_read: bool = false
     pub saved: u64 = 0
     priv opening: str = ""
+    priv created: str = ""
     priv requested: str = ""
     priv obsolete: bool = false
 }
@@ -50,7 +51,7 @@ priv fn request_file(mut tree: Files, mut s: Connection, operation: str, fields:
 
 pub fn Files.list(mut files: Files, mut s: Connection) -> bool {
     let searching = !files.query.trim_view().is_empty()
-    let fields = if searching { ",\"query\":${std.json.encode(files.query)},\"limit\":200" }
+    let fields = if searching { ",\"query\":${std.json.encode(files.query)},\"limit\":50" }
         else { ",\"directoryPath\":${std.json.encode(files.directory)}" }
     let operation = if searching { "searchProjectTree" } else { "listProjectTree" }
     if !request_file(mut files, mut s, operation, fields) { return false }
@@ -111,7 +112,11 @@ priv fn publish_files(mut files: Files, response: Receipt) fails { std.json.Bad,
         "listProjectTree" | "searchProjectTree" => {
             if files.need_listing { return }
             if response.name == "listProjectTree" && data.field("directoryPath")?.as_str()? != files.directory { fail .Stale }
-            files.rows = protocol.file_entries(data.field("entries")?)?
+            let entries = protocol.file_entries(data.field("entries")?)?
+            // A watcher refresh can arrive during a long press. Retain the
+            // gesture only while the whole rendered listing is unchanged.
+            if files.rows == entries { return }
+            files.rows = move entries
         }
         "readProjectFile" => {
             if files.opening != files.requested || files.need_read { return }
@@ -132,7 +137,14 @@ priv fn publish_files(mut files: Files, response: Receipt) fails { std.json.Bad,
                 files.saved += 1
             }
         }
-        "createProjectEntry" | "deleteProjectEntry" | "renameProjectEntry" | "moveProjectEntry" => files.need_listing = true
+        "createProjectEntry" => {
+            files.need_listing = true
+            if !files.created.is_empty() && files.file.is_none() && files.opening.is_empty() {
+                files.opening = std.mem.replace(mut files.created, "")
+                files.need_read = true
+            }
+        }
+        "deleteProjectEntry" | "renameProjectEntry" | "moveProjectEntry" => files.need_listing = true
         _ => fail .Invalid
     }
     files.revision += 1
@@ -179,7 +191,9 @@ pub fn Files.create(mut f: Files, mut s: Connection, name: str, folder: bool) ->
     if !filename(name) { return false }
     let path = if f.directory.is_empty() { name.clone() } else { "${f.directory}/$name" }
     let kind = if folder { "directory" } else { "file" }
-    request_file(mut f, mut s, "createProjectEntry", ",\"path\":${std.json.encode(path)},\"type\":\"$kind\"")
+    if !request_file(mut f, mut s, "createProjectEntry", ",\"path\":${std.json.encode(path)},\"type\":\"$kind\"") { return false }
+    f.created = if folder { "" } else { move path }
+    true
 }
 
 pub fn Files.remove(mut f: Files, mut s: Connection, path: str) -> bool {

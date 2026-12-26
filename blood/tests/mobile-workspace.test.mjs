@@ -194,3 +194,86 @@ await test("mobile workspace uses a full Git page and a real Files tab, includin
     }
   });
 });
+
+await test("Files actions create, rename, search and delete only inside the active project and require confirmation", async () => {
+  await standalone(async (host) => {
+    const { repository, filename } = await makeRepository(host);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({
+        viewport: { width: 1440, height: 900 },
+        hasTouch: true,
+        colorScheme: "light",
+      });
+      page.setDefaultTimeout(7500);
+      const failures = [],
+        commands = [];
+      page.on("pageerror", (err) => failures.push(err.name));
+      page.on("request", (r) => {
+        if (new URL(r.url()).pathname === "/api/git/call") commands.push(r.postDataJSON());
+      });
+      const tap = (name) => hit(page, button(page, name));
+      const name = page.getByRole("textbox", { name: "Name", exact: true });
+      const save = async (procedure, action) => {
+        const [res] = await Promise.all([rpc(page, procedure), tap(action)]);
+        assert.equal(res.status(), 200, procedure + " status " + res.status());
+        return res.json();
+      };
+      await start(page, host, repository);
+      await resize(page, 390);
+      await tap("Review changes");
+      await hit(page, tab(page, "Files"));
+      await button(page, filename).waitFor();
+      await tap("Add");
+      await tap("New Folder");
+      await name.fill("Herbs");
+      await save("createProjectEntry", "Create");
+      await button(page, "Herbs").waitFor();
+      await save("listProjectTree", "Herbs");
+      await tap("Add");
+      await tap("New File");
+      await name.fill("Mint tea.md");
+      const note = join(repository, "Herbs", "Mint tea.md");
+      await save("createProjectEntry", "Create");
+      assert.equal(await readFile(note, "utf8"), "");
+      const editor = page.getByRole("textbox", { name: "Edit file" });
+      await editor.waitFor();
+      await editor.fill("Lemon 🍋\n");
+      await save("writeProjectFile", "Save");
+      await page.getByRole("button", { name: "Save", disabled: true }).first().waitFor();
+      await tap("Return to app");
+      const mint = button(page, "Mint tea.md");
+      await mint.waitFor();
+      await hold(page, mint, button(page, "Rename"));
+      await tap("Rename");
+      await name.fill("Lemon tea.md");
+      await save("renameProjectEntry", "Rename");
+      await button(page, "Lemon tea.md").waitFor();
+      const lemon = join(repository, "Herbs", "Lemon tea.md");
+      await assert.rejects(readFile(note), { code: "ENOENT" });
+      assert.equal(await readFile(lemon, "utf8"), "Lemon 🍋\n");
+      await save("listProjectTree", "Back");
+      await button(page, filename).waitFor();
+      await tap("Search files");
+      const query = page.getByRole("textbox", { name: "Search files" });
+      const [search] = await Promise.all([rpc(page, "searchProjectTree"), query.fill("Lemon")]);
+      assert.ok(search.ok());
+      const result = button(page, "Lemon tea.md");
+      await result.waitFor();
+      await hold(page, result, button(page, "Delete"));
+      await tap("Delete");
+      await tap("Cancel");
+      assert.equal(commands.filter((cmd) => cmd.procedure === "deleteProjectEntry").length, 0);
+      await hold(page, result, button(page, "Delete"));
+      await tap("Delete");
+      await save("deleteProjectEntry", "Delete");
+      await result.waitFor({ state: "hidden" });
+      await assert.rejects(readFile(lemon), { code: "ENOENT" });
+      assert.equal(commands.filter((cmd) => cmd.procedure === "deleteProjectEntry").length, 1);
+      assert.equal(await readFile(join(repository, filename), "utf8"), "# Garden\nCafé 🌱\n");
+      assert.deepEqual(failures, []);
+    } finally {
+      await browser.close();
+    }
+  });
+});
