@@ -97,3 +97,33 @@ body {
     font-size: 14px;
   }
 }
+#surface textarea[data-commit] {
+  padding: 8px 12px;
+  font:
+    16px/24px Geist,
+    system-ui,
+    sans-serif;
+  scrollbar-width: none;
+}
+#surface textarea[data-editor] {
+  padding: 4px 12px;
+  font:
+    13px/20px GeistMono,
+    ui-monospace,
+    monospace;
+  font-variant-ligatures: none;
+  tab-size: 4;
+  color: #d4d4d4;
+}
+@media (prefers-color-scheme: light) {
+  #surface textarea[data-editor] {
+    color: #242424;
+  }
+}
+:root:not([data-compact-layout]) #surface textarea[data-commit] {
+  font:
+    14px/20px Geist,
+    system-ui,
+    sans-serif;
+  padding: 10px 12px;
+}

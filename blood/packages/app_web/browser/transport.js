@@ -18,8 +18,16 @@ export function bridge(exports, handle, guard, reserve) {
   return {
     configure(dark, seed) {
       return transfer(encoder.encode(seed), (ptr, n) =>
-        exports.poracode_configure(handle, dark, ptr, n),
+        exports.poracode_configure(
+          handle,
+          (dark ? 1 : 0) | (document.documentElement.hasAttribute("data-sidebar-client") ? 2 : 0),
+          ptr,
+          n,
+        ),
       );
+    },
+    hold(x, y, activate) {
+      return guard(() => exports.poracode_hold(handle, x, y, activate));
     },
     key(code, mods, text = "") {
       return transfer(encoder.encode(text), (ptr, n) =>

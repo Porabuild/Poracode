@@ -165,7 +165,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
                 hero.text_area(mut v, "prompt", hint, doc, height, field, hero.Input { disabled: sending }) { move change =>
                     .Edit { generation, change: move change }
                 }
-                if !sending { v.on_key(.Enter, ui.Mods {}, .Submit) }
+                if !sending && !small { v.on_key(.Enter, ui.Mods {}, .Submit) }
             }
             v.row("tools", ui.Box { h: .Fixed(36.0), pad: ui.Insets.xy(if small { 6.0 } else { 11.0 }, 0.0), gap: 4.0, align: .Center }) { mut v =>
                 mode_controls(s, mut v, width)

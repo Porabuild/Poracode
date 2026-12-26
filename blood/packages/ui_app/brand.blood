@@ -30,11 +30,11 @@ pub fn wordmark(mut v: ui.View<Msg>, t: hero.theme.Theme, size: f32) {
     let diameter = size * 0.18
     let dot = v.style(ui.Style { bg: .Some(hero.ink(t.accent)), radius: diameter })
     v.row("title", ui.Box { w: .Hug, align: .Center }) { mut v =>
-        hero.text(mut v, "name", "Pora", t, hero.Text { face: ui.FACE_BOLD, size })
+        hero.text(mut v, "name", "Pora", t, hero.Text { face: ui.FACE_BOLD, width: .Fixed(size * 2.25), align: .Right, size })
         v.col("separator", ui.Box { w: .Fixed(size * 0.37), h: .Fixed(size), align: .Center, pad: ui.Insets { top: size * 0.68 } }) { mut v =>
             v.col("dot", ui.Box { w: .Fixed(diameter), h: .Fixed(diameter), style: dot }) { mut _v => }
         }
-        hero.text(mut v, "suffix", "code", t, hero.Text { face: ui.FACE_SEMIBOLD, size })
+        hero.text(mut v, "suffix", "code", t, hero.Text { face: ui.FACE_SEMIBOLD, width: .Fixed(size * 2.45), size })
     }
     v.describe_heading()
 }

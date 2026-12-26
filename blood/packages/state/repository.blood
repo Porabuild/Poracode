@@ -17,6 +17,7 @@ pub struct Repository {
     pub commit_hash: str = ""
     pub commit_message: str = ""
     pub created: str = ""
+    pub generated: str = ""
     pub active: u64 = 0
     pub refreshing: bool = false
     pub dirty: bool = false
@@ -91,8 +92,28 @@ pub fn Repository.all(mut repo: Repository, mut s: Connection, stage: bool) -> b
 }
 
 pub fn Repository.commit(mut repo: Repository, mut s: Connection, message: str, add_all: bool) -> bool {
-    if message.trim_view().is_empty() || (!add_all && repo.snapshot.status.staged.is_empty()) { return false }
+    let current = repo.snapshot.status
+    if message.trim_view().is_empty() || !current.conflicts.is_empty() ||
+        (current.staged.is_empty() && (!add_all || current.unstaged.is_empty())) { return false }
     operate(mut repo, mut s, "gitCommit", ",\"message\":${std.json.encode(message)},\"addAll\":${std.json.encode(add_all)}")
+}
+
+pub fn Repository.revert(mut repo: Repository, mut s: Connection, file: str) -> bool {
+    if file.is_empty() { return operate(mut repo, mut s, "gitRevertAll", "") }
+    operate(mut repo, mut s, "gitRevert", ",\"filePath\":${std.json.encode(file)}")
+}
+
+pub fn Repository.generate(mut repo: Repository, mut s: Connection, provider: str, selection: str) -> bool {
+    if provider.is_empty() { return false }
+    let opts = ",\"agentKind\":${std.json.encode(provider)}"
+    if !selection.is_empty() {
+        let valid: Option<std.json.Value> = try std.json.Value.parse(selection)
+        let .Some(choice) = valid else { return false }
+        if !choice.is_object() { return false }
+        opts.push(",\"selection\":${choice.encode()}")
+    }
+    repo.generated = ""
+    operate(mut repo, mut s, "generateCommitMessage", opts)
 }
 
 pub fn Repository.checkout(mut repo: Repository, mut s: Connection, branch: str, create: bool) -> bool {
@@ -129,6 +150,7 @@ priv fn publish(mut repo: Repository, receipt: Receipt) fails { std.json.Bad, pr
         }
         "getGitStatus" => repo.snapshot.status = protocol.git_status(body)?
         "getGitDiff" => repo.patch = Patch.parse(repo.selected, repo.staged, body.field("diff")?.as_str()?)?
+        "generateCommitMessage" => repo.generated = body.field("message")?.as_str()?
         "gitCommit" => {
             let hash = protocol.required(body, "hash")?
             let message = body.field("message")?.as_str()?
@@ -138,7 +160,7 @@ priv fn publish(mut repo: Repository, receipt: Receipt) fails { std.json.Bad, pr
             repo.dirty = true
         }
         "gitAddWorktree" => { repo.created = protocol.required(body, "path")?; repo.dirty = true }
-        "gitStage" | "gitUnstage" | "gitStageAll" | "gitUnstageAll" |
+        "gitStage" | "gitUnstage" | "gitStageAll" | "gitUnstageAll" | "gitRevert" | "gitRevertAll" |
         "gitSwitchBranch" | "gitRemoveWorktree" | "gitPull" | "gitPullRebase" | "gitFetch" |
         "gitPush" | "gitSync" | "gitSyncRebase" | "gitInit" => {
             repo.patch = Patch {}

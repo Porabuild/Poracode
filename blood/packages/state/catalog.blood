@@ -10,6 +10,7 @@ pub struct Agent {
     pub environment: str
     pub distro: str = ""
     pub can_resume: bool = false
+    pub one_shot: bool = false
     pub direct_input: bool = true
     pub presentation: str
     pub surfaces: Vec<RuntimeSurface> = []
@@ -27,7 +28,7 @@ pub fn agent(row: std.json.Cursor) -> Agent fails { std.json.Bad, protocol.Rejec
         installed: row.field("installed")?.as_bool()?, auth: row.str_or("authState", "unknown")?
         environment: row.str_or("envKind", "")?, presentation: caps.str_or("presentationMode", "terminal")?
         distro: row.str_or("envDistro", "")?, can_resume: caps.bool_or("supportsResume", false)?
-        direct_input: caps.bool_or("supportsDirectInput", true)?
+        one_shot: caps.bool_or("supportsOneShot", false)?, direct_input: caps.bool_or("supportsDirectInput", true)?
         surfaces: surfaces(row, caps, kind)?, capabilities: protocol.field_json(row, "capabilities")?
         raw: std.text.from_utf8_slice(row.raw()?) ?? ""
     }

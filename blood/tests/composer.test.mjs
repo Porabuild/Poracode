@@ -5,7 +5,7 @@ import { standalone } from "./host.mjs";
 
 const button = (page, name) => page.getByRole("button", { name, exact: true }).first();
 
-await test("Wasm composer keeps IME input, launches on Enter once, restores a rejected prompt at both widths", async () => {
+await test("Wasm composer keeps IME input, uses desktop Enter and compact tap, restores a rejected prompt at both widths", async () => {
   await standalone(
     async ({ pair }) => {
       const browser = await chromium.launch();
@@ -30,10 +30,8 @@ await test("Wasm composer keeps IME input, launches on Enter once, restores a re
           const catalog = await (await statuses).json();
           const provider = catalog.windows.find((agent) => agent.installed);
           assert.ok(provider);
-          if (width < 768) {
-            await button(page, "New thread").focus();
-            await page.keyboard.press("Enter");
-          }
+          await button(page, "New thread").focus();
+          await page.keyboard.press("Enter");
           const field = page.getByRole("textbox", {
             name: width < 768 ? "Plan, ask, build…" : "Send a message...",
           });
@@ -64,7 +62,17 @@ await test("Wasm composer keeps IME input, launches on Enter once, restores a re
           const receipt = page.waitForResponse((response) =>
             /^\/api\/threads\/[^/]+\/command$/u.test(new URL(response.url()).pathname),
           );
-          await field.press("Enter");
+          if (width < 768) {
+            await field.press("Enter");
+            assert.equal(await field.inputValue(), "one\n東京 🎨\n");
+            assert.equal(posts.length, 0);
+            await field.press("Backspace");
+            assert.equal(await field.inputValue(), "one\n東京 🎨");
+            await launch.focus();
+            await page.keyboard.press("Enter");
+          } else {
+            await field.press("Enter");
+          }
           const response = await receipt;
           // The isolated dev host must refuse starting a live provider during
           // mock QA. The prompt stays editable, with no silent retry.

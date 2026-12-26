@@ -101,12 +101,13 @@ priv fn file_group(s: Model, mut v: ui.View<Msg>, staged: bool, files: Vec<proto
     }
 }
 
-priv fn repo_title(s: Model) -> view str from { s } {
+pub fn repo_title(s: Model) -> view str from { s } {
     if s.project_index() is .Some(i) { return s.connection.workspace.projects[i].name }
     s.catalog.text("Git")
 }
 
 pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
+    if s.git.files { desktop_files(s, mut v, width); return }
     let t = s.theme
     let git = s.git
     let repo = git.repo
@@ -114,6 +115,7 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
     let box = ui.Style { bg: .Some(hero.ink(t.overlay)), radius: 8.0 }
     v.col("git", ui.Box { h: .Fill, w: .Fixed(width), pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
         v.row("tabs", ui.Box { h: .Fixed(44.0), align: .Center, gap: 4.0 }) { mut v =>
+            compact_action(mut v, "files", s.catalog.text("Files"), .FolderOpen, t, 28.0, .Git(.ChangeTab(true)))
             compact_action(mut v, "branch", s.catalog.text("Branches"), .GitBranch, t, 28.0, .Git(.Show(.Branch)))
             compact_action(mut v, "trees", s.catalog.text("Worktrees"), .GitMerge, t, 28.0, .Git(.Show(.Worktrees)))
             compact_action(mut v, "refresh", s.catalog.text("Refresh"), .RefreshCw, t, 28.0, .Git(.Refresh))
@@ -155,9 +157,11 @@ pub fn git_panel(s: Model, mut v: ui.View<Msg>, width: f32) {
                     hero.text(mut v, "empty", s.catalog.text("No changes"), t, hero.Text { muted: true, size: 12.0, width: .Fill })
                 }
             }
-            hero.input(mut v, "message", s.catalog.text("Commit message"), git.message, t,
-                hero.Input { disabled: repo.activity == "gitCommit" }) { move text => .Git(.CommitText(move text)) }
-            let enabled = !repo.loading && !status.staged.is_empty() && !git.message.trim_view().is_empty() && s.connection.can_call("gitCommit")
+            hero.text_area(mut v, "message", s.catalog.text("Commit message"), git.commit_doc, 48.0, t,
+                hero.Input { disabled: repo.activity == "gitCommit" || repo.activity == "generateCommitMessage" }) { move edit =>
+                .Git(.CommitEdit(move edit))
+            }
+            let enabled = can_commit(s)
             hero.button(mut v, "commit", s.catalog.text("Commit"), t, hero.Button {
                 full_width: true, icon: .Some(.GitCommitHorizontal), radius: .Lg, variant: .Tertiary
                 disabled: !enabled, pending: repo.activity == "gitCommit"

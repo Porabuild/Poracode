@@ -1,0 +1,176 @@
+namespace ui_app
+
+pub fn can_commit(s: Model) -> bool {
+    let current = s.git.repo.snapshot.status
+    !s.git.repo.loading && current.conflicts.is_empty() && (!current.staged.is_empty() || !current.unstaged.is_empty()) &&
+        (!s.git.commit_doc.value().trim_view().is_empty() || s.can_generate_commit()) && s.connection.can_call("gitCommit")
+}
+
+priv fn mobile_diff(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let patch = s.git.repo.patch
+    let first = true
+    let n = std.num.min(s.git.limit, patch.lines.len())
+    for i in 0..n {
+        let line = patch.lines[i]
+        if line.kind == .Header { continue }
+        if line.kind == .Meta && (line.text.starts_with("diff --git ") || line.text.starts_with("index ")) { continue }
+        if first && line.kind == .Hunk { first = false; continue }
+        let plus = line.kind == .Add
+        let minus = line.kind == .Delete
+        let marked = plus || minus || line.kind == .Context
+        let bg = if plus { hero.core.rgba32(if t.is_dark() { 0x18271FFF } else { 0xDCFCE7FF }) }
+            else if minus { hero.core.rgba32(if t.is_dark() { 0x321D22FF } else { 0xFEE2E2FF }) }
+            else { t.surface }
+        let gutter = if plus { hero.core.rgba32(if t.is_dark() { 0x284228FF } else { 0xBBF7D0FF }) }
+            else if minus { hero.core.rgba32(if t.is_dark() { 0x53242EFF } else { 0xFECACAFF }) }
+            else { t.surface }
+        let font = ui.Font { size_pt: 12.0, face: ui.FACE_MONO, explicit_face: true, line_height: 19.2 }
+        v.row_ix(i, ui.Box { align: .Center, style: v.style(ui.Style { bg: .Some(hero.ink(bg)) }) }) { mut v =>
+            let number = if minus { line.before } else { line.after }
+            let digits = v.style(ui.Style {
+                color: .Some(hero.ink(t.muted)), font: ui.Font { align: .Right, ..font }, text_align: .Some(.Right)
+            })
+            v.col("gutter", ui.Box { w: .Fixed(34.0), h: .Fill, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(hero.ink(gutter)) }) }) { mut v =>
+                v.text_box("line", number, .Fill, .Fixed(19.2), digits)
+            }
+            let ink = v.style(ui.Style { color: .Some(hero.ink(if marked { t.foreground } else { t.muted })), font })
+            v.spacer("indent", .Fixed(6.0), .Hug)
+            v.text_box("sign", if plus { "+" } else if minus { "-" } else { "" }, .Fixed(18.0), .Fixed(19.2), ink)
+            let start: u64 = if marked && !line.text.is_empty() { 1 } else { 0 }
+            v.text_box("code", line.text[start..line.text.len()], .Fill, .Hug, ink)
+        }
+    }
+    if n < patch.lines.len() {
+        hero.button(mut v, "more", s.catalog.text("Show more"), t,
+            hero.Button { variant: .Ghost, full_width: true }, .Git(.ContinueDiff))
+    } else if n == 0 {
+        hero.text(mut v, "empty", s.catalog.text("Binary file or no diff available"), t, hero.Text { muted: true, size: 12.0, width: .Fill })
+    }
+}
+
+priv fn change_card(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, file: protocol.FileChange, slot: FileSlot) {
+    let patch = s.git.repo.patch
+    let open = patch.staged == file.staged && patch.path == file.path
+    let bg = ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0, clip_children: true }
+    v.col_at("file", slot.index, ui.Box { style: v.style(bg) }) { mut v =>
+        v.stack("row", ui.Box { h: .Fixed(44.0) }) { mut v =>
+            let clear = ui.Color.clear()
+            let style = ui.Style { bg: .Some(clear), color: .Some(clear), pad: ui.Insets.zero() }
+            v.button_box("target", file.path, .Fill, .Fill, v.style(style), Msg.Git(.Review(slot)))
+            v.describe((if open { ui.EXPANDED } else { 0u8 }) | (if s.git.repo.loading { ui.DISABLED } else { 0u8 }), file.counts)
+            v.on_key(.Enter, ui.Mods { shift: true }, .Git(.FileActions(slot)))
+            v.row("label", ui.Box { h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.decorative()
+                hero.hero_icon(mut v, "icon", .FileText, 16.0, hero.core.rgba32(0x33B2FFFF), "")
+                let font = ui.Font { size_pt: 14.0, face: ui.FACE_MEDIUM, explicit_face: true }
+                v.text_box("path", file.path, .Fill, .Fixed(20.0), v.style(ui.Style { color: .Some(hero.ink(t.foreground)), font }))
+                hero.text(mut v, "stats", file.counts, t, hero.Text {
+                    face: ui.FACE_MEDIUM, size: 11.0, width: .Fixed(64.0), align: .Right
+                    color: .Some(if file.deletions > 0 { t.danger } else { t.success })
+                })
+            }
+        }
+        if open { mobile_diff(s, mut v, t) }
+    }
+}
+
+priv fn mobile_group(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, staged: bool, files: Vec<protocol.FileChange>) {
+    if files.is_empty() { return }
+    let status = s.git.repo.snapshot.status
+    let collapsed = if staged { s.git.staged_closed } else { s.git.unstaged_closed }
+    let key = if staged { "staged" } else { "unstaged" }
+    let title = s.catalog.text(if staged { "Staged" } else { "Changes" })
+    v.col(key, ui.Box {}) { mut v =>
+        v.stack("group", ui.Box { h: .Fixed(24.0) }) { mut v =>
+            let clear = ui.Color.clear()
+            let style = ui.Style { bg: .Some(clear), color: .Some(clear), pad: ui.Insets.zero() }
+            v.button_box("target", title, .Fill, .Fill, v.style(style), Msg.Git(.Group(staged)))
+            v.describe(if collapsed { 0u8 } else { ui.EXPANDED }, "")
+            v.on_key(.Enter, ui.Mods { shift: true }, .Git(.GroupActions(staged)))
+            v.row("text", ui.Box { h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
+                v.decorative()
+                hero.hero_icon(mut v, "fold", if collapsed { .ChevronRight } else { .ChevronDown }, 12.0, t.muted, "")
+                hero.text(mut v, "label", title, t, hero.Text { size: 12.0, width: .Fixed(std.f32.max(51.0, title.len().to_f32() * 7.5)), face: ui.FACE_MEDIUM, muted: true })
+                hero.text(mut v, "count", if staged { status.staged_label } else { status.unstaged_label }, t,
+                    hero.Text { size: 12.0, muted: true })
+                v.spacer("space", .Fill, .Hug)
+                hero.text(mut v, "stats", if staged { status.staged_total } else { status.unstaged_total }, t,
+                    hero.Text { width: .Fixed(84.0), align: .Right, size: 12.0, face: ui.FACE_MEDIUM, color: .Some(t.success) })
+            }
+        }
+        if !collapsed {
+            for i in 0..files.len() {
+                if i > 0 { v.row_at("space", i, ui.Box { h: .Fixed(4.0) }) { mut _v => } }
+                let slot = FileSlot { revision: s.git.repo.revision, staged, index: i }
+                change_card(s, mut v, t, files[i], slot)
+            }
+        }
+    }
+}
+
+priv fn mobile_commit(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let active = s.git.repo.activity
+    let disabled = active == "gitCommit" || active == "generateCommitMessage"
+    let doc = s.git.commit_doc
+    v.stack("entry", ui.Box { h: .Fixed(40.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.field)), radius: 4.0 }) }) { mut v =>
+        let name = s.catalog.text("Commit message")
+        let ink = ui.Style {
+            pad: ui.Insets.xy(12.0, 8.0), font: ui.Font { size_pt: 16.0, line_height: 24.0 }
+            color: .Some(hero.ink(t.foreground)), bg: .Some(ui.Color.clear()), clip_children: true
+        }
+        v.platform_field_with_hint("message", name, name, doc.value(), doc.range(), doc.revision(), true,
+            ui.FieldSpec { w: .Fixed(std.f32.max(1.0, v.width() - 62.0)), h: .Fixed(40.0), style: v.style(ink) })
+        if disabled { v.describe(ui.DISABLED, doc.value()) }
+        v.row("actions", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets { right: 2.0 } }) { mut v =>
+            action(mut v, "generate", s.catalog.text("Generate commit message"), "", t, ActionStyle {
+                icon: .Some(.Sparkles), glyph: 18.0, width: 44.0, height: 40.0, center: true
+                label: false, disabled: disabled || !s.can_generate_commit()
+            }, .Git(.Generate))
+        }
+    }
+    v.spacer("gap", .Fill, .Fixed(4.0))
+    let label = s.catalog.text("Commit")
+    let available = can_commit(s)
+    let color = hero.core.rgba32(if t.is_dark() { 0x1E1E1EFF } else { 0xE7E7E9FF })
+    v.stack("commit", ui.Box { h: .Fixed(44.0), style: v.style(ui.Style { bg: .Some(hero.ink(color)), radius: 6.0 }) }) { mut v =>
+        let clear = ui.Color.clear()
+        let style = ui.Style { color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero() }
+        v.button_box("target", label, .Fill, .Fill, v.style(style), Msg.Git(.Commit))
+        v.describe(if available { 0u8 } else { ui.DISABLED }, "")
+        v.row("body", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            hero.hero_icon(mut v, "icon", .Lock, 16.0, t.foreground, "")
+            hero.text(mut v, "label", label, t, hero.Text { width: .Fixed(std.f32.max(52.0, label.len().to_f32() * 7.5)), face: ui.FACE_MEDIUM, size: 14.0 })
+        }
+    }
+}
+
+pub fn mobile_changes(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let repo = s.git.repo
+    let status = repo.snapshot.status
+    v.col("changes", ui.Box {
+        h: .Fill, pad: ui.Insets { top: 4.0, left: 8.0, right: 8.0, bottom: 6.0 }
+    }) { mut v =>
+        if !repo.failure.is_empty() || s.git.invalid {
+            hero.field_error(mut v, "failure", s.catalog.text("Failed to load"), t)
+        }
+        if !status.repo {
+            if repo.loading { hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { muted: true }) }
+            else if !repo.location.is_empty() && s.connection.can_call("gitInit") && repo.failure.is_empty() {
+                hero.button(mut v, "init", s.catalog.text("Initialize Repository"), t,
+                    hero.Button { full_width: true, variant: .Tertiary }, .Git(.Sync(4)))
+            }
+            return
+        }
+        action(mut v, "branch", s.catalog.text("Switch branch"), status.branch, t,
+            ActionStyle { icon: .Some(.GitBranch), height: 28.0, glyph: 12.0, muted: true, inset: 0.0, face: ui.FACE_REGULAR }, .Git(.Show(.Branch)))
+        v.scroll("content", ui.Box { h: .Fill, pad: ui.Insets { right: 7.0 } }) { mut v =>
+            mobile_group(s, mut v, t, true, status.staged)
+            mobile_group(s, mut v, t, false, status.unstaged)
+            if status.staged.is_empty() && status.unstaged.is_empty() {
+                hero.text(mut v, "empty", s.catalog.text("No changes"), t, hero.Text { size: 13.0, width: .Fill, align: .Center, muted: true })
+            }
+        }
+        mobile_commit(s, mut v, t)
+    }
+}

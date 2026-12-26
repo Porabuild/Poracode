@@ -94,7 +94,9 @@ def web():
                 shutil.copyfile(asset, stage / asset.name)
         version = json.loads((REPO / "protocol/remote/v3/generated/inventory.json").read_text())["protocolVersion"]
         app = stage / "app.js"
-        app.write_text(replace(app.read_text(), "await start({ dark, link })",
+        target = "extension" if os.environ.get("PORACODE_BUILD_TARGET") == "extension" else "web"
+        source = replace(app.read_text(), "__TARGET__", target)
+        app.write_text(replace(source, "await start({ dark, link })",
                                f"await start({{ dark, link, version: {version} }})"))
         digest = hashlib.sha256()
         for asset in sorted(stage.iterdir()):

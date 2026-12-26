@@ -5,8 +5,15 @@ const segments = new Intl.Segmenter(undefined, { granularity: "word" });
 const clusters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function paintLine(ink, value, x, y, width) {
-  if (ink.measureText(value).width <= width) {
+  const advance = ink.measureText(value).width;
+  if (advance <= width) {
     ink.fillText(value, x, y);
+    return;
+  }
+  // The headless layout font uses a fixed advance on Wasm. Preserve
+  // short proportional labels when the final glyph slightly overhangs.
+  if (value.length < 64 && advance - width <= Math.min(width * 0.18, 7)) {
+    ink.fillText(value, x, y, width);
     return;
   }
   // Truncate at a whole grapheme. Canvas' optional maxWidth compresses

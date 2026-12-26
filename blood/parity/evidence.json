@@ -191,17 +191,30 @@
     }
   },
   "adaptive": {
-    "complete": false,
-    "features": ["client:src/renderer/adaptiveLayout.ts", "client:src/renderer/clientRuntime.ts"],
-    "implementation": ["packages/ui_app/app.blood", "packages/app_web/browser/app.js"],
+    "complete": true,
+    "features": ["client:src/renderer/adaptiveLayout.ts"],
+    "implementation": [
+      "packages/ui_app/app.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/ui_app/web_overview.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/app_web/browser/viewport.js",
+      "packages/app_web/browser/app.js",
+      "packages/app_web/bridge.blood"
+    ],
     "checks": [
-      "tests/pairing.test.mjs#the compiled browser uses",
-      "packages/ui_app/app_tests.blood#only browser widths"
+      "tests/viewport.test.mjs#desktop and compact web switch",
+      "tests/viewport.test.mjs#pageshow recovers a missed viewport change",
+      "tests/viewport.test.mjs#the visual viewport avoids redundant writes",
+      "packages/ui_app/adaptive_tests.blood#desktop web starts at the project overview",
+      "packages/ui_app/adaptive_tests.blood#an Electron-sized native window narrows its rail",
+      "packages/ui_app/adaptive_tests.blood#only a compact web Git route",
+      "tests/mobile-workspace.test.mjs#mobile workspace uses a full Git page"
     ],
     "suites": {
       "src/renderer/adaptiveLayout.test.tsx": {
         "digest": "ec29aea465ccd8606610815e27b0729ee3f64dab3114e66c3a2b2f1ee9b7a61b",
-        "cases": [1, 2]
+        "cases": [1, 2, 3, 4, 5, 6]
       }
     }
   },
@@ -946,5 +959,63 @@
         "cases": [3, 5]
       }
     }
+  },
+  "platform-styling": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/app_web/browser/viewport.js"],
+    "checks": [
+      "tests/viewport.test.mjs#mobile platform styling keeps touch MacIntel devices on iOS"
+    ],
+    "suites": {
+      "src/renderer/components/mobileComposer/mobilePlatform.test.ts": {
+        "digest": "eb70a61e1153702de09e6bea73331f500d418fca6bcf47aded628b9b20d7986d",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "runtime-surface": {
+    "complete": false,
+    "features": ["client:src/renderer/clientRuntime.ts"],
+    "implementation": ["packages/ui_app/app.blood", "packages/app_web/browser/app.js"],
+    "checks": [
+      "tests/pairing.test.mjs#the compiled browser uses",
+      "packages/ui_app/app_tests.blood#only browser widths"
+    ]
+  },
+  "compact-workspace": {
+    "complete": false,
+    "features": [
+      "view:GitReviewOverlay",
+      "view:FileEditorOverlay",
+      "component:workspace",
+      "component:git",
+      "component:mobileComposer"
+    ],
+    "implementation": [
+      "packages/ui_app/mobile_changes.blood",
+      "packages/ui_app/mobile_workspace.blood",
+      "packages/ui_app/file_browser.blood",
+      "packages/app_web/browser/compact.js",
+      "packages/app_web/edit.blood"
+    ],
+    "checks": [
+      "tests/mobile-workspace.test.mjs#mobile workspace uses a full Git page",
+      "packages/ui_app/adaptive_tests.blood#only a compact web Git route"
+    ]
+  },
+  "project-files": {
+    "complete": false,
+    "features": [
+      "procedure:listProjectTree",
+      "procedure:readProjectFile",
+      "procedure:writeProjectFile"
+    ],
+    "implementation": [
+      "packages/protocol/files.blood",
+      "packages/state/files.blood",
+      "packages/ui_app/file_actions.blood"
+    ],
+    "checks": ["tests/mobile-workspace.test.mjs#mobile workspace uses a full Git page"]
   }
 }

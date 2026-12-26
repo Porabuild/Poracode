@@ -24,6 +24,10 @@ pub struct GitStatus {
     pub deletions: i64 = 0
     pub staged: Vec<FileChange> = []
     pub unstaged: Vec<FileChange> = []
+    pub staged_label: str = ""
+    pub unstaged_label: str = ""
+    pub staged_total: str = ""
+    pub unstaged_total: str = ""
     pub conflicts: Vec<FileChange> = []
     pub merging: bool = false
     pub merge_message: str = ""
@@ -60,6 +64,23 @@ pub fn safe_integer(row: std.json.Cursor, field: str) -> i64 fails { std.json.Ba
     n
 }
 
+pub fn change_count(additions: i64, deletions: i64) -> str {
+    if additions <= 0 && deletions <= 0 { return "" }
+    if deletions <= 0 { return "+$additions" }
+    if additions <= 0 { return "−$deletions" }
+    "+$additions −$deletions"
+}
+
+priv fn total(files: Vec<FileChange>) -> str {
+    let plus = 0i64
+    let minus = 0i64
+    for file in files {
+        plus = plus.saturating_add(std.num.max(0i64, file.additions))
+        minus = minus.saturating_add(std.num.max(0i64, file.deletions))
+    }
+    change_count(plus, minus)
+}
+
 pub fn changed_files(row: std.json.Cursor) -> Vec<FileChange> fails { std.json.Bad, Rejection } {
     let items = row
     let result: Vec<FileChange> = []
@@ -70,7 +91,7 @@ pub fn changed_files(row: std.json.Cursor) -> Vec<FileChange> fails { std.json.B
         result.push(FileChange {
             path: entry.field("path")?.as_str()?, old_path: entry.str_or("oldPath", "")?
             status: entry.field("status")?.as_str()?, staged: entry.field("staged")?.as_bool()?
-            additions, deletions, counts: "+$additions −$deletions"
+            additions, deletions, counts: change_count(additions, deletions)
         })
     }
     move result
@@ -88,6 +109,10 @@ pub fn git_status(row: std.json.Cursor) -> GitStatus fails { std.json.Bad, Rejec
         staged: changed_files(row.field("staged")?)?, unstaged: changed_files(row.field("unstaged")?)?
         merging: row.bool_or("mergeInProgress", false)?, merge_message: row.str_or("mergeMessage", "")?
     }
+    status.staged_label = "${status.staged.len()}"
+    status.unstaged_label = "${status.unstaged.len()}"
+    status.staged_total = total(status.staged)
+    status.unstaged_total = total(status.unstaged)
     let remote = row.field("remoteInfo")?
     if !(remote.kind()? is .Null) {
         let _ = remote.field("url")?.as_str()?

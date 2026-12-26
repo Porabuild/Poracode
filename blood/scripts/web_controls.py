@@ -5,6 +5,9 @@ def window(source, replace):
     source = replace(source, "        overlay: !!(flags & CTRL_OVERLAY),", """
         multiline: (d.getUint16(A11Y.reserved, true) & 1) !== 0,
         leading: (d.getUint16(A11Y.reserved, true) & 4) !== 0,
+        workspaceTab: !!(d.getUint16(A11Y.reserved, true) & 8),
+        commit: !!(d.getUint16(A11Y.reserved, true) & 16),
+        editor: !!(d.getUint16(A11Y.reserved, true) & 32),
         passive: (d.getUint16(A11Y.reserved, true) & 2) !== 0,
         overlay: !!(flags & CTRL_OVERLAY),""")
     source = replace(source, "const controls = readControls(buffer, nctrl, nnames)", """
@@ -15,6 +18,24 @@ def window(source, replace):
 
 
 def host(source, replace):
+    source = 'import { installHolds } from "./compact.js";\n' + source
+    source = replace(source, "    const hasTabIndex =", """
+    cleanups.push(installHolds(surface, ui.port, () => {releasePointer();send(ev.cancel)}, () => send()))
+    const hasTabIndex =""")
+    source = replace(source, "        const desc = !input", """
+        if(c.workspaceTab){
+          b.id = 'workspace-tab-'+c.id.toString(16)
+          b.role='tab'
+          b.removeAttribute('aria-pressed')
+          b.ariaSelected=String(!!(c.flags & A11Y_FLAG.selected))
+        }else b.removeAttribute('aria-selected')
+        if(input){
+          b.toggleAttribute('data-commit', c.commit)
+          b.toggleAttribute('data-editor', c.editor)
+          if(c.editor){b.spellcheck=false;b.autocapitalize='off';b.autocomplete='off';b.wrap='off'}
+          if(c.editor||c.commit)b.enterKeyHint='enter'
+        }
+        const desc = !input""")
     # The published ABI omits multiline targets. Retain the package's native
     # IME, selection, clipboard, browser-focus and undo implementation.
     source = replace(source, "const isInputElement = node => !!node && (typeof HTMLInputElement !== 'undefined' ? node instanceof HTMLInputElement : node.tagName === 'INPUT')",
@@ -25,6 +46,22 @@ def host(source, replace):
     source = replace(source, "b ??= create(c.id, input)", "b ??= create(c.id, input, c.multiline)")
     source = replace(source, "if (b && input !== isInputElement(b))",
                      "if (b && (input !== isInputElement(b) || (b.tagName === 'TEXTAREA') !== c.multiline))")
+    # A browser select() can deliver focus with an existing range. Capture
+    # the UTF-16 selection before Blood's first sync repositions the caret.
+    source = replace(source, """      action(focus, id)
+      if (input && !b.readOnly) {
+        const end = encoder.encode(b.value).length
+        commit(id, EDIT_OP.select, end, end, '', b.syncEditor.rev())
+      }""", """      const range = input && b.selectionStart !== b.selectionEnd ? [
+        encoder.encode(b.value.slice(0, b.selectionStart)).length,
+        encoder.encode(b.value.slice(0, b.selectionEnd)).length,
+        b.selectionDirection === 'backward'
+      ] : null
+      action(focus, id)
+      if (input && !b.readOnly && document.activeElement === b && nodes.get(id) === b) {
+        const [start, end, backward] = range || [encoder.encode(b.value).length, encoder.encode(b.value).length, false]
+        commit(id, EDIT_OP.select, backward ? end : start, backward ? start : end, '', b.syncEditor.rev())
+      }""")
     source = replace(source, "          return commit(cid, op, anchor, caret, text, basis)", """
           if (lastFocus !== id && document.activeElement === b && b.isConnected && !b.disabled && !b.readOnly) {
             action(focus, id)
@@ -34,7 +71,8 @@ def host(source, replace):
     source = replace(source, "      if (e.target.isComposing?.()) return", """
       const field = e.target
       if (field.isComposing?.() || e.keyCode === 229) return
-      if (e.key === 'Enter' && !e.shiftKey && field.tagName === 'TEXTAREA' &&
+      if (e.key === 'Enter' && !e.shiftKey && !document.documentElement.hasAttribute('data-compact-layout') &&
+          field.tagName === 'TEXTAREA' && !field.hasAttribute('data-editor') && !field.hasAttribute('data-commit') &&
           document.activeElement === field && nodes.get(lastFocus) === field && !field.disabled && !field.readOnly) {
         e.preventDefault()
         if (!e.repeat) send(ev.key, 0, 13)
@@ -44,8 +82,18 @@ def host(source, replace):
     const names = document.createElement('div')
     names.className = 'semantic-text'
     surface.append(names)
+    const tabList = document.createElement('div')
+    tabList.setAttribute('role','tablist')
+    tabList.className = 'semantic-text'
+    surface.append(tabList)
   function send(type = 0,""")
     return replace(source, "      sync(frame, type === ev.down)", """
       sync(frame, type === ev.down)
+      const tabs=frame.controls.filter(c=>c.workspaceTab)
+      tabList.hidden=tabs.length===0
+      if(tabs.length){
+        tabList.ariaLabel=tabs[0].value
+        tabList.setAttribute('aria-owns',tabs.map(tab=>'workspace-tab-'+tab.id.toString(16)).join(' '))
+      }
       const content = frame.labels.map(label => label.name || label.value).join('\\n')
       if (content !== names.textContent) names.textContent = content""")

@@ -19,7 +19,9 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
         for target in s.surface.mirror.hits {
             if target.id != entry.id || !(target.kind is .Button) { continue }
             let control = semantic.to_abi(semantic.label_at, semantic.value_at)
-            control.reserved = 1u16
+            control.reserved = if ui_app.is_commit_field(entry.id.bits) { 17u16 }
+                else if entry.id == ui_app.editor_id(s.model.explorer.generation) { 33u16 }
+                else { 1u16 }
             control.x = target.at.x
             control.y = target.at.y
             control.w = target.at.w
@@ -44,6 +46,13 @@ priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
 
 pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
     mount_field(mut s, mut frame)
+    if s.model.git.visible {
+        for node in mut s.surface.controls {
+            if node.id == ui_app.tab_id(true).bits || node.id == ui_app.tab_id(false).bits {
+                node.reserved = node.reserved | 8u16
+            }
+        }
+    }
     let tree = s.surface.win.slab.v.decl
     let visible = s.surface.win.slab.shown
     let n = std.num.min(tree.len(), std.num.min(visible.id.len(), visible.exiting_from.to_u64()))
@@ -64,8 +73,8 @@ pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
 
 pub fn multiline(mut s: State, id: u64, basis: u64, command: u32,
     a: u32, b: u32, time: u64, input: [u8]) -> bool {
-    if !s.model.can_edit() || s.surface.win.focused().bits != id || input.len() > ui.web.MAX_EDIT_BYTES { return false }
-    let live = s.surface.controls.any { c => c.id == id && c.reserved == 1u16 && (c.flags & ui.DISABLED) == 0 }
+    if s.surface.win.focused().bits != id || input.len() > ui.web.MAX_EDIT_BYTES { return false }
+    let live = s.surface.controls.any { c => c.id == id && (c.reserved & 1u16) != 0 && (c.flags & ui.DISABLED) == 0 }
     if !live { return false }
     let operation: ui.FieldOperation = match command {
         0 => .Select, 1 => .Type, 2 => .Paste, 3 => .Backspace, 4 => .ForwardDelete
@@ -76,8 +85,14 @@ pub fn multiline(mut s: State, id: u64, basis: u64, command: u32,
         operation, text: move value, basis: .Some(basis), time_ns: time
         selection: ui.FieldSelection { anchor: a.to_u64(), caret: b.to_u64() }
     }
-    if !s.model.composer.current.doc.apply(change) { return false }
-    s.model.composer.current.invalid = false
+    if ui_app.is_commit_field(id) {
+        if !s.model.git.edit_commit(change) { return false }
+    } else if id == ui_app.editor_id(s.model.explorer.generation).bits {
+        if !s.model.git.files || !s.model.git.visible || !s.model.explorer.edit(change) { return false }
+    } else {
+        if !s.model.can_edit() || !s.model.composer.current.doc.apply(change) { return false }
+        s.model.composer.current.invalid = false
+    }
     s.surface.win.invalidate()
     true
 }

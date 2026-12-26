@@ -1,0 +1,156 @@
+namespace ui_app
+
+pub fn editor_id(generation: u64) -> ui.Id {
+    workspace_id().child("editor").index(generation).child("document")
+}
+
+priv fn file_icon(t: hero.theme.Theme, entry: protocol.FileEntry) -> (hero.theme.IconName, hero.core.RgbaColor) {
+    if entry.folder { return (.Folder, hero.core.rgba32(0xFF6754FF)) }
+    if entry.path.ends_with(".md") { return (.Info, hero.core.rgba32(0x36ADFFFF)) }
+    if entry.path.ends_with(".js") || entry.path.ends_with(".mjs") || entry.path.ends_with(".json") {
+        return (.FileCode, hero.core.rgba32(if t.is_dark() { 0xFFD23CFF } else { 0xA66400FF }))
+    }
+    (.FileText, hero.core.rgba32(0x38A9FFFF))
+}
+
+pub fn file_browser(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let explorer = s.explorer
+    let tree = explorer.data
+    v.col("files", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets { left: 10.0, right: 10.0, top: 8.0 } }) { mut v =>
+        if explorer.searching {
+            hero.input(mut v, "query", s.catalog.text("Search files"), tree.query, t,
+                hero.Input { size: .Lg, icon: .Some(.Search), clearable: true }) { move query => .Files(.Query(move query)) }
+        } else if !tree.directory.is_empty() {
+            action(mut v, "up", s.catalog.text("Back"), tree.directory, t,
+                ActionStyle { height: 44.0, icon: .Some(.ChevronLeft), size: 14.0 }, .Files(.Up))
+        }
+        if !tree.invalid.is_empty() {
+            hero.field_error(mut v, "failed", s.catalog.text("Failed to load"), t)
+            hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary }, .Files(.Refresh))
+        }
+        v.scroll("directory", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            for i in 0..tree.rows.len() {
+                let item = tree.rows[i]
+                let bg = ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0, clip_children: true }
+                let revision = tree.revision
+                v.stack_at("item", i, ui.Box { h: .Fixed(44.0), style: v.style(bg) }) { mut v =>
+                    let hit = ui.Style { color: .Some(ui.Color.clear()), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() }
+                    v.button_box("target", item.name, .Fill, .Fill, v.style(hit), Msg.Files(.Open { index: i, revision }))
+                    v.on_key(.Enter, ui.Mods { shift: true }, .Files(.Actions { index: i, revision }))
+                    v.describe(0u8, item.path)
+                    v.row("content", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
+                        v.decorative()
+                        let (icon, ink) = file_icon(t, item)
+                        hero.hero_icon(mut v, "mark", icon, 16.0, ink, "")
+                        let name = if tree.query.is_empty() { item.name } else { item.path }
+                        v.text_box("name", name, .Fill, .Fixed(20.0), v.style(ui.Style {
+                            font: ui.Font { size_pt: 14.0, explicit_face: true }, color: .Some(hero.ink(t.muted))
+                        }))
+                    }
+                }
+            }
+            if tree.rows.is_empty() && tree.invalid.is_empty() {
+                let text = if tree.active != 0 { "Loading…" } else { "No results" }
+                hero.text(mut v, "empty", s.catalog.text(text), t, hero.Text { size: 12.0, width: .Fill, muted: true, align: .Center })
+            }
+        }
+    }
+}
+
+pub fn file_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let e = s.explorer
+    let .Some(current) = e.data.file else { return }
+    let busy = e.data.op == "writeProjectFile"
+    let available = e.dirty() && !busy && s.connection.can_call("writeProjectFile")
+    let field_h = std.f32.max(48.0, v.height() - 48.0 - (if e.data.invalid.is_empty() { 0.0 } else { 28.0 }))
+    v.row("header", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets { left: 3.0, right: 11.0 } }) { mut v =>
+        compact_action(mut v, "back", s.catalog.text("Return to app"), .ChevronLeft, t, 44.0, .Files(.Close))
+        hero.text(mut v, "name", e.active, t, hero.Text { face: ui.FACE_SEMIBOLD, width: .Fill, size: 14.0 })
+        if e.dirty() { hero.hero_icon(mut v, "unsaved", .Pencil, 12.0, t.muted, "") }
+        action(mut v, "save", s.catalog.text("Save"), "", t, ActionStyle {
+            icon: .Some(.Save), width: 44.0, height: 44.0, glyph: 16.0, center: true, label: false, disabled: !available
+        }, .Files(.Save))
+    }
+    if !e.data.invalid.is_empty() { hero.field_error(mut v, "error", s.catalog.text("Failed to load"), t) }
+    if current.status != "ready" {
+        let label = match current.status {
+            "binary" => "Binary file — preview unavailable."
+            "too_large" => "This file is too large for the built-in editor."
+            _ => "This file uses an unsupported encoding."
+        }
+        hero.text(mut v, "unavailable", s.catalog.text(label), t, hero.Text { width: .Fill, muted: true, align: .Center })
+        return
+    }
+    let editor = hero.theme.Theme {
+        field: t.background, field_foreground: t.foreground, field_radius: 0.0
+        field_border_width: 0.0, font_sm: 13.0, ..t
+    }
+    v.row_at("editor", e.generation, ui.Box { h: .Fill }) { mut v =>
+        let font = ui.Font { size_pt: 13.0, line_height: 20.0, align: .Right, face: ui.FACE_MONO, explicit_face: true }
+        v.col("gutter", ui.Box { h: .Fill, w: .Fixed(53.0), pad: ui.Insets { top: 4.0, right: 13.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.decorative()
+            v.text_box("numbers", e.lines, .Fill, .Hug, v.style(ui.Style { font, text_align: .Some(.Right), color: .Some(hero.ink(t.muted)) }))
+        }
+        hero.text_area(mut v, "document", s.catalog.text("Edit file"), e.editor, field_h, editor,
+            hero.Input { disabled: busy || !s.connection.can_call("writeProjectFile") }) { move change => .Files(.Input(move change)) }
+        v.on_key(.Char(115), ui.Mods { cmd: true }, .Files(.Save))
+        v.on_key(.Char(115), ui.Mods { ctrl: true }, .Files(.Save))
+    }
+}
+
+pub fn file_dialog(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let e = s.explorer
+    let title = match e.dialog {
+        .Closed => return
+        .Add => "Add"
+        .NewFile => "New File"
+        .NewFolder => "New Folder"
+        .Actions => "More actions"
+        .Rename => "Rename"
+        .Delete => "Delete file"
+        .Conflict => "Discard unsaved editor changes?"
+        .Discard | .Leave => "Discard changes?"
+    }
+    hero.modal(mut v, "files-dialog", s.catalog.text(title), t, hero.Panel { header_icon: .Some(.FileText) }, Msg.Files(.Dismiss)) { mut v =>
+        if e.dialog == .Add || e.dialog == .Actions {
+            let create = e.dialog == .Add
+            let first = s.catalog.text(if create { "New File" } else { "Rename" })
+            let second = s.catalog.text(if create { "New Folder" } else { "Delete" })
+            action(mut v, "first", first, first, t, ActionStyle { height: 44.0, size: 14.0, icon: .Some(if create { .FilePlus } else { .Pencil }) },
+                .Files(.Show(if create { .NewFile } else { .Rename })))
+            action(mut v, "second", second, second, t, ActionStyle { height: 44.0, size: 14.0, icon: .Some(if create { .FolderPlus } else { .Trash2 }) },
+                .Files(.Show(if create { .NewFolder } else { .Delete })))
+            return
+        }
+        let input = e.dialog == .Rename || e.dialog == .NewFile || e.dialog == .NewFolder
+        if input {
+            hero.input(mut v, "name", s.catalog.text("Name"), e.name, t, hero.Input { size: .Lg }) { move name => .Files(.Name(move name)) }
+        } else if e.dialog == .Delete {
+            if e.record is .Some(item) { hero.text(mut v, "target", item.path, t, hero.Text { width: .Fill }) }
+        } else {
+            hero.text(mut v, "name", e.open_path, t, hero.Text { width: .Fill })
+        }
+        v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Files(.Dismiss))
+            let label = match e.dialog { .Delete => "Delete", .Rename => "Rename", .NewFile | .NewFolder => "Create", _ => "Discard" }
+            hero.button(mut v, "confirm", s.catalog.text(label), t,
+                hero.Button { variant: if input { .Primary } else { .Danger }, disabled: input && e.name.trim_view().is_empty() }, .Files(.Confirm))
+        }
+    }
+}
+
+pub fn desktop_files(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = s.theme
+    v.col("files-panel", ui.Box { h: .Fill, w: .Fixed(width), pad: ui.Insets.all(8.0), gap: 6.0 }) { mut v =>
+        v.row("tools", ui.Box { h: .Fixed(28.0), align: .Center, gap: 4.0 }) { mut v =>
+            compact_action(mut v, "git", s.catalog.text("Git"), .GitBranch, t, 28.0, .Git(.ChangeTab(false)))
+            hero.text(mut v, "title", s.catalog.text("Files"), t, hero.Text { width: .Fill, face: ui.FACE_SEMIBOLD, size: 13.0 })
+            compact_action(mut v, "search", s.catalog.text("Search files"), .Search, t, 28.0, .Files(.Search))
+            compact_action(mut v, "refresh", s.catalog.text("Refresh"), .RefreshCw, t, 28.0, .Files(.Refresh))
+            compact_action(mut v, "add", s.catalog.text("Add"), .Plus, t, 28.0, .Files(.Show(.Add)))
+            compact_action(mut v, "close", s.catalog.text("Hide panel"), .PanelRight, t, 28.0, .Git(.Toggle))
+        }
+        file_browser(s, mut v, t)
+    }
+}

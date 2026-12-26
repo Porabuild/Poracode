@@ -83,6 +83,11 @@ priv fn sync_options(s: Model, mut v: ui.View<Msg>) {
 
 pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
+    if s.git.dialog == .FileActions || s.git.dialog == .GroupActions ||
+        s.git.dialog == .RevertFile || s.git.dialog == .RevertGroup {
+        change_actions(s, mut v)
+        return
+    }
     let title = match s.git.dialog {
         .Branch => "Switch branch"
         .CreateBranch => "Create new branch"
@@ -90,7 +95,7 @@ pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
         .Worktrees => "Worktrees"
         .Options => "More branch options"
         .RemoveWorktree => "Remove worktree?"
-        .Closed => return
+        _ => return
     }
     hero.modal(mut v, "git-dialog", s.catalog.text(title), t, hero.Panel { header_icon: .Some(.GitBranch) }, Msg.Dismiss) { mut v =>
         match s.git.dialog {
@@ -117,7 +122,7 @@ pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            .Closed => ()
+            _ => ()
         }
     }
 }

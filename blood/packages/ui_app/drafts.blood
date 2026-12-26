@@ -165,12 +165,14 @@ pub fn Model.reconcile(mut s: Model) {
     if s.composer.host != s.connection.host_id {
         s.navigation = Navigation {}
         s.git = GitPanel {}
+        s.explorer = Explorer {}
         s.composer = Composer { host: s.connection.host_id.clone() }
         s.selected_project = ""
         s.page = .Start
         s.terminal_open = false
     }
     if s.connection.phase != .Live { return }
+    s.refresh_files()
     if s.composer.pending.is_some() && !s.connection.sending {
         let .Some(sent) = std.mem.replace(mut s.composer.pending, .None) else { return }
         complete(mut s, move sent)

@@ -94,12 +94,20 @@ priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
 pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
     let small = compact(s.surface, v.width())
-    if s.page == .Start && s.managed && s.connection.workspace.threads.is_empty() &&
+    if small && s.git.visible { mobile_workspace(s, mut v) }
+    else if s.git.visible && s.git.files && s.explorer.data.file.is_some() {
+        v.col("workspace-page", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
+            file_editor(s, mut v, t)
+        }
+    }
+    else if s.page == .Start && s.managed && s.connection.workspace.threads.is_empty() &&
         (s.connection.workspace.projects.is_empty() ||
          (s.connection.workspace.projects.len() == 1 && s.connection.workspace.projects[0].id == "__lightcode_home__")) {
         welcome(s, mut v)
     } else {
-        let draft = !s.terminal_open && (s.page == .Draft || (s.page == .Start && !small))
+        let desktop_web = !small && s.surface != .Desktop
+        let browser_home = desktop_web && (s.page == .Start || s.page == .Home) && !s.terminal_open
+        let draft = !s.terminal_open && (s.page == .Draft || (s.page == .Start && !desktop_web && !small))
         let sidebar = if !small { sidebar_width(v.width(), s.sidebar) } else { 0.0 }
         let panel = panel_width(s, v.width(), sidebar)
         let content = v.width() - sidebar - panel
@@ -111,6 +119,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             if content > 1.0 {
                 v.col("body", ui.Box { h: .Fill }) { mut v =>
                     if mobile { mobile_home(s, mut v); return }
+                    if browser_home { web_overview(s, mut v, content); return }
                     if !draft { chat_header(s, mut v, content) }
                     let visible = if s.terminal_open {
                         for pane in s.connection.terminals {
@@ -128,6 +137,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         if panel == 0.0 && s.git.visible { git_overlay(s, mut v) }
     }
     if s.add_project { project_dialog(s, mut v) }
+    else if s.explorer.dialog != .Closed { file_dialog(s, mut v) }
     else if s.git.dialog != .Closed { git_dialog(s, mut v) }
     else if s.navigation.menu != .Closed || s.navigation.expanded_overlay { navigation_menu(s, mut v) }
     else { choose_menu(s, mut v) }

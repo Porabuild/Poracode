@@ -129,8 +129,18 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
     v.col("sidebar", ui.Box {
         w: .Fixed(width), h: .Fill, gap: 4.0, pad: ui.Insets { top: 3.0, left: 8.0, right: 9.0, bottom: 8.0 }
     }) { mut v =>
-        v.row("actions", ui.Box { h: .Fixed(25.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 78.0 } }) { mut v =>
-            compact_action(mut v, "home", s.catalog.text("Home"), .House, t, 24.0, .Home)
+        let web = s.surface != .Desktop
+        v.row("actions", ui.Box { h: .Fixed(25.0), align: .Center, gap: 6.0, pad: ui.Insets { left: if web { 0.0 } else { 78.0 } } }) { mut v =>
+            if web {
+                v.stack("brand", ui.Box { w: .Fixed(80.0), h: .Fixed(24.0) }) { mut v =>
+                    let clear = ui.Color.clear()
+                    v.button_box("home", "Poracode", .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), color: .Some(clear), pad: ui.Insets.zero() }), Msg.Home)
+                    v.row("mark", ui.Box { align: .Center, h: .Fill }) { mut v =>
+                        v.decorative()
+                        wordmark(mut v, t, 14.0)
+                    }
+                }
+            } else { compact_action(mut v, "home", s.catalog.text("Home"), .House, t, 24.0, .Home) }
             compact_action(mut v, "search", s.catalog.text("Search"), .Search, t, 24.0, .Navigate(.Search))
             compact_action(mut v, "add", s.catalog.text("Add Project"), .FolderPlus, t, 24.0, .AddProject)
             compact_action(mut v, "list", s.catalog.text("List options"), .List, t, 24.0, .Navigate(.Filter))
@@ -142,7 +152,7 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
                 ActionStyle { muted: true, icon: .Some(.ListFilter), trailing: .Some(.ChevronsUpDown) }, .Navigate(.Filter))
             let label = s.catalog.text("New thread")
             action(mut v, "new", label, label, t,
-                ActionStyle { center: true, width: 100.0, inset: 3.0, glyph: 12.0, icon: .Some(.Plus), active: s.page == .Draft || s.page == .Start }, .NewThread)
+                ActionStyle { center: true, width: 100.0, inset: 3.0, glyph: 12.0, icon: .Some(.Plus), active: s.page == .Draft || (s.page == .Start && !web) }, .NewThread)
         }
         v.scroll("threads", ui.Box { h: .Fill, gap: 2.0 }) { mut v => thread_rows(s, mut v, false) }
         let entry = ActionStyle { muted: true, size: 14.0, glyph: 16.0 }

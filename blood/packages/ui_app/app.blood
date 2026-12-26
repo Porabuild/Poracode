@@ -1,13 +1,14 @@
 namespace ui_app
 
 @derive(Copy, Eq)
-pub enum Surface { Desktop, Browser }
+pub enum Surface { Desktop, Browser, ChatSidebar }
 
 pub enum Msg {
     EditLink { value: str }
     Connect
     Manual
     Git { event: GitMessage }
+    Files { action: FileMessage }
     ToggleTerminal
     NewTerminal
     CloseTerminal
@@ -50,6 +51,7 @@ pub struct Model {
     pub managed: bool = false
     pub surface: Surface
     pub page: Page = .Start
+    pub explorer: Explorer = Explorer {}
     pub git: GitPanel = GitPanel {}
     pub navigation: Navigation = Navigation {}
     pub sidebar: bool = true
@@ -118,6 +120,7 @@ impl ui.App<Msg> for Model {
     fn on(mut s: Model, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         match msg {
             .Git(event) => s.repository_action(event)
+            .Files(action) => s.file_action(action)
             .Manual => s.manual = true
             .ToggleTerminal => {
                 s.close_navigation()

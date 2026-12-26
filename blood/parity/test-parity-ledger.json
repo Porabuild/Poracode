@@ -4002,10 +4002,14 @@
       ],
       "mapped": {
         "1": ["adaptive"],
-        "2": ["adaptive"]
+        "2": ["adaptive"],
+        "3": ["adaptive"],
+        "4": ["adaptive"],
+        "5": ["adaptive"],
+        "6": ["adaptive"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/analytics/posthog.test.ts",
@@ -7722,9 +7726,13 @@
         "identifies macOS browsers for platform-specific glass styling",
         "keeps touch-capable MacIntel devices classified as iOS"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["platform-styling"],
+        "2": ["platform-styling"],
+        "3": ["platform-styling"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/mobileComposer/useComposerKeyboard.test.tsx",

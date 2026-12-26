@@ -144,7 +144,7 @@
         "resetAdaptiveLayoutForTest",
         "useCompactLayout"
       ],
-      "status": "partial",
+      "status": "verified",
       "proofs": ["adaptive"]
     },
     {
@@ -177,7 +177,7 @@
         "startDesktopLoopbackEventIntake"
       ],
       "status": "partial",
-      "proofs": ["adaptive"]
+      "proofs": ["runtime-surface"]
     },
     {
       "id": "component:changelog",
@@ -225,7 +225,7 @@
       "id": "component:git",
       "source": "src/renderer/components/git",
       "status": "partial",
-      "proofs": ["git-review"]
+      "proofs": ["compact-workspace", "git-review"]
     },
     {
       "id": "component:layout",
@@ -255,7 +255,7 @@
       "id": "component:mobileComposer",
       "source": "src/renderer/components/mobileComposer",
       "status": "partial",
-      "proofs": ["ui-chat"]
+      "proofs": ["compact-workspace", "ui-chat"]
     },
     {
       "id": "component:newsLine",
@@ -338,8 +338,8 @@
     {
       "id": "component:workspace",
       "source": "src/renderer/components/workspace",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["compact-workspace"]
     },
     {
       "id": "discovery:ai-git",
@@ -2988,8 +2988,8 @@
     {
       "id": "procedure:listProjectTree",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["project-files"]
     },
     {
       "id": "procedure:listSkillMarketplace",
@@ -3096,8 +3096,8 @@
     {
       "id": "procedure:readProjectFile",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["project-files"]
     },
     {
       "id": "procedure:readTerminalScrollback",
@@ -3336,8 +3336,8 @@
     {
       "id": "procedure:writeProjectFile",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["project-files"]
     },
     {
       "id": "pwa:src/renderer/pwa/BrowserRuntimeServices.tsx",
@@ -5407,8 +5407,8 @@
     {
       "id": "view:FileEditorOverlay",
       "source": "src/renderer/views/FileEditorOverlay",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["compact-workspace"]
     },
     {
       "id": "view:GitHubActionsView",
@@ -5420,7 +5420,7 @@
       "id": "view:GitReviewOverlay",
       "source": "src/renderer/views/GitReviewOverlay",
       "status": "partial",
-      "proofs": ["git-review"]
+      "proofs": ["compact-workspace", "git-review"]
     },
     {
       "id": "view:GlobalTerminalPanel",

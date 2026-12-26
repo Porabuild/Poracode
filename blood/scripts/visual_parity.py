@@ -18,6 +18,7 @@ OUT = REPO / "tmp/pr-shots/blood"
 TMP = REPO / "tmp/blood"
 SCENES = ("draft", "model-picker", "effort", "project-picker", "thread", "git", "diff")
 SIZES = ("1440x900", "1280x800", "390x844")
+BREAKPOINTS = ("767x844", "768x844", "889x844", "890x844")
 
 
 def run(args, *, env, label):
@@ -36,7 +37,7 @@ def compare(args, env, session):
             Path(data["baseDir"]).resolve().parent != session.parent or
             "tmp" not in session.parent.parts):
         raise ValueError("A managed, isolated mock session from this worktree is required")
-    if "390x844" in args.size and not (TMP / "pwa/index.html").is_file():
+    if not (TMP / "pwa/index.html").is_file():
         run(["node", "node_modules/vite/bin/vite.js", "build", "--outDir", str(TMP / "pwa")],
             env={**env, "PORACODE_BUILD_TARGET": "web"}, label="reference-web")
     run(["node", "blood/tests/visual.mjs", str(session), ",".join(args.scene),
@@ -47,7 +48,7 @@ def compare(args, env, session):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", type=Path)
-    parser.add_argument("--size", choices=SIZES, nargs="+", default=SIZES)
+    parser.add_argument("--size", choices=(*SIZES,*BREAKPOINTS), nargs="+", default=SIZES)
     parser.add_argument("--theme", choices=("dark", "light"), nargs="+", default=["dark", "light"])
     parser.add_argument("--scene", choices=SCENES, nargs="+", default=SCENES)
     args = parser.parse_args()

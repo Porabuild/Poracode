@@ -100,6 +100,16 @@ async function press(page, target) {
   await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
 
+function referenceThread(page) {
+  // The collapsed desktop rail exposes the thread title as its accessible
+  // name. A phone and a wide sidebar also paint a visible text label.
+  return page
+    .getByText("Fork smoke source", { exact: true })
+    .or(page.getByRole("button", { name: "Fork smoke source", exact: true }))
+    .filter({ visible: true })
+    .first();
+}
+
 async function browserClient(browser, viewport, colorScheme, reference) {
   const page = await browser.newPage({
     viewport,
@@ -140,7 +150,19 @@ async function browserClient(browser, viewport, colorScheme, reference) {
     const navigation = page.goto(url.href, { waitUntil: "domcontentloaded" });
     await Promise.all([navigation, ready]);
     await page.evaluate(() => document.fonts.ready.then(() => true));
-    if (reference) await page.waitForFunction(() => !document.body.innerText.includes("Connected"));
+    await page.waitForFunction(
+      (small) => document.documentElement.hasAttribute("data-compact-layout") === small,
+      viewport.width < 768,
+    );
+    if (reference) {
+      // Wait until the connection toast has actually finished before
+      // measuring the page under it. A new client may still be mounting.
+      await referenceThread(page).waitFor({ timeout: 7000 });
+      await page
+        .getByText("Connected", { exact: true })
+        .first()
+        .waitFor({ state: "hidden", timeout: 7000 });
+    }
     return { page, reference, failures, viewport, current: "home" };
   } catch (error) {
     await page.close();
@@ -166,16 +188,15 @@ async function browserCapture(client, dir, scene) {
     await page.waitForTimeout(250);
   }
   if (gitPane(client.current) && !gitPane(scene)) {
-    await select("Hide panel");
-    await button(page, "Hide panel").waitFor({ state: "hidden", timeout: 7000 });
+    const back = compact ? "Return to app" : "Hide panel";
+    await select(back);
+    if (!compact) await button(page, back).waitFor({ state: "hidden", timeout: 7000 });
   }
   if (onThread(scene)) {
     if (!onThread(client.current)) {
       if (reference && (await button(page, "Collapse composer").isVisible()))
         await select("Collapse composer");
-      const row = reference
-        ? page.getByText("Fork smoke source", { exact: true }).first()
-        : button(page, "Fork smoke source");
+      const row = reference ? referenceThread(page) : button(page, "Fork smoke source");
       const loaded = page.waitForResponse(
         (r) => new URL(r.url()).pathname.endsWith("/history") && r.ok(),
         { timeout: 12000 },
@@ -184,7 +205,7 @@ async function browserCapture(client, dir, scene) {
     }
     if (gitPane(scene)) {
       if (!gitPane(client.current)) {
-        if (reference)
+        if (reference && (compact || !(await button(page, "Git").isVisible())))
           await page
             .getByRole("button", { name: /^Review changes/u })
             .first()
@@ -340,19 +361,19 @@ async function main() {
         const [width, height] = size.split("x").map(Number);
         const viewport = { width, height };
         const wasm = await browserClient(browser, viewport, mode, false);
-        const react = width < 768 ? await browserClient(browser, viewport, mode, true) : null;
+        const react = await browserClient(browser, viewport, mode, true);
         for (const scene of scenes.split(",")) {
           const dir = join(root, scene, mode, size);
           await mkdir(dir, { recursive: true });
           const captures = [await referenceCapture(dir, viewport, mode, scene)];
-          if (width < 768) captures.unshift(await browserCapture(react, dir, scene));
+          captures.push(await browserCapture(react, dir, scene));
           captures.push({ label: "Blood Desktop", file: join(dir, "desktop.png") });
           captures.push(await browserCapture(wasm, dir, scene));
           const title = [scene, mode, size].join(" · ");
           const metrics = await sheet(dir, title, captures);
           console.log(title, JSON.stringify(metrics));
         }
-        await react?.page.close();
+        await react.page.close();
         await wasm.page.close();
       }
     }

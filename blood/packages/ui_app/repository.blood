@@ -1,7 +1,7 @@
 namespace ui_app
 
 @derive(Copy, Eq)
-pub enum GitDialog { Closed, Branch, CreateBranch, Worktrees, CreateWorktree, RemoveWorktree, Options }
+pub enum GitDialog { Closed, Branch, CreateBranch, Worktrees, CreateWorktree, RemoveWorktree, Options, FileActions, GroupActions, RevertFile, RevertGroup }
 
 @derive(Copy)
 pub struct FileSlot {
@@ -15,8 +15,16 @@ pub enum GitMessage {
     Maximize
     Refresh
     Show { dialog: GitDialog }
-    CommitText { value: str }
+    CommitEdit { change: ui.FieldChange }
     Commit
+    Generate
+    Group { staged: bool }
+    GroupActions { staged: bool }
+    FileActions { choice: FileSlot }
+    ConfirmRevert
+    EditFile
+    ChangeTab { files: bool }
+    Back
     StageAll { stage: bool }
     ToggleFile { choice: FileSlot }
     Review { choice: FileSlot }
@@ -31,9 +39,16 @@ pub enum GitMessage {
 
 pub struct GitPanel {
     pub visible: bool = false
+    pub files: bool = false
+    pub staged_closed: bool = false
+    pub unstaged_closed: bool = false
+    pub group_staged: bool = false
+    pub subject: Option<FileSlot> = .None
+    pub commit_doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub generated_from: str = ""
+    pub after_generate: bool = false
     pub maximized: bool = false
     pub dialog: GitDialog = .Closed
-    pub message: str = ""
     pub names: str = ""
     pub drafts: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>()
     pub submission: str = ""
@@ -56,8 +71,8 @@ pub fn Model.git_key(s: Model) -> view str from { s } {
 priv fn save_message(mut panel: GitPanel) {
     if panel.repo.location.is_empty() { return }
     let key = panel.repo.location.clone()
-    if panel.message.is_empty() { let _ = panel.drafts.remove(key) }
-    else { panel.drafts.insert(move key, panel.message.clone()) }
+    if panel.commit_doc.value().is_empty() { let _ = panel.drafts.remove(key) }
+    else { panel.drafts.insert(move key, panel.commit_doc.value().to_owned()) }
 }
 
 pub fn Model.refresh_repository(mut s: Model) {
@@ -75,7 +90,8 @@ pub fn Model.refresh_repository(mut s: Model) {
         }
         let target: Option<()> = try s.git.repo.target(s.connection.host_id, project, tree)
         if target.is_none() { s.git.invalid = true; return }
-        s.git.message = s.git.drafts.remove(s.git.repo.location) ?? ""
+        s.git.commit_doc = hero.TextAreaState.new(s.git.drafts.remove(s.git.repo.location) ?? "")
+        s.git.after_generate = false
         s.git.names = ""
         s.git.dialog = .Closed
         s.git.removal = .None
@@ -96,13 +112,32 @@ pub fn Model.refresh_repository(mut s: Model) {
                 (signal.str_or("worktreePath", "") ?? "") == s.git.repo.worktree { s.git.repo.dirty = true }
         }
     }
+    let generating = s.git.repo.activity == "generateCommitMessage"
     let committing = s.git.repo.activity == "gitCommit"
     s.git.repo.update(mut s.connection)
+    if generating && s.git.repo.activity != "generateCommitMessage" {
+        if s.git.repo.failure.is_empty() && !s.git.repo.generated.is_empty() && s.git.generated_from == s.git.commit_doc.value() {
+            s.git.commit_doc = hero.TextAreaState.new(s.git.repo.generated.clone())
+            if s.git.after_generate {
+                let all = s.git.repo.snapshot.status.staged.is_empty()
+                let message = s.git.commit_doc.value().to_owned()
+                if s.git.repo.commit(mut s.connection, message, all) { s.git.submission = move message }
+                else { s.git.invalid = true }
+            }
+        }
+        s.git.after_generate = false
+    }
     if committing && s.git.repo.activity != "gitCommit" && s.git.repo.failure.is_empty() &&
-        !s.git.repo.commit_hash.is_empty() && s.git.message == s.git.submission {
-        s.git.message = ""
+        !s.git.repo.commit_hash.is_empty() && s.git.commit_doc.value() == s.git.submission {
+        s.git.commit_doc = hero.TextAreaState.new("")
         s.git.submission = ""
     }
+}
+
+pub fn GitPanel.edit_commit(mut panel: GitPanel, change: ui.FieldChange) -> bool {
+    if !panel.visible || panel.files || panel.dialog != .Closed || panel.repo.activity == "gitCommit" ||
+        panel.repo.activity == "generateCommitMessage" { return false }
+    panel.commit_doc.apply(change)
 }
 
 pub fn GitPanel.file(panel: GitPanel, choice: FileSlot) -> Option<protocol.FileChange> {
@@ -120,25 +155,70 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             s.close_navigation()
             s.terminal_open = false
             s.git.visible = !s.git.visible
+            s.git.files = false
             s.git.maximized = false
             s.git.dialog = .Closed
             if s.git.visible { s.refresh_repository() }
+        }
+        .Back => {
+            if s.git.files && s.explorer.data.file.is_some() { s.file_action(.Close); return }
+            if s.git.files && !s.explorer.data.directory.is_empty() { s.file_action(.Up); return }
+            if s.explorer.dirty() { s.explorer.dialog = .Leave; return }
+            s.git.visible = false
+            s.git.maximized = false
+            s.git.dialog = .Closed
+            s.connection.watch_editor("", "")
+        }
+        .ChangeTab(files) => {
+            s.git.files = files
+            if files { s.show_files() }
+        }
+        .Group(staged) => {
+            if staged { s.git.staged_closed = !s.git.staged_closed }
+            else { s.git.unstaged_closed = !s.git.unstaged_closed }
+        }
+        .GroupActions(staged) => { s.git.group_staged = staged; s.git.dialog = .GroupActions }
+        .FileActions(choice) => {
+            if s.git.file(choice).is_some() { s.git.subject = .Some(choice); s.git.dialog = .FileActions }
+        }
+        .ConfirmRevert => {
+            if s.git.dialog == .RevertGroup { s.git.invalid = !s.git.repo.revert(mut s.connection, "") }
+            if s.git.dialog == .RevertFile && s.git.subject is .Some(slot) && s.git.file(slot) is .Some(file) && !file.staged {
+                s.git.invalid = !s.git.repo.revert(mut s.connection, file.path)
+            }
+            s.git.dialog = .Closed
+        }
+        .EditFile => {
+            if s.git.subject is .Some(slot) && s.git.file(slot) is .Some(file) {
+                let path = file.path.clone()
+                s.git.dialog = .Closed
+                s.git.files = true
+                s.show_files()
+                s.open_file(path)
+            }
         }
         .Maximize => s.git.maximized = !s.git.maximized
         .Show(dialog) => {
             s.git.names = ""
             s.git.dialog = dialog
         }
-        .CommitText(value) => s.git.message = value.clone()
+        .CommitEdit(change) => { let _ = s.git.edit_commit(change) }
         .Name(value) => s.git.names = value.clone()
         .Refresh => s.git.invalid = !s.git.repo.refresh(mut s.connection)
+        .Generate => s.generate_commit(false)
         .Commit => {
-            let message = s.git.message.clone()
-            if !s.git.repo.commit(mut s.connection, message, false) { s.git.invalid = true }
+            if s.git.commit_doc.value().trim_view().is_empty() { s.generate_commit(true); return }
+            let message = s.git.commit_doc.value().to_owned()
+            let add_all = c.status.staged.is_empty()
+            if !s.git.repo.commit(mut s.connection, message, add_all) { s.git.invalid = true }
             else { s.git.submission = move message }
         }
-        .StageAll(stage) => s.git.invalid = !s.git.repo.all(mut s.connection, stage)
+        .StageAll(stage) => {
+            s.git.dialog = .Closed
+            s.git.invalid = !s.git.repo.all(mut s.connection, stage)
+        }
         .ToggleFile(choice) => {
+            s.git.dialog = .Closed
             if s.git.file(choice) is .Some(file) { s.git.invalid = !s.git.repo.toggle(mut s.connection, file) }
         }
         .Review(choice) => {
@@ -182,4 +262,28 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             if !s.git.invalid { s.git.dialog = .Closed }
         }
     }
+}
+
+pub fn Model.can_generate_commit(s: Model) -> bool {
+    if !s.connection.can_call("generateCommitMessage") { return false }
+    for agent in s.connection.providers {
+        if agent.installed && agent.one_shot { return true }
+    }
+    false
+}
+
+pub fn Model.generate_commit(mut s: Model, commit: bool) {
+    if !s.can_generate_commit() || s.git.repo.loading || !s.git.repo.snapshot.status.conflicts.is_empty() { return }
+    let settings = std.json.Cursor.new(s.connection.settings)
+    let preferred = settings.str_or("commitGenProvider", "auto") ?? "auto"
+    let selection = protocol.field_json(settings, "commitGenSelection") ?? ""
+    for provider in s.connection.providers {
+        if !provider.installed || !provider.one_shot || (preferred != "auto" && provider.kind != preferred) { continue }
+        let name = provider.kind.clone()
+        s.git.generated_from = s.git.commit_doc.value().to_owned()
+        s.git.after_generate = commit
+        s.git.invalid = !s.git.repo.generate(mut s.connection, name, selection)
+        return
+    }
+    s.git.invalid = true
 }

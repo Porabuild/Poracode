@@ -42,6 +42,11 @@ export async function sheet(dir, title, captures) {
   const { width, height } = await sharp(captures[0].file).metadata();
   const raw = { width, height, channels: 3 };
   const references = new Map();
+  const kind = width / 2 < 768 ? "mobile" : "desktop";
+  const caption = (label) =>
+    label === "Blood Wasm" || label === "React PWA" ? label + " · " + kind : label;
+  const targets = ["Blood Desktop", "Blood Wasm"];
+  const pairs = [];
   const items = [];
   const differences = [];
   const result = {};
@@ -51,18 +56,19 @@ export async function sheet(dir, title, captures) {
     assert.equal(input.info.height, height);
     const left = i * width;
     items.push(
-      { input: heading(width, c.label, title), left, top: 0 },
+      { input: heading(width, caption(c.label), title), left, top: 0 },
       { input: input.data, raw, left, top: 100 },
     );
     if (c.label === "Electron" || c.label === "React PWA") {
       references.set(c.label, input.data);
       continue;
     }
-    const source =
-      c.label === "Blood Wasm" && references.has("React PWA") ? "React PWA" : "Electron";
+    const source = c.label === "Blood Wasm" ? "React PWA" : "Electron";
+    assert.ok(references.has(source), "Missing matching reference " + source);
+    pairs.push([source, c.label]);
     const { delta, changed, meanAbsolute } = metrics(references.get(source), input.data);
     result[c.label] = { source, changed, meanAbsolute };
-    const x = (i - references.size) * width;
+    const x = (pairs.length - 1) * width;
     differences.push(
       {
         input: heading(
@@ -83,6 +89,13 @@ export async function sheet(dir, title, captures) {
       .composite(layers)
       .png()
       .toFile(join(dir, name + ".png"));
+  for (const [source, target] of pairs) {
+    const layers = [source, target].flatMap((label, n) => {
+      const i = captures.findIndex((c) => c.label === label);
+      return items.slice(i * 2, i * 2 + 2).map((item) => ({ ...item, left: n * width }));
+    });
+    await combine(target === targets[0] ? "electron-native" : kind + "-pwa", 2, layers);
+  }
   await combine("comparison", captures.length, items);
   await combine("difference", captures.length - references.size, differences);
   await writeFile(join(dir, "metrics.json"), JSON.stringify(result, null, 2) + "\n");
