@@ -78,7 +78,7 @@ export function GitBadge(props: {
   fallbackToWorktreeIcon?: boolean;
   /** Inline compact metadata keeps the badge inside its 18px description row. */
   compact?: boolean;
-  /** Hide the PR icon when an adjacent badge already represents the thread's pull request(s). */
+  /** Hide the PR icon and fork fallback when an adjacent badge represents the thread's PRs. */
   hidePrIcon?: boolean;
 }) {
   const { t } = useLingui();
@@ -273,7 +273,8 @@ export function GitBadge(props: {
   const gitStatusLabel = prStatusLabel
     ? t`Git status for ${props.projectName}: ${prStatusLabel}`
     : t`Git status for ${props.projectName}`;
-  const showWorktreeFork = (props.fallbackToWorktreeIcon ?? false) && isWorktree && !showPrIcon;
+  const showWorktreeFork =
+    props.fallbackToWorktreeIcon && isWorktree && !props.hidePrIcon && !showPrIcon;
   if (!showWorktreeFork && (!isRepo || (!hasChanges && !showPrIcon))) {
     return (
       <Tooltip delay={150}>
