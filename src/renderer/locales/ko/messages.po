@@ -142,6 +142,16 @@ msgstr "{0, plural, one {#개 프로젝트} other {#개 프로젝트}}"
 msgid "{0, plural, one {# running} other {# running}}"
 msgstr "{0, plural, other {#개 실행 중}}"
 
+#. placeholder {0}: selectedImportable.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# selected} other {# selected}}"
+msgstr "{0, plural, other {#개 선택됨}}"
+
+#. placeholder {0}: visible.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# session} other {# sessions}}"
+msgstr "{0, plural, other {세션 #개}}"
+
 #. placeholder {0}: entry.skills.length
 #. placeholder {0}: props.skills.length
 #. placeholder {0}: skills.length
@@ -174,7 +184,7 @@ msgstr "{0, plural, other {# 개의 공백 줄 숨김}}"
 msgid "{0, plural, one {edit} other {edits}}"
 msgstr "{0, plural, one {개 편집} other {개 편집}}"
 
-#. placeholder {0}: selected.size
+#. placeholder {0}: selectedImportable.length
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "{0, plural, one {Import # session} other {Import # sessions}}"
 msgstr "{0, plural, one {세션 #개 가져오기} other {세션 #개 가져오기}}"
@@ -365,12 +375,6 @@ msgstr "{1}개 중 {0}개"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "{0} of {1} passed"
 msgstr "{1}개 중 {0}개 통과"
-
-#. placeholder {0}: job.steps.filter((step) => step.status === "completed").length
-#. placeholder {1}: job.steps.length
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
-#~ msgid "{0} of {1} steps"
-#~ msgstr "{1}단계 중 {0}"
 
 #. placeholder {0}: formatPercentShare(costShare)
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
@@ -1636,6 +1640,10 @@ msgstr "로그인하기 전에 프로젝트를 추가하세요."
 msgid "Add a project before updating an agent."
 msgstr "에이전트를 업데이트하기 전에 프로젝트를 추가하세요."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Add a project first to import sessions whose original folder no longer exists."
+msgstr "원래 폴더가 더 이상 존재하지 않는 세션을 가져오려면 먼저 프로젝트를 추가하세요."
+
 #: src/renderer/components/providers/settings/ProviderCredentialAccounts.tsx
 msgid "Add a project in this environment before signing in."
 msgstr "로그인하기 전에 이 환경에 프로젝트를 추가하세요."
@@ -2692,10 +2700,6 @@ msgstr "브라우저 선택 항목을 첨부했습니다."
 msgid "Attachments"
 msgstr "첨부 파일"
 
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
-#~ msgid "Attempt"
-#~ msgstr "시도"
-
 #. placeholder {0}: props.run.attempt
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Attempt {0}"
@@ -3200,8 +3204,8 @@ msgid "Bring back to panel"
 msgstr "패널로 되돌리기"
 
 #: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations you started in an agent CLI into Poracode. Transcript files are read, never modified."
-msgstr "에이전트 CLI에서 시작한 대화를 Poracode로 가져옵니다. 대화 기록 파일은 읽기만 하며 수정하지 않습니다."
+msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
+msgstr "에이전트 CLI에서 시작한 대화를 Poracode로 가져옵니다. 대화 기록은 읽기 전용이며, 가져온 각 스레드는 원래 공급자 세션을 이어갑니다."
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -4215,6 +4219,7 @@ msgid "Cleanup script"
 msgstr "정리 스크립트"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Clear"
 msgstr "지우기"
 
@@ -4254,6 +4259,7 @@ msgstr "이 날짜 지우기"
 msgid "Clear filter"
 msgstr "필터 지우기"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
@@ -4270,6 +4276,7 @@ msgid "Clear run filter"
 msgstr "실행 필터 지우기"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
@@ -5403,6 +5410,10 @@ msgstr "대화"
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "Conversations from all paired desktops will appear here."
 msgstr "페어링된 모든 데스크톱의 대화가 여기에 표시됩니다."
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Conversations you start in supported agent CLIs will appear here automatically."
+msgstr "지원되는 에이전트 CLI에서 시작한 대화가 여기에 자동으로 표시됩니다."
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
@@ -8908,13 +8919,13 @@ msgstr "폴더블"
 msgid "Folder"
 msgstr "폴더"
 
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Folder missing"
+msgstr "폴더 없음"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Folder name"
 msgstr "폴더 이름"
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Folder no longer exists — imports into the project chosen above."
-msgstr "폴더가 더 이상 존재하지 않습니다 — 위에서 선택한 프로젝트로 가져옵니다."
 
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
@@ -9718,6 +9729,10 @@ msgstr "파일 트리 숨기기"
 msgid "Hide from Git"
 msgstr "Git에서 숨기기"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Hide imported"
+msgstr "가져온 항목 숨기기"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.tsx
 msgid "Hide keyboard"
 msgstr "키보드 숨기기"
@@ -9866,6 +9881,10 @@ msgstr "호스트가 오프라인입니다. 마지막으로 확인된 사용량�
 msgid "Host update failed."
 msgstr "호스트 업데이트에 실패했습니다."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Host update required"
+msgstr "호스트 업데이트 필요"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -9997,10 +10016,6 @@ msgstr "유휴"
 msgid "If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent."
 msgstr "역할 에이전트를 사용할 수 없으면 대체 항목이 실행됩니다. Crew 우선은 다음 순위 에이전트도 사용할 수 있습니다."
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "If the folder no longer exists, import into"
-msgstr "폴더가 더 이상 존재하지 않으면 다음으로 가져오기"
-
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "If this agent is unavailable, try:"
 msgstr "이 에이전트를 사용할 수 없을 때 시도:"
@@ -10041,6 +10056,7 @@ msgstr "주 모델의 작업을 끝까지 구현하고 최소한의 빌드와 �
 
 #. Settings section: import existing CLI sessions as threads
 #: src/renderer/components/newsLine/featureCatalog.ts
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Import"
@@ -10121,7 +10137,7 @@ msgstr "{destinationProjectName}(으)로 가져오기"
 msgid "Import to Global"
 msgstr "전역으로 가져오기"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Imported"
 msgstr "가져옴"
 
@@ -12277,6 +12293,10 @@ msgstr "분"
 msgid "Missed runs"
 msgstr "놓친 실행"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Missing folder destination"
+msgstr "폴더가 없을 때 가져올 위치"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Mobile push notifications"
 msgstr "모바일 푸시 알림"
@@ -14065,6 +14085,7 @@ msgstr "이 풀 리퀘스트에서 자신이 작성한 댓글만 편집할 수 �
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/utils/prStatus.ts
@@ -14078,6 +14099,10 @@ msgstr "열기"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Open {0}"
 msgstr "{0} 열기"
+
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Open {heading}"
+msgstr "{heading} 열기"
 
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
@@ -16541,6 +16566,10 @@ msgstr "레지스트리 새로 고침"
 msgid "Refresh run"
 msgstr "실행 새로고침"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Refresh sessions"
+msgstr "세션 새로고침"
+
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Refresh skills"
 msgstr "스킬 새로 고침"
@@ -17453,6 +17482,7 @@ msgstr "이 호스트에 보관된 사용량만 포함합니다."
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
@@ -18257,6 +18287,10 @@ msgstr "스캔에는 보안 연결이 필요합니다"
 msgid "Scanning provider configurations…"
 msgstr "공급자 구성을 스캔하는 중…"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Scanning sessions…"
+msgstr "세션 검색 중…"
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Scanning Windows and WSL for installed CLIs. This usually takes a couple of seconds."
 msgstr "설치된 CLI를 찾기 위해 Windows 및 WSL을 검색합니다. 이 작업은 일반적으로 몇 초 정도 걸립니다."
@@ -18549,8 +18583,8 @@ msgid "Search threads, commands, settings, and files…"
 msgstr "스레드, 명령, 설정 및 파일 검색…"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Search titles, messages and folders"
-msgstr "제목, 메시지, 폴더 검색"
+msgid "Search titles, messages, and folders…"
+msgstr "제목, 메시지 및 폴더 검색…"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsMobileWorkflowList.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
@@ -18893,6 +18927,10 @@ msgstr "세션 기록 검색"
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
 msgid "Session ID"
 msgstr "세션 ID"
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Sessions whose original folder no longer exists will import here."
+msgstr "원래 폴더가 더 이상 존재하지 않는 세션이 여기로 가져와집니다."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "Set group color"
@@ -19326,8 +19364,8 @@ msgid "Showing the last loaded version. Read-only until it refreshes."
 msgstr "마지막으로 불러온 버전을 표시 중입니다. 새로고침될 때까지 읽기 전용입니다."
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Showing the most recent sessions — narrow the filters to see more."
-msgstr "최근 세션을 표시하고 있습니다 — 더 보려면 필터를 좁히세요."
+msgid "Showing the most recent sessions. Narrow the search or filters to find older ones."
+msgstr "가장 최근 세션을 표시하고 있습니다. 이전 세션을 찾으려면 검색이나 필터를 좁히세요."
 
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Showing tokens (model is unpriced)"
@@ -21558,10 +21596,6 @@ msgstr "작업이 중지되었는지 아직 확인되지 않았습니다. 다시
 msgid "The thread could not be started. Your draft is still saved on this device."
 msgstr "스레드를 시작하지 못했습니다. 초안은 이 기기에 저장되어 있습니다."
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "The thread keeps its provider session, so your next message continues where you left off."
-msgstr "스레드가 공급자 세션을 유지하므로 다음 메시지는 중단한 지점부터 이어집니다."
-
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The thread moved, but your message was not sent. Send it from the moved thread."
 msgstr "스레드는 이동했지만 메시지는 전송되지 않았습니다. 이동한 스레드에서 보내세요."
@@ -22594,10 +22628,6 @@ msgstr "Microsoft Outlook 메일을 분류하고 일정을 관리합니다."
 msgid "Triage PRs, issues, CI, and publish flows."
 msgstr "PR, 이슈, CI, 배포 흐름을 처리합니다."
 
-#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
-#~ msgid "Triggers:"
-#~ msgstr "트리거:"
-
 #: src/renderer/components/providers/codex/index.tsx
 #: src/renderer/components/providers/permissionModeControls.ts
 msgid "Trusted"
@@ -23168,7 +23198,7 @@ msgstr "{name} 제거"
 msgid "Unknown"
 msgstr "알 수 없음"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Unknown folder"
 msgstr "알 수 없는 폴더"
 

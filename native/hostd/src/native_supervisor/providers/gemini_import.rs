@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::session_import::{
-    ImportFile, ImportRole, ImportSummary, ImportedTranscript, SessionImportSupport, json_record,
-    read_lines, strip_injected_context,
+    ImportFile, ImportRole, ImportSummary, ImportedTranscript, SessionImportSupport,
+    bytes_contains, complete_head_lines, complete_tail_lines, json_record_bytes, read_lines,
+    strip_injected_context,
 };
 
 pub(super) const SUPPORT: SessionImportSupport = SessionImportSupport {
@@ -18,6 +19,7 @@ pub(super) const SUPPORT: SessionImportSupport = SessionImportSupport {
     accepts,
     summarize,
     titles: None,
+    titles_file: None,
     transcript,
 };
 
@@ -150,10 +152,10 @@ fn is_jsonl(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("jsonl"))
 }
 
-fn from_lines(lines: impl Iterator<Item = String>) -> Option<Conversation> {
+fn from_lines<B: AsRef<[u8]>>(lines: impl Iterator<Item = B>) -> Option<Conversation> {
     let mut conversation = Conversation::default();
     let mut parsed = false;
-    for record in lines.filter_map(|line| json_record(&line)) {
+    for record in lines.filter_map(|line| json_record_bytes(line.as_ref())) {
         parsed = true;
         conversation.apply(&record);
     }
@@ -161,7 +163,8 @@ fn from_lines(lines: impl Iterator<Item = String>) -> Option<Conversation> {
 }
 
 fn from_document(path: &Path) -> Option<Conversation> {
-    let record = json_record(&std::fs::read_to_string(path).ok()?)?;
+    let bytes = std::fs::read(path).ok()?;
+    let record = json_record_bytes(&bytes)?;
     let mut conversation = Conversation::default();
     conversation.merge_metadata(&record);
     conversation.set_messages(&record["messages"]);
@@ -220,28 +223,33 @@ fn summarize(file: &ImportFile<'_>) -> Option<ImportSummary> {
     if file.path.parent()?.file_name()? != "chats" {
         return None;
     }
-    let conversation = if is_jsonl(file.path) {
-        let mut conversation = from_lines(file.head_lines())?;
+    let mut conversation = if is_jsonl(file.path) {
+        let data = file.read_head_and_tail(Some(b"summary"))?;
+        let mut conversation = from_lines(complete_head_lines(&data.head, data.head_truncated))?;
         // The CLI appends the chat's title after the turns it names.
-        for record in file
-            .tail_lines()
-            .iter()
-            .filter_map(|line| json_record(line))
-        {
-            let summary = if record["$set"].is_object() {
-                record["$set"]["summary"].as_str()
-            } else if record["sessionId"].is_string() && record.get("id").is_none() {
-                record["summary"].as_str()
-            } else {
-                None
-            };
-            if let Some(summary) = summary {
-                conversation.summary = Some(summary.to_owned());
+        if let Some(tail) = data.tail.as_deref() {
+            for line in complete_tail_lines(tail, data.tail_skip_first) {
+                if !bytes_contains(line, b"summary") {
+                    continue;
+                }
+                let Some(record) = json_record_bytes(line) else {
+                    continue;
+                };
+                let summary = if record["$set"].is_object() {
+                    record["$set"]["summary"].as_str()
+                } else if record["sessionId"].is_string() && record.get("id").is_none() {
+                    record["summary"].as_str()
+                } else {
+                    None
+                };
+                if let Some(summary) = summary {
+                    conversation.summary = Some(summary.to_owned());
+                }
             }
         }
         conversation
     } else {
-        if std::fs::metadata(file.path).ok()?.len() > MAX_JSON_SUMMARY_BYTES {
+        if file.size > MAX_JSON_SUMMARY_BYTES {
             return None;
         }
         from_document(file.path)?
@@ -258,25 +266,27 @@ fn summarize(file: &ImportFile<'_>) -> Option<ImportSummary> {
         .iter()
         .filter(|message| message.kind == "gemini")
         .filter_map(|message| message.model.as_deref().map(str::trim))
-        .find(|model| !model.is_empty());
+        .find(|model| !model.is_empty())
+        .map(str::to_owned);
+    let cwd = conversation_cwd(file.path, &conversation);
+    let provider_session_id = conversation.session_id.take().filter(|id| !id.is_empty())?;
+    let started_at = conversation.start_time.take();
+    let title = conversation
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned);
     Some(ImportSummary {
-        provider_session_id: conversation
-            .session_id
-            .clone()
-            .filter(|id| !id.is_empty())?,
-        cwd: conversation_cwd(file.path, &conversation),
-        started_at: conversation.start_time.clone(),
-        model: model.map(str::to_owned),
+        provider_session_id,
+        cwd,
+        started_at,
+        model,
         preview: messages
             .into_iter()
             .find(|(role, _)| *role == ImportRole::User)
             .map(|(_, text)| text),
-        title: conversation
-            .summary
-            .as_deref()
-            .map(str::trim)
-            .filter(|title| !title.is_empty())
-            .map(str::to_owned),
+        title,
     })
 }
 
