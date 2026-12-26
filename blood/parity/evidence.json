@@ -240,5 +240,164 @@
     ],
     "checks": ["tests/transport.test.mjs#the desktop refuses a wrong self-signed leaf"],
     "inputHash": "1b345732ce7e074995a8176e700de3b24301753bb188a46e36079af42c2f1a45"
+  },
+  "fixture:ws-client-terminal-watch-legacy": {
+    "complete": true,
+    "features": ["fixture:ws-client-terminal-watch-legacy"],
+    "implementation": ["packages/protocol/terminal.blood"],
+    "checks": ["packages/protocol/terminal_tests.blood#ws-client-terminal-watch-legacy:"],
+    "inputHash": "db5f60358b67022155185b8720a1bf0df77d13b9a922e86ae0062f79a56e7f73"
+  },
+  "fixture:ws-client-terminal-watch-cursor-sync-v1": {
+    "complete": true,
+    "features": ["fixture:ws-client-terminal-watch-cursor-sync-v1"],
+    "implementation": ["packages/protocol/terminal.blood"],
+    "checks": ["packages/protocol/terminal_tests.blood#ws-client-terminal-watch-cursor-sync-v1:"],
+    "inputHash": "1c2828846cdd742f4fceb9a2f5b1d86e4e5f0277027018bb5e88b52c4120b9d2"
+  },
+  "fixture:ws-server-terminal-watch-result-live": {
+    "complete": true,
+    "features": ["fixture:ws-server-terminal-watch-result-live"],
+    "implementation": ["packages/protocol/terminal.blood"],
+    "checks": ["packages/protocol/terminal_tests.blood#ws-server-terminal-watch-result-live:"],
+    "inputHash": "ff923870c15c59790131d4f0f928d9560b07d86d7f9cb5d3d98a922dc4952711"
+  },
+  "fixture:ws-server-terminal-watch-result-persisted": {
+    "complete": true,
+    "features": ["fixture:ws-server-terminal-watch-result-persisted"],
+    "implementation": ["packages/protocol/terminal.blood"],
+    "checks": ["packages/protocol/terminal_tests.blood#ws-server-terminal-watch-result-persisted:"],
+    "inputHash": "2e484ead50a53b4b82e3508af7867d2ab10c3b4fd18e3308e31adec67712ffb1"
+  },
+  "fixture:ws-server-terminal-watch-result-error": {
+    "complete": true,
+    "features": ["fixture:ws-server-terminal-watch-result-error"],
+    "implementation": ["packages/protocol/terminal.blood"],
+    "checks": ["packages/protocol/terminal_tests.blood#ws-server-terminal-watch-result-error:"],
+    "inputHash": "91d592e068ef50279c64db05b106209fbb7d3f0c69eb1b4ce6a82f96390cfc80"
+  },
+  "fixture:ws-server-terminal-output-legacy": {
+    "complete": true,
+    "features": ["fixture:ws-server-terminal-output-legacy"],
+    "implementation": ["packages/protocol/terminal.blood"],
+    "checks": ["packages/protocol/terminal_tests.blood#ws-server-terminal-output-legacy:"],
+    "inputHash": "a95de99d47076ee4cf8c3dc7b59e87cf40dba2baad69817d987e9ee400ad28cc"
+  },
+  "fixture:ws-server-terminal-output-cursor-sync-v1": {
+    "complete": true,
+    "features": ["fixture:ws-server-terminal-output-cursor-sync-v1"],
+    "implementation": ["packages/protocol/terminal.blood"],
+    "checks": ["packages/protocol/terminal_tests.blood#ws-server-terminal-output-cursor-sync-v1:"],
+    "inputHash": "a78b3993e07ead4e7a39d39d5dd3720e7ab444472944b3a024e85e0757a0a8a9"
+  },
+  "fixture:ws-terminal-cursor-sync-v2": {
+    "complete": true,
+    "features": ["fixture:ws-terminal-cursor-sync-v2"],
+    "implementation": ["packages/protocol/terminal.blood"],
+    "checks": ["packages/protocol/terminal_tests.blood#ws-terminal-cursor-sync-v2:"],
+    "inputHash": "8b4a88e5fe98ee8d105eb3e7401b3a08246dd35896c6d1e39262390b0ab08eb7"
+  },
+  "fixture:terminal-cursor-sequence": {
+    "complete": true,
+    "features": ["fixture:terminal-cursor-sequence"],
+    "implementation": ["packages/state/terminal.blood"],
+    "checks": ["packages/state/terminal_tests.blood#terminal-cursor-sequence:"],
+    "inputHash": "47c4c97900bbf0bc7f5efa59d27caf5f2f6e0ef205bbc0c1f971c725920a542a"
+  },
+  "fixture:terminal-column-replay": {
+    "complete": true,
+    "features": ["fixture:terminal-column-replay"],
+    "implementation": ["packages/state/terminal.blood"],
+    "checks": ["packages/state/terminal_tests.blood#terminal-column-replay:"],
+    "inputHash": "51c82b9ac6e1001d92d061345f1a4a4145306a478567ad5afee6e8e7de624ff4"
+  },
+  "fixture:terminal-unicode-projection": {
+    "complete": true,
+    "features": ["fixture:terminal-unicode-projection"],
+    "implementation": ["packages/state/terminal.blood"],
+    "checks": ["packages/state/terminal_tests.blood#terminal-unicode-projection:"],
+    "inputHash": "b4c2bd54c04742cc88faa575b8bb419685a32a9a442fe968d097f171007b6099"
+  },
+  "terminal-frames": {
+    "complete": true,
+    "features": [
+      "ws-client:terminal-watch",
+      "ws-client:terminal-watch-baseline-ack",
+      "ws-server:terminal-watch-baseline-chunk",
+      "ws-server:terminal-watch-result",
+      "ws-server:terminal-output"
+    ],
+    "implementation": [
+      "packages/protocol/terminal.blood",
+      "packages/state/terminal.blood",
+      "packages/state/terminal_session.blood"
+    ],
+    "checks": [
+      "packages/protocol/terminal_tests.blood#ws-client-terminal-watch-legacy:",
+      "packages/protocol/terminal_tests.blood#ws-client-terminal-watch-cursor-sync-v1:",
+      "packages/protocol/terminal_tests.blood#ws-server-terminal-watch-result-live:",
+      "packages/protocol/terminal_tests.blood#ws-server-terminal-watch-result-persisted:",
+      "packages/protocol/terminal_tests.blood#ws-server-terminal-watch-result-error:",
+      "packages/protocol/terminal_tests.blood#ws-server-terminal-output-legacy:",
+      "packages/protocol/terminal_tests.blood#ws-server-terminal-output-cursor-sync-v1:",
+      "packages/protocol/terminal_tests.blood#ws-terminal-cursor-sync-v2:",
+      "packages/state/terminal_tests.blood#terminal-cursor-sequence:",
+      "tests/live/pty.blood#wait_baseline"
+    ],
+    "suites": {
+      "protocol/remote/v3/conformance.test.ts": {
+        "digest": "4fc07c6cb933fd3b1577645b5257c9f7eda4c3c6930c87e6f64f7a618ad16952",
+        "cases": [6, 7]
+      }
+    }
+  },
+  "terminal-input": {
+    "complete": true,
+    "features": ["ws-client:terminal-input"],
+    "implementation": [
+      "packages/state/terminal_input.blood",
+      "packages/state/terminal_session.blood",
+      "packages/shell_desktop/worker.blood",
+      "packages/app_web/browser/transport.js"
+    ],
+    "checks": [
+      "packages/state/terminal_input_tests.blood#terminal input serializes typing",
+      "packages/state/terminal_input_tests.blood#terminal input stops once",
+      "packages/state/terminal_input_tests.blood#terminal input disposal and reset",
+      "packages/state/terminal_input_tests.blood#terminal input accounts for",
+      "packages/state/terminal_input_tests.blood#terminal input host change",
+      "packages/state/terminal_input_tests.blood#terminal input handoff keeps",
+      "tests/terminal-browser.test.mjs#Wasm opens a real shell"
+    ],
+    "suites": {
+      "src/renderer/components/terminal/terminalInputQueue.test.ts": {
+        "digest": "33a339c70f72a217f4fc321e3821b5d70a58ecc880245a29d33f4a46cfbf594f",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "live-shell": {
+    "complete": true,
+    "features": ["http:terminal-resize", "http:terminal-close", "ws-client:terminal-unwatch"],
+    "implementation": ["packages/state/terminal_session.blood", "packages/ui_app/terminal.blood"],
+    "checks": [
+      "tests/pty.test.mjs#host-owned execd PTY",
+      "tests/live/pty.blood#terminal_close",
+      "tests/terminal-browser.test.mjs#Wasm opens a real shell"
+    ]
+  },
+  "terminal-ui": {
+    "complete": false,
+    "features": [
+      "http:terminal-start",
+      "view:GlobalTerminalPanel",
+      "component:terminal",
+      "shortcut:terminal.toggle"
+    ],
+    "implementation": ["packages/ui_app/terminal.blood", "packages/state/terminal_session.blood"],
+    "checks": [
+      "packages/ui_app/terminal_tests.blood#terminal viewport draws styled",
+      "tests/terminal-browser.test.mjs#Wasm opens a real shell"
+    ]
   }
 }

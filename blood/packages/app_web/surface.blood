@@ -25,6 +25,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     defer { std.hot.box_put<State>(handle, move s) }
     s.surface.shell.core.theme = hero.kit(s.model.theme)
     let h = s.surface.step(mut s.model, now_ns, kind, mods, a, b)
+    s.model.fit_terminal(s.surface.win)
     ui.web.write_header(h, mut header)
 }
 

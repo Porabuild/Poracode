@@ -114,16 +114,25 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
          (s.connection.workspace.projects.len() == 1 && s.connection.workspace.projects[0].id == "__lightcode_home__")) {
         welcome(s, mut v)
     } else {
+        v.key(.Char(96), ui.Mods { ctrl: true }, .ToggleTerminal)
         v.row("workspace", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
             if !small && s.sidebar { rail(s, mut v) }
             v.col("body", ui.Box { h: .Fill }) { mut v =>
                 v.row("top", ui.Box { h: .Fixed(54.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
                     if !s.sidebar || small { icon_button(mut v, "menu", s.catalog.text("Toggle sidebar"), .PanelLeft, t, if small { .Home } else { .Sidebar }) }
                     hero.text(mut v, "title", heading(s), t, hero.Text { size: 14.0, width: .Fill, face: ui.FACE_SEMIBOLD })
+                    if s.connection.permits("terminal-start") && !s.connection.workspace.projects.is_empty() {
+                        icon_button(mut v, "terminal", s.catalog.text("Open terminal"), .Terminal, t, .ToggleTerminal)
+                    }
                     icon_button(mut v, "new", s.catalog.text("New thread"), .SquarePen, t, .NewThread)
                     if small { icon_button(mut v, "settings", s.catalog.text("Settings"), .Settings, t, .Settings) }
                 }
-                home(s, mut v)
+                let visible = if s.terminal_open {
+                    for pane in s.connection.terminals {
+                        if pane.id == s.connection.active_terminal { terminal(s, mut v, pane); break true }
+                    } else { false }
+                } else { false }
+                if !visible { home(s, mut v) }
             }
         }
     }

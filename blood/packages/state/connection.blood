@@ -19,6 +19,11 @@ pub struct Connection {
     pub revision: u64 = 0
     pub socket: u64 = 0
     pub nonce: str = ""
+    pub supports_input: bool = false
+    pub terminals: Vec<Tape> = []
+    pub active_terminal: str = ""
+    priv frames: Vec<protocol.Request> = []
+    priv frame_bytes: u64 = 0
     pub providers: Vec<Agent> = []
     pub settings: str = ""
     pub mutating: bool = false
@@ -88,6 +93,10 @@ pub fn Connection.enqueue(mut s: Connection, operation: str, args: Command)
 }
 
 pub fn Connection.take(mut s: Connection) -> Option<protocol.Request> {
+    if s.frames.try_remove(0) is .Some(frame) {
+        s.frame_bytes -= frame.body.len()
+        return .Some(move frame)
+    }
     if s.active.is_some() { return .None }
     if s.deferred_recovery is .Some(fresh) && s.queue.is_empty() {
         s.deferred_recovery = .None
@@ -146,9 +155,17 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
     let .Some(pending) = s.active else { fail .Stale }
     if pending.serial != serial { fail .Stale }
     let op = pending.operation.clone()
+    let path = pending.path.clone()
+    let started = if op == "terminal-start" { protocol.required(std.json.Cursor.new(pending.body), "shellId")? } else { "" }
     if !s.pin.is_empty() && s.pin != leaf { fail .Transport }
     if !leaf.is_empty() && s.pin.is_empty() { s.pin = leaf.clone() }
     s.last_status = code
+    if op == "terminal-write" {
+        s.active = .None
+        let accepted = code == 200 && (std.json.Cursor.new(data).bool_or("ok", false) ?? false)
+        let _ = s.input_result(serial, accepted)
+        return
+    }
     if code == 401 && serial != s.retried_serial && !pending.bearer.is_empty() && !s.grant.refresh.is_empty() && s.retry.is_none() {
         s.retry = .Some(pending.clone())
         s.active = .None
@@ -176,6 +193,7 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             s.host_id = host.id.clone()
             s.label = host.label.clone()
             s.scopes = protocol.known_scopes(host.scopes)
+            s.supports_input = host.terminal_input
             s.descriptor = .Some(move host)
             s.phase = .Pairing
             s.enqueue("token-exchange", Command { body: move body })?
@@ -212,6 +230,14 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             if s.agent_seq <= s.active_seq { s.providers = agents(data)? }
         }
         "settings-read" | "settings-write" => s.settings = protocol.field_json(std.json.Cursor.new(data), "settings")?
+        "terminal-start" | "terminal-resize" | "terminal-close" => {
+            if !std.json.Cursor.new(data).field("ok")?.as_bool()? { fail .Transport }
+            if op == "terminal-start" {
+                s.watch_terminal(started, true)?
+                s.active_terminal = move started
+            }
+            if op == "terminal-close" { s.close_received(path)? }
+        }
         "project-command" => {
             s.mutating = false
             if s.project_seq <= s.active_seq {
@@ -228,6 +254,15 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
 
 pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rejection } {
     if s.grant.access.is_empty() { fail .Grant }
+    for pane in mut s.terminals {
+        pane.input.stop(false)
+        if pane.input.writing != 0 {
+            let serial = pane.input.writing
+            pane.input.finish(serial, false)
+        }
+    }
+    s.frames.clear()
+    s.frame_bytes = 0
     if s.active.is_some() || !s.queue.is_empty() {
         s.deferred_recovery = .Some(fresh || (s.deferred_recovery ?? false))
         s.socket = 0
@@ -283,6 +318,7 @@ pub fn Connection.message(mut s: Connection, epoch: u64, serial: u64, data: str)
             s.revision += 1
             s.caught_up()?
         }
+        "terminal-output" | "terminal-watch-result" | "terminal-watch-baseline-chunk" => s.terminal_message(data)?
         "pong" => { let _ = row.field("receivedAt")?.as_u64()? }
         _ => ()
     }
@@ -296,6 +332,7 @@ pub fn Connection.accept(mut s: Connection, req: protocol.Request, code: u64, bo
 
 pub fn Connection.receive(mut s: Connection, epoch: u64, serial: u64, ws: bool, code: u64, body: str, pin: str) -> bool {
     if epoch != s.epoch || (ws && serial != s.socket) { return false }
+    if !ws && (code == 202 || code == 599) && s.input_result(serial, code == 202) { return true }
     if !ws {
         let .Some(active) = s.active else { return false }
         if active.serial != serial { return false }

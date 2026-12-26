@@ -2,5 +2,5 @@ Package {
     name: "state"
     caps: []
     test_caps: [.Fs]
-    deps: [Dep { name: "protocol" }]
+    deps: [Dep { name: "protocol" }, Dep { name: "vt", source: .Blood }]
 }

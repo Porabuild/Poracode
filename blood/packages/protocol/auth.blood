@@ -10,6 +10,7 @@ pub struct Environment {
     pub version: str
     pub platform: str
     pub scopes: Vec<str>
+    pub terminal_input: bool
     pub terminal_sync: u64
     pub tool_presentation: str
 }
@@ -57,7 +58,11 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
         (!ws.starts_with("wss://") && !ws.starts_with("ws://")) { fail .Invalid }
     let scopes = narrow(auth.field("scopes")?.decode<Vec<str>>()?)?
     let sync = 0u64
+    let input = false
     if row.opt_field("capabilities")? is .Some(caps) {
+        if caps.opt_field("terminalInput")? is .Some(keyboard) {
+            input = keyboard.field("versions")?.decode<Vec<u64>>()?.contains(1)
+        }
         if caps.opt_field("terminalCursorSync")? is .Some(cursor) {
             for supported in cursor.field("versions")?.decode<Vec<u64>>()? {
                 if supported == 1 || supported == 2 { sync = std.num.max(sync, supported) }
@@ -67,7 +72,7 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
     Environment {
         id: required(row, "desktopId")?, label: required(row, "label")?
         version: required(row, "appVersion")?, platform: row.str_or("platform", "")?
-        mode: row.str_or("hostMode", "")?, scopes: move scopes, terminal_sync: sync
+        mode: row.str_or("hostMode", "")?, scopes: move scopes, terminal_sync: sync, terminal_input: input
         tool_presentation: field_json(row, "toolPresentation")?
     }
 }

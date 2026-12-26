@@ -78,3 +78,26 @@ pub fn catalog(handle: u64, bytes: [u8]) -> bool {
     s.surface.win.invalidate()
     true
 }
+
+/// Only consume events for a currently visible, focused terminal. The
+/// browser's DOM edit controls retain their own IME and keyboard behavior.
+@export("poracode_key")
+pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if code == 96 && mods == 8 && s.model.connection.phase == .Live && !s.model.add_project {
+        s.surface.win.input(mut s.model, .Key { key: .Char(96), mods: ui.Mods { ctrl: true } })
+        return true
+    }
+    if !s.model.terminal_open || s.surface.win.focused() != ui_app.screen_id() ||
+        s.surface.win.rect_of(ui_app.screen_id()).is_none() || s.model.add_project { return false }
+    if code == 0 {
+        if bytes.is_empty() || bytes.len() > 262144 { return false }
+        let text = std.text.from_utf8_slice(bytes) ?? ""
+        s.surface.win.input(mut s.model, .Commit { text: move text })
+    } else {
+        if code > 1114111 { return false }
+        s.surface.win.input(mut s.model, .Key { key: ui.engine.mac_key(code.to_i32()), mods: ui.engine.mac_mods(mods) })
+    }
+    true
+}

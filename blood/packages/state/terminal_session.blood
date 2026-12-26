@@ -1,0 +1,116 @@
+namespace state
+
+/// Socket effects have their own bounded queue. Baseline credit must be
+/// returned even while a slower HTTP request is outstanding.
+pub fn Connection.send_frame(mut s: Connection, move data: str) fails { protocol.Rejection } {
+    if s.socket == 0 || data.is_empty() || data.len() > 1048576 { fail .Transport }
+    if s.frames.len() >= 1024 || data.len() > 4194304 - s.frame_bytes { fail .Limit }
+    s.frame_bytes += data.len()
+    s.frames.push(protocol.Request {
+        epoch: s.epoch, serial: s.socket, endpoint: s.endpoint.clone(), path: "/ws"
+        operation: "send", method: "SEND", body: move data
+    })
+}
+
+pub fn Connection.request_terminal(mut s: Connection, project_id: str) -> bool {
+    if s.phase != .Live || !s.permits("terminal-start") || s.nonce.is_empty() || s.terminals.len() >= 24 { return false }
+    let location = ""
+    for p in s.workspace.projects {
+        if p.id == project_id { location = p.location.clone(); break }
+    }
+    if location.is_empty() { return false }
+    let shell = "shell-${s.nonce}-${s.epoch}-${s.next_id + 1}"
+    let body = "{\"shellId\":${std.json.encode(shell)},\"projectLocation\":$location,\"initialSize\":{\"cols\":120,\"rows\":30}}"
+    (try s.enqueue("terminal-start", Command { body: move body })).is_ok()
+}
+
+pub fn Connection.watch_terminal(mut s: Connection, id: str, initial: bool) fails { protocol.Rejection } {
+    let .Some(host) = s.descriptor else { fail .Invalid }
+    if (s.scopes & protocol.scope_bit("terminal:read")) == 0 { fail .Scopes }
+    let version = host.terminal_sync
+    s.next_id += 1
+    let watch = if version > 0 { "watch-${s.epoch}-${s.next_id}" } else { "" }
+    let request = protocol.Watch { id: id.clone(), version, watch: watch.clone() }
+    if version == 2 {
+        request.chunk = 65536
+        request.window = 262144
+    }
+    let found = false
+    for pane in mut s.terminals {
+        if pane.id != id { continue }
+        found = true
+        if !initial && version == 2 && pane.ready && !pane.generation.is_empty() {
+            request.generation = pane.generation.clone()
+            request.cursor = pane.cursor
+        }
+        pane.watch = watch.clone()
+        pane.next_chunk = 0
+        pane.chunk_count = 0
+        pane.pending.clear()
+        pane.pending_units = 0
+        pane.ready = false
+        pane.error = ""
+        break
+    }
+    if !found {
+        if s.terminals.len() >= 24 { fail .Limit }
+        s.terminals.push(Tape.open(id, watch))
+    }
+    s.send_frame(request.encode())?
+}
+
+pub fn Connection.restore_terminals(mut s: Connection) fails { protocol.Rejection } {
+    for i in 0..s.terminals.len() {
+        let id = s.terminals[i].id.clone()
+        s.watch_terminal(id, false)?
+    }
+}
+
+pub fn Connection.terminal_resize(mut s: Connection, id: str, cols: u64, rows: u64) fails { protocol.Rejection } {
+    if !protocol.valid_size(cols, rows) { fail .Limit }
+    s.enqueue("terminal-resize", Command {
+        path: "/api/threads/${protocol.encode_param(id)}/terminal/resize", body: "{\"cols\":$cols,\"rows\":$rows}"
+    })?
+    for pane in mut s.terminals {
+        if pane.id == id { pane.resize(cols, rows); break }
+    }
+}
+
+pub fn Connection.terminal_close(mut s: Connection, id: str) fails { protocol.Rejection } {
+    s.enqueue("terminal-close", Command { path: "/api/threads/${protocol.encode_param(id)}/terminal/close" })?
+}
+
+pub fn Connection.close_received(mut s: Connection, path: str) fails { protocol.Rejection } {
+    for i in 0..s.terminals.len() {
+        let id = s.terminals[i].id.clone()
+        if path != "/api/threads/${protocol.encode_param(id)}/terminal/close" { continue }
+        s.send_frame("{\"type\":\"terminal-unwatch\",\"id\":${std.json.encode(id)}}")?
+        let _ = s.terminals.try_remove(i)
+        if s.active_terminal == id { s.active_terminal = "" }
+        break
+    }
+}
+
+pub fn Connection.terminal_message(mut s: Connection, data: str)
+    fails { std.json.Bad, protocol.Rejection } {
+    let f = protocol.terminal_frame(data)?
+    let id = f.id.clone()
+    let ack = if f.version == 2 && f.baseline { protocol.acknowledgement(f.id, f.watch, f.end) } else { "" }
+    let reply = ""
+    let action = Action.Ignore
+    for pane in mut s.terminals {
+        if pane.id != id { continue }
+        action = pane.apply(move f)
+        reply = std.mem.replace(mut pane.replies, "")
+        break
+    }
+    if action == .Resync {
+        s.watch_terminal(id, true)?
+        return
+    }
+    if action == .Ignore || action == .Stopped { return }
+    if !ack.is_empty() { s.send_frame(move ack)? }
+    if !reply.is_empty() && s.permits("terminal-write") {
+        s.terminal_input(id, reply)?
+    }
+}

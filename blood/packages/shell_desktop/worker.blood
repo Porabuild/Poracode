@@ -38,8 +38,15 @@ priv fn relay(window: u64, watch: transport_native.Observer, inbox: std.sync.Cha
     loop {
         if inbox.is_closed() { return .None }
         if inbox.try_recv() is .Ok(next) {
+            if inbox.len() == 23 { let _ = Wake.post(window, 0x5043, 0, 0, 0) }
             if next.epoch != req.epoch || next.method == "WS" { return .Some(move next) }
-            if next.method == "SEND" { ws.send(next.body)? }
+            if next.method == "SEND" {
+                let sent = try ws.send(next.body)
+                if next.operation == "terminal-input" && !emit(window, out, Delivery {
+                    epoch: next.epoch, serial: next.serial, status: if sent.is_ok() { 202u64 } else { 599u64 }
+                }) { return .None }
+                if sent.is_err() { fail .Offline }
+            }
             else {
                 let result = http_reply(next) ?? Delivery { epoch: next.epoch, serial: next.serial, status: 0 }
                 if !emit(window, out, move result) { return .None }
@@ -108,11 +115,12 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             let _ = model.connection.receive(reply.epoch, reply.serial, reply.socket, reply.status, reply.data, reply.pin)
             scene.invalidate()
         }
-        while model.connection.take() is .Some(req) {
+        let frame = scene.step_host(model, mut sh)
+        model.fit_terminal(scene)
+        while inbox.len() < 24 && model.connection.take() is .Some(req) {
             if inbox.try_send(move req).is_err() { return 1 }
             watch.signal()
         }
-        let frame = scene.step_host(model, mut sh)
         let active = scene.wants_frame()
         if !(frame is .Idle) || sh.has_pending_submit() || (armed && !active) {
             let _ = sh.present(mut scene, frame, active)

@@ -21,6 +21,11 @@ export function bridge(exports, handle, guard, reserve) {
         exports.poracode_configure(handle, dark, ptr, n),
       );
     },
+    key(code, mods, text = "") {
+      return transfer(encoder.encode(text), (ptr, n) =>
+        exports.poracode_key(handle, code, mods, ptr, n),
+      );
+    },
     preferred() {
       const input = encoder.encode(JSON.stringify(navigator.languages));
       return guard(() => {
@@ -104,6 +109,52 @@ async function bounded(response) {
 }
 
 export async function transport(port, redraw, options) {
+  const keys = new Map(
+    Object.entries({
+      Tab: 9,
+      Enter: 13,
+      Escape: 27,
+      Backspace: 127,
+      ArrowUp: 63232,
+      ArrowDown: 63233,
+      ArrowLeft: 63234,
+      ArrowRight: 63235,
+      Insert: 63271,
+      Delete: 63272,
+      Home: 63273,
+      End: 63275,
+      PageUp: 63276,
+      PageDown: 63277,
+    }),
+  );
+  function editing(e) {
+    return (
+      e.defaultPrevented ||
+      e.isComposing ||
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      e.target?.isContentEditable
+    );
+  }
+  function keydown(e) {
+    if (closed || editing(e) || e.metaKey || (e.ctrlKey && e.key.toLowerCase() === "v")) return;
+    const mods = (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.ctrlKey ? 8 : 0);
+    const char = [...e.key].length === 1;
+    const code = keys.get(e.key) ?? (char && (e.ctrlKey || e.altKey) ? e.key.codePointAt(0) : 0);
+    if (!code && !char) return;
+    if (port.key(code, mods, code ? "" : e.key)) {
+      e.preventDefault();
+      redraw();
+    }
+  }
+  function paste(e) {
+    if (closed || editing(e)) return;
+    const text = e.clipboardData?.getData("text/plain");
+    if (text && port.key(0, 0, text)) {
+      e.preventDefault();
+      redraw();
+    }
+  }
   let socket;
   let closed = false;
   let scheduled = false;
@@ -161,8 +212,15 @@ export async function transport(port, redraw, options) {
     }
     if (req.method === "SEND") {
       if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 4 * 1024 * 1024) {
-        socket.send(req.body);
+        try {
+          socket.send(req.body);
+          if (req.operation === "terminal-input") send(req, 202);
+        } catch {
+          if (req.operation === "terminal-input") send(req, 599);
+          socket.close();
+        }
       } else {
+        if (req.operation === "terminal-input") send(req, 599);
         socket?.close();
       }
       return;
@@ -206,6 +264,8 @@ export async function transport(port, redraw, options) {
     port.pair(options.link);
     options.link = "";
   }
+  window.addEventListener("keydown", keydown, true);
+  window.addEventListener("paste", paste);
   return {
     frame() {
       if (closed || scheduled) return;
@@ -220,6 +280,8 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      window.removeEventListener("keydown", keydown, true);
+      window.removeEventListener("paste", paste);
       stopSocket();
       for (const controller of active) controller.abort();
     },

@@ -1,0 +1,118 @@
+namespace state
+
+test "terminal input serializes typing, paste, controls and Unicode exactly once" {
+    let q = InputQueue.new()
+    assert q.put("a", true)
+    assert q.begin(1, true) == .Some("a")
+    for item in ["b", "paste\r\n", "\x03", "\x1b[D", "é漢😀", "\r"] {
+        assert q.put(item, true)
+        assert q.begin(2, true).is_none()
+    }
+    q.finish(1, true)
+    assert q.begin(2, true) == .Some("bpaste\r\n\x03\x1b[Dé漢😀\r")
+    q.finish(2, true)
+    assert q.begin(3, true).is_none() && q.reports == 0
+}
+
+test "terminal input stops once on synchronous failure or lost receipt and drops every suffix" {
+    for fail_immediately in [true, false] {
+        let q = InputQueue.new()
+        assert q.put("possibly executed\r", true)
+        assert q.begin(1, true).is_some()
+        if !fail_immediately { assert q.put("must not execute\r", true) }
+        q.finish(1, false)
+        assert q.put("later", true)
+        q.stop(true)
+        assert q.failed && q.reports == 1 && q.begin(2, true).is_none()
+    }
+}
+
+test "terminal input disposal and reset fence old receipts, including stale rejections" {
+    for outcome in [false, true] {
+        let q = InputQueue.new()
+        assert q.put("old", true)
+        assert q.begin(7, true) == .Some("old")
+        assert q.put("stale suffix", true)
+        q.dispose()
+        assert !q.put("later", true)
+        q.finish(7, outcome)
+        assert q.begin(8, true).is_none() && q.reports == 0
+        q.reset()
+        assert q.put("old", true)
+        assert q.begin(9, true) == .Some("old")
+        assert q.put("stale suffix", true)
+        q.reset()
+        assert q.put("new PTY", true)
+        assert q.begin(10, true).is_none()
+        q.finish(9, outcome)
+        assert q.begin(10, true) == .Some("new PTY") && q.reports == 0
+    }
+}
+
+test "terminal input accounts for in-flight plus pending UTF-16 units and rejects whole oversized pastes" {
+    let text = ""
+    for _i in 0..65535 { text.push("x") }
+    let q = InputQueue.new()
+    assert q.put("a", true)
+    assert q.begin(1, true) == .Some("a")
+    assert q.put(text, true)
+    assert !q.failed
+    assert q.put("😀", true)
+    q.finish(1, true)
+    assert q.failed && q.reports == 1 && q.begin(2, true).is_none()
+    q.reset()
+    text.push("xx")
+    assert q.put(text, true)
+    assert q.failed && q.reports == 1 && q.begin(3, true).is_none()
+}
+
+test "terminal input host change and disconnect discard queued writes while an initial watch failure stays harmless" {
+    let q = InputQueue.new()
+    q.stop(false)
+    assert q.put("first key after initial snapshot", true)
+    assert q.begin(1, true) == .Some("first key after initial snapshot")
+    q.finish(1, true)
+    assert q.reports == 0
+    assert q.put("a", true)
+    assert q.begin(2, true) == .Some("a")
+    assert q.put("stale", true)
+    q.finish(2, true)
+    assert q.begin(3, false).is_none() && q.reports == 1
+    q.reset()
+    assert q.put("a", true)
+    assert q.begin(4, true) == .Some("a")
+    assert q.put("stale", true)
+    q.stop(true)
+    q.finish(4, true)
+    assert q.put("after reconnect", true)
+    assert q.reports == 1 && q.begin(5, true).is_none()
+}
+
+test "terminal input handoff keeps the write barrier and independent panes keep accessory order" {
+    let a = InputQueue.new()
+    let b = InputQueue.new()
+    assert a.put("in flight", true)
+    assert a.begin(1, true).is_some()
+    a.dispose()
+    assert !a.put("unmounted input", true)
+    a.reset()
+    assert a.put("discarded with intermediate mount", true)
+    assert a.begin(2, true).is_none()
+    a.dispose()
+    a.reset()
+    assert a.put("final mount", true)
+    assert a.begin(3, true).is_none()
+    a.finish(1, true)
+    assert a.begin(3, true) == .Some("final mount") && a.reports == 0
+    assert a.put("\r", true)
+    assert b.put("other", true)
+    assert b.begin(4, true) == .Some("other")
+    a.finish(3, true)
+    assert a.begin(5, true) == .Some("\r")
+    a.dispose()
+    assert !a.put("stale", true)
+    let s = Connection.new()
+    s.phase = .Live
+    s.scopes = protocol.ALL_SCOPES
+    assert (try s.terminal_input("missing", "x")).is_err()
+}

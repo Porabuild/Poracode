@@ -320,8 +320,8 @@
     {
       "id": "component:terminal",
       "source": "src/renderer/components/terminal",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["terminal-ui"]
     },
     {
       "id": "component:thread",
@@ -875,20 +875,20 @@
     {
       "id": "fixture:terminal-column-replay",
       "digest": "51c82b9ac6e1001d92d061345f1a4a4145306a478567ad5afee6e8e7de624ff4",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:terminal-column-replay"]
     },
     {
       "id": "fixture:terminal-cursor-sequence",
       "digest": "47c4c97900bbf0bc7f5efa59d27caf5f2f6e0ef205bbc0c1f971c725920a542a",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:terminal-cursor-sequence"]
     },
     {
       "id": "fixture:terminal-unicode-projection",
       "digest": "b4c2bd54c04742cc88faa575b8bb419685a32a9a442fe968d097f171007b6099",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:terminal-unicode-projection"]
     },
     {
       "id": "fixture:thread-config-execution-environment",
@@ -929,14 +929,14 @@
     {
       "id": "fixture:ws-client-terminal-watch-cursor-sync-v1",
       "digest": "1c2828846cdd742f4fceb9a2f5b1d86e4e5f0277027018bb5e88b52c4120b9d2",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:ws-client-terminal-watch-cursor-sync-v1"]
     },
     {
       "id": "fixture:ws-client-terminal-watch-legacy",
       "digest": "db5f60358b67022155185b8720a1bf0df77d13b9a922e86ae0062f79a56e7f73",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:ws-client-terminal-watch-legacy"]
     },
     {
       "id": "fixture:ws-event",
@@ -965,38 +965,38 @@
     {
       "id": "fixture:ws-server-terminal-output-cursor-sync-v1",
       "digest": "a78b3993e07ead4e7a39d39d5dd3720e7ab444472944b3a024e85e0757a0a8a9",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:ws-server-terminal-output-cursor-sync-v1"]
     },
     {
       "id": "fixture:ws-server-terminal-output-legacy",
       "digest": "a95de99d47076ee4cf8c3dc7b59e87cf40dba2baad69817d987e9ee400ad28cc",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:ws-server-terminal-output-legacy"]
     },
     {
       "id": "fixture:ws-server-terminal-watch-result-error",
       "digest": "91d592e068ef50279c64db05b106209fbb7d3f0c69eb1b4ce6a82f96390cfc80",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:ws-server-terminal-watch-result-error"]
     },
     {
       "id": "fixture:ws-server-terminal-watch-result-live",
       "digest": "ff923870c15c59790131d4f0f928d9560b07d86d7f9cb5d3d98a922dc4952711",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:ws-server-terminal-watch-result-live"]
     },
     {
       "id": "fixture:ws-server-terminal-watch-result-persisted",
       "digest": "2e484ead50a53b4b82e3508af7867d2ab10c3b4fd18e3308e31adec67712ffb1",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:ws-server-terminal-watch-result-persisted"]
     },
     {
       "id": "fixture:ws-terminal-cursor-sync-v2",
       "digest": "8b4a88e5fe98ee8d105eb3e7401b3a08246dd35896c6d1e39262390b0ab08eb7",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:ws-terminal-cursor-sync-v2"]
     },
     {
       "id": "http:agent-profiles-command",
@@ -1723,22 +1723,22 @@
       "id": "http:terminal-close",
       "method": "POST",
       "path": "/api/threads/{threadId}/terminal/close",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["live-shell"]
     },
     {
       "id": "http:terminal-resize",
       "method": "POST",
       "path": "/api/threads/{threadId}/terminal/resize",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["live-shell"]
     },
     {
       "id": "http:terminal-start",
       "method": "POST",
       "path": "/api/terminal/start",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["terminal-ui"]
     },
     {
       "id": "http:terminal-write",
@@ -5329,8 +5329,8 @@
     },
     {
       "id": "shortcut:terminal.toggle",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["terminal-ui"]
     },
     {
       "id": "shortcut:thread.archive",
@@ -5425,8 +5425,8 @@
     {
       "id": "view:GlobalTerminalPanel",
       "source": "src/renderer/views/GlobalTerminalPanel",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["terminal-ui"]
     },
     {
       "id": "view:HomeView",
@@ -5536,23 +5536,23 @@
     },
     {
       "id": "ws-client:terminal-input",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["terminal-input"]
     },
     {
       "id": "ws-client:terminal-unwatch",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["live-shell"]
     },
     {
       "id": "ws-client:terminal-watch",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["terminal-frames"]
     },
     {
       "id": "ws-client:terminal-watch-baseline-ack",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["terminal-frames"]
     },
     {
       "id": "ws-client:thread-item-interests",
@@ -5616,18 +5616,18 @@
     },
     {
       "id": "ws-server:terminal-output",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["terminal-frames"]
     },
     {
       "id": "ws-server:terminal-watch-baseline-chunk",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["terminal-frames"]
     },
     {
       "id": "ws-server:terminal-watch-result",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["terminal-frames"]
     }
   ]
 }

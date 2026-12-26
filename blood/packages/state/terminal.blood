@@ -1,0 +1,249 @@
+/// A terminal is a view over a host-owned PTY. The retained cursor is in
+/// UTF-16 units. Never deliver historical escape replies or interpret OSC file
+/// references on this machine.
+namespace state
+
+@derive(Copy, Eq, Show)
+pub enum Action { Buffer, Replace, Append, Suffix, Ignore, Resync, Stopped }
+
+pub struct Tape {
+    pub input: InputQueue = InputQueue.new()
+    pub id: str
+    pub watch: str
+    pub generation: str = ""
+    pub cursor: u64 = 0
+    pub ready: bool = false
+    pub running: bool = false
+    pub next_chunk: u64 = 0
+    pub chunk_count: u64 = 0
+    pub pending: Vec<protocol.TerminalFrame> = []
+    pub pending_units: u64 = 0
+    pub display: vt.Snapshot = vt.Snapshot.empty()
+    pub grid: vt.Terminal
+    pub replies: str = ""
+    pub error: str = ""
+    pub size_cols: u64 = 120
+    pub size_rows: u64 = 30
+    pub can_join: bool = false
+    pub partial_resume: bool = false
+}
+
+pub fn Tape.open(id: str, watch: str) -> Tape {
+    Tape { id: id.clone(), watch: watch.clone(), grid: vt.Terminal.new(30, 120) }
+}
+
+pub fn compatible(generation: str, cursor: u64, f: protocol.TerminalFrame) -> bool {
+    !generation.is_empty() && f.generation == generation && f.start == cursor
+}
+
+pub fn Tape.decide(t: Tape, f: protocol.TerminalFrame) -> Action {
+    if t.id != f.id || t.watch != f.watch { return .Ignore }
+    if !f.error.is_empty() { return .Stopped }
+    if f.baseline {
+        if f.index != t.next_chunk || (t.next_chunk != 0 &&
+            (f.count != t.chunk_count || f.generation != t.generation || f.start != t.cursor ||
+             f.resume != t.partial_resume)) { return .Resync }
+        if f.resume && !compatible(t.generation, t.cursor, f) { return .Resync }
+        if f.index == 0 && !f.resume { return .Replace }
+        return .Append
+    }
+    if f.version == 0 { return .Append }
+    if !t.ready { return if f.generation.is_empty() { .Resync } else { .Buffer } }
+    if t.generation.is_empty() || t.generation != f.generation || f.start > t.cursor { return .Resync }
+    if f.end <= t.cursor { return .Ignore }
+    if f.start < t.cursor { return .Suffix }
+    .Append
+}
+
+pub fn Tape.resize(mut t: Tape, cols: u64, rows: u64) {
+    if !protocol.valid_size(cols, rows) { return }
+    t.grid.resize(rows, cols)
+    t.size_cols = cols
+    t.size_rows = rows
+    if t.ready { project_rows(mut t) }
+}
+
+priv fn drain(mut t: Tape, live: bool) {
+    let events: Vec<vt.Event> = []
+    t.grid.drain_events(mut events)
+    if !live { return }
+    for event in events {
+        if event is .Reply(bytes) && bytes.len() <= 65536 - t.replies.len() {
+            t.replies.push(bytes.to_str() ?? "")
+        }
+    }
+}
+
+priv fn feed(mut t: Tape, bytes: str, live: bool) {
+    if bytes.is_empty() { return }
+    // xterm Unicode 11 resets its combining predecessor at control
+    // boundaries. A leading zero-width mark then owns a cell of its own.
+    // Forward contiguous printable runs to the VT parser in bulk.
+    let begin = 0u64
+    let pos = 0u64
+    while pos < bytes.len() {
+        let c = bytes.byte(pos)
+        if c < 32 || c == 127 || !(t.grid.parser.state is .Ground) {
+            if pos > begin { t.grid.feed_str(bytes[begin..pos]) }
+            let end = if c < 128 { pos + 1 } else { pos + std.text.decode_char(bytes, pos).len }
+            t.grid.feed_str(bytes[pos..end])
+            t.can_join = false
+            pos = end
+            begin = pos
+        } else {
+            if c < 128 { pos += 1 }
+            else {
+                let cp = std.text.decode_char(bytes, pos)
+                if !t.can_join && std.text.char_width(cp.c) == 0 { t.grid.feed_str(" ") }
+                pos += cp.len
+            }
+            t.can_join = true
+        }
+    }
+    if begin < bytes.len() { t.grid.feed_str(bytes[begin..bytes.len()]) }
+    drain(mut t, live)
+}
+
+priv fn continuation(grid: vt.Terminal) -> u64 {
+    let line = grid.cursor().row
+    let pos = line
+    while pos > 0 && grid.row_wrapped(pos - 1) { pos -= 1 }
+    line - pos
+}
+
+// XTerm keeps the active prompt in physical coordinates across a resize.
+// Reflow completed history, then preserve the cursor's continuation offset
+// so a redraw using CUU cannot erase an earlier command.
+priv fn replay_width(mut t: Tape, rows: u64, width: u64) {
+    if t.grid.cols() == width { return }
+    let old = t.grid.cursor()
+    let depth = continuation(t.grid)
+    if width < t.grid.cols() && old.col >= width && (t.grid.parser.state is .Ground) {
+        t.grid.feed_str("\x1b[${width + 1}G\x1b[K\x1b[${width}G")
+    }
+    t.grid.resize(rows, width)
+    let after = continuation(t.grid)
+    if depth > after && !t.grid.is_alt_screen() {
+        let row = std.num.min(rows - 1, t.grid.cursor().row + depth - after)
+        t.grid.primary.cursor.row = row
+        t.grid.primary.cursor.col = std.num.min(width - 1, old.col)
+        t.grid.primary.cursor.pending_wrap = false
+    }
+}
+
+/// Apply changes on their recorded cursor boundary. Walk each byte at most
+/// once when replaying a large window with many resizes.
+pub fn Tape.replay(mut t: Tape, data: str, history: str, start: u64) fails { std.json.Bad, protocol.Rejection } {
+    let changes = std.json.Cursor.new(history)
+    let offset = 0u64
+    let at = start
+    let count = 0u64
+    while changes.next_elem()? is .Some(change) {
+        count += 1
+        if count > 2049 { fail .Limit }
+        let next = change.field("fromCursor")?.as_u64()?
+        let columns = change.field("columns")?
+        if next < at { fail .Invalid }
+        let .Some(delta) = protocol.byte_offset(data[offset..data.len()], next - at) else { fail .Invalid }
+        feed(mut t, data[offset..offset + delta], false)
+        if !(columns.kind()? is .Null) {
+            let width = columns.as_u64()?
+            let rows = t.grid.rows()
+            if !protocol.valid_size(width, rows) { fail .Invalid }
+            replay_width(mut t, rows, width)
+        }
+        offset += delta
+        at = next
+    }
+    feed(mut t, data[offset..data.len()], false)
+}
+
+priv fn project_rows(mut t: Tape) {
+    t.grid.snapshot_into(mut t.display)
+    t.grid.clear_dirty()
+}
+
+pub fn Tape.scroll(mut t: Tape, delta: i64) {
+    t.grid.scroll(.Delta(delta))
+    project_rows(mut t)
+}
+
+priv fn content(mut t: Tape, f: protocol.TerminalFrame, action: Action) -> bool {
+    if action == .Replace {
+        t.grid = vt.Terminal.new(t.size_rows, t.size_cols)
+        t.display = vt.Snapshot.empty()
+        t.replies = ""
+        t.can_join = false
+    }
+    if f.width != 0 && f.width != t.grid.cols() {
+        let rows = t.grid.rows()
+        t.grid.resize(rows, f.width)
+    }
+    let skip = if action == .Suffix { t.cursor - f.start } else { 0u64 }
+    let .Some(offset) = protocol.byte_offset(f.data, skip) else { return false }
+    if !f.history.is_empty() {
+        let result: Option<()> = try t.replay(f.data, f.history, f.start)
+        if result.is_none() { return false }
+    } else if f.baseline {
+        let .Some(boundary) = protocol.byte_offset(f.data, f.replies - f.start) else { return false }
+        feed(mut t, f.data[0..boundary], false)
+        feed(mut t, f.data[boundary..f.data.len()], true)
+    } else {
+        feed(mut t, f.data[offset..f.data.len()], true)
+    }
+    t.generation = f.generation.clone()
+    t.cursor = if f.version == 0 { t.cursor + f.end } else { f.end }
+    if f.baseline {
+        t.next_chunk = f.index + 1
+        t.chunk_count = f.count
+        t.partial_resume = f.resume
+        t.running = f.running
+        t.ready = t.next_chunk == f.count
+        if t.ready && f.cols > 0 { t.resize(f.cols, f.rows) }
+    } else if f.version == 0 { t.ready = true }
+    true
+}
+
+pub fn Tape.apply(mut t: Tape, move f: protocol.TerminalFrame) -> Action {
+    let action = t.decide(f)
+    match action {
+        .Ignore | .Resync => return action
+        .Stopped => {
+            t.error = f.error.clone()
+            t.running = false
+            return action
+        }
+        .Buffer => {
+            let units = f.end - f.start
+            if t.pending.len() >= 1024 || units > 200000 - t.pending_units {
+                t.pending.clear()
+                t.pending_units = 0
+                return .Resync
+            }
+            t.pending_units += units
+            t.pending.push(move f)
+            return .Buffer
+        }
+        .Replace | .Append | .Suffix => {
+            if !content(mut t, f, action) { return .Resync }
+        }
+    }
+    if t.ready {
+        if t.generation.is_empty() {
+            t.pending.clear()
+            t.pending_units = 0
+        } else if !t.pending.is_empty() {
+            let pending = std.mem.replace(mut t.pending, [])
+            t.pending_units = 0
+            for buffered in pending {
+                let mode = t.decide(buffered)
+                if mode == .Ignore { continue }
+                if (mode != .Append && mode != .Suffix) || !content(mut t, buffered, mode) { return .Resync }
+            }
+        }
+        project_rows(mut t)
+    }
+    action
+}
+
+pub fn Tape.plain(t: Tape) -> str { t.grid.format_plain(10000).trim_end() }

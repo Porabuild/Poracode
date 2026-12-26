@@ -102,7 +102,11 @@ pub fn main() -> u8 {
         let input = std.sys.Stdio.read_all_bytes(16384) catch { std.sys.IoError => return 2 }
         let text = input.to_str() ?? ""
         try {
-            if text.starts_with("{") { converge(std.json.Cursor.new(text))? }
+            if text.starts_with("{") {
+                let request = std.json.Cursor.new(text)
+                if request.get_field("pty")?.is_some() { pty(request)? }
+                else { converge(request)? }
+            }
             else { verify(text.trim())? }
             0u8
         } catch {

@@ -1,0 +1,147 @@
+namespace ui_app
+
+priv const ADVANCE: f32 = 8.0
+priv const LINE: f32 = 18.0
+
+pub fn screen_id() -> ui.Id {
+    ui.Id.root().child("workspace").child("body").child("terminal").child("grid")
+}
+
+priv fn color(value: vt.Color, palette: vt.Palette, fallback: ui.Color) -> ui.Color {
+    match value {
+        .Default => fallback
+        .Rgb { r, g, b } => ui.Color.srgb(r, g, b, 1.0)
+        .Indexed(index) => {
+            let rgb = palette.get(.Palette(index))
+            ui.Color.srgb(rgb.r, rgb.g, rgb.b, 1.0)
+        }
+    }
+}
+
+priv fn paint_row(mut v: ui.View<Msg>, theme: hero.theme.Theme, pane: state.Tape, i: u64) {
+    let line = pane.display.rows[i]
+    v.row_ix(i, ui.Box { h: .Fixed(LINE), align: .Center }) { mut v =>
+        let col = 0u64
+        for j in 0..line.runs.len() {
+            let run = line.runs[j]
+            let style = run.style
+            let fg = color(style.fg.to_color(), pane.grid.palette, hero.ink(theme.foreground))
+            let bg = color(style.bg.to_color(), pane.grid.palette, hero.ink(theme.background))
+            if (style.attrs & vt.ATTR_REVERSE) != 0 {
+                let old = fg
+                fg = bg
+                bg = old
+            }
+            if (style.attrs & vt.ATTR_HIDDEN) != 0 { fg = bg }
+            let width = (run.end_col - run.start_col).to_f32() * ADVANCE
+            let gap = run.start_col.saturating_sub(col).to_f32() * ADVANCE
+            let face = ui.Font { face: ui.FACE_MONO, explicit_face: true, size_pt: 13.0, line_height: LINE }
+            let token = v.style(ui.Style { bg: .Some(bg), color: .Some(fg), font: face, clip_children: true })
+            v.row_ix(j, ui.Box { w: .Fixed(width + gap), h: .Fixed(LINE), pad: ui.Insets { left: gap } }) { mut v =>
+                v.text_box("span", run.text, .Fixed(width), .Fixed(LINE), token)
+            }
+            col = run.end_col
+        }
+    }
+}
+
+priv fn terminal_key(key: ui.KeyIn) -> Option<vt.Key> {
+    match key {
+        .Tab => .Some(.Tab)
+        .Enter => .Some(.Enter)
+        .Escape => .Some(.Escape)
+        .Backspace => .Some(.Backspace)
+        .Space => .Some(.Char(32))
+        .Insert => .Some(.Insert)
+        .Delete => .Some(.Delete)
+        .Home => .Some(.Home)
+        .End => .Some(.End)
+        .PageUp => .Some(.PageUp)
+        .PageDown => .Some(.PageDown)
+        .Left => .Some(.Left)
+        .Right => .Some(.Right)
+        .Up => .Some(.Up)
+        .Down => .Some(.Down)
+        .F { n } => .Some(.F(n))
+        .Char { ch } => .Some(.Char(ch))
+        .Hotkey { .. } => .None
+    }
+}
+
+priv fn input(pane: state.Tape, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { .. } => .Take
+        .Wheel { dy, .. } => .Send(.ScrollTerminal(if dy > 0.0 { -3i64 } else { 3i64 }))
+        .Key { key, repeat } => {
+            if e.mods.cmd || (e.mods.ctrl && key == .Char(96)) { return .Pass }
+            let .Some(k) = terminal_key(key) else { return .Pass }
+            let event = vt.KeyEvent {
+                key: k, action: if repeat { .Repeat } else { .Press }
+                mods: vt.KeyMods { shift: e.mods.shift, alt: e.mods.opt, ctrl: e.mods.ctrl }
+            }
+            let data = pane.grid.encode_key(event, .Both).to_str() ?? ""
+            if data.is_empty() { .Pass } else { .Send(.TerminalInput(move data)) }
+        }
+        .Text { text } => .Send(.TerminalInput(text.clone()))
+        _ => .Pass
+    }
+}
+
+pub fn terminal(s: Model, mut v: ui.View<Msg>, pane: state.Tape) {
+    let t = s.theme
+    v.col("terminal", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 12.0 }, gap: 8.0 }) { mut v =>
+        v.row("tabs", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            hero.hero_icon(mut v, "icon", .Terminal, 16.0, t.muted, "")
+            hero.text(mut v, "label", s.catalog.text("Terminal"), t, hero.Text { face: ui.FACE_MEDIUM, size: 13.0 })
+            v.spacer("space", .Fill, .Hug)
+            icon_button(mut v, "new", s.catalog.text("New terminal"), .Plus, t, .NewTerminal)
+            icon_button(mut v, "close", s.catalog.text("Close terminal"), .X, t, .CloseTerminal)
+        }
+        v.stack("grid", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.col("rows", ui.Box { h: .Fill }) { mut v =>
+                for row in 0..pane.display.rows.len() { paint_row(mut v, t, pane, row) }
+            }
+            if pane.display.cursor is .Visible { row, col, .. } {
+                let style = v.style(ui.Style { bg: .Some(hero.ink(t.accent)), blocks_input: false })
+                v.col("caret", ui.Box { pad: ui.Insets { top: row.to_f32() * LINE, left: col.to_f32() * ADVANCE } }) { mut v =>
+                    v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fixed(LINE), style })
+                }
+            }
+            if pane.input.failed {
+                hero.field_error(mut v, "input-error", s.catalog.text("Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."), t)
+            } else if !pane.error.is_empty() {
+                hero.field_error(mut v, "error", pane.error, t)
+            }
+        }
+        v.on_input { move event => input(pane, move event) }
+        v.describe(0, s.catalog.text("Terminal input"))
+    }
+}
+
+pub fn Model.fit_terminal(mut s: Model, scene: ui.Scene<Msg>) {
+    if !s.terminal_open || s.connection.active_terminal.is_empty() { return }
+    let .Some(bounds) = scene.rect_of(screen_id()) else { return }
+    if bounds.w <= 0.0 || bounds.h <= 0.0 { return }
+    let cols = std.f32.clamp(bounds.w / ADVANCE, 20.0, 400.0).to_u64()
+    let rows = std.f32.clamp(bounds.h / LINE, 5.0, 200.0).to_u64()
+    let changed = for pane in s.connection.terminals {
+        if pane.id == s.connection.active_terminal { break pane.ready && (pane.size_cols != cols || pane.size_rows != rows) }
+    } else { false }
+    if changed {
+        let id = s.connection.active_terminal.clone()
+        s.invalid = (try s.connection.terminal_resize(id, cols, rows)).is_err()
+    }
+}
+
+pub fn Model.open_terminal(mut s: Model) {
+    let project = if !s.selected_project.is_empty() { s.selected_project.clone() }
+        else if !s.connection.workspace.projects.is_empty() { s.connection.workspace.projects[0].id.clone() }
+        else { return }
+    if s.connection.request_terminal(project) { s.terminal_open = true }
+}
+
+pub fn Model.type_terminal(mut s: Model, data: str) -> bool {
+    if !s.terminal_open || s.connection.active_terminal.is_empty() { return false }
+    let id = s.connection.active_terminal.clone()
+    (try s.connection.terminal_input(id, data)).is_ok()
+}

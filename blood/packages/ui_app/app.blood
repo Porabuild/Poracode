@@ -7,6 +7,11 @@ pub enum Msg {
     EditLink { value: str }
     Connect
     Manual
+    ToggleTerminal
+    NewTerminal
+    CloseTerminal
+    TerminalInput { data: str }
+    ScrollTerminal { delta: i64 }
     NewThread
     AddProject
     AddFolder
@@ -28,6 +33,8 @@ pub struct Model {
     pub sidebar: bool = true
     pub title: str = "Home"
     pub add_project: bool = false
+    pub selected_project: str = ""
+    pub terminal_open: bool = false
     pub folder: str = ""
     pub link: str = ""
     pub manual: bool = false
@@ -89,6 +96,22 @@ impl ui.App<Msg> for Model {
     fn on(mut s: Model, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         match msg {
             .Manual => s.manual = true
+            .ToggleTerminal => {
+                if s.terminal_open { s.terminal_open = false }
+                else if !s.connection.active_terminal.is_empty() { s.terminal_open = true }
+                else { s.open_terminal() }
+            }
+            .NewTerminal => s.open_terminal()
+            .CloseTerminal => {
+                let id = s.connection.active_terminal.clone()
+                if (try s.connection.terminal_close(id)).is_ok() { s.terminal_open = false }
+            }
+            .TerminalInput(data) => s.invalid = !s.type_terminal(data)
+            .ScrollTerminal(delta) => {
+                for pane in mut s.connection.terminals {
+                    if pane.id == s.connection.active_terminal { pane.scroll(delta); break }
+                }
+            }
             .NewThread => { s.page = .Draft; s.title = "New thread" }
             .Sidebar => s.sidebar = !s.sidebar
             .AddProject => { s.add_project = true; s.invalid = false }
@@ -103,6 +126,7 @@ impl ui.App<Msg> for Model {
             .Project(i) => {
                 if s.connection.workspace.projects.get_view(i) is .Some(project) {
                     s.page = .Draft
+                    s.selected_project = project.id.clone()
                     s.title = project.name.clone()
                 }
             }

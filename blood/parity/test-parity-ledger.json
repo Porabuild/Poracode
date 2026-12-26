@@ -67,9 +67,11 @@
       "mapped": {
         "1": ["binding"],
         "2": ["binding"],
-        "4": ["binding"]
+        "4": ["binding"],
+        "6": ["terminal-frames"],
+        "7": ["terminal-frames"]
       },
-      "verifiedCases": 0,
+      "verifiedCases": 2,
       "status": "partial"
     },
     {
@@ -10158,9 +10160,23 @@
         "reports missing and disposed input queues to shortcut callers",
         "keeps terminals independent and accessory input ordered with xterm input"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["terminal-input"],
+        "2": ["terminal-input"],
+        "3": ["terminal-input"],
+        "4": ["terminal-input"],
+        "5": ["terminal-input"],
+        "6": ["terminal-input"],
+        "7": ["terminal-input"],
+        "8": ["terminal-input"],
+        "9": ["terminal-input"],
+        "10": ["terminal-input"],
+        "11": ["terminal-input"],
+        "12": ["terminal-input"],
+        "13": ["terminal-input"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/terminal/terminalPrewarm.test.ts",

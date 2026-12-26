@@ -1,0 +1,112 @@
+namespace state
+
+/// A PTY write is ambiguous on transport failure. Serialize a complete paste
+/// with other keys, keep its receipt across a remount and never replay bytes.
+pub struct InputQueue {
+    pub writing: u64 = 0
+    pub failed: bool = false
+    pub disposed: bool = false
+    pub reports: u64 = 0
+    priv epoch: u64 = 0
+    priv sent_epoch: u64 = 0
+    priv units: u64 = 0
+    priv pending: str = ""
+}
+
+pub fn InputQueue.new() -> InputQueue { InputQueue {} }
+
+pub fn InputQueue.stop(mut q: InputQueue, report: bool) {
+    if q.disposed || q.failed || (!report && q.units == 0) { return }
+    q.pending = ""
+    q.failed = true
+    q.reports += 1
+}
+
+pub fn InputQueue.put(mut q: InputQueue, data: str, current: bool) -> bool {
+    if q.disposed || data.is_empty() { return false }
+    if q.failed { return true }
+    let count = protocol.utf16_len(data)
+    if !current || count > 65536 - q.units { q.stop(true); return true }
+    q.units += count
+    q.pending.push(data)
+    true
+}
+
+pub fn InputQueue.begin(mut q: InputQueue, serial: u64, current: bool) -> Option<str> {
+    if q.disposed || q.failed || q.writing != 0 || q.pending.is_empty() || serial == 0 { return .None }
+    if !current { q.stop(true); return .None }
+    q.writing = serial
+    q.sent_epoch = q.epoch
+    .Some(std.mem.replace(mut q.pending, ""))
+}
+
+pub fn InputQueue.finish(mut q: InputQueue, serial: u64, success: bool) {
+    if serial == 0 || q.writing != serial { return }
+    q.writing = 0
+    if q.disposed || q.epoch != q.sent_epoch { return }
+    if !success { q.stop(true) }
+    q.units = protocol.utf16_len(q.pending)
+}
+
+pub fn InputQueue.dispose(mut q: InputQueue) {
+    q.disposed = true
+    q.pending = ""
+    q.units = 0
+}
+
+pub fn InputQueue.reset(mut q: InputQueue) {
+    q.epoch += 1
+    q.pending = ""
+    q.units = 0
+    q.failed = false
+    q.disposed = false
+    q.reports = 0
+}
+
+pub fn Connection.input_result(mut s: Connection, serial: u64, ok: bool) -> bool {
+    if serial == 0 { return false }
+    for i in 0..s.terminals.len() {
+        if s.terminals[i].input.writing != serial { continue }
+        s.terminals[i].input.finish(serial, ok)
+        if ok && (try s.pump_input(i)).is_err() { s.terminals[i].input.stop(true) }
+        return true
+    }
+    false
+}
+
+pub fn Connection.pump_input(mut s: Connection, index: u64) fails { protocol.Rejection } {
+    let next = s.next_id + 1
+    let current = s.phase == .Live && s.socket != 0
+    let .Some(data) = s.terminals[index].input.begin(next, current) else { return }
+    let id = s.terminals[index].id.clone()
+    let result = try s.write_input(id, data)
+    if result.is_err() {
+        s.terminals[index].input.finish(next, false)
+        fail .Transport
+    }
+}
+
+priv fn Connection.write_input(mut s: Connection, id: str, data: str) fails { protocol.Rejection } {
+    if s.supports_input {
+        s.send_frame("{\"type\":\"terminal-input\",\"id\":${std.json.encode(id)},\"data\":${std.json.encode(data)}}")?
+        let index = s.frames.len() - 1
+        s.next_id += 1
+        s.frames[index].serial = s.next_id
+        s.frames[index].operation = "terminal-input"
+    } else {
+        s.enqueue("terminal-write", Command {
+            path: "/api/threads/${protocol.encode_param(id)}/terminal/write", body: "{\"data\":${std.json.encode(data)}}"
+        })?
+    }
+}
+
+pub fn Connection.terminal_input(mut s: Connection, id: str, data: str) fails { protocol.Rejection } {
+    if !s.permits("terminal-write") || s.phase != .Live { fail .Scopes }
+    for i in 0..s.terminals.len() {
+        if s.terminals[i].id != id { continue }
+        if !s.terminals[i].input.put(data, true) || s.terminals[i].input.failed { fail .Limit }
+        s.pump_input(i)?
+        return
+    }
+    fail .Stale
+}

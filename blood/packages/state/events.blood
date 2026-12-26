@@ -91,7 +91,7 @@ pub fn Connection.caught_up(mut s: Connection) fails { protocol.Rejection } {
     if s.cursor < s.replay_through { return }
     if s.phase == .Recovering || s.phase == .Synchronizing {
         s.phase = .Live
-        if !s.recovering { s.hydrate()? }
+        if !s.recovering { s.hydrate()? } else { s.restore_terminals()? }
         s.recovering = false
     }
 }

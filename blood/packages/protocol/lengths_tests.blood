@@ -22,13 +22,11 @@ test "unicode-string-length: enforce each scalar boundary recipe from the schema
 
 test "session reference execution identity accepts exactly 256 non-BMP scalars and refuses 257" {
     let value = ""
-    for i in 1..=257 {
-        value.push("😀")
-        if i >= 256 {
-            let json = "{\"providerSessionId\":\"session\",\"discoveredAt\":\"now\",\"executionIdentity\":\"$value\"}"
-            assert session_ref(std.json.Cursor.new(json))? == (i == 256)
-        }
-    }
+    for _i in 0..256 { value.push("😀") }
+    let valid = "{\"providerSessionId\":\"session\",\"discoveredAt\":\"now\",\"executionIdentity\":\"${value}\"}"
+    let invalid = "{\"providerSessionId\":\"session\",\"discoveredAt\":\"now\",\"executionIdentity\":\"${value}😀\"}"
+    assert session_ref(std.json.Cursor.new(valid))?
+    assert !session_ref(std.json.Cursor.new(invalid))?
 }
 
 test "live terminal data uses UTF-16 ranges, never a scalar count or a bisected surrogate pair" {
@@ -42,4 +40,20 @@ test "live terminal data uses UTF-16 ranges, never a scalar count or a bisected 
     assert byte_offset("A😀B", 3) == .Some(5)
     assert byte_offset("A😀B", 4) == .Some(6)
     assert !cursor_range(3, 2, "")
+}
+
+test "arbitrary Unicode text maps scalar-aligned UTF-16 offsets back to byte boundaries" (seed: u64) {
+    let alphabet = ["Z", "😀", "👋🏿", "漢字", "\n", "é", "🐾", "Ж"]
+    let text = ""
+    let value = seed
+    for _i in 0..24 {
+        text.push(alphabet[value % 8])
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    }
+    for i in 0..=text.len() {
+        if !text.is_char_boundary(i) { continue }
+        let offset = utf16_len(text[0..i])
+        assert byte_offset(text, offset) == .Some(i)
+    }
+    assert byte_offset(text, utf16_len(text) + 1).is_none()
 }
