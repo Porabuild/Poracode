@@ -573,8 +573,12 @@ export function useComposerKeyboard(
       window.clearTimeout(guardedFocusSettleTimerRef.current);
       unlockComposeScroll();
       cancelColdKeyboardProbe("keyboard-gone");
-      if (inputFocused) setInputFocused(false);
-      onKeyboardDismissRef.current?.();
+      // A toolbar press can blur the editor well before the viewport grows
+      // back. Only a keyboard dismissal while still editing closes the dock.
+      if (inputFocused) {
+        setInputFocused(false);
+        onKeyboardDismissRef.current?.();
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- cleanup helper reads current refs; this effect is keyed to keyboard open/close state
   }, [keyboardOffset, inputFocused]);
@@ -592,6 +596,13 @@ export function useComposerKeyboard(
       lastGuardedTouchStartAt = runGuardedFocus(root, "touchstart", event) ? Date.now() : 0;
     };
     const handlePointerDown = (event: PointerEvent) => {
+      // A new press elsewhere in the bubble is intentional, even when Safari
+      // supplies no relatedTarget on blur. Let the control take focus.
+      if (!isKeyboardTarget(event.target)) {
+        guardedFocusSettleRef.current = false;
+        window.clearTimeout(guardedFocusSettleTimerRef.current);
+        return;
+      }
       // Pure mouse devices carry no tap shield (see pointerModality), so the
       // click focuses natively; hybrids keep the shield for touch and need the
       // programmatic direct focus for mouse clicks.
@@ -603,13 +614,11 @@ export function useComposerKeyboard(
         lastGuardedTouchStartAt > 0 &&
         Date.now() - lastGuardedTouchStartAt < MIRRORED_POINTER_WINDOW_MS
       ) {
-        if (isKeyboardTarget(event.target)) {
-          keyboardDebug("pointerdown-skip-after-touchstart", {
-            target: describeElement(event.target instanceof Element ? event.target : null),
-          });
-          event.preventDefault();
-          event.stopPropagation();
-        }
+        keyboardDebug("pointerdown-skip-after-touchstart", {
+          target: describeElement(event.target instanceof Element ? event.target : null),
+        });
+        event.preventDefault();
+        event.stopPropagation();
         return;
       }
       runGuardedFocus(root, "pointerdown", event);
