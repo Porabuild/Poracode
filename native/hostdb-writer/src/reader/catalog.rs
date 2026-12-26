@@ -203,6 +203,7 @@ const THREAD_FIELDS: &[&str] = &[
     "worktreePath",
     "worktreeBranch",
     "prNumber",
+    "pullRequests",
     "groupId",
     "groupName",
     "archived",
@@ -266,6 +267,18 @@ pub(super) fn order_rows(rows: &mut [Value], project: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_catalog_keeps_link_snapshots_and_legacy_number_only_rows() {
+        let legacy = json!({"id": "old", "prNumber": 7});
+        let linked = json!({"id": "new", "prNumber": 8, "pullRequests": [
+            {"number": 8, "checksStatus": "PENDING"},
+            {"number": 7, "checksStatus": "FAILURE"}
+        ]});
+        let mut rows = [legacy.clone(), linked.clone()];
+        order_rows(&mut rows, false);
+        assert_eq!(rows, [legacy, linked]);
+    }
 
     #[test]
     fn full_shell_serialization_matches_render() {

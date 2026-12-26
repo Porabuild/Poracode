@@ -195,6 +195,45 @@ fn merges_pick_the_guarded_and_auto_merge_commands() {
 }
 
 #[test]
+fn gateway_creation_refreshes_the_selected_checkout_even_if_readback_fails() {
+    let host = host(|method| match method {
+        "forgeCreatePr" => Ok(json!({"number": 7})),
+        "forgeGetPrDetails" => Err("unavailable"),
+        _ => Err("unexpected call"),
+    });
+    let (_, events) = host.server.events.subscribe_v3(false);
+    let result = host
+        .call(
+            "poracode_run",
+            json!({"operation": "gh_create_pr", "params": {
+                "projectId": "p", "worktreePath": "/trees/feature",
+                "branch": "feature", "baseBranch": "main", "title": "T", "body": "B"
+            }}),
+        )
+        .expect("create");
+    assert!(result["syncWarning"].is_string());
+    let activities: Vec<_> = events
+        .try_iter()
+        .filter_map(|message| match message {
+            crate::events::BusMessage::Shared(_, event)
+                if event["type"] == "remote-forge-activity" =>
+            {
+                Some(event)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(activities.len(), 1);
+    assert_eq!(
+        *activities[0],
+        json!({
+            "type": "remote-forge-activity", "action": "create", "threadId": "t",
+            "projectId": "p", "worktreePath": "/trees/feature", "branch": "feature"
+        })
+    );
+}
+
+#[test]
 fn a_pull_request_without_a_base_uses_the_worktree_source_and_keeps_upload_failures() {
     let host = host(|method| {
         Ok(match method {

@@ -271,6 +271,18 @@ impl ReviewCall<'_> {
                 "isDraft": self.args["draft"].as_bool().unwrap_or(false),
             }),
         )?;
+        // The runtime sees the gateway tool name, not the operation it ran.
+        // Refresh the checkout even if uploads or the readback fail.
+        if let Some(thread_id) = &self.caller_thread_id {
+            let mut event = json!({
+                "type": "remote-forge-activity", "action": "create",
+                "projectId": self.project["id"], "threadId": thread_id, "branch": branch,
+            });
+            if let Some(path) = self.args.get("worktreePath") {
+                event["worktreePath"] = path.clone();
+            }
+            self.server.events.publish(event);
+        }
         let number = pr["number"].clone();
         let mut result = json!({ "projectId": self.project["id"], "created": true, "pr": pr });
         if let Some(attachments) = self.args.get("attachments")
