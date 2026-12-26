@@ -1,0 +1,127 @@
+/// Live qualification driver. Pairing material enters on stdin, never argv,
+/// stdout or error context. Exercise the same effect machine and transports.
+namespace live
+
+priv struct Check { step: str }
+
+priv fn wrong_pin(request: protocol.Request) -> protocol.Request {
+    let bad = request.clone()
+    bad.pin = "0000000000000000000000000000000000000000000000000000000000000000"
+    move bad
+}
+
+priv fn check_socket_pin(request: protocol.Request) -> bool needs { transport_native.Network, std.sys.Clock } {
+    let result = try transport_native.Socket.open(wrong_pin(request))
+    match move result {
+        .Ok(socket) => {
+            transport_native.Socket.close(move socket)
+            false
+        }
+        .Err(error) => error == .PinMismatch
+    }
+}
+
+priv fn check_http_pin(request: protocol.Request) -> bool needs { transport_native.Network, std.sys.Clock } {
+    let result = try transport_native.http(wrong_pin(request))
+    match result {
+        .Ok(_) => false
+        .Err(error) => error == .PinMismatch
+    }
+}
+
+priv fn check_ping(mut ws: transport_native.Socket, id: u64) needs { transport_native.Network, std.sys.Clock }
+    fails { Check, transport_native.Failure, std.json.Bad } {
+    ws.send("{\"type\":\"ping\",\"id\":\"echo-$id\",\"sentAt\":$id}")?
+    for _i in 0..128 {
+        let data = ws.receive(10000)?
+        let row = std.json.Cursor.new(data)
+        if row.field("type")?.as_str()? != "pong" { continue }
+        if row.field("id")?.as_str()? != "echo-$id" || row.field("sentAt")?.as_u64()? != id ||
+            row.field("receivedAt")?.as_u64()? <= id { fail Check { step: "pong" } }
+        return
+    }
+    fail Check { step: "pong missing" }
+}
+
+priv fn verify(link: str) needs { transport_native.Network, std.sys.Clock, std.sys.Stdio }
+    fails { Check, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, protocol.Rejection, transport_native.Failure } {
+    let s = state.Connection.new()
+    let pairing = protocol.parse_pairing(link)?
+    let tls = pairing.pin.is_some()
+    s.start(move pairing, "desktop")?
+    let previous = ""
+    let refresh = ""
+    let grants = 0u64
+    let messages = 0u64
+    let connections = 0u64
+    for _i in 0..32 {
+        let .Some(req) = s.take() else { fail Check { step: "effect missing" } }
+        if req.method == "WS" {
+            if tls && !check_socket_pin(req) { fail Check { step: "WSS pin" } }
+            // Reuse the same one-shot ticket. A bad pin must fail before
+            // sending the HTTP upgrade or the host would already have spent it.
+            let socket = transport_native.Socket.open(req)?
+            defer { transport_native.Socket.close(move socket) }
+            if tls && (socket.version() != 13 || socket.fingerprint() != req.pin) { fail Check { step: "WSS version or pin" } }
+            let ready = socket.receive(10000)?
+            if !s.accept(req, 101, ready, socket.fingerprint()) { fail Check { step: "ready" } }
+            for i in 1..=4 {
+                check_ping(mut socket, i)?
+                messages += 1
+            }
+            connections += 1
+            if connections == 2 { break }
+            s.reconnect(false)?
+            continue
+        }
+        if tls && !check_http_pin(req) { fail Check { step: "HTTPS pin" } }
+        let response = transport_native.http(req)?
+        if tls && (response.version != 13 || response.fingerprint != req.pin) { fail Check { step: "HTTPS version or pin" } }
+        if response.status != 200 { fail Check { step: req.operation.clone() } }
+        let data = std.bytes.Bytes.into_str(move response.body)?
+        if req.operation == "token-exchange" {
+            grants += 1
+            let tokens = protocol.tokens(data)?
+            if tokens.refresh.is_empty() || tokens.refresh == refresh || tokens.access == previous { fail Check { step: "rotation" } }
+            previous = tokens.access.clone()
+            refresh = tokens.refresh.clone()
+        }
+        if !s.accept(req, response.status, data, response.fingerprint) { fail Check { step: req.operation.clone() } }
+        if req.operation == "token-exchange" && req.body.contains("pairing-token") {
+            if transport_native.http(req)?.status != 401 { fail Check { step: "pairing replay" } }
+            // Host credentials rotate independently of a fresh snapshot.
+            s.renew()?
+        }
+    }
+    if grants != 2 || messages != 8 || connections != 2 || s.scopes != protocol.ALL_SCOPES { fail Check { step: "live totals" } }
+    std.sys.Stdio.write_out("PASS transport tls=$tls sockets=$connections pongs=$messages\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, transport_native.Network } {
+        let input = std.sys.Stdio.read_all_bytes(16384) catch { std.sys.IoError => return 2 }
+        let text = input.to_str() ?? ""
+        try {
+            if text.starts_with("{") { converge(std.json.Cursor.new(text))? }
+            else { verify(text.trim())? }
+            0u8
+        } catch {
+            Check { step } => {
+                std.sys.Stdio.eprintln("Rejected at $step")
+                return 1
+            }
+            transport_native.Failure.PinMismatch => {
+                std.sys.Stdio.eprintln("Unexpected pin mismatch")
+                return 1
+            }
+            transport_native.Failure.TLS => {
+                std.sys.Stdio.eprintln("TLS failed")
+                return 1
+            }
+            _ => {
+                std.sys.Stdio.eprintln("Transport qualification failed")
+                return 1
+            }
+        }
+    }
+}

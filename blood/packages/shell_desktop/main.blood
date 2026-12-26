@@ -1,9 +1,58 @@
 namespace shell_desktop
 
+priv fn launch() -> u8
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, Installation, transport_native.Network, ui.WindowHost, Wake, std.tasks.Tasks }
+    fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
+    let args = std.os.args()
+    let options = hero.capture.Options.parse(args, "workspace") catch { hero.capture.Error { .. } => fail .Install }
+    let model = ui_app.new(.Desktop, !args.contains("light"))
+    let nonce = [0u8; 16]
+    transport_native.random(mut nonce)?
+    model.connection.nonce = std.enc.hex_str(nonce)
+    if options.scene == "pair" {
+        if options.offscreen() {
+            return hero.capture.run<ui_app.Model, ui_app.Msg>("Poracode", hero.capture.Size { width: 1440, height: 900 }, options, mut model)
+        }
+        return interactive(mut model, 0, 0)?
+    }
+    if options.scene == "remote" {
+        // The automation and capture entry accepts one link through a private
+        // pipe. Normal interactive launches always own and bootstrap hostd.
+        let data = std.sys.Stdio.read_all_bytes(16384)?
+        let link = protocol.parse_pairing(data.to_str()?)?
+        if (try model.connection.start(move link, "desktop")).is_err() { fail .Bootstrap }
+        return run_workspace(mut model, 0, 0)?
+    }
+    let paths = Paths.local()?
+    model.managed = true
+    serve(mut model, paths)?
+}
+
+priv fn refused(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
-        hero.capture.command<ui_app.Model, ui_app.Msg>("Poracode", hero.capture.Size { width: 1440, height: 900 }, ["pair"]) { options =>
-            ui_app.new(.Desktop, options.dark)
+    provide { std.sys.Host, Installation, transport_native.Network, ui.WindowHost, Wake, std.tasks.PoolTasks } {
+        launch() catch {
+            Startup.AlreadyOwned => refused("The profile is in use by another host.")
+            Startup.Credentials => refused("The profile credential could not be verified.")
+            Startup.Profile => refused("The selected host profile is invalid or requires migration.")
+            Startup.Grant => refused("The host did not acknowledge the desktop control grant.")
+            Startup.Admission | Startup.Registry => refused("The host did not admit this desktop.")
+            Startup.Deadline => refused("The host did not become ready in time.")
+            Startup.IPC => refused("The desktop control channel failed.")
+            Startup.Bootstrap => refused("The host did not provide a loopback endpoint.")
+            Startup.Install => refused("The desktop installation is incomplete.")
+            std.sys.IoError { kind, .. } => refused("Desktop I/O failure ($kind).")
+            std.Malformed { .. } => refused("Invalid desktop data.")
+            std.json.Bad { .. } => refused("Host protocol error.")
+            transport_native.Failure.TLS | transport_native.Failure.PinMismatch => refused("The host certificate could not be verified.")
+            transport_native.Failure.Address | transport_native.Failure.Offline | transport_native.Failure.Timeout |
+            transport_native.Failure.Closed | transport_native.Failure.Invalid | transport_native.Failure.Limit |
+            transport_native.Failure.Random => refused("Desktop connection failed.")
+            protocol.InvalidLink { .. } => refused("Invalid host endpoint.")
         }
     }
 }

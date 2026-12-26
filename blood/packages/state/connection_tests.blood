@@ -1,0 +1,128 @@
+namespace state
+
+priv fn read_case(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn paired() -> Connection needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s = Connection.new()
+    s.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    let .Some(discover) = s.take() else { fail .Invalid }
+    s.answer(discover.epoch, discover.serial, 200, read_case("environment")?, "")?
+    let .Some(grant) = s.take() else { fail .Invalid }
+    s.answer(grant.epoch, grant.serial, 200, read_case("pairing-token-response")?, "")?
+    let .Some(shell) = s.take() else { fail .Invalid }
+    s.answer(shell.epoch, shell.serial, 200, read_case("shell-snapshot")?, "")?
+    let .Some(ticket) = s.take() else { fail .Invalid }
+    s.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    move s
+}
+
+test "shell-snapshot: read every workspace projection without promoting cached state" {
+    let s = provide { std.sys.Host } { paired()? }
+    assert s.phase == .Synchronizing && s.cursor == 42
+    assert s.workspace.projects.len() == 1 && s.workspace.threads.len() == 1
+    let p = s.workspace.projects[0]
+    let t = s.workspace.threads[0]
+    assert p.id == "project-fixture-001" && p.name == "Fixture Project"
+    assert p.path == "/Users/fixture/project"
+    assert t.project == p.id && t.title == "Fixture thread" && t.id == "thread-fixture-001"
+    assert t.presentation == "gui" && t.status == "idle" && t.attention == "none"
+    let summary = std.json.Cursor.new(s.workspace.runtime_summaries).field(t.id)?
+    assert summary.field("itemCount")?.as_u64()? == 1
+    assert summary.field("contextUsage")?.field("usedTokens")?.as_u64()? == 128
+    assert s.workspace.updated == "2026-08-12T10:02:00.000Z"
+    assert s.scopes == 31 && !s.permits("project-command")
+}
+
+test "ws-ready: preserve the zero cursor and never advance for announced replay" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    assert ws.endpoint == "https://example.test/tunnels/a"
+    assert ws.path == "/ws?ticket=once&lastSeenSeq=42&eventEpoch=v1"
+    assert ws.bearer.is_empty()
+    let ready = provide { std.sys.Host } { read_case("ws-ready")? }
+    s.message(ws.epoch, ws.serial, ready.replace("42", "45"))?
+    assert s.cursor == 42 && s.phase == .Synchronizing
+    s.message(ws.epoch, ws.serial, ready)?
+    assert s.cursor == 42 && s.phase == .Live
+}
+
+test "ws-resync-required: invalidate old callbacks and request a fresh projection" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    let data = provide { std.sys.Host } { read_case("ws-resync-required")? }
+    s.message(ws.epoch, ws.serial, data)?
+    assert s.phase == .Recovering && s.epoch > ws.epoch
+    assert !s.accept(ws, 101, "{\"type\":\"ready\",\"seq\":7}", "")
+    let .Some(next) = s.take() else { assert false; return }
+    assert next.operation == "shell-snapshot" && next.path == "/api/snapshot"
+    assert s.cursor == 42
+    s.disconnect()
+    assert s.workspace.threads.is_empty() && s.host_id.is_empty() && s.cursor == 0
+    assert s.take().is_none()
+}
+
+test "rotation fences queued reads, retries a rejected request once, and preserves its mutation id" {
+    let s = provide { std.sys.Host } { paired()? }
+    let _ = s.take()
+    s.grant.refresh = "first"
+    s.phase = .Live
+    s.scopes = protocol.ALL_SCOPES
+    s.nonce = "single-use"
+    assert s.add_folder("/tmp/project")
+    s.enqueue("shell-snapshot", Command {})?
+    let .Some(first) = s.take() else { assert false; return }
+    assert !first.command.is_empty()
+    s.answer(first.epoch, first.serial, 401, "{}", "")?
+    let .Some(rotate) = s.take() else { assert false; return }
+    assert rotate.operation == "token-exchange" && rotate.bearer == ""
+    assert rotate.body == "{\"grantType\":\"refresh_token\",\"refreshToken\":\"first\"}"
+    assert (try s.renew()).is_err()
+    s.answer(rotate.epoch, rotate.serial, 200,
+        "{\"tokenType\":\"Bearer\",\"accessToken\":\"next\",\"expiresAt\":\"soon\",\"refreshToken\":\"second\",\"scopes\":[\"projects:manage\",\"session:read\"]}", "")?
+    let .Some(retry) = s.take() else { assert false; return }
+    assert retry.command == first.command && retry.body == first.body && retry.bearer == "next"
+    assert retry.serial != first.serial && retry.operation == first.operation
+    s.answer(retry.epoch, retry.serial, 401, "{}", "")?
+    let .Some(read) = s.take() else { assert false; return }
+    assert read.operation == "shell-snapshot" && read.bearer == "next"
+}
+
+test "live event arriving before a project write response cannot cancel or overwrite it" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    s.phase = .Live
+    s.nonce = "per-client"
+    s.scopes = protocol.ALL_SCOPES
+    assert s.add_folder("/tmp/project")
+    let .Some(write) = s.take() else { assert false; return }
+    let event = "{\"type\":\"event\",\"seq\":43,\"event\":{\"type\":\"remote-projects-changed\",\"projects\":[{\"id\":\"added\",\"name\":\"Added\"}]}}"
+    assert s.accept(ws, 101, event, "")
+    assert s.cursor == 43 && s.socket == ws.serial && s.mutating
+    assert s.accept(write, 200, "{\"projects\":[]}", "")
+    assert s.workspace.projects[0].id == "added"
+    assert s.phase == .Live && !s.mutating
+    assert s.accept(ws, 101, event, "")
+    assert s.cursor == 43 && s.take().is_none()
+    assert !s.accept(write, 500, "", "")
+    assert s.phase == .Live
+}
+
+test "resync during a mutation waits for its receipt, then fences the abandoned stream" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    s.phase = .Live
+    s.nonce = "per-client"
+    s.scopes = protocol.ALL_SCOPES
+    assert s.add_folder("/tmp/project")
+    let .Some(write) = s.take() else { assert false; return }
+    assert s.accept(ws, 101, "{\"type\":\"resync-required\",\"seq\":99,\"reason\":\"missed_event\"}", "")
+    assert s.phase == .Recovering && s.take().is_none()
+    assert !s.accept(ws, 101, "{\"type\":\"ready\",\"seq\":0}", "")
+    assert s.accept(write, 200, "{\"projects\":[]}", "")
+    let .Some(snapshot) = s.take() else { assert false; return }
+    assert snapshot.operation == "shell-snapshot"
+    assert snapshot.epoch > write.epoch && !s.mutating
+}

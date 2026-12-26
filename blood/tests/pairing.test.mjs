@@ -4,7 +4,10 @@ import { test } from "node:test";
 import { openWeb, waitForSurface } from "./web.mjs";
 
 test("the compiled browser uses the shared portable Blood view with no host imports", async () => {
-  const bytes = await readFile(new URL("../../dist/web-blood/surface.wasm", import.meta.url));
+  const root = new URL("../../dist/web-blood/", import.meta.url);
+  const index = await readFile(new URL("index.html", root), "utf8");
+  const script = index.match(/src="(.*?app\.js)"/u)[1];
+  const bytes = await readFile(new URL("./surface.wasm", new URL(script, root)));
   assert.deepEqual(WebAssembly.Module.imports(await WebAssembly.compile(bytes)), []);
   await openWeb(async (browser, endpoint) => {
     const page = await browser.newPage({
@@ -41,7 +44,7 @@ test("the compiled browser uses the shared portable Blood view with no host impo
         (r) => new URL(r.url).pathname,
       ),
     );
-    assert.ok(keys.includes("/surface.wasm"));
+    assert.ok(keys.some((path) => path.endsWith("/surface.wasm")));
     assert.ok(keys.every((path) => !path.startsWith("/api/")));
   });
 });

@@ -2,6 +2,7 @@
 """Build only the side-by-side client. Blood's store must live outside Git."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -42,9 +43,24 @@ def runtime(name):
         src = replace(src, "ink.fillText(text, tx, 0)", "ink.fillText(text, tx, 0, w)")
         src = src.replace("{s}px system-ui", "{s}px Geist,system-ui")
         src = src.replace("{s}px ui-monospace", "{s}px GeistMono,ui-monospace")
+    if name == "window.js":
+        src = 'import { bridge } from "./transport.js";\n' + src
+        src = replace(src, "    get dead() { return dead },", """
+    port: bridge(e, handle, guard, (size) => {
+      ensurePlane(planes.input, size)
+      return planes.input.ptr
+    }),
+    get dead() { return dead },""")
     if name == "host.js":
+        src = 'import { transport } from "./transport.js";\n' + src
+        src = replace(src, "  function teardown() {", "  let remote\n  function teardown() {\n    remote?.close()")
+        src = replace(src, "      sync(frame, type === ev.down)", "      sync(frame, type === ev.down)\n      remote?.frame()")
+        src = replace(src, "    teardown.announce = announcer.announce",
+                      "    remote = transport(ui.port, () => send(), opts)\n    teardown.announce = announcer.announce")
+
         boot = "if (typeof document !== 'undefined' && document.getElementById('surface')) {\n  start().catch(fail)\n}"
         src = replace(src, boot, "")
+        src = replace(src, "load('surface.wasm')", "load(new URL('surface.wasm', import.meta.url))")
         src = replace(src, "if (input) b.syncEditor(c, frame)",
                       "if (input) { b.placeholder = c.name; b.syncEditor(c, frame) }")
     return src
@@ -69,12 +85,26 @@ def web():
         for asset in (ROOT / "packages/app_web/browser").iterdir():
             if asset.is_file():
                 shutil.copyfile(asset, stage / asset.name)
+        version = json.loads((REPO / "protocol/remote/v3/generated/inventory.json").read_text())["protocolVersion"]
+        app = stage / "app.js"
+        app.write_text(replace(app.read_text(), "await start({ dark, link })",
+                               f"await start({{ dark, link, version: {version} }})"))
         digest = hashlib.sha256()
         for asset in sorted(stage.iterdir()):
             digest.update(asset.name.encode())
             digest.update(hashlib.sha256(asset.read_bytes()).digest())
-        worker = stage / "sw.js"
-        assets = [f"./{p.name}" for p in sorted(stage.iterdir()) if p != worker]
+        worker = stage / "service-worker.js"
+        key = digest.hexdigest()[:20]
+        bundle = stage / "assets" / key
+        bundle.mkdir(parents=True)
+        (stage / "icons").mkdir()
+        (stage / "icon.png").rename(stage / "icons/icon.png")
+        for file in list(stage.iterdir()):
+            if file.is_file() and file.name not in ("index.html", "manifest.webmanifest", "service-worker.js"):
+                file.rename(bundle / file.name)
+        index = stage / "index.html"
+        index.write_text(index.read_text().replace("__HASH__", key))
+        assets = ["./" + p.relative_to(stage).as_posix() for p in sorted(stage.rglob("*")) if p.is_file() and p != worker]
         worker.write_text(worker.read_text().replace("__BUILD__", digest.hexdigest())
                           .replace("__PRECACHE__", repr(assets)))
         previous = Path(tmp) / "previous"
@@ -86,14 +116,17 @@ def web():
             if previous.exists():
                 previous.rename(destination)
             raise
-    print(f"{destination} ({(destination / 'surface.wasm').stat().st_size} Wasm bytes)")
+    print(f"{destination} ({(destination / 'assets' / key / 'surface.wasm').stat().st_size} Wasm bytes)")
 
 
 def desktop():
+    from desktop import registry, stage_helpers
+    registry()
     dest = REPO / "dist" / "desktop-blood"
     dest.mkdir(parents=True, exist_ok=True)
     output = dest / ("Poracode.exe" if os.name == "nt" else "Poracode")
     blood("build", "shell_desktop.main", "-o", str(output))
+    stage_helpers(dest)
     print(f"{output} ({output.stat().st_size} bytes)")
 
 
@@ -109,6 +142,8 @@ def main():
         os.environ.setdefault("BLOOD_THREADS", "3")
         if Path(os.environ["BLOOD_DB"]).resolve().is_relative_to(REPO):
             raise SystemExit("Set BLOOD_DB outside the repository")
+        if os.name != "nt":
+            os.environ["BLOOD_CC"] = str(ROOT / "scripts/blood-cc")
         blood("pkg", "fetch")
         blood("load", ".")
         if args.target != "web":

@@ -1,0 +1,10 @@
+Package {
+    name: "live"
+    entry: "live.main"
+    caps: [.Stdio, .Net, .Random, .Clock]
+    deps: [
+        Dep { name: "protocol" }
+        Dep { name: "state" }
+        Dep { name: "transport_native", allow_ffi: true, caps: [.Net, .Random, .Clock] }
+    ]
+}

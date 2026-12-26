@@ -19,7 +19,8 @@ export async function openWeb(fn) {
   const server = createServer(async (req, res) => {
     const { pathname } = new URL(req.url, "http://localhost");
     const name = pathname === "/" ? "index.html" : pathname.slice(1);
-    if (!/^[\w.-]+$/u.test(name) || name.startsWith(".")) return res.writeHead(404).end();
+    if (!/^(?:(?:assets\/[a-f0-9]+|icons)\/)?[\w.-]+$/u.test(name) || name.startsWith("."))
+      return res.writeHead(404).end();
     try {
       const file = await readFile(new URL(name, root));
       res.writeHead(200, { "content-type": types[extname(name)] ?? "text/plain" }).end(file);

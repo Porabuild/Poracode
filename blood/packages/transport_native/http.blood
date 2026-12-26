@@ -1,0 +1,217 @@
+/// HTTP/1.1 over a freshly authenticated stream. No redirects, proxies,
+/// transparent decompression, cross-authority pooling or implicit retries.
+namespace transport_native
+
+priv const HEADER_LIMIT: u64 = 65536
+priv const BODY_LIMIT: u64 = 67108864
+
+pub struct Reply {
+    pub status: u64
+    pub body: std.bytes.Bytes
+    pub fingerprint: str
+    pub version: u32
+}
+
+priv struct Head {
+    status: u64
+    length: Option<u64> = .None
+    chunked: bool = false
+    upgrade: bool = false
+    connection_upgrade: bool = false
+    accept: str = ""
+}
+
+priv struct Input {
+    data: Vec<u8> = Vec.filled<u8>(16384, 0)
+    start: u64 = 0
+    end: u64 = 0
+    deadline: u64 = 0
+}
+
+priv fn Input.more(mut r: Input, mut stream: Stream) -> bool needs { Network, std.sys.Clock } fails { Failure } {
+    if r.start < r.end { return true }
+    let now = std.sys.Clock.now()
+    if r.deadline != 0 && now >= r.deadline { fail .Timeout }
+    let ms = if r.deadline == 0 { 0u32 } else { (1 + (r.deadline - now) / 1000000).to_u32() }
+    r.start = 0
+    r.end = stream.read(mut r.data, ms)?
+    r.end > 0
+}
+
+priv fn read_count(mut r: Input, mut stream: Stream, mut output: std.bytes.Bytes, count: u64)
+    needs { Network, std.sys.Clock } fails { Failure } {
+    if count > BODY_LIMIT || output.len() > BODY_LIMIT - count { fail .Limit }
+    let remaining = count
+    while remaining > 0 {
+        if !r.more(mut stream)? { fail .Closed }
+        let n = std.num.min(remaining, r.end - r.start)
+        output.push_bytes(r.data[r.start..r.start + n])
+        remaining -= n
+        r.start += n
+    }
+}
+
+priv fn read_byte(mut r: Input, mut stream: Stream) -> u8 needs { Network, std.sys.Clock } fails { Failure } {
+    if !r.more(mut stream)? { fail .Closed }
+    let b = r.data[r.start]
+    r.start += 1
+    b
+}
+
+priv fn Input.line(mut r: Input, mut stream: Stream) -> str needs { Network, std.sys.Clock } fails { Failure } {
+    let line = std.bytes.Bytes.new()
+    while line.len() <= 8192 {
+        let c = read_byte(mut r, mut stream)?
+        if c == 13 {
+            if read_byte(mut r, mut stream)? != 10 { fail .Invalid }
+            return std.bytes.Bytes.into_str(move line) catch { std.Malformed { .. } => fail .Invalid }
+        }
+        if (c < 32 && c != 9) || c == 127 { fail .Invalid }
+        line.push_byte(c)
+    }
+    fail .Limit
+}
+
+priv fn status(line: str) -> u64 fails { Failure } {
+    if (!line.starts_with("HTTP/1.1 ") && !line.starts_with("HTTP/1.0 ")) || line.len() < 12 { fail .Invalid }
+    let code = 0u64
+    for i in 9..12 {
+        let c = line.byte(i)
+        if c < 48 || c > 57 { fail .Invalid }
+        code = code * 10 + c.to_u64() - 48
+    }
+    if code < 100 || code > 599 || (line.len() > 12 && line.byte(12) != 32) { fail .Invalid }
+    code
+}
+
+priv fn parse_header_field(mut h: Head, line: str) fails { Failure } {
+    let sep = line.find(":") ?? 0u64
+    if sep == 0 || line.byte(0) == 32 || line.byte(0) == 9 { fail .Invalid }
+    let key = std.text.ascii_lower_str(line[0..sep].clone())
+    if key.contains(" ") || key.contains("\t") { fail .Invalid }
+    let value = line[sep + 1..line.len()].clone().trim()
+    match key {
+        "content-length" => {
+            if h.length.is_some() || h.chunked { fail .Invalid }
+            for i in 0..value.len() {
+                if value.byte(i) < 48 || value.byte(i) > 57 { fail .Invalid }
+            }
+            let n = std.num.parse_u64(value) ?? std.u64.MAX
+            if n > BODY_LIMIT { fail .Limit }
+            h.length = .Some(n)
+        }
+        "transfer-encoding" => {
+            if h.length.is_some() || h.chunked || std.text.ascii_lower_str(value) != "chunked" { fail .Invalid }
+            h.chunked = true
+        }
+        "content-encoding" => {
+            if std.text.ascii_lower_str(value) != "identity" { fail .Invalid }
+        }
+        "upgrade" => h.upgrade = std.text.ascii_lower_str(value) == "websocket"
+        "connection" => {
+            for word in std.text.ascii_lower_str(value).split(",") {
+                if word.trim() == "upgrade" { h.connection_upgrade = true }
+            }
+        }
+        "sec-websocket-accept" => {
+            if !h.accept.is_empty() || value.is_empty() { fail .Invalid }
+            h.accept = move value
+        }
+        "sec-websocket-extensions" | "sec-websocket-protocol" => fail .Invalid
+        _ => ()
+    }
+}
+
+priv fn read_head(mut r: Input, mut stream: Stream) -> Head
+    needs { Network, std.sys.Clock } fails { Failure } {
+    let first = r.line(mut stream)?
+    let result = Head { status: status(first)? }
+    let size = first.len() + 2
+    for _i in 0..256 {
+        let field = r.line(mut stream)?
+        size += field.len() + 2
+        if size > HEADER_LIMIT { fail .Limit }
+        if field.is_empty() { return move result }
+        parse_header_field(mut result, field)?
+    }
+    fail .Limit
+}
+
+priv fn chunk_size(line: str) -> u64 fails { Failure } {
+    let count = line.find(";") ?? line.len()
+    if count == 0 || count > 16 { fail .Invalid }
+    let n = 0u64
+    for i in 0..count {
+        let .Some(digit) = std.enc.hex_nibble(line.byte(i)) else { fail .Invalid }
+        n = n * 16 + digit.to_u64()
+        if n > BODY_LIMIT { fail .Limit }
+    }
+    n
+}
+
+priv fn Input.body(mut r: Input, mut stream: Stream, h: Head) -> std.bytes.Bytes
+    needs { Network, std.sys.Clock } fails { Failure } {
+    let data = std.bytes.Bytes.new()
+    if h.status == 204 || h.status == 304 { return move data }
+    if h.length is .Some(length) {
+        read_count(mut r, mut stream, mut data, length)?
+    } else if h.chunked {
+        let chunks = 0u64
+        loop {
+            let count = chunk_size(r.line(mut stream)?)?
+            if count == 0 {
+                let size = 0u64
+                loop {
+                    let field = r.line(mut stream)?
+                    if field.is_empty() { break }
+                    size += field.len() + 2
+                    if size > HEADER_LIMIT { fail .Limit }
+                }
+                break
+            }
+            chunks += 1
+            if chunks > 1048576 { fail .Limit }
+            read_count(mut r, mut stream, mut data, count)?
+            if read_byte(mut r, mut stream)? != 13 || read_byte(mut r, mut stream)? != 10 { fail .Invalid }
+        }
+    } else {
+        while r.more(mut stream)? {
+            let remaining = r.end - r.start
+            read_count(mut r, mut stream, mut data, remaining)?
+        }
+    }
+    move data
+}
+
+priv fn connect(target: protocol.Address, pin: str) -> Stream needs { Network } fails { Failure } {
+    if !pin.is_empty() && pin.len() != 64 { fail .PinMismatch }
+    let bytes = std.enc.hex_decode_vec(pin) catch { std.Malformed { .. } => fail .PinMismatch }
+    Stream.open(target.host, target.port, target.secure, bytes)?
+}
+
+priv fn header(req: protocol.Request, target: protocol.Address) -> str fails { Failure } {
+    if !protocol.valid_path(req.path) || !protocol.valid_path("${target.prefix}${req.path}") ||
+        !protocol.header_value(req.bearer) || !protocol.header_value(req.command) ||
+        (req.method != "GET" && req.method != "POST" && req.method != "DELETE") { fail .Invalid }
+    let result = "${req.method} ${target.prefix}${req.path} HTTP/1.1\r\nHost: ${target.authority}\r\n"
+    result.push("x-poracode-protocol-version: ${protocol.VERSION}\r\nAccept-Encoding: identity\r\nConnection: close\r\n")
+    if !req.bearer.is_empty() { result.push("Authorization: Bearer ${req.bearer}\r\n") }
+    if !req.command.is_empty() { result.push("x-poracode-command-id: ${req.command}\r\n") }
+    if !req.body.is_empty() { result.push("Content-Type: application/json\r\n") }
+    if req.method == "POST" || !req.body.is_empty() { result.push("Content-Length: ${req.body.len()}\r\n") }
+    result.push("\r\n")
+    move result
+}
+
+pub fn http(req: protocol.Request) -> Reply needs { Network, std.sys.Clock } fails { Failure } {
+    let target = protocol.address(req.endpoint) catch { protocol.InvalidLink { .. } => fail .Address }
+    let headers = header(req, target)?
+    let stream = connect(target, req.pin)?
+    defer { Stream.close(move stream) }
+    stream.write(headers)?
+    if !req.body.is_empty() { stream.write(req.body)? }
+    let reader = Input { deadline: std.sys.Clock.now() + 30000000000 }
+    let head = read_head(mut reader, mut stream)?
+    let body = reader.body(mut stream, head)?
+    Reply { status: head.status, body: move body, fingerprint: stream.fingerprint(), version: stream.version() }
+}

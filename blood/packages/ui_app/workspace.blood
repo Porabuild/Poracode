@@ -1,0 +1,126 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum Page { Start, Home, Draft, Conversation, Settings }
+
+pub fn icon_button(mut v: ui.View<Msg>, key: str, label: str, icon: hero.theme.IconName,
+    t: hero.theme.Theme, move event: Msg) {
+    hero.button(mut v, key, label, t,
+        hero.Button { variant: .Ghost, size: .Sm, icon_only: true, icon: .Some(icon) }, move event)
+}
+
+priv fn welcome(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let size = std.f32.clamp(v.width() * 0.08, 52.0, 100.0)
+    let width = std.f32.clamp(v.width() - 48.0, 240.0, 680.0)
+    hero.page(mut v, "welcome", t) { mut v =>
+        v.col("stage", ui.Box { align: .Center, w: .Fixed(width), gap: 32.0 }) { mut v =>
+            app_icon(mut v)
+            v.col("headline", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                wordmark(mut v, t, size)
+                hero.text(mut v, "begin", "Where do you want to begin?", t, hero.Text { muted: true, size: 14.0 })
+            }
+            v.row("actions", ui.Box { w: .Fixed(std.f32.min(width, 460.0)), gap: 12.0, justify: .Center }) { mut v =>
+                let button = hero.Button { size: .Lg, variant: .Tertiary, full_width: true }
+                hero.button(mut v, "ask", "Ask Question", t, hero.Button { icon: .Some(.MessageSquare), ..button }, .NewThread)
+                hero.button(mut v, "add", "Add Project", t, hero.Button { icon: .Some(.FolderPlus), ..button }, .AddProject)
+            }
+        }
+    }
+}
+
+priv fn project_dialog(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    hero.modal(mut v, "add-project", "Add folder", t, hero.Panel { header_icon: .Some(.FolderPlus) }, Msg.Dismiss) { mut v =>
+        hero.input(mut v, "folder", "Folder path", s.folder, t, hero.Input { invalid: s.invalid }) { move value => .Folder(move value) }
+        if s.invalid { hero.field_error(mut v, "invalid", "Unable to add project.", t) }
+        v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+            hero.button(mut v, "cancel", "Cancel", t, hero.Button { variant: .Ghost }, .Dismiss)
+            hero.button(mut v, "add", "Add Project", t,
+                hero.Button { disabled: s.folder.is_empty(), pending: s.connection.mutating }, .AddFolder)
+        }
+    }
+}
+
+priv fn rail(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let data = s.connection.workspace
+    let entry = hero.Button { variant: .Ghost, radius: .Lg, full_width: true, size: .Sm }
+    v.col("sidebar", ui.Box {
+        w: .Fixed(256.0), h: .Fill, gap: 10.0, pad: ui.Insets.all(12.0)
+        style: v.style(ui.Style { bg: .Some(hero.ink(t.background_secondary())) })
+    }) { mut v =>
+        v.row("actions", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+            icon_button(mut v, "toggle", "Toggle sidebar", .PanelLeft, t, .Sidebar)
+            v.spacer("space", .Fill, .Hug)
+            icon_button(mut v, "home", "Home", .House, t, .Home)
+            icon_button(mut v, "add", "Add Project", .FolderPlus, t, .AddProject)
+            icon_button(mut v, "new", "New thread", .SquarePen, t, .NewThread)
+        }
+        v.scroll("projects", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            for i in 0..data.projects.len() {
+                let p = data.projects[i]
+                v.col_at("project", i, ui.Box { gap: 2.0 }) { mut v =>
+                    hero.button(mut v, "name", p.name, t, hero.Button { icon: .Some(.Folder), ..entry }, .Project(i))
+                    for j in 0..data.threads.len() {
+                        let thread = data.threads[j]
+                        if thread.project != p.id { continue }
+                        v.row_at("thread", j, ui.Box { pad: ui.Insets { left: 12.0 } }) { mut v =>
+                            hero.button(mut v, "open", thread.title, t, entry, .Thread(j))
+                        }
+                    }
+                }
+            }
+        }
+        v.row("foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            icon_button(mut v, "settings", "Settings", .Settings, t, .Settings)
+            hero.text(mut v, "server", s.connection.label, t, hero.Text { muted: true, width: .Fill, size: 12.0 })
+        }
+    }
+}
+
+priv fn home(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let small = compact(s.surface, v.width())
+    let data = s.connection.workspace
+    let entry = hero.Button { variant: .Ghost, full_width: true, radius: .Lg }
+    v.scroll("overview", ui.Box { h: .Fill, pad: ui.Insets.all(if small { 16.0 } else { 32.0 }), gap: 14.0 }) { mut v =>
+        hero.text(mut v, "projects-title", "Projects", t, hero.Text { muted: true, size: 12.0, face: ui.FACE_SEMIBOLD })
+        for i in 0..data.projects.len() {
+            v.col_at("project", i, ui.Box {}) { mut v =>
+                hero.button(mut v, "open", data.projects[i].name, t, hero.Button { icon: .Some(.Folder), ..entry }, .Project(i))
+            }
+        }
+        hero.button(mut v, "add", "Add Project", t, hero.Button { icon: .Some(.FolderPlus), ..entry }, .AddProject)
+        hero.text(mut v, "recent-title", "Recent threads", t, hero.Text { muted: true, size: 12.0, face: ui.FACE_SEMIBOLD })
+        for i in 0..std.num.min(30u64, data.threads.len()) {
+            v.col_at("thread", i, ui.Box {}) { mut v =>
+                hero.button(mut v, "open", data.threads[i].title, t, entry, .Thread(i))
+            }
+        }
+    }
+}
+
+pub fn workspace(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let small = compact(s.surface, v.width())
+    if s.page == .Start && s.managed && s.connection.workspace.threads.is_empty() &&
+        (s.connection.workspace.projects.is_empty() ||
+         (s.connection.workspace.projects.len() == 1 && s.connection.workspace.projects[0].id == "__lightcode_home__")) {
+        welcome(s, mut v)
+    } else {
+        v.row("workspace", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
+            if !small && s.sidebar { rail(s, mut v) }
+            v.col("body", ui.Box { h: .Fill }) { mut v =>
+                v.row("top", ui.Box { h: .Fixed(54.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+                    if !s.sidebar || small { icon_button(mut v, "menu", "Toggle sidebar", .PanelLeft, t, if small { .Home } else { .Sidebar }) }
+                    hero.text(mut v, "title", s.title, t, hero.Text { size: 14.0, width: .Fill, face: ui.FACE_SEMIBOLD })
+                    icon_button(mut v, "new", "New thread", .SquarePen, t, .NewThread)
+                    if small { icon_button(mut v, "settings", "Settings", .Settings, t, .Settings) }
+                }
+                home(s, mut v)
+            }
+        }
+    }
+    if s.add_project { project_dialog(s, mut v) }
+}

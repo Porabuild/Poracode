@@ -1,0 +1,39 @@
+namespace shell_desktop
+
+/// Run the exact session effects used by a visible window through its first
+/// authoritative frame. A capture must never silently show a failed pairing.
+pub fn synchronize(mut model: ui_app.Model) -> transport_native.Socket
+    needs { transport_native.Network, std.sys.Clock }
+    fails { Startup, transport_native.Failure, std.Malformed } {
+    for _i in 0..16 {
+        let .Some(req) = model.connection.take() else { fail .Bootstrap }
+        if req.method == "WS" {
+            let socket = transport_native.Socket.open(req)?
+            errdefer { transport_native.Socket.close(move socket) }
+            let ready = socket.receive(15000)?
+            if !model.connection.accept(req, 101, ready, socket.fingerprint()) { fail .Bootstrap }
+            if model.connection.phase == .Recovering {
+                transport_native.Socket.close(move socket)
+                continue
+            }
+            return move socket
+        }
+        let reply = transport_native.http(req)?
+        let text = std.bytes.Bytes.into_str(move reply.body)?
+        if !model.connection.accept(req, reply.status, text, reply.fingerprint) { fail .Bootstrap }
+    }
+    fail .Bootstrap
+}
+
+pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32) -> u8
+    needs { transport_native.Network, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, ui.WindowHost, Wake, std.tasks.Tasks }
+    fails { Startup, transport_native.Failure, std.Malformed, std.sys.IoError } {
+    let options = hero.capture.Options.parse(std.os.args(), "workspace") catch { hero.capture.Error { .. } => fail .Install }
+    if options.offscreen() {
+        let socket = synchronize(mut model)?
+        defer { transport_native.Socket.close(move socket) }
+        std.sys.Stdio.write_out("Managed session connected. Protocol ${protocol.VERSION}, snapshot ${model.connection.cursor}.\n")?
+        return hero.capture.run<ui_app.Model, ui_app.Msg>("Poracode", hero.capture.Size { width: 1440, height: 900 }, options, mut model)
+    }
+    interactive(mut model, lease, backend)?
+}

@@ -1,0 +1,67 @@
+namespace state
+
+pub struct Project {
+    pub id: str
+    pub name: str
+    pub path: str
+    pub location: str
+    pub raw: str
+}
+
+pub struct Thread {
+    pub id: str
+    pub project: str
+    pub title: str
+    pub provider: str
+    pub presentation: str
+    pub status: str
+    pub attention: str
+    pub updated: str
+    pub raw: str
+}
+
+pub struct Workspace {
+    pub projects: Vec<Project> = []
+    pub threads: Vec<Thread> = []
+    pub runtime_summaries: str = ""
+    pub git_state: str = ""
+    pub git_summaries: str = ""
+    pub workspaces: str = ""
+    pub updated: str = ""
+    pub seq: u64 = 0
+    pub origin: str = ""
+}
+
+pub fn project(row: std.json.Cursor) -> Project fails { std.json.Bad, protocol.Rejection } {
+    let path = if row.opt_field("location")? is .Some(loc) { loc.str_or("path", "")? } else { "" }
+    Project {
+        id: protocol.required(row, "id")?, name: row.str_or("name", "")?, path: move path
+        location: protocol.field_json(row, "location")?, raw: std.text.from_utf8_slice(row.raw()?) ?? ""
+    }
+}
+
+pub fn thread(row: std.json.Cursor) -> Thread fails { std.json.Bad, protocol.Rejection } {
+    Thread {
+        id: protocol.required(row, "id")?, project: row.str_or("projectId", "")?
+        title: row.str_or("title", "")?, provider: row.str_or("agentKind", "")?
+        presentation: row.str_or("presentationMode", "")?, status: row.str_or("status", "")?
+        attention: row.str_or("attention", "")?, updated: row.str_or("updatedAt", "")?
+        raw: std.text.from_utf8_slice(row.raw()?) ?? ""
+    }
+}
+
+/// Parse completely into a candidate. Only the caller holding the active
+/// endpoint generation can publish it. A rejected snapshot leaves no partial rows.
+pub fn snapshot(data: str) -> Workspace fails { std.json.Bad, protocol.Rejection } {
+    if data.len() > 67108864 { fail .Limit }
+    let row = std.json.Cursor.new(data)
+    let candidate = Workspace {
+        projects: project_list(row.field("projects")?)?, threads: thread_list(row.field("threads")?)?
+        seq: row.field("snapshotSeq")?.as_u64()?, origin: row.str_or("snapshotEpoch", "")?
+        updated: protocol.required(row, "updatedAt")?
+        runtime_summaries: protocol.field_json(row, "runtimeSummariesByThread")?
+        git_state: protocol.field_json(row, "gitState")?, git_summaries: protocol.field_json(row, "gitSummariesByThread")?
+        workspaces: protocol.field_json(row, "workspaces")?
+    }
+    move candidate
+}

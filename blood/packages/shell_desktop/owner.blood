@@ -1,0 +1,94 @@
+/// Only a live namespace lease may prepare a profile. Its child owns the data
+/// fence. In reverse order, retire the IPC session, the backend and the lease.
+namespace shell_desktop
+
+pub fn admission(line: str) -> str fails { Startup, std.json.Bad } {
+    let record = std.json.Cursor.new(line)
+    let code = record.str_or("code", "")?
+    if code == "owner-busy" || code == "data-busy" { fail .AlreadyOwned }
+    if !code.is_empty() { fail .Admission }
+    let generation = record.field("generation")?.as_str()?
+    if generation.len() != 36 { fail .Admission }
+    for i in 0..36 {
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if generation.byte(i) != 45 { fail .Admission }
+        } else if std.enc.hex_nibble(generation.byte(i)).is_none() { fail .Admission }
+    }
+    move generation
+}
+
+pub fn publish(p: Paths, generation: str, phase: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pid = std.os.current_pid()
+    let content = "{\"formatVersion\":1,\"profileNamespace\":${std.json.encode(p.base)},\"dataRoot\":${std.json.encode(p.root)},\"kind\":\"desktop\",\"pid\":$pid,\"generation\":${std.json.encode(generation)},\"phase\":${std.json.encode(phase)},\"startedAt\":${std.json.encode(p.started)}}"
+    std.sys.Fs.write_atomic("${p.base}.host-owner.json", content)?
+}
+
+pub fn prepare(p: Paths) needs { std.sys.Fs, std.sys.Env }
+    fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let file = std.path.join(p.root, "host-root.json")
+    if std.sys.Fs.exists(p.root)? && std.sys.Fs.lstat(p.root)?.kind != .Dir { fail .Profile }
+    if std.sys.Fs.exists(file)? {
+        let data = read_private(file)?
+        let record = std.json.Cursor.new(data)
+        let version = record.field("layoutVersion")?.as_u64()?
+        let source = record.field("source")?
+        if (version != 1 && version != 2) || record.field("profileNamespace")?.as_str()? != p.base ||
+            record.field("dataRoot")?.as_str()? != p.root || source.field("activation")?.as_str()? != "ready" ||
+            (source.field("kind")?.as_str()? != "empty" && source.field("kind")?.as_str()? != "offline-backup") { fail .Profile }
+        let created = record.field("createdAt")?.as_str()?
+        let time = std.time.parse_rfc3339(created)?
+        if time.ns < 0 || timestamp(time) != created { fail .Profile }
+        return
+    }
+    if std.sys.Fs.exists(p.base)? {
+        for entry in std.sys.Fs.list(p.base)? {
+            if entry.kind != .Dir || (entry.name != "server" && entry.name != "runtime" && entry.name != "tls") {
+                fail .Profile
+            }
+        }
+    }
+    if std.sys.Fs.exists(p.root)? {
+        if !std.sys.Fs.list(p.root)?.is_empty() { fail .Profile }
+    } else { std.sys.Fs.create_dir_mode(p.root, 448u32)? }
+    let ver = if std.sys.Env.var("PORACODE_SECRET_STORAGE_KEY").is_some() { 1u64 } else { 2u64 }
+    let content = "{\"layoutVersion\":$ver,\"profileNamespace\":${std.json.encode(p.base)},\"dataRoot\":${std.json.encode(p.root)},\"createdAt\":${std.json.encode(p.started)},\"source\":{\"kind\":\"empty\",\"activation\":\"ready\"}}"
+    std.sys.Fs.write_atomic(file, content)?
+}
+
+pub fn backend_args(p: Paths, generation: str) -> Vec<str> {
+    [
+        "--desktop-ipc", "--delegated-owner", "--root", p.root.clone()
+        "--database", std.path.join(p.root, "state.sqlite"), "--data-fence", "${p.base}.host-data.sqlite"
+        "--owner-generation", generation.clone(), "--profile-namespace", p.base.clone()
+        "--host-control", "--build-version", APP_VERSION, "--exit-on-stdin-eof"
+    ]
+}
+
+pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Fs, transport_native.Network, ui.WindowHost, Wake, std.tasks.Tasks }
+    fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad, protocol.InvalidLink, transport_native.Failure } {
+    let lease = spawn_helper(p, "poracode-hostd", ["--own-desktop-v2", p.root.clone(), "$SCHEMA", REGISTRY_DIGEST])?
+    defer { retire(move lease) }
+    let generation = admission(read_line(mut lease)?)?
+    publish(p, generation, "preparing")?
+    defer {
+        if (lease.try_wait() ?? .None).is_none() {
+            let _ = try publish(p, generation, "stopped")
+        }
+    }
+    prepare(p)?
+    let key = desktop_key(p)?
+    if lease.try_wait()?.is_some() { fail .Admission }
+    let backend = spawn_helper(p, "poracode-hostd", backend_args(p, generation))?
+    defer { retire(move backend) }
+    let channel = control(read_line(mut backend)?, generation)?
+    defer { transport_native.Stream.close(move channel) }
+    let link = bootstrap(mut channel, p, generation, key)?
+    defer { let _ = request(mut channel, "4", "dispose", "{}") ?? "" }
+    if lease.try_wait()?.is_some() || backend.try_wait()?.is_some() { fail .Admission }
+    publish(p, generation, "ready")?
+    let begun = try model.connection.start(move link, "desktop")
+    if begun.is_err() { fail .Bootstrap }
+    run_workspace(mut model, lease.pid(), backend.pid())?
+}

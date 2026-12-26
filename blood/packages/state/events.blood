@@ -1,0 +1,97 @@
+namespace state
+
+/// Project and thread changes have both a full form and a bounded signal.
+/// Signals and gaps require a new authoritative read. Replayed events carry
+/// the same semantics as live events and must never reset an in-flight write.
+pub fn project_list(list: std.json.Cursor) -> Vec<Project> fails { std.json.Bad, protocol.Rejection } {
+    let rows = list
+    let result: Vec<Project> = []
+    while rows.next_elem()? is .Some(row) {
+        if result.len() >= 100000 { fail .Limit }
+        result.push(project(row)?)
+    }
+    move result
+}
+
+pub fn thread_list(list: std.json.Cursor) -> Vec<Thread> fails { std.json.Bad, protocol.Rejection } {
+    let rows = list
+    let result: Vec<Thread> = []
+    while rows.next_elem()? is .Some(row) {
+        if result.len() >= 250000 { fail .Limit }
+        result.push(thread(row)?)
+    }
+    move result
+}
+
+priv fn replace_agents(mut s: Connection, move updates: Vec<Agent>, wsl: bool) {
+    let original = std.mem.replace(mut s.providers, [])
+    let detached: Vec<Agent> = []
+    for item in original {
+        if (item.environment == "wsl") != wsl { detached.push(item.clone()) }
+    }
+    if wsl {
+        detached.append_cloned(updates)
+        s.providers = move detached
+    } else {
+        updates.append_cloned(detached)
+        s.providers = move updates
+    }
+}
+
+pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> bool
+    fails { std.json.Bad, protocol.Rejection } {
+    let kind = protocol.required(event, "type")?
+    match kind {
+        "remote-projects-changed" => {
+            if event.str_or("mode", "")? == "signal" { return false }
+            s.workspace.projects = project_list(event.field("projects")?)?
+            s.project_seq = seq
+        }
+        "remote-threads-changed" => {
+            if event.str_or("mode", "")? == "signal" { return false }
+            s.workspace.threads = thread_list(event.field("threads")?)?
+            s.thread_seq = seq
+        }
+        "windows-agent-statuses" | "wsl-agent-statuses" => {
+            let statuses = event.field("statuses")?
+            let updates: Vec<Agent> = []
+            while statuses.next_elem()? is .Some(item) {
+                if updates.len() >= 2048 { fail .Limit }
+                updates.push(agent(item)?)
+            }
+            replace_agents(mut s, move updates, kind == "wsl-agent-statuses")
+            s.agent_seq = seq
+        }
+        "agent-status-updated" => {
+            let update = agent(event.field("status")?)?
+            let found: Option<u64> = for i in 0..s.providers.len() {
+                let current = s.providers[i]
+                if current.kind == update.kind && current.environment == update.environment { break Option.Some(i) }
+            } else { .None }
+            if found is .Some(i) { s.providers[i] = move update }
+            else {
+                if s.providers.len() >= 2048 { fail .Limit }
+                s.providers.push(move update)
+            }
+            s.agent_seq = seq
+        }
+        "remote-git-summaries" => s.workspace.git_summaries = protocol.field_json(event, "summaries")?
+        "thread-exited" | "thread-reset" => {
+            let id = protocol.required(event, "threadId")?
+            for thread in mut s.workspace.threads {
+                if thread.id == id { thread.status = if kind == "thread-reset" { "idle" } else { "exited" } }
+            }
+        }
+        _ => return false
+    }
+    true
+}
+
+pub fn Connection.caught_up(mut s: Connection) fails { protocol.Rejection } {
+    if s.cursor < s.replay_through { return }
+    if s.phase == .Recovering || s.phase == .Synchronizing {
+        s.phase = .Live
+        if !s.recovering { s.hydrate()? }
+        s.recovering = false
+    }
+}

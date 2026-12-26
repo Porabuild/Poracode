@@ -1,0 +1,36 @@
+namespace transport_native
+
+test "HTTP parser rejects contradictory lengths, ambiguous transfer and unbounded chunks" {
+    let h = Head { status: status("HTTP/1.1 200 OK")? }
+    parse_header_field(mut h, "CONTENT-Length: 42")?
+    assert h.length == .Some(42)
+    assert (try parse_header_field(mut h, "content-length: 42")).is_err()
+    assert (try parse_header_field(mut h, "transfer-encoding: chunked")).is_err()
+    assert (try parse_header_field(mut h, "content-encoding: gzip")).is_err()
+    let chunked = Head { status: 200 }
+    parse_header_field(mut chunked, "Transfer-Encoding: Chunked")?
+    assert (try parse_header_field(mut chunked, "content-length: 0")).is_err()
+    assert (try parse_header_field(mut chunked, "content-length : 0")).is_err()
+    assert chunk_size("1a;foo=1")? == 26
+    assert (try chunk_size("FFFFFFFFFFFFFFFF")).is_err()
+    assert (try chunk_size("x")).is_err()
+    assert (try status("HTTP/1.1 200x")).is_err()
+}
+
+test "HTTP uses origin form, prefix, protocol header and never sends an injected header" {
+    let req = protocol.Request {
+        endpoint: "https://[::1]:49152/relay", path: "/api/snapshot", method: "GET"
+        bearer: "opaque", operation: "shell-snapshot", serial: 1, epoch: 1
+    }
+    let target = protocol.address(req.endpoint)?
+    assert target.host == "::1" && target.authority == "[::1]:49152" && target.secure
+    let bytes = header(req, target)?
+    assert bytes.starts_with("GET /relay/api/snapshot HTTP/1.1\r\nHost: [::1]:49152\r\n")
+    assert bytes.contains("x-poracode-protocol-version: 17\r\n")
+    assert bytes.ends_with("Authorization: Bearer opaque\r\n\r\n")
+    req.bearer = "opaque\r\nother: yes"
+    assert (try header(req, target)).is_err()
+    req.bearer = ""
+    req.path = "/%2E%2e/test"
+    assert (try header(req, target)).is_err()
+}

@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.23"
-    members: ["packages/*"]
+    members: ["packages/*", "tests/live"]
 }

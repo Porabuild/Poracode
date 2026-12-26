@@ -1,0 +1,71 @@
+/// Transport handles never cross into the model, renderer or browser.
+namespace transport_native
+
+pub shareable extern service Network {
+    fn watch(lease: u32, backend: u32) -> u64 = "pc_stream_watch"
+    fn notify(id: u64) = "pc_stream_notify"
+    fn drop_watch(id: u64) = "pc_stream_drop_watch"
+    fn wait(id: u64, h: u64, timeout: u32) -> u32 = "pc_stream_wait"
+    fn connect(name: [u8], port: u32, tls: u32, pin: [u8], mut status: [u32]) -> u64 = "pc_stream_connect"
+    fn close(h: u64) = "pc_stream_close"
+    fn version(h: u64) -> u32 = "pc_stream_version"
+    fn leaf(h: u64, mut out: [u8]) -> i32 = "pc_stream_leaf"
+    fn read(h: u64, mut out: [u8], timeout: u32) -> i32 = "pc_stream_read"
+    fn write(h: u64, input: [u8]) -> i32 = "pc_stream_write"
+    fn random(mut out: [u8]) -> i32 = "pc_stream_random"
+    fn digest(data: [u8], mut out: [u8]) -> i32 = "pc_stream_digest"
+    fn ws_digest(data: [u8], mut out: [u8]) -> i32 = "pc_stream_ws_digest"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Failure { Address, Offline, TLS, PinMismatch, Timeout, Closed, Invalid, Limit, Random }
+
+pub linear struct Stream {
+    priv handle: u64
+}
+
+pub fn Stream.open(name: str, port: u32, tls: bool, pin: [u8]) -> Stream needs { Network } fails { Failure } {
+    if name.is_empty() || port == 0 || port > 65535 { fail .Address }
+    if pin.len() > 0 && (!tls || pin.len() != 32) { fail .PinMismatch }
+    let status = [0u32]
+    let handle = Network.connect(name, port, if tls { 1u32 } else { 0u32 }, pin, mut status)
+    if handle == 0 {
+        if status[0] == 3 { fail .PinMismatch }
+        if status[0] == 2 { fail .TLS }
+        fail .Offline
+    }
+    Stream { handle }
+}
+
+pub fn Stream.close(move s: Stream) needs { Network } {
+    let Stream { handle } = move s
+    Network.close(handle)
+}
+pub fn Stream.version(s: Stream) -> u32 needs { Network } { Network.version(s.handle) }
+
+pub fn Stream.fingerprint(s: Stream) -> str needs { Network } {
+    let digest = [0u8; 32]
+    if Network.leaf(s.handle, mut digest) != 1 { return "" }
+    std.enc.hex_32(digest)
+}
+
+pub fn Stream.read(mut s: Stream, mut out: [u8], timeout_ms: u32) -> u64 needs { Network } fails { Failure } {
+    let n = Network.read(s.handle, mut out, timeout_ms)
+    if n == -2 { fail .Timeout }
+    if n < 0 { fail .Offline }
+    n.to_u64()
+}
+
+pub fn Stream.write(mut s: Stream, bytes: [u8]) needs { Network } fails { Failure } {
+    if Network.write(s.handle, bytes) != 1 { fail .Offline }
+}
+
+pub fn random(mut out: [u8]) needs { Network } fails { Failure } {
+    if Network.random(mut out) != 1 { fail .Random }
+}
+
+pub fn sha256(bytes: [u8]) -> str needs { Network } fails { Failure } {
+    let digest = [0u8; 32]
+    if Network.digest(bytes, mut digest) != 1 { fail .TLS }
+    std.enc.hex_32(digest)
+}

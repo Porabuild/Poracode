@@ -1,0 +1,23 @@
+Package {
+    name: "transport_native"
+    caps: [.Net, .Random, .Clock]
+    deps: [Dep { name: "protocol" }]
+    ffi: Ffi {
+        symbols: ["pc_stream_*"]
+        macos: Link {
+            c_sources: ["openssl.c", "notify.c"]
+            c_flags: ["-std=c17"]
+            libs: ["ssl", "crypto"]
+        }
+        linux: Link {
+            c_sources: ["openssl.c", "notify.c"]
+            c_flags: ["-std=c17"]
+            libs: ["ssl", "crypto", "dl", "pthread"]
+        }
+        windows: Link {
+            c_sources: ["schannel.c", "notify.c"]
+            c_flags: ["-std=c17", "-D_WIN32_WINNT=0x0A00", "-DUNICODE", "-D_UNICODE"]
+            libs: ["ws2_32", "secur32", "crypt32", "bcrypt"]
+        }
+    }
+}

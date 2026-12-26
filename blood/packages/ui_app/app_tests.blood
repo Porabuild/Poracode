@@ -24,7 +24,8 @@ test "desktop link paste validates, clears transient credentials and queues only
     assert h.model.link.is_empty()
     assert h.model.connection.endpoint == "https://example.test/relay"
     assert h.model.connection.phase == .Discovering
-    assert h.model.pairing.is_some()
+    let .Some(request) = h.model.connection.take() else { assert false; return }
+    assert request.operation == "environment" && request.bearer.is_empty() && request.body.is_empty()
     let _ = h.click("page/pair/link/connect/action")
     assert h.model.connection.epoch == 1
 }

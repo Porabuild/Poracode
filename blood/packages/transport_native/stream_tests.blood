@@ -1,0 +1,19 @@
+namespace transport_native
+
+test "native nonce, TLS downgrade rejection and RFC 6455 handshake digest" {
+    provide { Network } {
+        let nonce = [0u8; 16]
+        random(mut nonce)?
+        let digest = [0u8; 20]
+        assert Network.ws_digest("dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11", mut digest) == 1
+        assert std.enc.base64_str(digest, .Standard) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        let result = try Stream.open("localhost", 443, false, nonce)
+        match move result {
+            .Ok(s) => {
+                Stream.close(move s)
+                assert false
+            }
+            .Err(e) => assert e == .PinMismatch
+        }
+    }
+}

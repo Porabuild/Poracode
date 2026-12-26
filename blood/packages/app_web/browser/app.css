@@ -39,3 +39,13 @@ body {
   inset: 20%;
   white-space: pre-wrap;
 }
+@media (prefers-color-scheme: light) {
+  html,
+  body {
+    background: white;
+    color: #09090b;
+  }
+  #surface input {
+    color: #09090b;
+  }
+}

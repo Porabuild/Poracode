@@ -7,16 +7,31 @@ pub enum Msg {
     EditLink { value: str }
     Connect
     Manual
+    NewThread
+    AddProject
+    AddFolder
+    Folder { path: str }
+    Dismiss
+    Home
+    Sidebar
+    Project { index: u64 }
+    Thread { index: u64 }
+    Settings
 }
 
 pub struct Model {
     pub theme: hero.theme.Theme
+    pub managed: bool = false
     pub surface: Surface
+    pub page: Page = .Start
+    pub sidebar: bool = true
+    pub title: str = "Home"
+    pub add_project: bool = false
+    pub folder: str = ""
     pub link: str = ""
     pub manual: bool = false
     pub invalid: bool = false
-    pub connection: state.Connection = state.Connection {}
-    pub pairing: Option<protocol.Pairing> = .None
+    pub connection: state.Connection = state.Connection.new()
 }
 
 pub fn new(surface: Surface, dark: bool) -> Model {
@@ -29,7 +44,20 @@ pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && wi
 
 impl ui.App<Msg> for Model {
     fn draw(s: Model, mut v: ui.View<Msg>) {
+        if s.connection.phase == .Live || s.connection.revision > 0 {
+            workspace(s, mut v)
+            return
+        }
         let t = s.theme
+        if s.managed || (s.surface == .Desktop && s.connection.phase != .Disconnected && s.connection.phase != .Refused) {
+            hero.page(mut v, "loading", t) { mut v =>
+                app_icon(mut v)
+                if s.connection.phase == .Refused {
+                    hero.text(mut v, "error", "Could not connect to the server.", t, hero.Text {})
+                }
+            }
+            return
+        }
         let small = compact(s.surface, v.width())
         let w = std.f32.clamp(v.width() - 48.0, 120.0, 460.0)
         hero.page(mut v, "page", t) { mut v =>
@@ -49,6 +77,7 @@ impl ui.App<Msg> for Model {
                         hero.button(mut v, "connect", if busy { "Pairing…" } else { "Connect" }, t, hero.Button { size: .Lg, variant: .Tertiary, disabled: s.link.trim().is_empty(), pending: busy }, Msg.Connect)
                     }
                     if s.invalid { hero.field_error(mut v, "error", "Enter the pairing URL shown on your desktop.", t) }
+                    else if s.connection.phase == .Refused { hero.field_error(mut v, "error", "Could not connect to the server.", t) }
                 }
                 hero.text(mut v, "help", "Open Settings → Remote Access in Poracode on your desktop, then copy the pairing URL shown there.", t,
                     hero.Text { size: 12.0, line_height: 20.0, width: .Fixed(std.f32.min(w, 384.0)), muted: true, align: .Center })
@@ -59,21 +88,49 @@ impl ui.App<Msg> for Model {
     fn on(mut s: Model, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         match msg {
             .Manual => s.manual = true
+            .NewThread => { s.page = .Draft; s.title = "New thread" }
+            .Sidebar => s.sidebar = !s.sidebar
+            .AddProject => { s.add_project = true; s.invalid = false }
+            .Folder(path) => { s.folder = path.clone(); s.invalid = false }
+            .AddFolder => {
+                if s.connection.add_folder(s.folder) { s.add_project = false; s.folder = ""; s.page = .Home }
+                else { s.invalid = true }
+            }
+            .Dismiss => s.add_project = false
+            .Home => { s.page = .Home; s.title = "Home" }
+            .Settings => { s.page = .Settings; s.title = "Settings" }
+            .Project(i) => {
+                if s.connection.workspace.projects.get_view(i) is .Some(project) {
+                    s.page = .Draft
+                    s.title = project.name.clone()
+                }
+            }
+            .Thread(i) => {
+                if s.connection.workspace.threads.get_view(i) is .Some(thread) {
+                    s.page = .Conversation
+                    s.title = thread.title.clone()
+                }
+            }
             .EditLink(value) => {
                 s.invalid = false
                 s.link = value.clone()
             }
             .Connect => {
-                if s.pairing.is_some() { return }
+                if s.connection.phase != .Disconnected && s.connection.phase != .Refused { return }
                 let link = protocol.parse_pairing(s.link) catch {
                     protocol.InvalidLink { .. } => {
                         s.invalid = true
                         return
                     }
                 }
-                s.connection.start(link.endpoint)
+                s.connection.start(move link, if s.surface == .Desktop { "desktop" } else { "browser" }) catch {
+                    protocol.Rejection.Invalid | protocol.Rejection.Scopes | protocol.Rejection.Grant |
+                    protocol.Rejection.Limit | protocol.Rejection.Version | protocol.Rejection.Stale | protocol.Rejection.Transport => {
+                        s.invalid = true
+                        return
+                    }
+                }
                 s.link = ""
-                s.pairing = .Some(move link)
             }
         }
     }

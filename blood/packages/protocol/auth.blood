@@ -1,0 +1,107 @@
+namespace protocol
+
+@derive(Copy, Eq, Show)
+pub enum Rejection { Version, Invalid, Scopes, Grant, Stale, Limit, Transport }
+
+pub struct Environment {
+    pub id: str
+    pub label: str
+    pub mode: str
+    pub version: str
+    pub platform: str
+    pub scopes: Vec<str>
+    pub terminal_sync: u64
+    pub tool_presentation: str
+}
+
+pub struct Tokens {
+    pub access: str = ""
+    pub expires: str = ""
+    pub refresh: str = ""
+    pub refresh_expires: str = ""
+    pub session_id: str = ""
+    pub scopes: Vec<str> = []
+}
+
+pub fn required(row: std.json.Cursor, key: str) -> str fails { std.json.Bad, Rejection } {
+    let value = row.field(key)?.as_str()?
+    if value.is_empty() { fail .Invalid }
+    move value
+}
+
+pub fn field_json(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let .Some(child) = row.get_field(key)? else { return "" }
+    std.text.from_utf8_slice(child.raw()?) ?? ""
+}
+
+pub fn narrow(scopes: Vec<str>) -> Vec<str> fails { Rejection } {
+    let result: Vec<str> = []
+    for value in scopes {
+        if scope_bit(value) != 0 && !result.contains(value) { result.push(value.clone()) }
+    }
+    if result.is_empty() { fail .Scopes }
+    move result
+}
+
+pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
+    let row = std.json.Cursor.new(text)
+    if row.field("protocolVersion")?.as_u64()? != VERSION { fail .Version }
+    let auth = row.field("auth")?
+    if auth.field("policy")?.as_str()? != "remote-reachable" ||
+        auth.field("bootstrapMethods")?.decode<Vec<str>>()? != ["one-time-token"] ||
+        auth.field("sessionMethods")?.decode<Vec<str>>()? != ["bearer-access-token"] { fail .Invalid }
+    let endpoints = row.field("endpoints")?
+    let http = required(endpoints, "httpBaseUrl")?
+    let ws = required(endpoints, "wsBaseUrl")?
+    if (!http.starts_with("https://") && !http.starts_with("http://")) ||
+        (!ws.starts_with("wss://") && !ws.starts_with("ws://")) { fail .Invalid }
+    let scopes = narrow(auth.field("scopes")?.decode<Vec<str>>()?)?
+    let sync = 0u64
+    if row.opt_field("capabilities")? is .Some(caps) {
+        if caps.opt_field("terminalCursorSync")? is .Some(cursor) {
+            for supported in cursor.field("versions")?.decode<Vec<u64>>()? {
+                if supported == 1 || supported == 2 { sync = std.num.max(sync, supported) }
+            }
+        }
+    }
+    Environment {
+        id: required(row, "desktopId")?, label: required(row, "label")?
+        version: required(row, "appVersion")?, platform: row.str_or("platform", "")?
+        mode: row.str_or("hostMode", "")?, scopes: move scopes, terminal_sync: sync
+        tool_presentation: field_json(row, "toolPresentation")?
+    }
+}
+
+pub fn tokens(text: str) -> Tokens fails { Rejection, std.json.Bad } {
+    let row = std.json.Cursor.new(text)
+    if required(row, "tokenType")? != "Bearer" { fail .Grant }
+    let access = required(row, "accessToken")?
+    if !header_value(access) { fail .Grant }
+    let refresh = row.str_or("refreshToken", "")?
+    if refresh.is_empty() && row.get_field("refreshToken")?.is_some() { fail .Grant }
+    Tokens {
+        access: move access, refresh: move refresh, expires: required(row, "expiresAt")?
+        session_id: row.str_or("sessionId", "")?, refresh_expires: row.str_or("refreshTokenExpiresAt", "")?
+        scopes: narrow(row.field("scopes")?.decode<Vec<str>>()?)?
+    }
+}
+
+pub fn header_value(text: str) -> bool {
+    if text.len() > 8192 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 33 || c > 126 { return false }
+    }
+    true
+}
+
+pub fn token_request(credential: str, scopes: Vec<str>, client: str) -> str fails { Rejection } {
+    if credential.trim().is_empty() || scopes.is_empty() { fail .Grant }
+    for scope in scopes { if scope_bit(scope) == 0 { fail .Scopes } }
+    "{\"grantType\":\"pairing-token\",\"credential\":${std.json.encode(credential)},\"scopes\":${std.json.encode(scopes)},\"client\":$client}"
+}
+
+pub fn rotate_request(refresh: str) -> str fails { Rejection } {
+    if refresh.is_empty() { fail .Grant }
+    "{\"grantType\":\"refresh_token\",\"refreshToken\":${std.json.encode(refresh)}}"
+}

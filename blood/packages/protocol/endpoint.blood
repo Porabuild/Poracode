@@ -186,3 +186,8 @@ pub fn socket_url(endpoint: str, ticket: str, seq: u64) -> str fails { InvalidLi
     let path = if u.path.ends_with("/") { u.path[0..u.path.len() - 1].clone() } else { u.path.clone() }
     "$scheme://${u.hostname}${u.port}$path/ws?ticket=${encode_param(ticket)}&lastSeenSeq=$seq"
 }
+
+pub fn loopback(value: str) -> bool {
+    let u = url(value) catch { InvalidLink { .. } => return false }
+    u.hostname == "127.0.0.1" || u.hostname == "[::1]" || u.hostname == "localhost"
+}

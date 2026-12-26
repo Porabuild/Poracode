@@ -1,0 +1,96 @@
+/// Lifetime of the lease, delegated backend and short-lived OS credential helper.
+/// No provider, agent or PTY process is ever started by the shell.
+namespace shell_desktop
+
+pub extern service Installation {
+    fn executable(mut out: [u8]) -> u32 = "pc_executable_path"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Startup {
+    Install, Profile, AlreadyOwned, Registry, Credentials, Admission, Deadline, Grant, IPC, Bootstrap
+}
+
+pub struct Paths {
+    pub base: str
+    pub root: str
+    pub bin: str
+    pub started: str
+}
+
+priv fn install_dir() -> str needs { Installation } fails { Startup } {
+    let path = Vec.filled<u8>(32768, 0)
+    let len = Installation.executable(mut path)
+    if len == 0 { fail .Install }
+    let file = std.text.from_utf8_slice(path[0..len.to_u64()]) ?? ""
+    std.path.parent(file) catch { NotFound { .. } => fail .Install }
+}
+
+/// Rust host manifests require exactly three fractional digits, even at
+/// whole seconds. The generic RFC 3339 formatter trims trailing zeroes.
+pub fn timestamp(wall: std.time.Timestamp) -> str {
+    let second = std.time.format_rfc3339(wall)
+    let ms = (wall.ns / 1000000) % 1000
+    let fraction = "${ms + 1000}"
+    "${second[0..19]}.${fraction[1..4]}Z"
+}
+
+pub fn Paths.local() -> Paths needs { Installation, std.sys.Env, std.sys.Fs, std.sys.Clock }
+    fails { Startup, std.sys.IoError } {
+    let bin = install_dir()?
+    let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""
+    let raw = std.sys.Env.var("PORACODE_BASE_DIR") ?? std.path.join(home, ".poracode-blood")
+    if raw.trim().is_empty() || home.is_empty() { fail .Profile }
+    let name = std.path.normalize(raw)
+    let parent = std.path.parent(name) catch { NotFound { .. } => fail .Profile }
+    if name == parent || name.ends_with(".host-v1") || name.ends_with(".client-v1") ||
+        name.ends_with(".poracode") || name.ends_with(".poracode-nightly") { fail .Profile }
+    std.sys.Fs.make_dir_all(parent)?
+    let base = std.path.resolve(name)?
+    if base.ends_with(".poracode") || base.ends_with(".poracode-nightly") ||
+        base.ends_with(".host-v1") || std.sys.Fs.exists(std.path.join(base, "host-root.json"))? { fail .Profile }
+    let root = "$base.host-v1"
+    let wall = std.sys.Clock.wall()
+    let started = timestamp(wall)
+    Paths { base: move base, root: move root, bin: move bin, started: move started }
+}
+
+pub fn Paths.helper(p: Paths, name: str) -> str {
+    let suffix = if std.os.target() is .Windows { ".exe" } else { "" }
+    std.path.join(p.bin, "libexec/$name$suffix")
+}
+
+pub fn spawn_helper(p: Paths, name: str, move args: Vec<str>) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(p.helper(name))
+    cmd.args = move args
+    let opts = std.sys.SpawnOptions.piped()
+    // Never leave an unread stderr pipe. hostd logs to its own profile.
+    opts.stderr = .Null
+    std.sys.spawn_io(cmd, opts)?
+}
+
+pub fn read_line(mut child: std.sys.IoChild) -> str needs { std.sys.Clock }
+    fails { Startup, std.sys.IoError, std.Malformed } {
+    let output = std.bytes.Bytes.new()
+    let start = std.sys.Clock.now()
+    while output.len() <= 16384 {
+        let elapsed = std.sys.Clock.now() - start
+        if elapsed >= 30000000000 { fail .Deadline }
+        let len = child.read_stdout_within(mut output, 30000000000 - elapsed)?
+        if len == 0 { fail .Admission }
+        if output.len() > 16384 { fail .Admission }
+        if output.view_of()[output.len() - 1] == 10 { return output.to_str()? }
+    }
+    fail .Admission
+}
+
+pub fn retire(move child: std.sys.IoChild) needs { std.sys.Process } {
+    child.close_stdin()
+    let exited = child.wait_within(8000000000) ?? .None
+    if exited.is_none() {
+        std.sys.IoChild.abort(move child)
+    } else {
+        let _ = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => return }
+    }
+}

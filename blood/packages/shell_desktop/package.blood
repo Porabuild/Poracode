@@ -1,7 +1,9 @@
 Package {
     name: "shell_desktop"
     entry: "shell_desktop.main"
+    ffi: Ffi { symbols: ["pc_executable_path", "blood_ui_post_event"], common: Link { c_sources: ["paths.c"] } }
     deps: [
+        Dep { name: "transport_native", allow_ffi: true, caps: [.Net, .Random, .Clock] }
         Dep { name: "protocol" }
         Dep { name: "state" }
         Dep { name: "ui_app" }

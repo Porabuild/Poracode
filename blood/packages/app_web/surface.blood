@@ -3,6 +3,7 @@ namespace app_web
 
 priv struct State {
     model: ui_app.Model
+    outgoing: str = ""
     surface: ui.web.Surface<ui_app.Msg>
 }
 

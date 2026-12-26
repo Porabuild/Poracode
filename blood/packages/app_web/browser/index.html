@@ -12,10 +12,10 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: wss: http: ws:; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
-    <link rel="icon" href="./icon.png" />
-    <link rel="apple-touch-icon" href="./icon.png" />
+    <link rel="icon" href="./icons/icon.png" />
+    <link rel="apple-touch-icon" href="./icons/icon.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="stylesheet" href="./app.css" />
+    <link rel="stylesheet" href="./assets/__HASH__/app.css" />
     <title>Poracode</title>
   </head>
   <body>
@@ -25,6 +25,6 @@
       <div id="access"></div>
     </main>
     <p id="error" role="alert" hidden></p>
-    <script type="module" src="./app.js"></script>
+    <script type="module" src="./assets/__HASH__/app.js"></script>
   </body>
 </html>
