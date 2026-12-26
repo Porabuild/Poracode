@@ -1,0 +1,63 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn redraw_diff(mut h: hero.scene.Harness<Model, Msg>) { h.redraw() }
+
+test "Git panel projects line numbers, disables stale commands and redraws an open diff without allocation" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let status = "{\"isRepo\":true,\"branch\":\"main\",\"tracking\":\"\",\"hasRemote\":false,\"remoteInfo\":null,\"ahead\":0,\"behind\":0,\"totalInsertions\":1,\"totalDeletions\":1,\"staged\":[],\"unstaged\":[{\"path\":\"lib/example.ts\",\"status\":\"M\",\"staged\":false,\"insertions\":1,\"deletions\":1}]}"
+    model.git.visible = true
+    model.git.repo.snapshot.status = protocol.git_status(std.json.Cursor.new(status))?
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let path = "surface/workspace/git/review/files/changes/#0"
+    assert h.find(path).is_some()
+    assert h.speak("$path/bar/file/action").contains("lib/example.ts")
+    let before = FileSlot { revision: h.model.git.repo.revision, staged: false, index: 0 }
+    assert h.click("$path/bar/file/action")
+    assert h.model.git.repo.loading
+    let .Some(diff) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(diff.body)? == "getGitDiff"
+    let patch = "--- a/lib/example.ts\n+++ b/lib/example.ts\n@@ -4,2 +4,2 @@ context\n a\n-old\n+new\n"
+    assert h.model.connection.accept(diff, 200, "{\"result\":{\"diff\":${std.json.encode(patch)}}}", "")
+    h.model.reconcile()
+    assert h.model.git.repo.patch.lines.len() == 6
+    assert h.model.git.repo.patch.lines[3].kind == .Context
+    assert h.model.git.repo.patch.lines[4].before == "5" && h.model.git.repo.patch.lines[4].after.is_empty()
+    assert h.model.git.repo.patch.lines[5].after == "5" && h.model.git.repo.patch.lines[5].before.is_empty()
+    h.model.repository_action(.ToggleFile(before))
+    assert h.model.connection.take().is_none()
+    h.redraw()
+    h.redraw()
+    assert h.find("$path/patch/#5/line/source").is_some()
+    let allocations = std.perf.heap_allocs()
+    redraw_diff(mut h)
+    assert std.perf.heap_allocs() == allocations
+    assert h.click("$path/bar/stage/action")
+    let .Some(stage) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(stage.body)? == "gitStage"
+    assert h.model.git.repo.snapshot.status.staged.is_empty()
+    assert h.model.connection.accept(stage, 409, "{\"code\":\"conflict\"}", "")
+    h.model.reconcile()
+    assert h.model.git.repo.failure == "conflict" && h.model.git.repo.snapshot.status.unstaged.len() == 1
+    assert h.model.connection.take().is_none()
+}
+
+test "worktree creation requires a frozen source for ownership and never permits removing a main checkout" {
+    let m = provide { std.sys.Host } { ready_model(.Browser)? }
+    let incomplete = protocol.NewWorktree { branch: "topic", owner: "client" }
+    assert !m.git.repo.add_worktree(mut m.connection, incomplete)
+    let symbolic = protocol.NewWorktree { source: "main", start: "HEAD", ..incomplete }
+    assert !m.git.repo.add_worktree(mut m.connection, symbolic)
+    let commit = "1234567890123456789012345678901234567890"
+    let complete = protocol.NewWorktree { start: commit.clone(), ..symbolic }
+    let main = protocol.Worktree { path: "/repo", name: "main", commit: commit.clone(), main: true }
+    assert !m.git.repo.remove_worktree(mut m.connection, main)
+    assert m.connection.take().is_none()
+    assert m.git.repo.add_worktree(mut m.connection, complete)
+    let .Some(new_tree) = m.connection.take() else { assert false; return }
+    let args = std.json.Cursor.new(new_tree.body).field("payload")?
+    assert args.field("sourceBranch")?.as_str()? == "main" && args.field("startPoint")?.as_str()? == commit
+    assert args.field("createBranch")?.as_bool()? && args.field("ownerToken")?.as_str()? == "client"
+    assert args.get_field("transferUncommitted")?.is_none()
+}

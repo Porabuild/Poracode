@@ -1,0 +1,58 @@
+namespace state
+
+test "dynamic calls enforce the generated scope, carry only host-relative paths, and deliver an omitted result once" {
+    let s = provide { std.sys.Host } { paired()? }
+    let _ = s.take()
+    s.phase = .Live
+    s.scopes = protocol.scope_bit("session:read")
+    let where = "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/repo\"}}"
+    assert !s.can_call("gitCommit") && !s.can_call("missingOperation")
+    let denied: Option<u64> = try s.call("gitCommit", where)
+    assert denied.is_none() && s.take().is_none()
+    let read = s.call("getGitStatus", where)?
+    let .Some(req) = s.take() else { assert false; return }
+    assert req.method == "POST" && req.path == "/api/git/call" && req.endpoint == s.endpoint
+    assert req.required == protocol.scope_bit("session:read")
+    assert !req.bearer.is_empty() && req.command.is_empty()
+    assert protocol.call_name(req.body)? == "getGitStatus"
+    assert protocol.field_json(std.json.Cursor.new(req.body), "payload")? == where
+    assert s.receipt(read).is_none()
+    assert s.accept(req, 200, "{\"result\":{\"isRepo\":false}}", "")
+    let .Some(response) = s.receipt(read) else { assert false; return }
+    assert response.ok() && response.name == "getGitStatus" && response.data == "{\"isRepo\":false}"
+    assert !s.accept(req, 200, "{}", "") && s.receipt(read).is_none()
+    s.scopes = protocol.ALL_SCOPES
+    let stage = s.call("gitStageAll", where)?
+    let .Some(write) = s.take() else { assert false; return }
+    assert write.required == protocol.scope_bit("session:operate")
+    assert s.accept(write, 200, "{}", "")
+    let .Some(receipt) = s.receipt(stage) else { assert false; return }
+    assert receipt.ok() && receipt.data.is_empty() && s.receipt(stage).is_none()
+}
+
+test "void results reject null and stray fields while rotation preserves the consumer token for one retry" {
+    for wrong in ["{\"result\":null}", "{\"ok\":true}", "[]", "null"] {
+        let rejected: Option<str> = try protocol.call_result("gitStage", wrong)
+        assert rejected.is_none()
+    }
+    for payload in ["123", "{} trailing", "{},\"procedure\":\"other\"", "[]"] {
+        let rejected: Option<str> = try protocol.call_body("getGitDiff", payload)
+        assert rejected.is_none()
+    }
+    let s = provide { std.sys.Host } { paired()? }
+    let _ = s.take()
+    s.phase = .Live
+    s.grant.refresh = "refresh"
+    let token = s.call("getGitDiff", "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/test\"}}")?
+    let .Some(initial) = s.take() else { assert false; return }
+    assert s.accept(initial, 401, "{}", "")
+    let .Some(rotate) = s.take() else { assert false; return }
+    assert s.accept(rotate, 200, "{\"tokenType\":\"Bearer\",\"accessToken\":\"new\",\"expiresAt\":\"soon\",\"scopes\":[\"session:read\"]}", "")
+    let .Some(retry) = s.take() else { assert false; return }
+    assert retry.body == initial.body && retry.bearer == "new" && retry.serial != initial.serial
+    assert !s.accept(initial, 200, "{}", "")
+    assert s.accept(retry, 403, "{\"code\":\"permission-denied\"}", "")
+    let .Some(failed) = s.receipt(token) else { assert false; return }
+    assert failed.code == 403 && !failed.ok() && failed.error == "permission-denied"
+    assert s.phase == .Live && s.receipt(token).is_none()
+}

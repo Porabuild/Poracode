@@ -11,7 +11,7 @@ async function activate(page, label) {
   await page.keyboard.press("Enter");
 }
 
-test("Wasm opens a real shell, accepts focused keys and returns an ACK before resize and close", async () => {
+await test("Wasm opens a real shell, accepts focused keys and returns an ACK before resize and close", async () => {
   await standalone(async ({ env, dir, link }) => {
     const browser = await chromium.launch();
     try {

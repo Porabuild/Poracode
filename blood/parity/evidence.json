@@ -837,5 +837,114 @@
       "packages/state/pages_tests.blood#an older host",
       "tests/composer.test.mjs#Wasm composer keeps IME input"
     ]
+  },
+  "rpc": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/connection.blood",
+      "packages/state/calls.blood",
+      "packages/protocol/procedure.blood"
+    ],
+    "checks": [
+      "packages/state/calls_tests.blood#dynamic calls enforce the generated scope",
+      "packages/state/calls_tests.blood#void results reject null"
+    ]
+  },
+  "git-changes": {
+    "complete": true,
+    "features": ["procedure:gitStage", "procedure:gitUnstage", "procedure:gitStageAll"],
+    "implementation": [
+      "packages/state/repository.blood",
+      "packages/state/calls.blood",
+      "packages/protocol/procedure.blood",
+      "packages/protocol/repository.blood",
+      "packages/state/connection.blood",
+      "packages/state/patch.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/branch.blood"
+    ],
+    "checks": [
+      "tests/repository.test.mjs#native Git operations round trip",
+      "tests/repository-browser.test.mjs#Wasm reviews, stages and commits",
+      "tests/live/repository.blood#one stage",
+      "packages/ui_app/changes_tests.blood#Git panel projects line numbers",
+      "packages/ui_app/changes_tests.blood#worktree creation requires a frozen source"
+    ]
+  },
+  "git-review": {
+    "complete": false,
+    "features": [
+      "procedure:gitProjectSnapshot",
+      "procedure:getGitDiff",
+      "procedure:getGitStatus",
+      "procedure:gitUnstageAll",
+      "procedure:gitSwitchBranch",
+      "procedure:gitCommit",
+      "procedure:gitAddWorktree",
+      "procedure:gitRemoveWorktree",
+      "http:procedure-call",
+      "component:git",
+      "view:GitReviewOverlay"
+    ],
+    "implementation": [
+      "packages/state/repository.blood",
+      "packages/state/calls.blood",
+      "packages/protocol/procedure.blood",
+      "packages/protocol/repository.blood",
+      "packages/state/connection.blood",
+      "packages/state/patch.blood",
+      "packages/ui_app/changes.blood",
+      "packages/ui_app/repository.blood",
+      "packages/ui_app/branch.blood"
+    ],
+    "checks": [
+      "tests/repository.test.mjs#native Git operations round trip",
+      "tests/repository-browser.test.mjs#Wasm reviews, stages and commits",
+      "tests/live/repository.blood#one stage",
+      "packages/ui_app/changes_tests.blood#Git panel projects line numbers",
+      "packages/ui_app/changes_tests.blood#worktree creation requires a frozen source"
+    ]
+  },
+  "paired-git": {
+    "complete": true,
+    "features": ["ws-client:git-state-interests"],
+    "implementation": [
+      "packages/state/events.blood",
+      "packages/state/git_state.blood",
+      "packages/state/git_demand.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/protocol/git.blood"
+    ],
+    "checks": [
+      "packages/state/interests_tests.blood#linked worktrees and root",
+      "packages/state/interests_tests.blood#select the oldest thread",
+      "packages/state/interests_tests.blood#send only changed subscriptions",
+      "packages/state/interests_tests.blood#watch an open editor",
+      "packages/state/git_tests.blood#passive Git interests",
+      "tests/live/repository.blood#git unwatch"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/pairedGitStateInterests.test.ts": {
+        "digest": "2fbb5819aed915a704f823b92d47f5ccf0344081fafa5e41ecda6908bfbfcf21",
+        "cases": [1, 2, 4]
+      }
+    }
+  },
+  "git-tree-listeners": {
+    "complete": false,
+    "features": [],
+    "implementation": ["packages/state/events.blood", "packages/state/git_demand.blood"],
+    "checks": [
+      "packages/state/interests_tests.blood#watch an open editor",
+      "packages/state/interests_tests.blood#select the oldest thread"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/pairedGitStateInterests.test.ts": {
+        "digest": "2fbb5819aed915a704f823b92d47f5ccf0344081fafa5e41ecda6908bfbfcf21",
+        "cases": [3, 5]
+      }
+    }
   }
 }

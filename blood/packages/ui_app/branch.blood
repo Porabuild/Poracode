@@ -1,0 +1,123 @@
+namespace ui_app
+
+pub fn branch_strip(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = s.theme
+    let snapshot = s.git.repo.snapshot
+    if !snapshot.status.repo { return }
+    let natural = v.measure_text(snapshot.status.branch, ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }) + 34.0
+    v.row("branch", ui.Box { w: .Fixed(width), h: .Fixed(26.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        let entry = ActionStyle { height: 26.0, center: true, glyph: 12.0 }
+        action(mut v, "where", s.catalog.text("Worktree mode"), s.catalog.text("Branch"), t,
+            ActionStyle { width: 76.0, icon: .Some(.GitBranch), ..entry }, .Git(.Show(.Worktrees)))
+        action(mut v, "select", s.catalog.text("Select branch"), snapshot.status.branch, t, ActionStyle {
+            width: std.f32.clamp(natural, 76.0, std.f32.max(76.0, width - 122.0))
+            trailing: .Some(.ChevronDown), ..entry
+        }, .Git(.Show(.Branch)))
+        v.spacer("gap", .Fill, .Hug)
+        if width >= 216.0 {
+            compact_action(mut v, "diff", s.catalog.text("Review changes"), .GitCommitHorizontal, t, 24.0, .Git(.Toggle))
+        }
+    }
+}
+
+priv fn branch_list(s: Model, mut v: ui.View<Msg>) {
+    let repo = s.git.repo
+    let t = s.theme
+    let can = !repo.loading && s.connection.can_call("gitSwitchBranch")
+    hero.button(mut v, "new", s.catalog.text("Create new branch"), t, hero.Button {
+        variant: .Ghost, size: .Sm, icon: .Some(.Plus), full_width: true, disabled: !can
+    }, .Git(.Show(.CreateBranch)))
+    v.scroll("branches", ui.Box { gap: 2.0, max_h: v.height() * 0.52 }) { mut v =>
+        for i in 0..repo.snapshot.branches.len() {
+            let item = repo.snapshot.branches[i]
+            v.row_ix(i, ui.Box {}) { mut v =>
+                action(mut v, "pick", item.name, item.name, t, ActionStyle {
+                    icon: .Some(.GitBranch), disabled: !can || item.selected, active: item.selected
+                    trailing: if item.selected { .Some(.Check) } else { .None }
+                }, .Git(.ChooseBranch { index: i, revision: repo.revision }))
+            }
+        }
+    }
+}
+
+priv fn tree_list(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let repo = s.git.repo
+    hero.button(mut v, "new", s.catalog.text("New worktree"), t, hero.Button {
+        variant: .Ghost, size: .Sm, icon: .Some(.Plus), full_width: true
+        disabled: repo.loading || !s.connection.can_call("gitAddWorktree")
+    }, .Git(.Show(.CreateWorktree)))
+    v.scroll("trees", ui.Box { gap: 4.0, max_h: v.height() * 0.52 }) { mut v =>
+        for i in 0..repo.snapshot.worktrees.len() {
+            let item = repo.snapshot.worktrees[i]
+            v.row_ix(i, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                hero.hero_icon(mut v, "branch", .GitBranch, 14.0, t.muted, "")
+                v.col("name", ui.Box { gap: 2.0 }) { mut v =>
+                    hero.text(mut v, "branch", item.name, t, hero.Text { size: 13.0, face: ui.FACE_MEDIUM, width: .Fill })
+                    hero.text(mut v, "path", item.path, t, hero.Text { size: 11.0, muted: true, width: .Fill })
+                }
+                if !item.main && item.path != repo.worktree && s.connection.can_call("gitRemoveWorktree") {
+                    compact_action(mut v, "remove", s.catalog.text("Delete Worktree"), .Trash2, t, 28.0,
+                        .Git(.Remove { index: i, revision: repo.revision }))
+                }
+            }
+        }
+    }
+}
+
+priv fn sync_options(s: Model, mut v: ui.View<Msg>) {
+    let labels = ["Fetch", "Pull", "Push", "Sync"]
+    let procedures = ["gitFetch", "gitPull", "gitPush", "gitSync"]
+    let status = s.git.repo.snapshot.status
+    for i in 0..4u64 {
+        v.row_ix(i, ui.Box {}) { mut v =>
+            let label = s.catalog.text(labels[i])
+            action(mut v, "sync", label, label, s.theme, ActionStyle {
+                icon: .Some(.RefreshCw), disabled: s.git.repo.loading || !status.has_remote || !s.connection.can_call(procedures[i])
+            }, .Git(.Sync(i)))
+        }
+    }
+    let label = s.catalog.text("Worktrees")
+    action(mut v, "worktrees", label, label, s.theme, ActionStyle { icon: .Some(.GitMerge) }, .Git(.Show(.Worktrees)))
+}
+
+pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let title = match s.git.dialog {
+        .Branch => "Switch branch"
+        .CreateBranch => "Create new branch"
+        .CreateWorktree => "New worktree"
+        .Worktrees => "Worktrees"
+        .Options => "More branch options"
+        .RemoveWorktree => "Remove worktree?"
+        .Closed => return
+    }
+    hero.modal(mut v, "git-dialog", s.catalog.text(title), t, hero.Panel { header_icon: .Some(.GitBranch) }, Msg.Dismiss) { mut v =>
+        match s.git.dialog {
+            .Branch => branch_list(s, mut v)
+            .Worktrees => tree_list(s, mut v)
+            .Options => sync_options(s, mut v)
+            .CreateBranch | .CreateWorktree => {
+                hero.input(mut v, "name", s.catalog.text("Branch"), s.git.names, t,
+                    hero.Input { invalid: s.git.invalid }) { move name => .Git(.Name(move name)) }
+                v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
+                    hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Dismiss)
+                    hero.button(mut v, "confirm", s.catalog.text("Create"), t,
+                        hero.Button { disabled: s.git.names.trim_view().is_empty() || s.git.repo.loading }, .Git(.Create))
+                }
+            }
+            .RemoveWorktree => {
+                if s.git.removal is .Some(tree) {
+                    hero.text(mut v, "branch", tree.name, t, hero.Text { width: .Fill, face: ui.FACE_MEDIUM })
+                    hero.text(mut v, "path", tree.path, t, hero.Text { width: .Fill, muted: true, size: 12.0 })
+                    v.row("actions", ui.Box { gap: 6.0, justify: .End }) { mut v =>
+                        hero.button(mut v, "cancel", s.catalog.text("Cancel"), t, hero.Button { variant: .Ghost }, .Dismiss)
+                        hero.button(mut v, "confirm", s.catalog.text("Remove"), t,
+                            hero.Button { variant: .Danger, disabled: s.git.repo.loading }, .Git(.ConfirmRemoval))
+                    }
+                }
+            }
+            .Closed => ()
+        }
+    }
+}

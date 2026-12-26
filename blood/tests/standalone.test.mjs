@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { standalone } from "./host.mjs";
 
-test("Chromium runs the Wasm shell served by isolated hostd, exchanges once and opens a ticket socket", async () => {
+await test("Chromium runs the Wasm shell served by isolated hostd, exchanges once and opens a ticket socket", async () => {
   await standalone(async ({ link, url }) => {
     const browser = await chromium.launch();
     try {

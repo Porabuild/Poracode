@@ -21,6 +21,15 @@ priv fn ready_model(surface: Surface) -> Model needs { std.sys.Fs }
     let .Some(settings) = m.connection.take() else { fail .Invalid }
     m.connection.answer(settings.epoch, settings.serial, 200, "{\"settings\":{}}", "")?
     m.reconcile()
+    if m.git.repo.loading {
+        let .Some(snapshot) = m.connection.take() else { fail .Invalid }
+        assert protocol.call_name(snapshot.body)? == "gitProjectSnapshot"
+        let reply = "{\"result\":{\"status\":null,\"branches\":null,\"worktrees\":null,\"ghAvailable\":null}}"
+        m.connection.answer(snapshot.epoch, snapshot.serial, 200, reply, "")?
+        m.reconcile()
+        let .Some(watch) = m.connection.take() else { fail .Invalid }
+        assert protocol.interests(std.json.Cursor.new(watch.body))?.len() == 1
+    }
     move m
 }
 
@@ -28,7 +37,7 @@ test "composer supports IME commits, Shift Enter, launch once and restoration af
     let model = provide { std.sys.Host } { ready_model(.Desktop)? }
     let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
     h.redraw()
-    let path = "workspace/body/stage/compose"
+    let path = "surface/workspace/body/stage/compose"
     let edit = "$path/card/entry/#1/prompt"
     let submit = "$path/card/tools/send/action"
     assert h.find(edit).is_some()
@@ -77,9 +86,9 @@ test "compact draft, modal dismissal and thread navigation keep unsent drafts an
     let model = provide { std.sys.Host } { ready_model(.Browser)? }
     let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
     h.redraw()
-    assert h.click("workspace/body/dock/compose/new/action")
+    assert h.click("surface/workspace/body/dock/compose/new/action")
     h.redraw()
-    let key = "workspace/body/stage/sheet/compose/card"
+    let key = "surface/workspace/body/stage/sheet/compose/card"
     let .Some(card) = h.find(key) else { assert false; return }
     assert card.x > 0.0 && card.w + card.x < 390.0
     h.input(.Focus(hero.scene.id("$key/entry/#1/prompt")))
@@ -88,13 +97,16 @@ test "compact draft, modal dismissal and thread navigation keep unsent drafts an
     assert h.click("$key/tools/model/action")
     h.redraw()
     assert h.model.composer.menu == .Models && !h.model.can_submit()
+    let _ = h.settle(90)
+    let .Some(box) = h.find("surface/picker/place/panel/query/edit") else { assert false; return }
+    assert box.h >= 32.0 && box.x >= 0.0 && box.x + box.w <= 390.0 && box.y > 0.0 && box.y + box.h <= 844.0
     h.input(.Key { key: .Escape, mods: ui.Mods {} })
     h.redraw()
     assert h.model.composer.menu == .Closed
     h.model.conversation(0)
     h.redraw()
     assert h.model.page == .Conversation && h.model.composer.current.doc.value().is_empty()
-    h.input(.Focus(hero.scene.id("workspace/body/stage/compose/card/entry/#2/prompt")))
+    h.input(.Focus(hero.scene.id("surface/workspace/body/stage/compose/card/entry/#2/prompt")))
     h.input(.Commit { text: "second" })
     h.redraw()
     assert h.model.composer.current.doc.value() == "second"

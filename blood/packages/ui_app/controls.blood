@@ -2,15 +2,16 @@ namespace ui_app
 
 pub fn palette(dark: bool) -> hero.theme.Theme {
     let t = if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() }
-    t.background = hero.core.rgba32(if dark { 0x0B0B12FF } else { 0xFAFAFBFF })
-    t.overlay = hero.core.rgba32(if dark { 0x131317FF } else { 0xFFFFFFFF })
+    t.background = hero.core.rgba32(if dark { 0x0B0B12FF } else { 0xF6F6F8FF })
+    t.overlay = hero.core.rgba32(if dark { 0x121217FF } else { 0xECECEFFF })
     t.overlay_hairline = t.overlay
-    t.surface = hero.core.rgba32(if dark { 0x1B1B21FF } else { 0xFFFFFFFF })
+    t.backdrop = hero.core.rgba32(0x00000080)
+    t.surface = hero.core.rgba32(if dark { 0x1B1B21FF } else { 0xE7E7E9FF })
     t.foreground = hero.core.rgba32(if dark { 0xFAFAFAFF } else { 0x18181BFF })
     t.muted = hero.core.oklch(if dark { 0.70 } else { 0.48 }, 0.01, 255.0)
     t.accent = hero.core.rgba32(if dark { 0x8B7BFFFF } else { 0x6759E9FF })
     t.default = hero.core.rgba32(if dark { 0x25252CFF } else { 0xEEEEF0FF })
-    t.border = hero.core.rgba32(if dark { 0x3D3D41FF } else { 0xE2E2E5FF })
+    t.border = hero.core.rgba32(if dark { 0x3D3D41FF } else { 0xD3D3D7FF })
     t.field_foreground = t.foreground
     t.field_placeholder = t.muted
     t.surface_foreground = t.foreground
@@ -59,9 +60,11 @@ pub fn action(mut v: ui.View<Msg>, key: str, name: str, value: str, t: hero.them
             v.decorative()
             if spec.icon is .Some(icon) { hero.hero_icon(mut v, "icon", icon, spec.glyph, ink, "") }
             if spec.label {
-                hero.text(mut v, "value", value, t, hero.Text {
-                    size: spec.size, face: spec.face, color: .Some(ink), width: if spec.center { .Hug } else { .Fill }
-                })
+                let style = ui.Style {
+                    font: ui.Font { size_pt: spec.size, face: spec.face, explicit_face: true }
+                    color: .Some(hero.ink(ink)), text_trim: .Cap
+                }
+                v.text_box("value", value, if spec.center { .Hug } else { .Fill }, .Fixed(spec.size + 5.0), v.style(style))
             }
             if spec.trailing is .Some(mark) { hero.hero_icon(mut v, "end", mark, 12.0, t.muted, "") }
         }

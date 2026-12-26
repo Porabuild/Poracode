@@ -1,0 +1,66 @@
+namespace state
+
+/// The stable token survives credential rotation. A changed serial invalidates
+/// pending transport callbacks but does not rename the waiting consumer.
+pub struct Receipt {
+    pub token: u64
+    pub serial: u64
+    pub name: str
+    pub code: u64 = 0
+    pub completed: bool = false
+    pub data: str = ""
+    pub error: str = ""
+}
+
+pub fn Receipt.ok(r: Receipt) -> bool { r.completed && r.code == 200 && r.error.is_empty() }
+
+pub fn Connection.can_call(s: Connection, name: str) -> bool {
+    let .Some(spec) = protocol.procedure(name) else { return false }
+    s.phase == .Live && (s.scopes & spec.scope) == spec.scope && !s.grant.access.is_empty()
+}
+
+pub fn Connection.call(mut s: Connection, name: str, payload: str) -> u64
+    fails { std.json.Bad, protocol.Rejection } {
+    if !s.can_call(name) { fail .Scopes }
+    if s.jobs.len() >= 32 { fail .Limit }
+    let body = protocol.call_body(name, payload)?
+    let command = if name == "startThread" {
+        let id = protocol.required(std.json.Cursor.new(payload), "threadId")?
+        "thread-start:$id"
+    } else { "" }
+    s.enqueue("procedure-call", Command { body: move body, id: move command })?
+    let token = s.next_id
+    s.jobs.push(Receipt { token, serial: token, name: name.clone() })
+    token
+}
+
+pub fn Connection.receipt(mut s: Connection, token: u64) -> Option<Receipt> {
+    for i in 0..s.jobs.len() {
+        if s.jobs[i].token == token && s.jobs[i].completed {
+            s.retained -= s.jobs[i].data.len()
+            return s.jobs.try_remove(i)
+        }
+    }
+    .None
+}
+
+pub fn Connection.complete_call(mut s: Connection, serial: u64, code: u64, data: str)
+    fails { protocol.Rejection } {
+    for job in mut s.jobs {
+        if job.serial != serial || job.completed { continue }
+        job.code = code
+        job.completed = true
+        if code != 200 {
+            let error = std.json.Cursor.new(data)
+            job.error = error.str_or("code", "host-error") ?? "host-error"
+            return
+        }
+        let result: Option<str> = try protocol.call_result(job.name, data)
+        let .Some(value) = result else { job.error = "invalid-envelope"; return }
+        if value.len() > 67108864 - s.retained { job.error = "over-budget"; return }
+        s.retained += value.len()
+        job.data = move value
+        return
+    }
+    fail .Stale
+}

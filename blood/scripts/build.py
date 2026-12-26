@@ -43,7 +43,7 @@ def runtime(name):
     if name == "render.js":
         src = 'import { paintParagraph } from "./text.js";\n' + src
         src = replace(src, "ink.fillText(text, tx, cy)", "paintParagraph(ink, r, tx, cy, scale)")
-        src = replace(src, "ink.fillText(text, tx, 0)", "ink.fillText(text, tx, 0, w)")
+        src = replace(src, "ink.fillText(text, tx, 0)", "paintParagraph(ink, r, tx, 0, scale)")
         src = src.replace("{s}px system-ui", "{s}px Geist,system-ui")
         src = src.replace("{s}px ui-monospace", "{s}px GeistMono,ui-monospace")
     if name == "window.js":
@@ -69,7 +69,7 @@ def runtime(name):
         src = replace(src, boot, "")
         src = replace(src, "load('surface.wasm')", "load(new URL('surface.wasm', import.meta.url))")
         src = replace(src, "if (input) b.syncEditor(c, frame)",
-                      "if (input) { b.placeholder = c.name; b.syncEditor(c, frame) }")
+                      "if (input) { b.toggleAttribute('data-leading', c.leading); b.placeholder = c.name; b.syncEditor(c, frame) }")
     return src
 
 

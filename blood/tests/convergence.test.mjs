@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import { standalone, repo, liveDriver } from "./host.mjs";
 
-test("one live host converges native, desktop browser and compact Wasm projections", async () => {
+await test("one live host converges native, desktop browser and compact Wasm projections", async () => {
   await standalone(async ({ env, dir, link, pair }) => {
     const native = join(dir, "Harbor");
     const web = join(dir, "Magnolia");

@@ -103,6 +103,7 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
     v.col("sidebar", ui.Box { w: .Fixed(48.0), h: .Fill, pad: ui.Insets { top: 36.0, bottom: 8.0 }, gap: 4.0, align: .Center }) { mut v =>
         compact_action(mut v, "home", s.catalog.text("Home"), .House, t, side, .Home)
         compact_action(mut v, "search", s.catalog.text("Search"), .Search, t, side, .Navigate(.Search))
+        compact_action(mut v, "git", s.catalog.text("Git"), .GitBranch, t, side, .Git(.Toggle))
         compact_action(mut v, "terminal", s.catalog.text("Open terminal"), .Terminal, t, side, .ToggleTerminal)
         compact_action(mut v, "new", s.catalog.text("New thread"), .Plus, t, side, .NewThread)
         v.scroll("threads", ui.Box { h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
@@ -133,6 +134,7 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
             compact_action(mut v, "search", s.catalog.text("Search"), .Search, t, 24.0, .Navigate(.Search))
             compact_action(mut v, "add", s.catalog.text("Add Project"), .FolderPlus, t, 24.0, .AddProject)
             compact_action(mut v, "list", s.catalog.text("List options"), .List, t, 24.0, .Navigate(.Filter))
+            compact_action(mut v, "git", s.catalog.text("Git"), .GitBranch, t, 24.0, .Git(.Toggle))
             compact_action(mut v, "terminal", s.catalog.text("Open terminal"), .Terminal, t, 24.0, .ToggleTerminal)
         }
         v.row("filter", ui.Box { h: .Fixed(32.0), gap: 4.0 }) { mut v =>
@@ -140,7 +142,7 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
                 ActionStyle { muted: true, icon: .Some(.ListFilter), trailing: .Some(.ChevronsUpDown) }, .Navigate(.Filter))
             let label = s.catalog.text("New thread")
             action(mut v, "new", label, label, t,
-                ActionStyle { center: true, width: 100.0, icon: .Some(.Plus), active: s.page == .Draft || s.page == .Start }, .NewThread)
+                ActionStyle { center: true, width: 100.0, inset: 3.0, glyph: 12.0, icon: .Some(.Plus), active: s.page == .Draft || s.page == .Start }, .NewThread)
         }
         v.scroll("threads", ui.Box { h: .Fill, gap: 2.0 }) { mut v => thread_rows(s, mut v, false) }
         let entry = ActionStyle { muted: true, size: 14.0, glyph: 16.0 }

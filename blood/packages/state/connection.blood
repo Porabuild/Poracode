@@ -16,6 +16,7 @@ pub struct Connection {
     pub label: str = ""
     pub descriptor: Option<protocol.Environment> = .None
     pub bounded: bool = false
+    pub demand: GitDemand = GitDemand {}
     priv thread_pages: Pages = Pages {}
     priv project_pages: Pages = Pages {}
     pub workspace: Workspace = Workspace {}
@@ -50,6 +51,8 @@ pub struct Connection {
     priv metadata: str = ""
     priv grant: protocol.Tokens = protocol.Tokens {}
     priv next_id: u64 = 0
+    priv jobs: Vec<Receipt> = []
+    priv retained: u64 = 0
     priv queue: Vec<protocol.Request> = []
     priv active: Option<protocol.Request> = .None
     priv retried_serial: u64 = 0
@@ -103,17 +106,27 @@ pub fn Connection.enqueue(mut s: Connection, operation: str, args: Command)
     if bytes > 33554432 { fail .Limit }
     let path = if subpath.is_empty() { route.path.clone() } else { subpath.clone() }
     if !route_matches(route.path, path) || !protocol.valid_path(path) || path.contains("{") || path.contains("}") { fail .Invalid }
-    if route.dynamic || (s.scopes & route.scopes) != route.scopes { fail .Scopes }
+    let required = route.scopes
+    if route.dynamic {
+        let parsed: Option<str> = try protocol.call_name(body)
+        let .Some(name) = parsed else { fail .Invalid }
+        let .Some(proc) = protocol.procedure(name) else { fail .Invalid }
+        required = proc.scope
+    }
+    if (s.scopes & required) != required { fail .Scopes }
     if route.auth == "bearer" && s.grant.access.is_empty() { fail .Grant }
     s.next_id += 1
     s.queue.push(protocol.Request {
         epoch: s.epoch, serial: s.next_id, operation: operation.clone(), path: move path
         endpoint: s.endpoint.clone(), method: route.method.clone(), body: body.clone()
-        pin: s.pin.clone(), command: command.clone()
+        pin: s.pin.clone(), command: command.clone(), required
     })
 }
 
 pub fn Connection.take(mut s: Connection) -> Option<protocol.Request> {
+    if s.demand.dirty && s.phase == .Live && s.frames.is_empty() && s.queue.is_empty() && s.active.is_none() {
+        if (try s.sync_git()).is_err() { s.demand.dirty = true }
+    }
     if s.frames.try_remove(0) is .Some(frame) {
         s.frame_bytes -= frame.body.len()
         return .Some(move frame)
@@ -130,7 +143,7 @@ pub fn Connection.take(mut s: Connection) -> Option<protocol.Request> {
         // Resolve credentials at dispatch, after any in-flight rotation.
         let .Some(route) = protocol.route(req.operation) else { return .None }
         if route.auth == "bearer" {
-            if (route.scopes & s.scopes) != route.scopes || s.grant.access.is_empty() {
+            if (req.required & s.scopes) != req.required || s.grant.access.is_empty() {
                 s.phase = .Refused
                 return .None
             }
@@ -194,6 +207,10 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
         return
     }
     s.active = .None
+    if op == "procedure-call" || op == "thread-runtime-procedure" {
+        s.complete_call(serial, code, data)?
+        return
+    }
     if op == "environment" && code == 404 {
         s.enqueue("environment-legacy", Command {})?
         return
@@ -250,6 +267,9 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
                 s.retry = .None
                 s.enqueue(resend.operation, Command { path: resend.path.clone(), body: resend.body.clone(), id: resend.command.clone() })?
                 if s.history_read == resend.serial { s.history_read = s.next_id }
+                for job in mut s.jobs {
+                    if job.serial == resend.serial { job.serial = s.next_id; break }
+                }
                 prioritize(mut s.queue)
                 s.retried_serial = s.next_id
             } else if !rotating { s.shell_read()? }
@@ -266,6 +286,7 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             s.cursor = next.seq
             s.origin = next.origin.clone()
             s.workspace = move next
+            s.demand.tree_revision = 0
             s.first_pages(std.json.Cursor.new(data))?
             s.project_seq = s.cursor
             s.thread_seq = s.cursor

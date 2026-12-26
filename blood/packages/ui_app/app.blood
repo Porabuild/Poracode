@@ -7,6 +7,7 @@ pub enum Msg {
     EditLink { value: str }
     Connect
     Manual
+    Git { event: GitMessage }
     ToggleTerminal
     NewTerminal
     CloseTerminal
@@ -15,6 +16,8 @@ pub enum Msg {
     Edit { generation: u64, change: ui.FieldChange }
     Submit
     Interrupt
+    ExpandError
+    HideError
     Show { menu: Menu }
     Search { filter: str }
     Choose { slot: state.Slot }
@@ -47,9 +50,11 @@ pub struct Model {
     pub managed: bool = false
     pub surface: Surface
     pub page: Page = .Start
+    pub git: GitPanel = GitPanel {}
     pub navigation: Navigation = Navigation {}
     pub sidebar: bool = true
     pub title: str = "Home"
+    pub error_expanded: bool = false
     pub add_project: bool = false
     pub composer: Composer = Composer {}
     pub selected_project: str = ""
@@ -70,7 +75,7 @@ pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && wi
 impl ui.App<Msg> for Model {
     fn draw(s: Model, mut v: ui.View<Msg>) {
         if s.connection.phase == .Live || s.connection.revision > 0 {
-            workspace(s, mut v)
+            v.stack("surface", ui.Box { h: .Fill }) { mut v => workspace(s, mut v) }
             return
         }
         let t = s.theme
@@ -112,9 +117,11 @@ impl ui.App<Msg> for Model {
 
     fn on(mut s: Model, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         match msg {
+            .Git(event) => s.repository_action(event)
             .Manual => s.manual = true
             .ToggleTerminal => {
                 s.close_navigation()
+                s.git.visible = false
                 if s.terminal_open { s.terminal_open = false }
                 else if !s.connection.active_terminal.is_empty() { s.terminal_open = true }
                 else { s.open_terminal() }
@@ -137,6 +144,8 @@ impl ui.App<Msg> for Model {
                 }
             }
             .Submit => s.send()
+            .ExpandError => s.error_expanded = !s.error_expanded
+            .HideError => { s.error_expanded = false; s.connection.timeline.last_error = "" }
             .Interrupt => { let _ = s.connection.interrupt() }
             .Retry => {
                 let id = s.connection.timeline.thread.clone()
@@ -190,9 +199,9 @@ impl ui.App<Msg> for Model {
                 if s.connection.add_folder(s.folder) { s.add_project = false; s.folder = ""; s.page = .Home }
                 else { s.invalid = true }
             }
-            .Dismiss => { s.close_navigation(); s.add_project = false; s.composer.menu = .Closed }
-            .Home => { s.close_navigation(); s.terminal_open = false; s.page = .Home; s.title = "Home" }
-            .Settings => { s.close_navigation(); s.terminal_open = false; s.page = .Settings; s.title = "Settings" }
+            .Dismiss => { s.git.dialog = .Closed; s.git.removal = .None; s.close_navigation(); s.add_project = false; s.composer.menu = .Closed }
+            .Home => { s.git.visible = false; s.connection.focus_git(""); s.close_navigation(); s.terminal_open = false; s.page = .Home; s.title = "Home" }
+            .Settings => { s.git.visible = false; s.close_navigation(); s.terminal_open = false; s.page = .Settings; s.title = "Settings" }
             .Project(i) => {
                 if i < s.connection.workspace.projects.len() {
                     let id = s.connection.workspace.projects[i].id.clone()

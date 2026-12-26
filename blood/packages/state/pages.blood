@@ -108,6 +108,7 @@ pub fn Connection.accept_threads(mut s: Connection, data: str) fails { protocol.
         let pages = std.mem.replace(mut s.thread_pages, Pages {})
         s.workspace.threads = std.mem.replace(mut pages.threads, [])
         s.workspace.index_threads()
+        s.demand.dirty = true
         s.workspace.runtime_summaries = std.mem.replace(mut pages.runtime, "")
         s.workspace.git_summaries = std.mem.replace(mut pages.git, "")
         if !s.workspace.git_summaries.is_empty() { s.workspace.summaries = protocol.summaries(std.json.Cursor.new(s.workspace.git_summaries))? }
@@ -133,6 +134,7 @@ pub fn Connection.accept_projects(mut s: Connection, data: str) fails { protocol
     if s.project_pages.next.is_empty() {
         s.workspace.projects = std.mem.replace(mut s.project_pages.projects, [])
         s.workspace.index_threads()
+        s.demand.dirty = true
         s.project_pages = Pages {}
         s.revision += 1
     }

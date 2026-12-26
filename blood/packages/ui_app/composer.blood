@@ -32,7 +32,7 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
         let button = ActionStyle { size: 11.0, height: 24.0, glyph: 12.0, face: ui.FACE_SEMIBOLD }
         if s.project_index() is .Some(i) {
             let item = s.connection.workspace.projects[i]
-            let width = std.f32.clamp(v.measure_text(item.name, ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }) + 48.0, 76.0, if small { 134.0 } else { 186.0 })
+            let width = std.f32.clamp(v.measure_text(item.name, ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }) + 58.0, 91.0, if small { 134.0 } else { 186.0 })
             action(mut v, "project", s.catalog.text("Switch project"), item.name, t, ActionStyle {
                 icon: .Some(.FolderOpen), trailing: .Some(.ChevronDown), width, active: s.composer.menu == .Project, ..button
             }, .Show(.Project))
@@ -59,6 +59,35 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
                 icon: .Some(if gui { .MessageSquare } else { .Terminal })
                 width: 66.0, center: true, muted: gui != chat, disabled: !supported, ..button
             }, .ChatMode(gui))
+        }
+    }
+}
+
+priv fn choice_name(s: Model) -> view str from { s } {
+    if s.composer.current.selection.model.is_empty() { return s.catalog.text("Select a model") }
+    s.composer.current.selection.model
+}
+
+priv fn failure_bar(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let error = s.connection.timeline.last_error
+    let end = error.find(":") ?? error.len()
+    let lead = if end > 0 && end <= 72 { end } else { 0u64 }
+    let rest = if lead > 0 && lead < error.len() { lead + 1 } else { 0u64 }
+    v.row("failure", ui.Box { h: .Fixed(32.0), pad: ui.Insets.xy(8.0, 0.0), gap: 6.0, align: .Center }) { mut v =>
+        hero.hero_icon(mut v, "warning", .TriangleAlert, 15.0, t.danger, "")
+        if lead > 0 {
+            hero.text(mut v, "summary", error[0..lead], t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
+        }
+        let font = ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true }
+        v.text_box("detail", error[rest..error.len()], .Fill, .Fixed(17.0), v.style(ui.Style { font, color: .Some(hero.ink(t.muted)) }))
+        compact_action(mut v, "expand", s.catalog.text(if s.error_expanded { "Collapse error" } else { "Expand error" }),
+            if s.error_expanded { .ChevronDown } else { .ChevronRight }, t, 24.0, .ExpandError)
+        compact_action(mut v, "dismiss", s.catalog.text("Dismiss error"), .X, t, 24.0, .HideError)
+    }
+    if s.error_expanded {
+        v.scroll("details", ui.Box { max_h: 150.0, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
+            hero.text(mut v, "message", error, t, hero.Text { width: .Fill, size: 12.0 })
         }
     }
 }
@@ -94,7 +123,7 @@ priv fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
                 }, .Show(.Mode))
         }
     } else {
-        let name = if selection.model.is_empty() { s.catalog.text("Select a model") } else { s.catalog.text(selection.model) }
+        let name = choice_name(s)
         action(mut v, "model", s.catalog.text("Select model"), name, t,
             ActionStyle { icon: .Some(.Bot), width: if narrow { 112.0 } else { 148.0 }, ..button }, .Show(.Models))
     }
@@ -126,6 +155,8 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
             hero.field_error(mut v, "error", s.catalog.text("Could not open this thread. Try again."), t)
         }
         v.col("card", ui.Box { style: v.style(panel), pad: ui.Insets { left: 2.0, right: 2.0, top: 2.0, bottom: 11.0 } }) { mut v =>
+            let error = s.connection.timeline.last_error
+            if !draft && !error.is_empty() && error != "history" { failure_bar(s, mut v) }
             let doc = s.composer.current.doc
             let height = editor_height(doc.value(), small)
             let generation = s.composer.generation

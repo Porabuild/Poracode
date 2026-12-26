@@ -1,0 +1,48 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum LineKind { Meta, Header, Hunk, Context, Add, Delete, NoNewline }
+
+pub struct DiffLine {
+    pub kind: LineKind
+    pub before: str = ""
+    pub after: str = ""
+    pub text: str
+}
+
+pub struct Patch {
+    pub path: str = ""
+    pub staged: bool = false
+    pub source: str = ""
+    pub lines: Vec<DiffLine> = []
+}
+
+pub fn Patch.parse(path: str, staged: bool, move text: str) -> Patch fails { protocol.Rejection } {
+    let rows = diff.patch_rows(text)
+    let lines: Vec<DiffLine> = []
+    while rows.next() is .Some(row) {
+        if lines.len() >= 500000 { fail .Limit }
+        let raw = row.raw()
+        let end = raw.end
+        if end > raw.start && text.byte(end - 1) == 10 {
+            end -= 1
+            if end > raw.start && text.byte(end - 1) == 13 { end -= 1 }
+        }
+        let line = DiffLine { kind: .Meta, text: text[raw.start..end].clone() }
+        match row {
+            .Add { new_line, .. } => { line.kind = .Add; line.after = "$new_line" }
+            .Delete { old_line, .. } => { line.kind = .Delete; line.before = "$old_line" }
+            .Context { old_line, new_line, .. } => {
+                line.kind = .Context
+                line.before = "$old_line"
+                line.after = "$new_line"
+            }
+            .HunkHeader { .. } => line.kind = .Hunk
+            .OldFile { .. } | .NewFile { .. } => line.kind = .Header
+            .NoNewline { .. } => line.kind = .NoNewline
+            .Meta { .. } => ()
+        }
+        lines.push(move line)
+    }
+    Patch { path: path.clone(), staged, lines: move lines, source: move text }
+}

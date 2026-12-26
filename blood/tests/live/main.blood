@@ -105,6 +105,7 @@ pub fn main() -> u8 {
             if text.starts_with("{") {
                 let request = std.json.Cursor.new(text)
                 if request.get_field("pty")?.is_some() { pty(request)? }
+                else if request.get_field("repository")?.is_some() { repository(request)? }
                 else { converge(request)? }
             }
             else { verify(text.trim())? }

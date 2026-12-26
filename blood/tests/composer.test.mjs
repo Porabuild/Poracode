@@ -5,7 +5,7 @@ import { standalone } from "./host.mjs";
 
 const button = (page, name) => page.getByRole("button", { name, exact: true }).first();
 
-test("Wasm composer keeps IME input, launches on Enter once, restores a rejected prompt at both widths", async () => {
+await test("Wasm composer keeps IME input, launches on Enter once, restores a rejected prompt at both widths", async () => {
   await standalone(
     async ({ pair }) => {
       const browser = await chromium.launch();

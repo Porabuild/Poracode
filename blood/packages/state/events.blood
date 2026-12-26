@@ -70,6 +70,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             if id == s.timeline.thread { s.refresh_control() }
         }
         "thread-state" => {
+            s.demand.dirty = true
             s.thread_seq = seq
             let id = protocol.required(event, "threadId")?
             let status = protocol.required(event, "status")?
@@ -89,6 +90,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             if event.str_or("mode", "")? == "signal" { return s.refresh_projects(seq)? }
             s.workspace.projects = project_list(event.field("projects")?)?
             s.workspace.index_threads()
+            s.demand.dirty = true
             s.project_seq = seq
         }
         "remote-threads-changed" => {
@@ -133,7 +135,9 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             s.workspace.git_summaries = protocol.field_json(event, "summaries")?
             s.thread_seq = seq
         }
-        "remote-git-state" => { let _ = s.workspace.git.patch(event.field("patch")?)? }
+        "remote-git-state" => {
+            if s.workspace.git.patch(event.field("patch")?)? { s.demand.tree_signal(s.workspace.git)? }
+        }
         "thread-scrollback-resync" | "thread-stream-generation" => {
             let id = protocol.required(event, "threadId")?
             if kind == "thread-stream-generation" {
@@ -143,6 +147,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             if (s.terminals.any { pane => pane.id == id }) { s.watch_terminal(id, true)? }
         }
         "thread-exited" | "thread-reset" => {
+            s.demand.dirty = true
             let id = protocol.required(event, "threadId")?
             if kind == "thread-exited" { let _ = protocol.exit_code(event)? }
             s.thread_seq = seq
@@ -181,6 +186,7 @@ pub fn Connection.caught_up(mut s: Connection) fails { protocol.Rejection } {
     if s.cursor < s.replay_through { return }
     if s.phase == .Recovering || s.phase == .Synchronizing {
         s.phase = .Live
+        s.demand.dirty = true
         if !s.recovering { s.hydrate()? } else {
             s.restore_terminals()?
             if !s.timeline.thread.is_empty() {

@@ -4,6 +4,7 @@
 def window(source, replace):
     source = replace(source, "        overlay: !!(flags & CTRL_OVERLAY),", """
         multiline: (d.getUint16(A11Y.reserved, true) & 1) !== 0,
+        leading: (d.getUint16(A11Y.reserved, true) & 4) !== 0,
         passive: (d.getUint16(A11Y.reserved, true) & 2) !== 0,
         overlay: !!(flags & CTRL_OVERLAY),""")
     source = replace(source, "const controls = readControls(buffer, nctrl, nnames)", """

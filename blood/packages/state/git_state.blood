@@ -101,6 +101,11 @@ pub fn git_interests(threads: Vec<Thread>, selected: str, recent: bool, limit: u
         let row = threads[i]
         if !row.archived && (row.id == selected || row.active() || recent) { ordered.push(i) }
     }
+    prioritize_git(threads, move ordered, selected, limit)
+}
+
+pub fn prioritize_git(threads: Vec<Thread>, move ordered: Vec<u64>, selected: str, limit: u64) -> Vec<protocol.Interest> {
+    let result: Vec<protocol.Interest> = []
     ordered.sort_by { left, right => std.text.cmp(threads[right].updated, threads[left].updated) }
     for priority in 0..3u64 {
         for i in ordered {

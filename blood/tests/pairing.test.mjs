@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { openWeb, waitForSurface } from "./web.mjs";
 
-test("the compiled browser uses the shared portable Blood view with no host imports", async () => {
+await test("the compiled browser uses the shared portable Blood view with no host imports", async () => {
   const root = new URL("../../dist/web-blood/", import.meta.url);
   const index = await readFile(new URL("index.html", root), "utf8");
   const script = index.match(/src="(.*?app\.js)"/u)[1];

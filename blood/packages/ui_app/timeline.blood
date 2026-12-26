@@ -55,10 +55,10 @@ priv fn block(s: Model, mut v: ui.View<Msg>, item: state.Item, max_width: f32) {
     }
 }
 
-pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32) {
+pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
     let data = s.connection.timeline
     let t = s.theme
-    v.scroll("timeline", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: 6.0, bottom: 16.0 } }) { mut v =>
+    v.scroll("timeline", ui.Box { h: .Fill, pad: ui.Insets { left: inset, top: 6.0, bottom: 16.0 } }) { mut v =>
         v.col("transcript", ui.Box { w: .Fixed(width), gap: 1.0 }) { mut v =>
             if data.loading && data.items.is_empty() {
                 hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { muted: true })
@@ -70,10 +70,9 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32) {
                 hero.text(mut v, "pending", s.connection.pending_prompt, t,
                     hero.Text { muted: true, width: .Fill, align: .Right, size: 14.0 })
             }
-            if !data.last_error.is_empty() {
-                let history = data.last_error == "history"
+            if data.last_error == "history" {
                 hero.field_error(mut v, "error", failure_label(s), t)
-                if history { hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary }, .Retry) }
+                hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary }, .Retry)
             }
             if !data.warning.is_empty() { hero.text(mut v, "warning", data.warning, t, hero.Text { color: .Some(t.warning), width: .Fill }) }
             if data.pending_steer is .Some(entry) {
@@ -98,15 +97,17 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32) {
 
 pub fn chat_stage(s: Model, mut v: ui.View<Msg>, sidebar: f32, draft: bool) {
     let small = compact(s.surface, v.width())
-    let gutter: f32 = if small { 22.0 } else if v.width() < 660.0 { 24.0 } else if draft { 48.0 } else { 116.0 }
+    let gutter: f32 = if small { 22.0 } else if v.width() < 660.0 || (s.git.visible && sidebar > 350.0) { 24.0 } else if draft { 48.0 } else { 116.0 }
     let available = v.width() - sidebar - gutter
     let width = std.f32.max(1.0, std.f32.min(if draft { 720.0 } else { 920.0 }, available))
-    if !draft { timeline(s, mut v, width) }
+    let inset = (v.width() - sidebar - width) * 0.5
+    if !draft { timeline(s, mut v, width, inset) }
     v.col("stage", ui.Box {
         h: if draft { .Fill } else { .Hug }, align: .Center, justify: .Center
-        pad: ui.Insets { bottom: if draft { 28.0 } else { 8.0 } }
+        gap: 6.0, pad: ui.Insets { bottom: if !draft { 8.0 } else if s.git.repo.snapshot.status.repo { 0.0 } else { 28.0 } }
     }) { mut v =>
         composer(s, mut v, width, draft)
+        if draft { branch_strip(s, mut v, width) }
     }
 }
 

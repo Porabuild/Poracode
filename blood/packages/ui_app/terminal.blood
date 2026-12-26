@@ -4,7 +4,7 @@ priv const ADVANCE: f32 = 8.0
 priv const LINE: f32 = 18.0
 
 pub fn screen_id() -> ui.Id {
-    ui.Id.root().child("workspace").child("body").child("terminal").child("grid")
+    ui.Id.root().child("surface").child("workspace").child("body").child("terminal").child("grid")
 }
 
 priv fn color(value: vt.Color, palette: vt.Palette, fallback: ui.Color) -> ui.Color {

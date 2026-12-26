@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { readFile } from "node:fs/promises";
+import { readFile } from "node:fs";
 import { createServer } from "node:http";
 import { extname } from "node:path";
 import { chromium } from "playwright";
@@ -16,7 +16,7 @@ const types = {
 
 export async function openWeb(fn) {
   const root = new URL("../../dist/web-blood/", import.meta.url);
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
     const { pathname } = new URL(req.url, "http://localhost");
     const name = pathname === "/" ? "index.html" : pathname.slice(1);
     if (
@@ -24,12 +24,10 @@ export async function openWeb(fn) {
       name.startsWith(".")
     )
       return res.writeHead(404).end();
-    try {
-      const file = await readFile(new URL(name, root));
-      res.writeHead(200, { "content-type": types[extname(name)] ?? "text/plain" }).end(file);
-    } catch {
-      res.writeHead(404).end();
-    }
+    readFile(new URL(name, root), (error, file) => {
+      if (error) res.writeHead(404).end();
+      else res.writeHead(200, { "content-type": types[extname(name)] ?? "text/plain" }).end(file);
+    });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const endpoint = `http://127.0.0.1:${server.address().port}/`;

@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { join } from "node:path";
 import { standalone, liveDriver } from "./host.mjs";
 
-test("host-owned execd PTY delivers exact bytes through live input, resizing and cursor-sync v2", async () => {
+await test("host-owned execd PTY delivers exact bytes through live input, resizing and cursor-sync v2", async () => {
   await standalone(async ({ env, dir, link }) => {
     const pty = join(dir, "Stream");
     execFileSync("git", ["init", "--quiet", pty], { cwd: dir, env });

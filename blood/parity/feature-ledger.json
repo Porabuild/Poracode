@@ -224,8 +224,8 @@
     {
       "id": "component:git",
       "source": "src/renderer/components/git",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["git-review"]
     },
     {
       "id": "component:layout",
@@ -1555,8 +1555,8 @@
       "id": "http:procedure-call",
       "method": "POST",
       "path": "/api/git/call",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["git-review"]
     },
     {
       "id": "http:profile-core-stats",
@@ -2490,8 +2490,8 @@
     {
       "id": "procedure:getGitDiff",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["git-review"]
     },
     {
       "id": "procedure:getGitDiffBatch",
@@ -2508,8 +2508,8 @@
     {
       "id": "procedure:getGitStatus",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["git-review"]
     },
     {
       "id": "procedure:getLatestAgentVersion",
@@ -2724,14 +2724,14 @@
     {
       "id": "procedure:gitAddWorktree",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["git-review"]
     },
     {
       "id": "procedure:gitCommit",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["git-review"]
     },
     {
       "id": "procedure:gitDeleteBranch",
@@ -2790,8 +2790,8 @@
     {
       "id": "procedure:gitProjectSnapshot",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["git-review"]
     },
     {
       "id": "procedure:gitPruneWorktrees",
@@ -2826,8 +2826,8 @@
     {
       "id": "procedure:gitRemoveWorktree",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["git-review"]
     },
     {
       "id": "procedure:gitRevert",
@@ -2844,20 +2844,20 @@
     {
       "id": "procedure:gitStage",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["git-changes"]
     },
     {
       "id": "procedure:gitStageAll",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["git-changes"]
     },
     {
       "id": "procedure:gitSwitchBranch",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["git-review"]
     },
     {
       "id": "procedure:gitSync",
@@ -2874,14 +2874,14 @@
     {
       "id": "procedure:gitUnstage",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["git-changes"]
     },
     {
       "id": "procedure:gitUnstageAll",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["git-review"]
     },
     {
       "id": "procedure:gitUnwatchProject",
@@ -5419,8 +5419,8 @@
     {
       "id": "view:GitReviewOverlay",
       "source": "src/renderer/views/GitReviewOverlay",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["git-review"]
     },
     {
       "id": "view:GlobalTerminalPanel",
@@ -5526,8 +5526,8 @@
     },
     {
       "id": "ws-client:git-state-interests",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["paired-git"]
     },
     {
       "id": "ws-client:ping",

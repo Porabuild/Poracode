@@ -21677,9 +21677,15 @@
         "sends, deduplicates and clears git-state interests over the active socket",
         "keeps a paired editor live without a selected thread and ignores unrelated or replayed signals"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["paired-git"],
+        "2": ["paired-git"],
+        "4": ["paired-git"],
+        "3": ["git-tree-listeners"],
+        "5": ["git-tree-listeners"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/pairedItemInterests.test.ts",

@@ -48,11 +48,13 @@ pub fn Composer.switch(mut c: Composer, move key: str) {
 }
 
 pub fn Model.draft(mut s: Model, project: str) {
+    s.connection.focus_git("")
     s.terminal_open = false
     s.page = .Draft
     s.title = "New thread"
     s.selected_project = project.clone()
     s.composer.switch("draft:$project")
+    s.refresh_repository()
     if !s.connection.timeline.thread.is_empty() && (try s.connection.select_thread("")).is_err() {
         s.composer.current.invalid = true
     }
@@ -66,12 +68,15 @@ pub fn Model.conversation(mut s: Model, index: u64) {
     let selection = row.selection()
     let project = row.project.clone()
     if (try s.connection.select_thread(id)).is_err() { return }
+    s.connection.focus_git(id)
+    s.error_expanded = false
     s.terminal_open = false
     s.page = .Conversation
     s.selected_project = move project
     s.title = move title
     s.composer.switch("thread:$id")
     if s.composer.current.selection.provider.is_empty() { s.composer.current.selection = move selection }
+    s.refresh_repository()
 }
 
 pub fn Model.project_index(s: Model) -> Option<u64> {
@@ -92,7 +97,7 @@ pub fn Model.working(s: Model) -> bool {
 
 pub fn Model.can_edit(s: Model) -> bool {
     (s.page == .Draft || s.page == .Conversation || s.page == .Start) &&
-        s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
+        s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
         !(s.connection.sending && s.composer.pending is .Some(pending) && pending.owner == s.composer.current.key)
 }
 
@@ -151,6 +156,7 @@ priv fn complete(mut s: Model, move sent: Submission) {
     if sent.start && (s.page == .Draft || s.page == .Start) && s.connection.timeline.thread == sent.thread {
         s.composer.switch("thread:${sent.thread}")
         s.page = .Conversation
+        s.connection.focus_git(sent.thread)
         s.title = sent.title.clone()
     }
 }
@@ -158,6 +164,7 @@ priv fn complete(mut s: Model, move sent: Submission) {
 pub fn Model.reconcile(mut s: Model) {
     if s.composer.host != s.connection.host_id {
         s.navigation = Navigation {}
+        s.git = GitPanel {}
         s.composer = Composer { host: s.connection.host_id.clone() }
         s.selected_project = ""
         s.page = .Start
@@ -175,6 +182,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.selected_project = rows[i].id.clone()
         s.composer.switch("draft:${s.selected_project}")
     }
+    if s.page == .Conversation || s.page == .Draft || s.page == .Start || s.git.visible { s.refresh_repository() }
     if s.page == .Conversation {
         if s.connection.timeline.thread.is_empty() {
             s.page = .Home

@@ -6,7 +6,15 @@ namespace app_web
 
 priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
     for entry in s.surface.win.slab.v.fields {
-        if !(entry.kind is .MultiLine) { continue }
+        let style = s.surface.win.slab.v.decl.style_of(entry.node.to_u64())
+        if !(entry.kind is .MultiLine) {
+            if style.pad.left >= 32.0 {
+                for input in mut s.surface.controls {
+                    if input.id == entry.id.bits { input.reserved = input.reserved | 4u16; break }
+                }
+            }
+            continue
+        }
         let .Some(semantic) = s.surface.win.a11y.node(entry.id) else { continue }
         for target in s.surface.mirror.hits {
             if target.id != entry.id || !(target.kind is .Button) { continue }

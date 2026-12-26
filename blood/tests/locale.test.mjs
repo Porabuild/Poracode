@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { openWeb, waitForSurface } from "./web.mjs";
 
-test("the browser and native packages contain the same complete, localized message set", async () => {
+await test("the browser and native packages contain the same complete, localized message set", async () => {
   const dist = new URL("../../dist/", import.meta.url);
   const reference = JSON.parse(
     await readFile(new URL("../parity/message-catalogs.json", import.meta.url)),

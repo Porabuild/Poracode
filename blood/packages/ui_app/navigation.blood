@@ -57,6 +57,7 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
         } else if menu == .Filter { filter_body(s, mut v) }
         else {
             action(mut v, "project", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t, ActionStyle { icon: .Some(.FolderPlus) }, .AddProject)
+            action(mut v, "git", s.catalog.text("Git"), s.catalog.text("Git"), t, ActionStyle { icon: .Some(.GitBranch) }, .Git(.Toggle))
             action(mut v, "terminal", s.catalog.text("Open terminal"), s.catalog.text("Open terminal"), t, ActionStyle { icon: .Some(.Terminal) }, .ToggleTerminal)
             action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t, ActionStyle { icon: .Some(.Settings) }, .Settings)
         }
@@ -96,6 +97,7 @@ pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
         v.col("stage", ui.Box { pad: ui.Insets { left: 11.0, right: 11.0, bottom: 10.0 } }) { mut v =>
             v.col("sheet", ui.Box { style: v.style(style), pad: ui.Insets { top: 20.0, bottom: 22.0 }, align: .Center }) { mut v =>
                 composer(s, mut v, w, true)
+                branch_strip(s, mut v, w)
             }
         }
     } else {

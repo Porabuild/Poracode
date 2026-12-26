@@ -2,12 +2,34 @@
 // itself knows neither line breaks nor wrapping. Work inside the run's clip.
 const segments = new Intl.Segmenter(undefined, { granularity: "word" });
 
+const clusters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function paintLine(ink, value, x, y, width) {
+  if (ink.measureText(value).width <= width) {
+    ink.fillText(value, x, y);
+    return;
+  }
+  // Truncate at a whole grapheme. Canvas' optional maxWidth compresses
+  // glyphs horizontally and can render a long error as an unreadable mark.
+  const text = clusters.segment(value);
+  let lo = 0,
+    hi = value.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const end = text.containing(mid - 1)?.index ?? 0;
+    if (ink.measureText(value.slice(0, end) + "…").width <= width) lo = mid;
+    else hi = mid - 1;
+  }
+  const end = lo ? text.containing(lo - 1).index : 0;
+  ink.fillText(value.slice(0, end) + "…", x, y);
+}
+
 export function paintParagraph(ink, run, x, center, scale) {
   const { text, w, h, size } = run;
   const pitch = size * (16 / 13);
   const limit = Math.max(1, Math.floor((h + 0.001) / pitch));
   if (limit === 1 || (!text.includes("\n") && ink.measureText(text).width <= w)) {
-    ink.fillText(text, x, center, w);
+    paintLine(ink, text, x, center, w);
     return;
   }
   const lines = [];
@@ -26,6 +48,6 @@ export function paintParagraph(ink, run, x, center, scale) {
   lines.push(line);
   const first = center - ((lines.length - 1) * pitch) / 2;
   for (const [index, value] of lines.entries()) {
-    ink.fillText(value, x, Math.round((first + index * pitch) * scale) / scale, w);
+    paintLine(ink, value, x, Math.round((first + index * pitch) * scale) / scale, w);
   }
 }

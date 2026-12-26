@@ -2,7 +2,7 @@ namespace ui_app
 
 pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
     if s.composer.menu != .Closed { return }
-    let body = ui.Id.root().child("workspace").child("body")
+    let body = ui.Id.root().child("surface").child("workspace").child("body")
     let root = body.child("stage").child("compose")
     let tools = root.child("card").child("tools")
     if scene.rect_of(tools.child("model")) is .Some(rect) { s.composer.model_anchor = rect }
@@ -13,13 +13,14 @@ pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
 
 priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
     let c = s.connection
+    let small = compact(s.surface, v.width())
     let selected = c.resolve(s.composer.current.selection)
     let target = if selected is .Some(slot) { c.providers[slot.provider].surfaces[slot.surface].presentation }
         else { s.composer.current.selection.presentation }
     let separate = if selected is .Some(active) { c.picker.any { choice => choice.provider != active.provider } } else { true }
-    let field = hero.theme.Theme { field: s.theme.overlay, field_border_width: 0.0, ..s.theme }
+    let field = hero.theme.Theme { field: if small { s.theme.default } else { s.theme.overlay }, field_border_width: 0.0, ..s.theme }
     hero.input(mut v, "query", s.catalog.text("Search models..."), s.composer.filter, field,
-        hero.Input { size: .Sm, icon: .Some(.Search), clearable: true }) { move text => .Search(move text) }
+        hero.Input { size: if small { .Lg } else { .Sm }, icon: .Some(.Search), clearable: true }) { move text => .Search(move text) }
     v.scroll("choices", ui.Box { h: .Fixed(h - 52.0), gap: 0.0 }) { mut v =>
         let last = c.providers.len()
         let count = 0u64
@@ -39,7 +40,7 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
                     }
                 }
                 action(mut v, "option", model.label, model.label, s.theme, ActionStyle {
-                    size: 12.0, height: 28.0, active: chosen
+                    size: if small { 14.0 } else { 12.0 }, height: if small { 44.0 } else { 28.0 }, active: chosen
                 }, .Choose(item))
             }
             last = item.provider
@@ -118,19 +119,23 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
         else if selected is .Some(slot) {
             let surface = s.connection.providers[slot.provider].surfaces[slot.surface]
             if menu == .Models {
-                let mut_count = 0u64
+                let offered = 0u64
                 for item in s.connection.picker {
-                    if s.connection.providers[item.provider].surfaces[item.surface].presentation == surface.presentation { mut_count += 1 }
+                    if s.connection.providers[item.provider].surfaces[item.surface].presentation == surface.presentation { offered += 1 }
                 }
                 let more = s.connection.picker.any { choice => choice.provider != slot.provider }
-                52.0 + 28.0 * mut_count.to_f32() + (if more { 64.0 } else { 0.0 })
+                52.0 + 28.0 * offered.to_f32() + (if more { 64.0 } else { 0.0 })
             } else if menu == .Effort { 38.0 + 30.0 * surface.choices[slot.choice].efforts.len().to_f32() }
             else { 12.0 + 30.0 * surface.modes.len().to_f32() }
         } else { 166.0 }
     let height = std.f32.clamp(target, 72.0, std.f32.max(72.0, std.f32.min(v.height() - 32.0, 368.0)))
     if compact(s.surface, v.width()) {
-        hero.modal(mut v, "picker", s.catalog.text(title), s.theme, hero.Panel { header_icon: .Some(.List) }, Msg.Dismiss) { mut v =>
-            choose_content(s, mut v, height)
+        let viewport = v.height()
+        let panel = hero.Panel { height: viewport, padding: 12.0, gap: 10.0 }
+        let sheet = hero.theme.Theme { radius: 11.0, ..s.theme }
+        hero.drawer(mut v, "picker", s.catalog.text(if menu == .Models { "Select model" } else { title }), .Bottom,
+            sheet, panel, Msg.Dismiss) { mut v =>
+                choose_content(s, mut v, std.f32.max(viewport - 136.0, 104.0))
         }
     } else {
         hero.popover(mut v, "picker", s.theme, hero.Popover {

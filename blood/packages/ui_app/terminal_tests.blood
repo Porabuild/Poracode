@@ -30,15 +30,15 @@ test "terminal viewport draws styled VT rows and the cursor without steady-state
     let h = hero.scene.Harness.open<Model, Msg>(terminal_fixture(), 1440.0, 900.0, true)
     h.redraw()
     h.redraw()
-    assert h.find("workspace/body/terminal/grid").is_some()
-    assert h.find("workspace/body/terminal/grid/caret/bar").is_some()
+    assert h.find("surface/workspace/body/terminal/grid").is_some()
+    assert h.find("surface/workspace/body/terminal/grid/caret/bar").is_some()
     assert h.model.connection.terminals[0].display.rows.len() == 30
     assert h.model.connection.terminals[0].display.rows[0].runs.len() >= 2
     let before = std.perf.heap_allocs()
     redraw_terminal(mut h)
     assert std.perf.heap_allocs() == before
     assert h.scene.node_count() > 80
-    assert h.click("workspace/body/terminal/grid")
+    assert h.click("surface/workspace/body/terminal/grid")
     h.redraw()
     assert h.scene.focused() == screen_id()
 }

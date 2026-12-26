@@ -1,0 +1,29 @@
+namespace protocol
+
+/// Dynamic routes use the generated procedure scope, never a caller-provided
+/// scope or a conversion between an absent field and an explicit JSON null.
+pub fn call_name(body: str) -> str fails { std.json.Bad, Rejection } {
+    let row = std.json.Cursor.new(body)
+    let name = required(row, "procedure")?
+    if procedure(name).is_none() || !(row.field("payload")?.kind()? is .Object) { fail .Invalid }
+    move name
+}
+
+pub fn call_body(name: str, payload: str) -> str fails { std.json.Bad, Rejection } {
+    if procedure(name).is_none() || !(std.json.Cursor.new(payload).kind()? is .Object) { fail .Invalid }
+    // Parse the full document before combining it with a second trusted key.
+    let wire = std.json.Value.parse(payload)?
+    "{\"procedure\":${std.json.encode(name)},\"payload\":${wire.encode()}}"
+}
+
+pub fn call_result(name: str, data: str) -> str fails { std.json.Bad, Rejection } {
+    let .Some(spec) = procedure(name) else { fail .Invalid }
+    let row = std.json.Cursor.new(data)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    if spec.omitted {
+        if row.next_field()?.is_some() { fail .Invalid }
+        return ""
+    }
+    let result = row.field("result")?
+    std.text.from_utf8_slice(result.raw()?) catch { std.Malformed { .. } => fail .Invalid, _ => ? }
+}

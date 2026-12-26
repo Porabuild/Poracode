@@ -87,3 +87,13 @@ body {
   overflow: hidden;
   pointer-events: none;
 }
+
+#surface input[data-leading] {
+  padding-inline-start: 36px;
+  padding-inline-end: 32px;
+}
+@media (width >= 768px) {
+  #surface input {
+    font-size: 14px;
+  }
+}

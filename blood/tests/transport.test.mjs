@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { standalone, repo, liveDriver } from "./host.mjs";
 
 for (const tls of [false, true]) {
-  test(
+  await test(
     "live native pairing, rotation, single-use tickets and replay over " +
       (tls ? "TLS 1.3 and WSS" : "loopback HTTP and WS"),
     async () => {
@@ -33,7 +33,7 @@ for (const tls of [false, true]) {
   );
 }
 
-test("the desktop refuses a wrong self-signed leaf before consuming a real one-time grant", async () => {
+await test("the desktop refuses a wrong self-signed leaf before consuming a real one-time grant", async () => {
   let original;
   await standalone(
     async ({ ready }) => {
