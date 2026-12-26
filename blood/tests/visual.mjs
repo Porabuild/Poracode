@@ -1,0 +1,382 @@
+// Run through scripts/visual_parity.py with an isolated, managed mock session.
+import { strict as assert } from "node:assert";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { join, resolve, dirname } from "node:path";
+import { spawnSync } from "node:child_process";
+import { chromium } from "playwright";
+import { repo, isolated } from "./host.mjs";
+import { sheet } from "./compare.mjs";
+
+const [manifest, scenes, dimensions, themes] = process.argv.slice(2);
+const session = JSON.parse(await readFile(manifest, "utf8"));
+assert.equal(session.mode, "mock");
+assert.equal(session.state, "ready");
+assert.equal(await realpath(session.root), await realpath(dirname(manifest)));
+assert.equal(await realpath(session.repoRoot), await realpath(repo));
+const root = join(repo, "tmp/pr-shots/blood");
+const onThread = (scene) => ["thread", "git", "diff"].includes(scene);
+const gitPane = (scene) => scene === "git" || scene === "diff";
+let profile;
+const buttons = {
+  "model-picker": ["Select model", "card/tools/model"],
+  effort: ["Effort and context", "card/tools/effort"],
+  "project-picker": ["Switch project", "target/project"],
+};
+const button = (page, name) => page.getByRole("button", { name, exact: true }).first();
+const electronBrowser = await chromium.connectOverCDP("http://127.0.0.1:" + session.cdpPort);
+const electron = electronBrowser
+  .contexts()
+  .flatMap((c) => c.pages())
+  .find((p) => p.url() === session.appUrl);
+assert.ok(electron, "The managed renderer must have one matching main window");
+
+async function link() {
+  const { endpoint, pairingUrl } = await electron.evaluate(() =>
+    window.poracode.getManagedLoopbackBootstrap(),
+  );
+  const url = new URL(pairingUrl);
+  assert.ok(url.hostname === "127.0.0.1" && url.origin === new URL(endpoint).origin);
+  assert.ok(new URLSearchParams(url.hash.slice(1)).has("token"));
+  return url;
+}
+
+async function nativeCapture(thread) {
+  const executable = join(
+    repo,
+    "dist/desktop-blood",
+    process.platform === "win32" ? "Poracode.exe" : "Poracode",
+  );
+  const env = isolated(profile);
+  const plans = [];
+  const selected = scenes.split(",");
+  if (selected.some(onThread)) env.PORACODE_CAPTURE_THREAD_ID = thread;
+  if (selected.some(gitPane))
+    env.PORACODE_CAPTURE_PANE = selected.includes("diff") ? "diff" : "git";
+  for (const theme of themes.split(",")) {
+    for (const size of dimensions.split(",")) {
+      const [width, height] = size.split("x").map(Number);
+      for (const scene of selected) {
+        const dir = join(root, scene, theme, size);
+        await mkdir(dir, { recursive: true });
+        const file = join(dir, "desktop.png");
+        const plan = { width, height, scene, theme, file };
+        if (buttons[scene]) {
+          plan.script = join(profile, scene + ".json");
+          await writeFile(
+            plan.script,
+            JSON.stringify({
+              events: [
+                {
+                  t: 0.01,
+                  type: "activate",
+                  key: "surface/workspace/body/stage/compose/" + buttons[scene][1] + "/action",
+                },
+              ],
+            }),
+          );
+        }
+        plans.push(plan);
+      }
+    }
+  }
+  env.PORACODE_CAPTURE_SET = join(profile, "captures.json");
+  await writeFile(env.PORACODE_CAPTURE_SET, JSON.stringify(plans));
+  const task = spawnSync(executable, ["--scene", "remote", "--snap", plans[0].file], {
+    input: (await link()).href,
+    cwd: profile,
+    env,
+    timeout: 30000 + plans.length * 2000,
+  });
+  assert.equal(task.status, 0, "Desktop capture failed " + task.stderr.toString().slice(-160));
+  assert.ok(task.stdout.toString().includes("Managed session connected."));
+}
+
+async function press(page, target) {
+  // The accessibility projection is transparent to pointers. Hit the actual
+  // presented rectangle so Blood resolves the owner just as a user would.
+  await target.waitFor({ timeout: 7000 });
+  const rect = await target.boundingBox();
+  assert.ok(rect && rect.width > 0 && rect.height > 0);
+  await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+}
+
+async function browserClient(browser, viewport, colorScheme, reference) {
+  const page = await browser.newPage({
+    viewport,
+    colorScheme,
+    deviceScaleFactor: 2,
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  const path = reference ? "tmp/blood/pwa" : "dist/web-blood";
+  const url = await link();
+  const failures = [];
+  try {
+    // Fulfill only the compiled static shell at the test owner's origin.
+    // The browser's normal HTTP and WebSocket requests still reach hostd.
+    // Chromium labels a synthetic top-level document as public, so scope
+    // loopback permission to this ephemeral context and this exact origin.
+    await page.context().grantPermissions(["local-network-access"], { origin: url.origin });
+    await page.route("**/*", async (route) => {
+      const requested = new URL(route.request().url());
+      if (requested.origin !== url.origin) return route.abort();
+      const p = requested.pathname;
+      if (
+        p.startsWith("/api/") ||
+        p.startsWith("/.well-known/") ||
+        p.startsWith("/oauth/") ||
+        p === "/ws"
+      )
+        return route.continue();
+      const local = resolve(repo, path, p === "/" ? "index.html" : p.slice(1));
+      if (!local.startsWith(resolve(repo, path) + "/")) return route.abort();
+      return route.fulfill({ path: local });
+    });
+    page.on("pageerror", (err) => failures.push(err.name));
+    const ready = page.waitForResponse(
+      (resp) => new URL(resp.url()).pathname === "/api/agent-statuses" && resp.ok(),
+      { timeout: 15000 },
+    );
+    const navigation = page.goto(url.href, { waitUntil: "domcontentloaded" });
+    await Promise.all([navigation, ready]);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    if (reference) await page.waitForFunction(() => !document.body.innerText.includes("Connected"));
+    return { page, reference, failures, viewport, current: "home" };
+  } catch (error) {
+    await page.close();
+    throw error;
+  }
+}
+
+async function browserCapture(client, dir, scene) {
+  const { page, viewport, failures, reference } = client;
+  const compact = viewport.width < 768;
+  const file = join(dir, reference ? "react.png" : "wasm.png");
+  const select = async (name) => {
+    const target = button(page, name);
+    if (reference) await target.click({ timeout: 7000 });
+    else await press(page, target);
+  };
+  if (buttons[client.current]) {
+    await page.keyboard.press("Escape");
+    if (reference) {
+      const dismiss = button(page, "Dismiss");
+      if (await dismiss.isVisible()) await dismiss.evaluate((node) => node.click());
+    }
+    await page.waitForTimeout(250);
+  }
+  if (gitPane(client.current) && !gitPane(scene)) {
+    await select("Hide panel");
+    await button(page, "Hide panel").waitFor({ state: "hidden", timeout: 7000 });
+  }
+  if (onThread(scene)) {
+    if (!onThread(client.current)) {
+      if (reference && (await button(page, "Collapse composer").isVisible()))
+        await select("Collapse composer");
+      const row = reference
+        ? page.getByText("Fork smoke source", { exact: true }).first()
+        : button(page, "Fork smoke source");
+      const loaded = page.waitForResponse(
+        (r) => new URL(r.url()).pathname.endsWith("/history") && r.ok(),
+        { timeout: 12000 },
+      );
+      await Promise.all([reference ? row.click() : press(page, row), loaded]);
+    }
+    if (gitPane(scene)) {
+      if (!gitPane(client.current)) {
+        if (reference)
+          await page
+            .getByRole("button", { name: /^Review changes/u })
+            .first()
+            .click({ timeout: 7000 });
+        else {
+          if (compact) await select("More");
+          await select("Git");
+        }
+      }
+      const change = reference
+        ? page.getByText("hello.txt", { exact: true }).first()
+        : button(page, "hello.txt");
+      await change.waitFor({ timeout: 8000 });
+      const expanded = await page.evaluate(() =>
+        document.body.textContent.includes("Use the worktree selected in the draft."),
+      );
+      if ((scene === "diff") !== expanded) {
+        if (reference) await change.click({ timeout: 7000 });
+        else await press(page, change);
+      }
+      await page.waitForFunction(
+        (wanted) =>
+          document.body.textContent.includes("Use the worktree selected in the draft.") === wanted,
+        scene === "diff",
+        { timeout: 7000 },
+      );
+    }
+  } else {
+    if (onThread(client.current) && compact) await select(reference ? "Return to app" : "Home");
+    if (!(await button(page, "Launch thread").isVisible())) await select("New thread");
+    if (!reference) await button(page, "Effort and context").waitFor({ timeout: 7000 });
+    if (buttons[scene]) {
+      await select(buttons[scene][0]);
+      if (scene === "model-picker")
+        await page
+          .getByPlaceholder(/Search models/u)
+          .first()
+          .waitFor({ timeout: 7000 });
+    }
+  }
+  client.current = scene;
+  await page.mouse.move(viewport.width - 2, 2);
+  await page.waitForTimeout(330);
+  assert.deepEqual(failures, []);
+  assert.equal(new URL(page.url()).hash, "");
+  await page.screenshot({ path: file });
+  return { file, label: reference ? "React PWA" : "Blood Wasm" };
+}
+
+async function referenceCapture(dir, viewport, mode, scene) {
+  const cdp = await electron.context().newCDPSession(electron);
+  try {
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      ...viewport,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await electron.evaluate(
+      (theme) => window.__poracodeDev.stores.sharedSettings.getState().setThemeMode(theme),
+      mode,
+    );
+    await electron.waitForFunction(
+      (theme) => document.documentElement.classList.contains("dark") === (theme === "dark"),
+      mode,
+    );
+    await electron.keyboard.press("Escape");
+    const launch = button(electron, "Launch thread");
+    const hidePanel = button(electron, "Hide panel");
+    if (!gitPane(scene) && (await hidePanel.isVisible())) {
+      await hidePanel.click({ timeout: 7000 });
+      await hidePanel.waitFor({ state: "hidden", timeout: 7000 });
+    }
+    if (onThread(scene)) {
+      await electron.evaluate(async () => {
+        const navigation = await window.__poracodeDev.loadThreadNavigation();
+        const thread = window.__poracodeDev.stores.app
+          .getState()
+          .threads.find((t) => t.title === "Fork smoke source");
+        await navigation.openThread(thread.id);
+      });
+      await launch.waitFor({ state: "detached", timeout: 7000 });
+      if (gitPane(scene)) {
+        await electron.evaluate(() => {
+          const panel = window.__poracodeDev.stores.panel.getState();
+          const item = window.__poracodeDev.stores.app
+            .getState()
+            .threads.find((t) => t.title === "Fork smoke source");
+          panel.setGitReviewContext({ projectId: item.projectId, originComposerId: item.id });
+          panel.setGitReviewAsPanel(true);
+          panel.setGitOverlayOpen(false);
+          panel.setRightPanelTab("git");
+          panel.setRightPanelRevealed({ focusKey: item.id, tabs: ["git"] });
+        });
+        const item = electron.getByText("hello.txt", { exact: true }).first();
+        await item.waitFor({ timeout: 7000 });
+        const expanded = await electron.evaluate(() =>
+          document.body.textContent.includes("Use the worktree selected in the draft."),
+        );
+        if ((scene === "diff") !== expanded) await item.evaluate((node) => node.click());
+        await electron.waitForFunction(
+          (wanted) =>
+            document.body.textContent.includes("Use the worktree selected in the draft.") ===
+            wanted,
+          scene === "diff",
+          { timeout: 7000 },
+        );
+      }
+    } else {
+      if (!(await launch.isVisible()))
+        await electron.evaluate(async () => {
+          const navigation = await window.__poracodeDev.loadThreadNavigation();
+          navigation.openNewThread("smoke-project");
+        });
+      await launch.waitFor({ timeout: 7000 });
+      if (buttons[scene]) await button(electron, buttons[scene][0]).click({ timeout: 7000 });
+    }
+    await electron.mouse.move(viewport.width - 2, 2);
+    await electron.evaluate(() => document.fonts.ready.then(() => true));
+    await electron.waitForTimeout(360);
+    const file = join(dir, "electron.png");
+    await electron.screenshot({ path: file });
+    return { file, label: "Electron" };
+  } finally {
+    await electron.keyboard.press("Escape");
+    await cdp.send("Emulation.clearDeviceMetricsOverride");
+    await cdp.detach();
+  }
+}
+
+async function main() {
+  profile = await mkdtemp(join(session.root, "visual-guest-"));
+  const prior = await electron.evaluate(
+    () => window.__poracodeDev.stores.sharedSettings.getState().themeMode,
+  );
+  const thread = await electron.evaluate(
+    () =>
+      window.__poracodeDev.stores.app
+        .getState()
+        .threads.find((t) => t.title === "Fork smoke source")?.id,
+  );
+  assert.ok(thread, "The seeded mock thread is required");
+  const hello = join(session.root, "project", "hello.txt");
+  const original = await readFile(hello, "utf8");
+  const marker = "Use the worktree selected in the draft.";
+  const seed = scenes.split(",").some(gitPane) && !original.includes(marker);
+  assert.equal(await realpath(hello), hello);
+  const browser = await chromium.launch();
+  try {
+    if (seed) await writeFile(hello, original + "\n" + marker + "\n");
+    await nativeCapture(thread);
+    for (const mode of themes.split(",")) {
+      for (const size of dimensions.split(",")) {
+        const [width, height] = size.split("x").map(Number);
+        const viewport = { width, height };
+        const wasm = await browserClient(browser, viewport, mode, false);
+        const react = width < 768 ? await browserClient(browser, viewport, mode, true) : null;
+        for (const scene of scenes.split(",")) {
+          const dir = join(root, scene, mode, size);
+          await mkdir(dir, { recursive: true });
+          const captures = [await referenceCapture(dir, viewport, mode, scene)];
+          if (width < 768) captures.unshift(await browserCapture(react, dir, scene));
+          captures.push({ label: "Blood Desktop", file: join(dir, "desktop.png") });
+          captures.push(await browserCapture(wasm, dir, scene));
+          const title = [scene, mode, size].join(" · ");
+          const metrics = await sheet(dir, title, captures);
+          console.log(title, JSON.stringify(metrics));
+        }
+        await react?.page.close();
+        await wasm.page.close();
+      }
+    }
+  } finally {
+    if (seed) await writeFile(hello, original);
+    await browser.close();
+    await electron.evaluate(
+      (theme) => window.__poracodeDev.stores.sharedSettings.getState().setThemeMode(theme),
+      prior,
+    );
+  }
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(
+    error.name,
+    String(error.message)
+      .replace(/(?:wss?|https?):\S+/gu, "[local test URL]")
+      .slice(0, 480),
+  );
+  process.exitCode = 1;
+} finally {
+  await electronBrowser.close();
+  if (profile) await rm(profile, { recursive: true, force: true });
+}

@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Compare the active renderer, native Blood and Wasm against one test host.
+
+Run after build.py. An existing managed mock session may be supplied for
+interactive iteration. The default owns its one mock session through teardown.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+REPO = Path(__file__).resolve().parents[2]
+CDP = REPO / ".agents/skills/interactive-testing/scripts/poracode-cdp.mjs"
+OUT = REPO / "tmp/pr-shots/blood"
+TMP = REPO / "tmp/blood"
+SCENES = ("draft", "model-picker", "effort", "project-picker", "thread", "git", "diff")
+SIZES = ("1440x900", "1280x800", "390x844")
+
+
+def run(args, *, env, label):
+    path = TMP / f"visual-{label}.log"
+    with path.open("w") as log:
+        proc = subprocess.run(args, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)
+    if proc.returncode:
+        raise RuntimeError(f"{label} exited {proc.returncode}. See {path.relative_to(REPO)}")
+
+
+def compare(args, env, session):
+    data = json.loads(session.read_text())
+    if (data["mode"] != "mock" or data["state"] != "ready" or
+            Path(data["repoRoot"]).resolve() != REPO or
+            Path(data["root"]).resolve() != session.parent or
+            Path(data["baseDir"]).resolve().parent != session.parent or
+            "tmp" not in session.parent.parts):
+        raise ValueError("A managed, isolated mock session from this worktree is required")
+    if "390x844" in args.size and not (TMP / "pwa/index.html").is_file():
+        run(["node", "node_modules/vite/bin/vite.js", "build", "--outDir", str(TMP / "pwa")],
+            env={**env, "PORACODE_BUILD_TARGET": "web"}, label="reference-web")
+    run(["node", "blood/tests/visual.mjs", str(session), ",".join(args.scene),
+         ",".join(args.size), ",".join(args.theme)], env=env, label="capture")
+    print((TMP / "visual-capture.log").read_text().strip())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--session", type=Path)
+    parser.add_argument("--size", choices=SIZES, nargs="+", default=SIZES)
+    parser.add_argument("--theme", choices=("dark", "light"), nargs="+", default=["dark", "light"])
+    parser.add_argument("--scene", choices=SCENES, nargs="+", default=SCENES)
+    args = parser.parse_args()
+    TMP.mkdir(exist_ok=True, parents=True)
+    OUT.mkdir(exist_ok=True, parents=True)
+    env = dict(os.environ, PORACODE_TELEMETRY_ENABLED="0", DO_NOT_TRACK="1",
+               PORACODE_DISABLE_USAGE_COLLECTION="1", PORACODE_DEV_AGENT_STATUS_SEED="")
+    if args.session:
+        session = args.session.resolve(strict=True)
+        return compare(args, {**env, "PORACODE_SMOKE_ROOT": str(session.parent.parent)}, session)
+    # Managed Electron refuses roots under the repo. Resolve /var vs /private/var
+    # before the launcher computes relative build links.
+    base = Path(tempfile.mkdtemp(prefix="poracode-blood-visual-")).resolve()
+    root = base / "tmp" / "smoke"
+    root.mkdir(parents=True)
+    profile = root / "desktop"
+    session = profile / "session.json"
+    seed = base / "agents.json"
+    agent = json.loads((REPO / "protocol/remote/v3/fixtures/thread-history.json").read_text())["thread"]["agentKind"]
+    seed.write_text(json.dumps({"version": 99, "wsl": [], "windows": [
+        {"kind": agent, "installed": True, "version": "1.0.0"}
+    ]}))
+    env.update(PORACODE_SMOKE_ROOT=str(root), PORACODE_DEV_AGENT_STATUS_SEED=str(seed),
+               PORACODE_BASE_DIR=str(base / "tmp/data"))
+    try:
+        run(["node", str(CDP), "launch", "--new", "--mode", "mock", "--root", str(profile)],
+            env=env, label="launch")
+        compare(args, env, session)
+    finally:
+        if session.exists():
+            data = json.loads(session.read_text())
+            if data["state"] not in ("failed", "stopped"):
+                run(["node", str(CDP), "stop", "--session", str(session)], env=env, label="stop")
+            data = json.loads(session.read_text())
+            if data["state"] not in ("failed", "stopped"):
+                raise RuntimeError("The managed session has not stopped")
+        shutil.rmtree(base)
+
+
+if __name__ == "__main__":
+    main()
