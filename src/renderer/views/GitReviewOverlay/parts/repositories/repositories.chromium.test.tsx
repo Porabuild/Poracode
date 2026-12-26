@@ -53,6 +53,7 @@ vi.mock("@/renderer/bridge", async () => {
   };
 });
 
+import { showGitReviewPanel } from "@/renderer/actions/panelActions";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
@@ -93,18 +94,18 @@ describe.each([
       page: { viewport: (width: number, height: number) => Promise<void> };
     };
     await page.viewport(touchMode ? width : 1000, 760);
-    useAppStore.setState({ projects: [workspaceProject], threads: [] });
-    useGitStore.setState({ statuses: {}, ghAvailable: {}, prData: {} });
-    usePanelStore.setState({
-      rightPanelTab: "git",
-      gitOverlayOpen: false,
-      rightPanelSplit: null,
-      mobileUtilityPage: "workspace",
+    useAppStore.setState({
+      projects: [workspaceProject],
+      threads: [],
+      view: { kind: "draft", projectId: workspaceProject.id },
     });
+    useGitStore.setState({ statuses: {}, ghAvailable: {}, prData: {} });
+    usePanelStore.setState({ rightPanelSplit: null, mobileUtilityPage: "workspace" });
   });
   afterEach(cleanup);
 
   function renderPanel() {
+    showGitReviewPanel(workspaceProject.id);
     render(
       <div data-testid="frame" className="bg-background" style={{ width, height: 700 }}>
         <GitReviewPanel
