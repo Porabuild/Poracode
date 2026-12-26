@@ -2277,9 +2277,12 @@ fn handle_memory_sync(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
             Some((id.to_owned(), Value::String(key)))
         })
         .collect();
+    // Intermediate batches only need confirmation. The existing JSON shape
+    // stays valid whether a peer honors this optional preference or ignores it.
+    let minimal = req.header("prefer") == Some("return=minimal");
     match db.execute_op(
         "sync_memory",
-        &json!({ "state": body, "projectRepoKeys": keys }),
+        &json!({ "state": body, "projectRepoKeys": keys, "omitSnapshot": minimal }),
     ) {
         Ok(val) => V3Response::json(200, json!({"synced":true,"state":val["state"]})),
         Err(err) => V3Response::error(400, &err.code, &err.message),

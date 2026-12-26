@@ -27,6 +27,8 @@ struct State {
 struct Input {
     project_repo_keys: RepoKeys,
     state: Option<State>,
+    #[serde(default)]
+    omit_snapshot: bool,
 }
 
 fn tombstones(db: &Connection) -> OpResult<Vec<Tombstone>> {
@@ -116,6 +118,7 @@ pub(in super::super) fn sync(db: &Connection, input: &Value) -> OpResult<Value> 
     let Input {
         project_repo_keys: keys,
         state,
+        omit_snapshot,
     } = parse(input)?;
     let local = snapshot(db, &keys)?;
     let Some(incoming) = state else {
@@ -163,7 +166,6 @@ pub(in super::super) fn sync(db: &Connection, input: &Value) -> OpResult<Value> 
             }
             remove(db, &t.id, &t.deleted_at)?;
             rows.shift_remove(&t.id);
-            changed = true;
         } else {
             t.project_id = projects.get(scope).cloned();
             if t.scope == "global" {
@@ -179,6 +181,8 @@ pub(in super::super) fn sync(db: &Connection, input: &Value) -> OpResult<Value> 
             )?;
         }
         deleted.insert(t.id.clone(), t);
+        // Even a deletion for an absent entry must reach the next peer.
+        changed = true;
     }
     let mut semantic = HashMap::<(String, String), String>::new();
     for row in rows.values() {
@@ -244,6 +248,9 @@ pub(in super::super) fn sync(db: &Connection, input: &Value) -> OpResult<Value> 
         changed = true;
         semantic.insert(key, entry.id.clone());
         rows.insert(entry.id.clone(), entry);
+    }
+    if omit_snapshot {
+        return Ok(json!({"changed":changed,"state":{"entries":[],"tombstones":[]}}));
     }
     Ok(json!({"changed":changed,"state":export(snapshot(db,&keys)?)}))
 }

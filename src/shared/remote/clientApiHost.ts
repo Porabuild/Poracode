@@ -121,6 +121,7 @@ import {
   SINGLE_REQUEST_ATTACHMENT_BYTES,
 } from "@/shared/attachmentUpload";
 import { RemoteClientError } from "./clientErrors";
+import { memorySyncBatches } from "./memorySyncBatches";
 import { uploadBlobChunksInParallel } from "./clientParallelAttachmentUpload";
 import { LONG_REMOTE_REQUEST_TIMEOUT_MS } from "./clientTypes";
 import { parseExactOptionalResponse, parseResponse } from "./clientParse";
@@ -623,11 +624,26 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
   }
 
   async memorySync(state: MemorySyncState): Promise<MemorySyncResponse> {
-    return parseResponse(
-      memorySyncResponseSchema,
-      await this.requestJson("/api/memory/sync", { method: "POST", body: state }),
-      "memory sync",
-    );
+    const batches = memorySyncBatches(state);
+    const last = batches.pop()!;
+    const send = async (body: MemorySyncState, minimal: boolean) =>
+      parseResponse(
+        memorySyncResponseSchema,
+        await this.requestJson("/api/memory/sync", {
+          method: "POST",
+          body,
+          mutation: true,
+          ...(minimal ? { headers: { prefer: "return=minimal" } } : {}),
+        }),
+        "memory sync",
+      );
+    // Each POST merges idempotently. Older peers may return full snapshots
+    // throughout, but only the final one includes every successful batch.
+    for (const batch of batches) {
+      const response = await send(batch, true);
+      if (!response.synced) return response;
+    }
+    return send(last, false);
   }
 
   async uploadAttachment(input: {

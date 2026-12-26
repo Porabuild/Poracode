@@ -100,10 +100,12 @@ const _: () = assert!(HTTP_IDLE_MS as u64 > crate::remote_http_bridge::FREE_SOCK
 pub(crate) const MAX_WS_HANDLERS: u64 = 64;
 /// Max request-head bytes read before headers must terminate.
 const MAX_HEAD_BYTES: usize = 128 * 1024;
-/// Max request body bytes buffered for ordinary JSON payloads. Attachment
-/// uploads get [`crate::attachments::MAX_UPLOAD_BODY_BYTES`] instead; see
-/// [`large_body_limit`].
+/// Max request body bytes buffered for ordinary JSON payloads. See
+/// [`large_body_limit`] for authenticated writes with a larger allowance.
 const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// Older clients send full snapshots. New clients batch at 1 MiB but a
+/// single note can be larger. Bound both by the desktop IPC frame size.
+const MAX_MEMORY_SYNC_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
@@ -1704,7 +1706,7 @@ enum HeadRead {
     /// No `\r\n\r\n` terminator arrived within `MAX_HEAD_BYTES`; the caller
     /// answers 431 and closes without dispatching the truncated head.
     Oversized,
-    /// `Content-Length` exceeded `MAX_BODY_BYTES`; answered with 413.
+    /// `Content-Length` exceeded the route's limit; answered with 413.
     BodyTooLarge,
     /// The caller may not send a body this large; answered before reading it.
     Refused(Box<Response>),
@@ -1810,9 +1812,7 @@ fn read_request_head(
     HeadRead::Complete(head, body, leftover, reusable)
 }
 
-/// Attachment, transfer and settings writes are the routes allowed a body
-/// larger than [`MAX_BODY_BYTES`]: only their exact `POST` request lines get
-/// the larger cap, so every other route keeps the small limit.
+/// Only the listed `POST` routes may carry more than [`MAX_BODY_BYTES`].
 fn large_body_limit(head: &[u8]) -> Option<usize> {
     let text = String::from_utf8_lossy(head);
     let mut parts = text.lines().next()?.split_whitespace();
@@ -1832,6 +1832,9 @@ fn large_body_limit(head: &[u8]) -> Option<usize> {
     );
     if path == "/api/settings" {
         return Some(crate::settings_authority::MAX_SETTINGS_TRANSACTION_BYTES);
+    }
+    if path == "/api/memory/sync" {
+        return Some(MAX_MEMORY_SYNC_BODY_BYTES);
     }
     (path == "/api/v1/attachments"
         || path == "/api/files/attachment"
