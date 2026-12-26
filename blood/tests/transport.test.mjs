@@ -34,6 +34,13 @@ for (const tls of [false, true]) {
 }
 
 test("the desktop refuses a wrong self-signed leaf before consuming a real one-time grant", async () => {
+  let original;
+  await standalone(
+    async ({ ready }) => {
+      original = ready.tlsFingerprint;
+    },
+    { tls: true, certificate: "leaf-a" },
+  );
   await standalone(
     async ({ env, dir, link, ready }) => {
       const app = join(
@@ -56,13 +63,13 @@ test("the desktop refuses a wrong self-signed leaf before consuming a real one-t
         const [code] = await once(child, "close");
         return { code, connected: result.includes("Managed session connected") };
       };
-      assert.deepEqual(await launch(link.replace(ready.tlsFingerprint, "0".repeat(64))), {
+      assert.deepEqual(await launch(link.replace(ready.tlsFingerprint, original)), {
         code: 1,
         connected: false,
       });
       assert.deepEqual(await launch(link), { code: 0, connected: true });
       assert.deepEqual(await launch(link), { code: 1, connected: false });
     },
-    { tls: true },
+    { tls: true, certificate: "leaf-b" },
   );
 });

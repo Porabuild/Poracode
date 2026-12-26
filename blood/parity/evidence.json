@@ -1,0 +1,244 @@
+{
+  "catalogs": {
+    "complete": true,
+    "features": [
+      "locale:en",
+      "locale:es",
+      "locale:ru",
+      "locale:uk",
+      "locale:zh-CN",
+      "locale:ja",
+      "locale:pt-BR",
+      "locale:de",
+      "locale:fr",
+      "locale:ko",
+      "locale:pl",
+      "locale:vi",
+      "locale:tr"
+    ],
+    "implementation": [
+      "scripts/catalogs.py",
+      "packages/state/locale.blood",
+      "packages/app_web/bridge.blood",
+      "packages/shell_desktop/process.blood"
+    ],
+    "checks": [
+      "packages/state/locale_tests.blood#locale resolution matches",
+      "tests/locale.test.mjs#the browser and native packages"
+    ]
+  },
+  "fixture:pairing-url-cases": {
+    "complete": true,
+    "features": ["fixture:pairing-url-cases"],
+    "implementation": ["packages/protocol/endpoint.blood"],
+    "checks": ["packages/protocol/contract_tests.blood#pairing-url-cases:"],
+    "inputHash": "4aa6ac603b877ff2054347ad428c70f8fc5cef54da9ca9cb3c356141b8b04167"
+  },
+  "fixture:prefixed-endpoint": {
+    "complete": true,
+    "features": ["fixture:prefixed-endpoint"],
+    "implementation": ["packages/protocol/endpoint.blood"],
+    "checks": ["packages/protocol/contract_tests.blood#prefixed-endpoint:"],
+    "inputHash": "3ea144fed7c341c787fd584ec09e2631a4dcc5cd81fabf1d256f506d3aff6085"
+  },
+  "fixture:environment": {
+    "complete": true,
+    "features": ["fixture:environment"],
+    "implementation": ["packages/protocol/auth.blood"],
+    "checks": ["packages/protocol/auth_tests.blood#environment:"],
+    "inputHash": "ebee87d302037f1d69a05c746bc0af7361fc9872b777af8f34d6f00627910841"
+  },
+  "fixture:environment-forward-compatible": {
+    "complete": true,
+    "features": ["fixture:environment-forward-compatible"],
+    "implementation": ["packages/protocol/auth.blood"],
+    "checks": ["packages/protocol/auth_tests.blood#environment-forward-compatible:"],
+    "inputHash": "ebbb18981abd22127e7ffd0a3a65a3fc000534b511d1cc0294bb33349f266ea1"
+  },
+  "fixture:environment-terminal-cursor-sync": {
+    "complete": true,
+    "features": ["fixture:environment-terminal-cursor-sync"],
+    "implementation": ["packages/protocol/auth.blood"],
+    "checks": ["packages/protocol/auth_tests.blood#environment-terminal-cursor-sync:"],
+    "inputHash": "979d252188d0d88e051eb9f0c30ac5cb87a19c3741008b89b00fcd26fe27c087"
+  },
+  "fixture:pairing-token-request": {
+    "complete": true,
+    "features": ["fixture:pairing-token-request"],
+    "implementation": ["packages/protocol/auth.blood"],
+    "checks": ["packages/protocol/auth_tests.blood#pairing-token-request:"],
+    "inputHash": "e1b96c47b669dfc23705aa468b4c7a4443599e892840dd58454ce87033f07be7"
+  },
+  "fixture:pairing-token-response": {
+    "complete": true,
+    "features": ["fixture:pairing-token-response"],
+    "implementation": ["packages/protocol/auth.blood"],
+    "checks": ["packages/protocol/auth_tests.blood#pairing-token-response:"],
+    "inputHash": "a941d78c4047a2665d1e5f2c3bc2e48ef50c2ed5810da693b24eaa21f1161006"
+  },
+  "fixture:shell-snapshot": {
+    "complete": true,
+    "features": ["fixture:shell-snapshot"],
+    "implementation": ["packages/state/connection.blood", "packages/state/workspace.blood"],
+    "checks": ["packages/state/connection_tests.blood#shell-snapshot:"],
+    "inputHash": "66007ba25621626534b7bfbf2b1936dcd94e89b8a4c6e082e25945667d93c0c2"
+  },
+  "fixture:ws-ready": {
+    "complete": true,
+    "features": ["fixture:ws-ready"],
+    "implementation": ["packages/state/connection.blood", "packages/state/workspace.blood"],
+    "checks": ["packages/state/connection_tests.blood#ws-ready:"],
+    "inputHash": "46551652d5117369866e42dd4a7e553e31c92d7deb2c4267a751806dab030412"
+  },
+  "fixture:ws-resync-required": {
+    "complete": true,
+    "features": ["fixture:ws-resync-required"],
+    "implementation": ["packages/state/connection.blood", "packages/state/workspace.blood"],
+    "checks": ["packages/state/connection_tests.blood#ws-resync-required:"],
+    "inputHash": "5abf70b5c9936bd52e7f0d23075bcae283491f6a7047fbb418c541f3a13ffb71"
+  },
+  "unicode": {
+    "complete": true,
+    "features": ["fixture:unicode-string-length"],
+    "implementation": ["packages/protocol/lengths.blood"],
+    "checks": [
+      "packages/protocol/lengths_tests.blood#unicode-string-length:",
+      "packages/protocol/lengths_tests.blood#session reference execution identity",
+      "packages/protocol/lengths_tests.blood#live terminal data uses UTF-16"
+    ],
+    "inputHash": "092ef4debb2fed16b058967d95d3fb6ff3ea77ba0ef7bc7ad2953b720eb537c6",
+    "suites": {
+      "protocol/remote/v3/unicode-string-length.test.ts": {
+        "digest": "d07ba09fa22664bed72f051d715e48eaf87b3972bc3ab0935be498a94a210b38",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "session": {
+    "complete": true,
+    "features": [
+      "http:environment",
+      "http:token-exchange",
+      "http:websocket-ticket",
+      "ws-server:ready",
+      "ws-server:resync-required"
+    ],
+    "implementation": [
+      "packages/state/connection.blood",
+      "packages/transport_native/http.blood",
+      "packages/transport_native/socket.blood",
+      "packages/app_web/browser/transport.js"
+    ],
+    "checks": [
+      "tests/standalone.test.mjs#Chromium runs the Wasm shell",
+      "tests/live/main.blood#check_http_pin",
+      "tests/live/main.blood#check_socket_pin",
+      "packages/state/connection_tests.blood#rotation fences queued reads",
+      "packages/state/connection_tests.blood#ws-resync-required:"
+    ]
+  },
+  "concurrent-projects": {
+    "complete": false,
+    "features": [
+      "http:project-command",
+      "http:shell-snapshot",
+      "ws-server:event",
+      "view:HomeView",
+      "view:WelcomeOverlay",
+      "view:MainView"
+    ],
+    "implementation": [
+      "packages/state/connection.blood",
+      "packages/state/events.blood",
+      "packages/ui_app/workspace.blood"
+    ],
+    "checks": [
+      "tests/convergence.test.mjs#one live host converges",
+      "packages/state/connection_tests.blood#live event arriving before"
+    ]
+  },
+  "project-broadcast": {
+    "complete": false,
+    "features": ["event:remote-projects-changed"],
+    "implementation": ["packages/state/events.blood"],
+    "checks": [
+      "tests/convergence.test.mjs#one live host converges",
+      "packages/state/connection_tests.blood#live event arriving before"
+    ]
+  },
+  "managed": {
+    "complete": false,
+    "features": [
+      "shell:src/main/desktopAppAdmission.ts",
+      "shell:src/main/desktopAppReady.ts",
+      "shell:src/main/backend/BackendHostClient.ts",
+      "shell:src/main/backend/desktopOwnerAdmission.ts"
+    ],
+    "implementation": [
+      "packages/shell_desktop/owner.blood",
+      "packages/shell_desktop/credentials.blood",
+      "packages/shell_desktop/ipc.blood"
+    ],
+    "checks": [
+      "tests/managed.py#exercise_loss",
+      "packages/shell_desktop/ipc_tests.blood#private desktop control validates"
+    ],
+    "suites": {
+      "src/main/backend/desktopOwnerAdmission.test.ts": {
+        "digest": "079047f7b372089313fd030fbec64f76789208e0a089de09300a0aa9fd03eb3b",
+        "cases": [1, 3]
+      }
+    }
+  },
+  "adaptive": {
+    "complete": false,
+    "features": ["client:src/renderer/adaptiveLayout.ts", "client:src/renderer/clientRuntime.ts"],
+    "implementation": ["packages/ui_app/app.blood", "packages/app_web/browser/app.js"],
+    "checks": [
+      "tests/pairing.test.mjs#the compiled browser uses",
+      "packages/ui_app/app_tests.blood#only browser widths"
+    ],
+    "suites": {
+      "src/renderer/adaptiveLayout.test.tsx": {
+        "digest": "ec29aea465ccd8606610815e27b0729ee3f64dab3114e66c3a2b2f1ee9b7a61b",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "binding": {
+    "complete": false,
+    "features": [],
+    "implementation": ["packages/protocol/remote.blood"],
+    "checks": ["packages/protocol/contract_tests.blood#the generated binding matches"],
+    "suites": {
+      "protocol/remote/v3/conformance.test.ts": {
+        "digest": "4fc07c6cb933fd3b1577645b5257c9f7eda4c3c6930c87e6f64f7a618ad16952",
+        "cases": [1, 2, 4]
+      },
+      "protocol/remote/v3/binding-format.test.ts": {
+        "digest": "717daf6f329b144a7325ff2a01b396021ceb0e645359db7469a16db66843cef3",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "leaf-a": {
+    "complete": true,
+    "features": ["certificate:leaf-a"],
+    "implementation": [
+      "packages/transport_native/openssl.c",
+      "packages/transport_native/schannel.c"
+    ],
+    "checks": ["tests/transport.test.mjs#the desktop refuses a wrong self-signed leaf"],
+    "inputHash": "d169109b1891a9d6bead1f4f7707d2412c9cce5a9ca679efba36d5bbe453dc2c"
+  },
+  "leaf-b": {
+    "complete": true,
+    "features": ["certificate:leaf-b"],
+    "implementation": [
+      "packages/transport_native/openssl.c",
+      "packages/transport_native/schannel.c"
+    ],
+    "checks": ["tests/transport.test.mjs#the desktop refuses a wrong self-signed leaf"],
+    "inputHash": "1b345732ce7e074995a8176e700de3b24301753bb188a46e36079af42c2f1a45"
+  }
+}

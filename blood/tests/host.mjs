@@ -80,27 +80,46 @@ export async function standalone(exercise, options = {}) {
     if (options.tls) {
       const cert = join(dir, "cert.pem");
       const key = join(dir, "key.pem");
-      execFileSync(
-        "openssl",
-        [
-          "req",
-          "-x509",
-          "-newkey",
-          "rsa:2048",
-          "-nodes",
-          "-days",
-          "1",
-          "-subj",
-          "/CN=localhost",
-          "-addext",
-          "subjectAltName=IP:127.0.0.1,DNS:localhost",
-          "-out",
-          cert,
-          "-keyout",
-          key,
-        ],
-        { cwd: dir, env, stdio: "ignore" },
-      );
+      if (options.certificate) {
+        assert.ok(["leaf-a", "leaf-b"].includes(options.certificate));
+        const fixture = join(
+          repo,
+          "protocol/remote/v3/fixtures/tls-pin",
+          options.certificate + ".p12",
+        );
+        const extract = ["pkcs12", "-legacy", "-in", fixture, "-passin", "pass:poracode-test"];
+        execFileSync("openssl", [...extract, "-nokeys", "-out", cert], {
+          env,
+          cwd: dir,
+          stdio: "ignore",
+        });
+        execFileSync("openssl", [...extract, "-nocerts", "-nodes", "-out", key], {
+          env,
+          cwd: dir,
+          stdio: "ignore",
+        });
+      } else
+        execFileSync(
+          "openssl",
+          [
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1,DNS:localhost",
+            "-out",
+            cert,
+            "-keyout",
+            key,
+          ],
+          { cwd: dir, env, stdio: "ignore" },
+        );
       args.push("--tls-cert", cert, "--tls-key", key);
     }
     child = spawn(binary, args, { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });

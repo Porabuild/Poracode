@@ -1,0 +1,5633 @@
+{
+  "formatVersion": 1,
+  "protocolVersion": 17,
+  "sourceHash": "sha256:91edb3b12dcac632df8094abe567c465488121876268995ee89ed4f0c95a8080",
+  "inventory": {
+    "catalog": 20,
+    "certificate": 2,
+    "client": 2,
+    "component": 27,
+    "discovery": 17,
+    "event": 22,
+    "fixture": 77,
+    "http": 136,
+    "locale": 13,
+    "procedure": 212,
+    "pwa": 12,
+    "runtime": 16,
+    "shell": 157,
+    "shortcut": 56,
+    "view": 17,
+    "ws-client": 13,
+    "ws-server": 14
+  },
+  "features": [
+    {
+      "id": "catalog:mcp:app-controls",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:about",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:acpRegistry",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:agents",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:agentsGeneral",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:ai",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:archived",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:changelog",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:dev",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:general",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:memory",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:notifications",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:privacy",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:profile",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:search",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:shortcuts",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:terminal",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:threads",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:settings:usage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "catalog:sidebar:githubActions",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "certificate:leaf-a",
+      "digest": "d169109b1891a9d6bead1f4f7707d2412c9cce5a9ca679efba36d5bbe453dc2c",
+      "status": "verified",
+      "proofs": ["leaf-a"]
+    },
+    {
+      "id": "certificate:leaf-b",
+      "digest": "1b345732ce7e074995a8176e700de3b24301753bb188a46e36079af42c2f1a45",
+      "status": "verified",
+      "proofs": ["leaf-b"]
+    },
+    {
+      "id": "client:src/renderer/adaptiveLayout.ts",
+      "source": "src/renderer/adaptiveLayout.ts",
+      "digest": "a8981ec32fe86730d64454f74378d3b69b56a551c0c3d455c69039071eb160c9",
+      "exports": [
+        "initializeAdaptiveLayout",
+        "isCompactLayoutViewport",
+        "resetAdaptiveLayoutForTest",
+        "useCompactLayout"
+      ],
+      "status": "partial",
+      "proofs": ["adaptive"]
+    },
+    {
+      "id": "client:src/renderer/clientRuntime.ts",
+      "source": "src/renderer/clientRuntime.ts",
+      "digest": "a56bdb6697a3d502069e82a85e0276b4fc978baa831d393fc7929fffbb4721eb",
+      "exports": [
+        "UNKNOWN_HOST_CAPABILITIES",
+        "__setDesktopLoopbackIntakeTestSeamsForTest",
+        "applyNegotiatedHostCapabilities",
+        "deriveClientCapabilities",
+        "hasAnyClientBridge",
+        "hasClientCapability",
+        "hasElectronHostBridge",
+        "installAttachedElectronClientRuntime",
+        "installBrowserClientRuntime",
+        "installClientRuntime",
+        "installElectronClientRuntime",
+        "isBrowserClientRuntime",
+        "isCompactClientRuntimeSurface",
+        "isDesktopLoopbackIntakeActive",
+        "isStandaloneAttachRuntime",
+        "parseStandaloneAttachInfo",
+        "readClientRuntime",
+        "readElectronHostBridge",
+        "readStandaloneAttachInfo",
+        "resetClientRuntimeForTest",
+        "resetDesktopLoopbackIntakeForTest",
+        "resolveElectronAttachBootstrap",
+        "startDesktopLoopbackEventIntake"
+      ],
+      "status": "partial",
+      "proofs": ["adaptive"]
+    },
+    {
+      "id": "component:changelog",
+      "source": "src/renderer/components/changelog",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:common",
+      "source": "src/renderer/components/common",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:composer",
+      "source": "src/renderer/components/composer",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:crew",
+      "source": "src/renderer/components/crew",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:devices",
+      "source": "src/renderer/components/devices",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:experiment",
+      "source": "src/renderer/components/experiment",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:find",
+      "source": "src/renderer/components/find",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:git",
+      "source": "src/renderer/components/git",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:layout",
+      "source": "src/renderer/components/layout",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:machineScope",
+      "source": "src/renderer/components/machineScope",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:mcp",
+      "source": "src/renderer/components/mcp",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:media",
+      "source": "src/renderer/components/media",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:mobileComposer",
+      "source": "src/renderer/components/mobileComposer",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:newsLine",
+      "source": "src/renderer/components/newsLine",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:pdf",
+      "source": "src/renderer/components/pdf",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:plugins",
+      "source": "src/renderer/components/plugins",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:privacy",
+      "source": "src/renderer/components/privacy",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:promptChips",
+      "source": "src/renderer/components/promptChips",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:providers",
+      "source": "src/renderer/components/providers",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:repositories",
+      "source": "src/renderer/components/repositories",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:sessionImport",
+      "source": "src/renderer/components/sessionImport",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:skills",
+      "source": "src/renderer/components/skills",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:startup",
+      "source": "src/renderer/components/startup",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:terminal",
+      "source": "src/renderer/components/terminal",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:thread",
+      "source": "src/renderer/components/thread",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:ui",
+      "source": "src/renderer/components/ui",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "component:workspace",
+      "source": "src/renderer/components/workspace",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:ai-git",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:browser",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:chrome-extension",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:computer-use",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:crews",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:crossagents",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:custom-themes",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:mcp-servers",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:plugins",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:pull-requests",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:remote-access",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:schedules",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:session-import",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:skills",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:voice-input",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:workspaces",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "discovery:worktrees",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:agent-status-updated",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:remote-forge-activity",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:remote-git-state",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:remote-git-summaries",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:remote-projects-changed",
+      "status": "partial",
+      "proofs": ["project-broadcast"]
+    },
+    {
+      "id": "event:remote-threads-changed",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:remote-user-notification",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:schedule-deleted",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:schedule-run-updated",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:schedule-upserted",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:thread-exited",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:thread-follow-up-queue",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:thread-pending-steer",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:thread-reset",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:thread-runtime-event",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:thread-runtime-events",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:thread-runtime-events-multi",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:thread-scrollback-resync",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:thread-state",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:thread-stream-generation",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:windows-agent-statuses",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "event:wsl-agent-statuses",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:advanced-operations",
+      "digest": "e4a44657732d2ec927bb1ce56788539e3984f1463ecb7398ff5603c9581f59a0",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:attachment-boundaries",
+      "digest": "3ad3ce33fa1a4fe3864bc9593d8ee5583304fcc2e11920915039d6ee876650f4",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:bounded-recovery-tape",
+      "digest": "80789aaa1bb6132eb7a01c109c370e1de2fafdb7c04a24972093f0f6e2d6664f",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:browser-mirror",
+      "digest": "6b35cf96535856496c5f489f632445311bac5ce2ee1d1516b9b3cd026c0a0244",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:checkpoint-turn-sequences",
+      "digest": "04613da9238378d80eb6c3ffd799286cc3411f07e73a71f0ad124dfba404e92d",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-changelog",
+      "digest": "2b7167e444fc13feb3b5f2d8fe6b1e4ef786373d1518ec8cb768c9458b03468d",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-composer-preferences",
+      "digest": "30e405106f2a7927e468433d9fb6f503e307d5442ca182a436eb3e859a0c2b4d",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-custom-themes",
+      "digest": "ed1f9a0bed844b88e2ffb2ab4c57f878d7ee335136d722390156fa5e478b95a7",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-home-shortcuts",
+      "digest": "968acba2fff7e2bf0b07a60a3dab6da26fb9964b054ded0f50720d1f7a220c17",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-keyboard-shortcuts",
+      "digest": "bc0c9bca8f3bfcd1431051ffb38b598f08b0a5fd70ff272921a00a9d9497282d",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-model-visibility",
+      "digest": "aae8de24770cb5939b2e6637a60d416b7eb077dcdefc523f1b0fc8766952fd5e",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-news-feed",
+      "digest": "1eef77f21fc87f6dec0e153fb2bd379677fb0ab98870eb103e3ed4f790db7726",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-news-rules",
+      "digest": "bfbcf2ba885eebb3f6795e867e6a67c314db3cb0d40b1660cec8368d0216c787",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-presentation-input",
+      "digest": "ab0bea3406f30a35718ff8266d2c89f04941402f40c572980b08485d1e6f0c38",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-provider-order",
+      "digest": "285225f4dee20dd52ed7978ab11bc83e6d909f09d80b72a439a171229b8ab184",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-resolved-tool-body",
+      "digest": "ab7478d823f29efb15cdee1a1b3fb14364ccadefa371123db0bbabc43b8b6941",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-tool-presentation-catalog",
+      "digest": "0bc5a5e3aab655c5b63458d88b7b0355fd3d949bacfe3e585ff9dac82238c0ed",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-tool-text-projection",
+      "digest": "965d7e23e4e14f541ed92b56fbec131adddf80fe39fdfd8ebca9878e3b6d4de2",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-transient-tool-presentations",
+      "digest": "4497fc7cb8e168ee43329d4889c31297c0c95bfcbe418cccbbf28ba16f50dc8b",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-workflow-liveness",
+      "digest": "82e350f836a41a61e9d1de2aec244fbf68da0fbddd6306b1582a59a34898afa0",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:client-workflow-viewer",
+      "digest": "7e9eb126bee08ea1eb73ef7bc868e84b89d1161343f9903a67f1106c2f5df818",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:content-delta-replacement",
+      "digest": "ada79712cf566e1af467757af69aee9427347fe55bc5bf8b0596198fc8691e35",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:environment",
+      "digest": "ebee87d302037f1d69a05c746bc0af7361fc9872b777af8f34d6f00627910841",
+      "status": "verified",
+      "proofs": ["fixture:environment"]
+    },
+    {
+      "id": "fixture:environment-forward-compatible",
+      "digest": "ebbb18981abd22127e7ffd0a3a65a3fc000534b511d1cc0294bb33349f266ea1",
+      "status": "verified",
+      "proofs": ["fixture:environment-forward-compatible"]
+    },
+    {
+      "id": "fixture:environment-terminal-cursor-sync",
+      "digest": "979d252188d0d88e051eb9f0c30ac5cb87a19c3741008b89b00fcd26fe27c087",
+      "status": "verified",
+      "proofs": ["fixture:environment-terminal-cursor-sync"]
+    },
+    {
+      "id": "fixture:git-state-stream",
+      "digest": "d81c0e48dad3c1dbc69a0743da6e897dfa5d75c9b3206c1c624a2e011dceca0b",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:image-ref",
+      "digest": "e000c7445fc5f637287f63fb731952b47e8b5b9cf781a92ac2541ebe2ba45863",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:native-settings",
+      "digest": "ed7a67c746082900e3bcba697b69370fcadad05e32880082908c9a8451fa4ec8",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:omitted-field",
+      "digest": "667f76a8ed9b4d1d0c32b738934dd9863f20c117eb9531431d3441955099799e",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:pairing-token-request",
+      "digest": "e1b96c47b669dfc23705aa468b4c7a4443599e892840dd58454ce87033f07be7",
+      "status": "verified",
+      "proofs": ["fixture:pairing-token-request"]
+    },
+    {
+      "id": "fixture:pairing-token-response",
+      "digest": "a941d78c4047a2665d1e5f2c3bc2e48ef50c2ed5810da693b24eaa21f1161006",
+      "status": "verified",
+      "proofs": ["fixture:pairing-token-response"]
+    },
+    {
+      "id": "fixture:pairing-url-cases",
+      "digest": "4aa6ac603b877ff2054347ad428c70f8fc5cef54da9ca9cb3c356141b8b04167",
+      "status": "verified",
+      "proofs": ["fixture:pairing-url-cases"]
+    },
+    {
+      "id": "fixture:prefixed-endpoint",
+      "digest": "3ea144fed7c341c787fd584ec09e2631a4dcc5cd81fabf1d256f506d3aff6085",
+      "status": "verified",
+      "proofs": ["fixture:prefixed-endpoint"]
+    },
+    {
+      "id": "fixture:project-browse-host-directory",
+      "digest": "4d2c71b2a3a04a0bdff506437052d5860656e123e30b8ce2de73798545222afe",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:project-command-requests",
+      "digest": "006a3812d2cb45f7a14c5fa488f6911f5aafcd909c90d8eb67ca2a8ea97a4235",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:project-command-responses",
+      "digest": "32bb8953509cc0d375de72f5670d3054b521d9e7e1897a9af9c903d90b014d4c",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:project-detect-setup-script",
+      "digest": "4c9f1579fc7dbc97b693528a8c2a9ac2a5d11c9aa97bfc50ced9f8954d32aa42",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:project-notes",
+      "digest": "85fc87855c1fa53b1c92aad735af80591d2cfa5098e462d090ed0ef3c7462a08",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:project-procedure-envelopes",
+      "digest": "b412d6fb92f780698b79a119579276d4bf4bed6f2fefc120809c6a5702154353",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:project-route-projections",
+      "digest": "e726dc88411aac0fc4df8c3e06dcfae2b6a2c4d95a4c4ea04e4502b575bf4dd8",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:project-settings",
+      "digest": "6672b96e832c25b59fb8467612c4a6a6a4250b0ffc3f8f50d1a2111260fa18c2",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:project-update-semantics",
+      "digest": "ca1e3d8fada6e2d37523b7989fde60f2aa6a13583d444a0e3e57d5652133999b",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:project-workspace",
+      "digest": "8d2696a45b9b49544641b7c1eab5bfed54a527e5f0c75d3a1f393f80c4468a01",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:replay-git-state-parity-tape",
+      "digest": "6103577ba6e607e1c7f2448b3570326b9958c7c9f0a89d30fc879cd93e5a1357",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:replayable-state-events",
+      "digest": "157a414679af63f4aaa41654bf3abbd7eb7acdd6ba13b6abc332ae41e9c3d266",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:rich-activity-categories",
+      "digest": "bc6ef26a28052eddfaad7574e468f3eb125d13e8774224431746f7e0ddf59406",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:rich-content-blocks",
+      "digest": "348a2d0fd82879ab5ef027cb33dc05e07b44656297c6c1cf29c27766234743c9",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:rich-image-markers",
+      "digest": "5b55a526326a50770529d81239ca8b1ccaeec25f4182546d46a0871e4f85ed93",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:rich-inline-visuals",
+      "digest": "a5f4d87a92211a1df85dd7ec3a6b65a3134fab85d34653239f0263d497dd6949",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:rich-mcp-apps",
+      "digest": "42fed420715f1921967d1802609e7403bb604b9128cf09e67edbb8ef45d54c59",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:rich-persisted-transcript",
+      "digest": "fb2bf422095aee99c50d76e36d4995440218f9afdd2909c8c968ee31e8f9a12e",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:rich-plan-tool-body",
+      "digest": "8e36347626ea73f467723e1cd74cfcc45cdb714e4318e8311cb4beb6d5b09807",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:rich-request-events",
+      "digest": "ca3b3a323f5d6f95ec95f21f60c0fe7b72de0cf5d457730079447727464fd7a5",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:rich-stream-cases",
+      "digest": "a5713cd5f12bd21096596000f0731463992eb521e09b3823a211e9497d30a8f4",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:runtime-events",
+      "digest": "ecaf1411ada15118e43aae3b4385209223aa16c0e8d5b9991b9afb98ef96354c",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:shell-snapshot",
+      "digest": "66007ba25621626534b7bfbf2b1936dcd94e89b8a4c6e082e25945667d93c0c2",
+      "status": "verified",
+      "proofs": ["fixture:shell-snapshot"]
+    },
+    {
+      "id": "fixture:terminal-column-replay",
+      "digest": "51c82b9ac6e1001d92d061345f1a4a4145306a478567ad5afee6e8e7de624ff4",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:terminal-cursor-sequence",
+      "digest": "47c4c97900bbf0bc7f5efa59d27caf5f2f6e0ef205bbc0c1f971c725920a542a",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:terminal-unicode-projection",
+      "digest": "b4c2bd54c04742cc88faa575b8bb419685a32a9a442fe968d097f171007b6099",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:thread-config-execution-environment",
+      "digest": "0a32a1dd664b42c388d0867d6a4857fd50696f44e2c8b437e1dcf6433ca7dbd2",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:thread-follow-up-queue-envelope",
+      "digest": "847959e5719b1c637764da78440d8b848b9c8a062089dc821ddee2f080e369eb",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:thread-history",
+      "digest": "d2b69f5aad2d1a8de7583d7acb904b46958085dc4fa006d5a73140816d2d009a",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:thread-pending-steer-envelope",
+      "digest": "06b253245da508133a1a63348497d15f054ecf5f62924f2cf196946d013dfe40",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:unicode-string-length",
+      "digest": "092ef4debb2fed16b058967d95d3fb6ff3ea77ba0ef7bc7ad2953b720eb537c6",
+      "status": "verified",
+      "proofs": ["unicode"]
+    },
+    {
+      "id": "fixture:workspace-grant-read-projections",
+      "digest": "de6842b895d7264908e44b0d0f53000446217b93abc8b29a424608b430813bfc",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:ws-client-terminal-watch-cursor-sync-v1",
+      "digest": "1c2828846cdd742f4fceb9a2f5b1d86e4e5f0277027018bb5e88b52c4120b9d2",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:ws-client-terminal-watch-legacy",
+      "digest": "db5f60358b67022155185b8720a1bf0df77d13b9a922e86ae0062f79a56e7f73",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:ws-event",
+      "digest": "aa709579d60341fa4f6f2bc126da374d7bbd243c3e178ddcac833324625fd7d9",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:ws-pong",
+      "digest": "432cf2d30018a5bae13d9b66a15273ab018e2d4bff3afa9bd1d37aeb906054f9",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:ws-ready",
+      "digest": "46551652d5117369866e42dd4a7e553e31c92d7deb2c4267a751806dab030412",
+      "status": "verified",
+      "proofs": ["fixture:ws-ready"]
+    },
+    {
+      "id": "fixture:ws-resync-required",
+      "digest": "5abf70b5c9936bd52e7f0d23075bcae283491f6a7047fbb418c541f3a13ffb71",
+      "status": "verified",
+      "proofs": ["fixture:ws-resync-required"]
+    },
+    {
+      "id": "fixture:ws-server-terminal-output-cursor-sync-v1",
+      "digest": "a78b3993e07ead4e7a39d39d5dd3720e7ab444472944b3a024e85e0757a0a8a9",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:ws-server-terminal-output-legacy",
+      "digest": "a95de99d47076ee4cf8c3dc7b59e87cf40dba2baad69817d987e9ee400ad28cc",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:ws-server-terminal-watch-result-error",
+      "digest": "91d592e068ef50279c64db05b106209fbb7d3f0c69eb1b4ce6a82f96390cfc80",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:ws-server-terminal-watch-result-live",
+      "digest": "ff923870c15c59790131d4f0f928d9560b07d86d7f9cb5d3d98a922dc4952711",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:ws-server-terminal-watch-result-persisted",
+      "digest": "2e484ead50a53b4b82e3508af7867d2ab10c3b4fd18e3308e31adec67712ffb1",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "fixture:ws-terminal-cursor-sync-v2",
+      "digest": "8b4a88e5fe98ee8d105eb3e7401b3a08246dd35896c6d1e39262390b0ab08eb7",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:agent-profiles-command",
+      "method": "POST",
+      "path": "/api/settings/agent-profiles/command",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:agent-profiles-read",
+      "method": "GET",
+      "path": "/api/settings/agent-profiles",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:agent-slash-commands",
+      "method": "GET",
+      "path": "/api/agents/{kind}/slash-commands",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:agent-statuses",
+      "method": "GET",
+      "path": "/api/agent-statuses",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:attachment-upload",
+      "method": "POST",
+      "path": "/api/files/attachment",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:attachment-upload-cancel",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads/{uploadId}/cancel",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:attachment-upload-chunk",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads/{uploadId}/chunk",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:attachment-upload-create",
+      "method": "POST",
+      "path": "/api/files/attachment-uploads",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:automations-snapshot",
+      "method": "GET",
+      "path": "/api/automations",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:browser-command",
+      "method": "POST",
+      "path": "/api/browser/command",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:browser-state",
+      "method": "GET",
+      "path": "/api/browser/state",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:catalog-membership",
+      "method": "POST",
+      "path": "/api/catalog/membership",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:conversation-search",
+      "method": "GET",
+      "path": "/api/search/conversations",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:cross-host-read-relay-register",
+      "method": "POST",
+      "path": "/api/threads/cross-host-read-relay",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-action",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/actions",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-adopt-session",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/adopt",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-attach",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-create-duo",
+      "method": "POST",
+      "path": "/api/devices/duo",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-detach",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/detach",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-frame",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/frame",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-inspect",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/accessibility",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-inventory",
+      "method": "GET",
+      "path": "/api/devices",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-preview-android-api",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-emu/api",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-preview-android-devices",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-emu/api/devices",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-preview-close",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/close",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-preview-ios-api",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/api",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-preview-ios-config",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/helper/{deviceId}/config",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-preview-ios-video",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/vendor/serve-sim/helper/{deviceId}/stream.avcc",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-preview-open",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-preview-renew",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/renew",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:device-preview-websocket-ticket",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/devices/{sessionId}/preview/v1/websocket-ticket",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment",
+      "method": "GET",
+      "path": "/.well-known/poracode/environment",
+      "status": "verified",
+      "proofs": ["session"]
+    },
+    {
+      "id": "http:environment-adopt-legacy",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/adopt-legacy",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-connect",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/connect",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-create",
+      "method": "POST",
+      "path": "/api/environments",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-delete",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/delete",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-disconnect",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/disconnect",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-get",
+      "method": "GET",
+      "path": "/api/environments/{environmentId}",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-legacy",
+      "method": "GET",
+      "path": "/.well-known/lightcode/environment",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-list",
+      "method": "GET",
+      "path": "/api/environments",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-media-release",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/media-release",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-media-renew",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/media-renew",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-media-ticket",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/media-ticket",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-pairing",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/pairing",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-trust-accept",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/trust-accept",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-trust-probe",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/trust-probe",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-update",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-upgrade",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/upgrade",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:environment-websocket-ticket",
+      "method": "POST",
+      "path": "/api/environments/{environmentId}/websocket-ticket",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:experiment-command",
+      "method": "POST",
+      "path": "/api/experiments/{experimentId}/command",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:experiment-state",
+      "method": "GET",
+      "path": "/api/experiments",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:file-media",
+      "method": "GET",
+      "path": "/api/files/media",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:file-media-release",
+      "method": "POST",
+      "path": "/api/files/media-release",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:file-media-renew",
+      "method": "POST",
+      "path": "/api/files/media-renew",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:file-media-ticket",
+      "method": "POST",
+      "path": "/api/files/media-ticket",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:forward-enter",
+      "method": "GET",
+      "path": "/forward/{forwardId}/enter",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:healthz",
+      "method": "GET",
+      "path": "/healthz",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:host-describe",
+      "method": "GET",
+      "path": "/api/host/describe",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:host-update",
+      "method": "GET",
+      "path": "/api/host-update",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:host-update-check",
+      "method": "POST",
+      "path": "/api/host-update/check",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:host-update-install",
+      "method": "POST",
+      "path": "/api/host-update/install",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:local-image",
+      "method": "GET",
+      "path": "/api/files/image",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:local-image-ticket",
+      "method": "POST",
+      "path": "/api/files/image-ticket",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:mcp-settings-command",
+      "method": "POST",
+      "path": "/api/settings/mcp-servers/command",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:mcp-settings-operation",
+      "method": "POST",
+      "path": "/api/settings/mcp-servers/operation",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:mcp-settings-read",
+      "method": "GET",
+      "path": "/api/settings/mcp-servers",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:memory-catalog",
+      "method": "POST",
+      "path": "/api/memory/catalog",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:memory-sync",
+      "method": "POST",
+      "path": "/api/memory/sync",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:metrics",
+      "method": "GET",
+      "path": "/metrics",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:port-enter",
+      "method": "POST",
+      "path": "/api/ports/enter",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:port-forward",
+      "method": "POST",
+      "path": "/api/ports/forward",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:port-unforward",
+      "method": "POST",
+      "path": "/api/ports/unforward",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:ports-read",
+      "method": "GET",
+      "path": "/api/ports",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:pr-watch-agent-sync",
+      "method": "POST",
+      "path": "/api/pr-watches/agent",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:pr-watch-check",
+      "method": "POST",
+      "path": "/api/pr-watches/check",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:pr-watch-delete",
+      "method": "DELETE",
+      "path": "/api/pr-watches",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:pr-watch-read",
+      "method": "GET",
+      "path": "/api/pr-watches",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:pr-watch-scoped-upsert",
+      "method": "POST",
+      "path": "/api/pr-watches/scoped",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:pr-watch-upsert",
+      "method": "POST",
+      "path": "/api/pr-watches",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:procedure-call",
+      "method": "POST",
+      "path": "/api/git/call",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:profile-core-stats",
+      "method": "POST",
+      "path": "/api/profile/core-stats",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:profile-devices",
+      "method": "GET",
+      "path": "/api/profile/devices",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:profile-identity",
+      "method": "POST",
+      "path": "/api/profile/identity",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:profile-token-stats",
+      "method": "POST",
+      "path": "/api/profile/token-stats",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:project-command",
+      "method": "POST",
+      "path": "/api/projects/command",
+      "status": "partial",
+      "proofs": ["concurrent-projects"]
+    },
+    {
+      "id": "http:project-list",
+      "method": "GET",
+      "path": "/api/projects",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:project-notes-read",
+      "method": "GET",
+      "path": "/api/projects/{projectId}/notes",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:project-notes-write",
+      "method": "POST",
+      "path": "/api/projects/{projectId}/notes",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:project-settings",
+      "method": "GET",
+      "path": "/api/projects/{projectId}/settings",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:provider-usage",
+      "method": "GET",
+      "path": "/api/provider-usage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:push-config",
+      "method": "GET",
+      "path": "/api/push/config",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:push-register",
+      "method": "POST",
+      "path": "/api/push/register",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:push-unregister",
+      "method": "POST",
+      "path": "/api/push/unregister",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:request-resolve",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/requests/resolve",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:runtime-image",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/items/{itemId}/image",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:schedule-run-command",
+      "method": "POST",
+      "path": "/api/schedules/runs/command",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:schedule-run-inbox",
+      "method": "GET",
+      "path": "/api/schedules/inbox",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:schedule-runs-read",
+      "method": "GET",
+      "path": "/api/schedules/runs",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:schedules-command",
+      "method": "POST",
+      "path": "/api/schedules/command",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:schedules-read",
+      "method": "GET",
+      "path": "/api/schedules",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:settings-read",
+      "method": "GET",
+      "path": "/api/settings",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:settings-write",
+      "method": "POST",
+      "path": "/api/settings",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:shell-snapshot",
+      "method": "GET",
+      "path": "/api/snapshot",
+      "status": "partial",
+      "proofs": ["concurrent-projects"]
+    },
+    {
+      "id": "http:terminal-close",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/terminal/close",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:terminal-resize",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/terminal/resize",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:terminal-start",
+      "method": "POST",
+      "path": "/api/terminal/start",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:terminal-write",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/terminal/write",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-agent-vision",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/agent-vision",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-checkpoint-revert",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/checkpoint-revert",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-close",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/close",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-command",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/command",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-goal",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/goal",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-history",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-history-changes",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/changes",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-history-conversation",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/conversation",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-history-item",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/items/{itemId}",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-history-items",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/items",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-history-prompts",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/prompts",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-interrupt",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/interrupt",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-item-presentations",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/item-presentations",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-list",
+      "method": "GET",
+      "path": "/api/threads",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-runtime-command",
+      "method": "POST",
+      "path": "/api/v1/thread-runtime/{threadId}/command",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-runtime-gap",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/runtime/gap",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-runtime-gap-acknowledge",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/runtime/gap/acknowledge",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-runtime-procedure",
+      "method": "POST",
+      "path": "/api/v1/thread-runtime/procedure",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-runtime-start",
+      "method": "POST",
+      "path": "/api/v1/thread-runtime/start",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-runtime-truncate",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/runtime/truncate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-send",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/send",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-start-existing",
+      "method": "POST",
+      "path": "/api/threads/start",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-steer-clear",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/steer/clear",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-steer-set",
+      "method": "POST",
+      "path": "/api/threads/{threadId}/steer/set",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-transfer-command",
+      "method": "POST",
+      "path": "/api/thread-transfers/command",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-transfer-upload",
+      "method": "POST",
+      "path": "/api/thread-transfers/{transferId}/package",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:thread-turns",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/turns",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "http:token-exchange",
+      "method": "POST",
+      "path": "/oauth/token",
+      "status": "verified",
+      "proofs": ["session"]
+    },
+    {
+      "id": "http:websocket-ticket",
+      "method": "POST",
+      "path": "/api/auth/websocket-ticket",
+      "status": "verified",
+      "proofs": ["session"]
+    },
+    {
+      "id": "locale:de",
+      "source": "src/renderer/locales/de/messages.po",
+      "keys": 5490,
+      "bytes": 415456,
+      "sha256": "9ef8178df4dc08f6470e5f999a3d33883f90dac8d6cb274e4b1b54183fb59762",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:en",
+      "source": "src/renderer/locales/en/messages.po",
+      "keys": 5490,
+      "bytes": 368574,
+      "sha256": "644b9493b5a9fdcb9e923cb85d54a900fa23b56321ff8608bf6c71b2fd965505",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:es",
+      "source": "src/renderer/locales/es/messages.po",
+      "keys": 5490,
+      "bytes": 408615,
+      "sha256": "c1de87093ac29bed4d2a5a800075299dc348799296cbedf54fe36ef4f84ab4c1",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:fr",
+      "source": "src/renderer/locales/fr/messages.po",
+      "keys": 5490,
+      "bytes": 425008,
+      "sha256": "163ac5c87d62351521bbaebccf53e122fc9d27fa716fe8609fe75bcaa1d7dbb5",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:ja",
+      "source": "src/renderer/locales/ja/messages.po",
+      "keys": 5490,
+      "bytes": 471242,
+      "sha256": "b5456458c850e4a850d0c7092c0857a48e1f231dc38229ea6a1a4fb68c83fb14",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:ko",
+      "source": "src/renderer/locales/ko/messages.po",
+      "keys": 5490,
+      "bytes": 425737,
+      "sha256": "cb16f808216c4fabb7117a5a0c9e862b6cc3783f45ec145c22d72cc7720a30be",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:pl",
+      "source": "src/renderer/locales/pl/messages.po",
+      "keys": 5490,
+      "bytes": 410520,
+      "sha256": "81658f3a18f2a284929f0d99f2ace92c1c2444aa0e5749757a786000b2713968",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:pt-BR",
+      "source": "src/renderer/locales/pt-BR/messages.po",
+      "keys": 5490,
+      "bytes": 406475,
+      "sha256": "1feed37fb21cafdd8096516425b972c4d7b0f10308d88695395204a9b079b5ae",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:ru",
+      "source": "src/renderer/locales/ru/messages.po",
+      "keys": 5490,
+      "bytes": 547718,
+      "sha256": "0fca7a7f17a9925b54003371bc405929a36d112980fd263b752d8b9913c28e28",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:tr",
+      "source": "src/renderer/locales/tr/messages.po",
+      "keys": 5490,
+      "bytes": 407711,
+      "sha256": "96af9c27f7b8f5154e310e662a17d7a257870cf577167a2a1cdaba522e893be4",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:uk",
+      "source": "src/renderer/locales/uk/messages.po",
+      "keys": 5490,
+      "bytes": 543555,
+      "sha256": "1ac73916c276e7ae2e51eebdda7b7ea358898b90171b8e1ed4952a1472458e3a",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:vi",
+      "source": "src/renderer/locales/vi/messages.po",
+      "keys": 5490,
+      "bytes": 441658,
+      "sha256": "092ab282856272d33c40f3a95b7b1b2ecf2c67c42e8b28c3cab6168d867ec90a",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "locale:zh-CN",
+      "source": "src/renderer/locales/zh-CN/messages.po",
+      "keys": 5490,
+      "bytes": 365998,
+      "sha256": "b84f9aacc9f2cef7d7d1fb4a88e0063ea8e97be2be50477f842641bfd7efc591",
+      "status": "verified",
+      "proofs": ["catalogs"]
+    },
+    {
+      "id": "procedure:addProjectRepository",
+      "scope": "projects:manage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:addWorktreeRepositories",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:applyNativeMcpSetup",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:authenticateAcpAgent",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:beginMcpServerOauth",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:browseHostDirectory",
+      "scope": "projects:manage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:cancelExtractContext",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:clearMcpServerOauth",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:cloneRepo",
+      "scope": "projects:manage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:connectThreadVoice",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:controlMcpApp",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:createFileCheckpoint",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:createProjectEntry",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:createProjectFromFolders",
+      "scope": "projects:manage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:createRepositoryWorktree",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:createRevertAnchor",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:deleteProjectEntry",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:deleteSkill",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:detectSetupScript",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:disconnectThreadVoice",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:discoverExternalMcpServers",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:editQueuedThreadFollowUp",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ensureThreadRunning",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:extractContext",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:finalizeFileCheckpoint",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeClosePr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeConvertPrToDraft",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeCreatePr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeDequeuePr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeEditPr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeEditPrComment",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeEnqueuePr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeGetPrChecks",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeGetPrCommitDiff",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeGetPrDetails",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeGetPrDiff",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeGetPrFiles",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeGetPrForBranch",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeGetPrReviewComments",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeGetPrReviewGuide",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeGetPrStack",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeGetPrViewedFiles",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeGetRepository",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeLinkPrStack",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeListPrLabelCandidates",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeListPrReviewerCandidates",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeListPrs",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeListPullRequests",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeListPullRequestsInState",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeMarkPrReady",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeMergePr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeMergePrAtHead",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeMergePrStack",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgePostPrComment",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeReopenPr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeRequestPrReviewers",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeRestackPr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeSetPrFileViewed",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeSetPrLabels",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeSetPrReaction",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeSubmitPrReview",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeSubmitPrReviewDraft",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeUpdatePrBranch",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:forgeWritePrReviewGuide",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:generateCommitMessage",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:generatePrSummary",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:generateTitle",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getAgentConfigDefaults",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getAgentHookPluginStatuses",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getAvailableWindowsShells",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getGitDiff",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getGitDiffBatch",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getGitFileContent",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getGitStatus",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getLatestAgentVersion",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getMcpOauthStatus",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getNativeMcpSetup",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getProviderUsage",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:getThreadFollowUpQueue",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghCancelWorkflowRun",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghCheckAvailable",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghClosePr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghCreatePr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghDeleteWorkflowRun",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghDispatchWorkflow",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghGetPrChecks",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghGetPrDetails",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghGetPrDiff",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghGetPrFiles",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghGetPrForBranch",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghGetPrReviewComments",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghGetWorkflowDefinition",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghGetWorkflowRun",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghListAccounts",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghListPrs",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghListPullRequests",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghListRepos",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghListWorkflowRuns",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghListWorkflows",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghMarkPrReady",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghMergePr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghPollPullRequests",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghPostPrComment",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghReopenPr",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghRerunWorkflowRun",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghSubmitPrReview",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:ghUpdatePrBranch",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitAbortMerge",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitAddRemote",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitAddWorktree",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitCommit",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitDeleteBranch",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitFetch",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitFinishMerge",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitGetWorktreeOwner",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitGetWorktreeSourceBranch",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitInit",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitListBranches",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitListWorktrees",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitMergeToSource",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitProjectSnapshot",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitPruneWorktrees",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitPull",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitPullFromSource",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitPullRebase",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitPush",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitRemoveWorktree",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitRevert",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitRevertAll",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitStage",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitStageAll",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitSwitchBranch",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitSync",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitSyncRebase",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitUnstage",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitUnstageAll",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitUnwatchProject",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitWatchProject",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitWatchWorktrees",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitWorktreeSourceBranchBatch",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:gitWorktreeStatusBatch",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:hexVoice",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:importSkills",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:inspectWorktreeRemoval",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:installAcpRegistryAgent",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:installAgentHookPlugin",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:installMarketplaceSkill",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:invokeThreadSessionAction",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:listAcpRegistry",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:listFileCheckpoints",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:listImportableSessions",
+      "scope": "projects:manage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:listPlugins",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:listProjectRepositories",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:listProjectTree",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:listSkillMarketplace",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:listThreadSessionActions",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:listWorktreeRepositories",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:logoutAcpAgent",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:lspStart",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:manageAgentCredentials",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:manageAgentPlugins",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:manageModelProviders",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:moveProjectEntry",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:moveThreadToRepositoryWorktree",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:pauseThreadFollowUps",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:pluginAccounts",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:pluginCatalog",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:probeMcpServer",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:queueThreadFollowUp",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:readAbsoluteFile",
+      "scope": "projects:manage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:readExternalFile",
+      "scope": "projects:manage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:readProjectFile",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:readTerminalScrollback",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:readTerminalSize",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:readTerminalSnapshot",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:readThreadBackgroundTasks",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:refreshAgentStatuses",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:refreshPlugins",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:refreshProviderUsage",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:reloadAgentMcpServers",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:relocateProject",
+      "scope": "projects:manage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:removeAcpRegistryAgent",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:removeProjectRepository",
+      "scope": "projects:manage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:removeQueuedThreadFollowUp",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:renameProjectEntry",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:reorderQueuedThreadFollowUp",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:resolveAgentAccount",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:resolveLinkMetadata",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:restoreFileCheckpoint",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:restoreRepositoryBranch",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:restoreToRevertAnchor",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:resumeThreadFollowUps",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:rollbackThreadConversation",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:scanSkills",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:searchProjectFiles",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:searchProjectTree",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:setAcpRegistryAgentAuth",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:setSkillEnabled",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:stageThreadInput",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:startThread",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:steerQueuedThreadFollowUp",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:subagentSubscribe",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:subagentUnsubscribe",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:uninstallAgentHookPlugin",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:updateAcpRegistryAgent",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:updateAgentBinary",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:updateProjectRepository",
+      "scope": "projects:manage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:waitMcpServerOauth",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:workflowAgentChat",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:workflowGetRun",
+      "scope": "session:read",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:writeExternalFile",
+      "scope": "projects:manage",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "procedure:writeProjectFile",
+      "scope": "session:operate",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/BrowserRuntimeServices.tsx",
+      "source": "src/renderer/pwa/BrowserRuntimeServices.tsx",
+      "digest": "f55fd04b6b0980f63ef9f2007cb3c41afded107db8a0d382a53966ac7727a0a7",
+      "exports": ["BrowserRuntimeServices"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/deviceId.ts",
+      "source": "src/renderer/pwa/deviceId.ts",
+      "digest": "126e7b4423c15b604016697a51c11493bb54ffaf26eb694839dd92023ed582b5",
+      "exports": ["getOrCreateBrowserDeviceId", "resetBrowserDeviceIdForTest"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx",
+      "source": "src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx",
+      "digest": "2eba928aac2ed176c3c750af56423aec60113c06751a4d432547da70f69d36e7",
+      "exports": ["DesktopFontAccessPrompt"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/fonts/localFontAccess.ts",
+      "source": "src/renderer/pwa/fonts/localFontAccess.ts",
+      "digest": "66382aa9131ce2eb5c2f92926f1a722d556347c0f4728752d069bb207c63982c",
+      "exports": [
+        "DESKTOP_FONT_ACCESS_PROMPT_DISMISSAL_KEY",
+        "declineDesktopFontAccessPrompt",
+        "hasDesktopFontAccessPromptBeenDeclined",
+        "queryDesktopFontPermission",
+        "supportsDesktopFontAccess"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/install.ts",
+      "source": "src/renderer/pwa/install.ts",
+      "digest": "1e9a82fe13f0ef59cf122c416423655e19eb9c46812ca73db2867346ee11b83f",
+      "exports": [
+        "canInstall",
+        "isIosInstallBrowser",
+        "isStandaloneDisplay",
+        "promptInstall",
+        "useCanInstall"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/portForward.ts",
+      "source": "src/renderer/pwa/portForward.ts",
+      "digest": "69eac1bbe21f20718870399f301dfac614cb77ecbfe4eb28dba8bf231cbef738",
+      "exports": ["buildEnterUrl", "buildRawTcpUrl", "isDirectEndpoint"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/push/WebPushPermissionPrompt.tsx",
+      "source": "src/renderer/pwa/push/WebPushPermissionPrompt.tsx",
+      "digest": "6a3ffc74646290149fc82266e6a89b267d2340e85b49b76cc588a6780b75dcc3",
+      "exports": ["WebPushPermissionPrompt", "shouldPromptForWebPushPermission"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/push/pushThreadDeepLink.ts",
+      "source": "src/renderer/pwa/push/pushThreadDeepLink.ts",
+      "digest": "747d8d679d08bf5b2a2d3b3dff2d0045a6ac47fb20765e96edcfaea4e516c373",
+      "exports": ["openPushThreadTarget", "parsePushThreadPath", "usePushThreadDeepLink"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/push/usePushLifecycle.ts",
+      "source": "src/renderer/pwa/push/usePushLifecycle.ts",
+      "digest": "f939ef0a2b607112eda55c93b974c378b606c2ee4742257cad368922a06ef3e0",
+      "exports": ["usePushLifecycle"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/push/webPushRegistration.ts",
+      "source": "src/renderer/pwa/push/webPushRegistration.ts",
+      "digest": "941ce3a74964c9bc736293ac36f26e837b0177bc32fc84ce82dfc4f0b5aef766",
+      "exports": ["supportsWebPushRegistration", "syncWebPushRegistration", "unregisterWebPush"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/registerServiceWorker.ts",
+      "source": "src/renderer/pwa/registerServiceWorker.ts",
+      "digest": "c32b561874db6fdf80c9e517a17271acc1b94efd1d8099b9e7ee02d684b36cc5",
+      "exports": ["registerCanonicalServiceWorker"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "pwa:src/renderer/pwa/remoteSessionTransport.ts",
+      "source": "src/renderer/pwa/remoteSessionTransport.ts",
+      "digest": "7e60222ca46cc76b26a2a9edea7cb1a9ea125e8b8baa81b5ac82b1adb39abf53",
+      "exports": ["createBackgroundRemoteClient"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:background_tasks.changed",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:content.delta",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:context.updated",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:error",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:item.completed",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:item.started",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:item.updated",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:request.opened",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:request.resolved",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:runtime.truncated",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:session.exited",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:session.started",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:turn.completed",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:turn.started",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:usage.spent",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "runtime:warning",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/appQuitCleanup.ts",
+      "source": "src/main/appQuitCleanup.ts",
+      "digest": "4d4b2489d65f5e548059f8a6d7aedb79b67fb73c239e6d439149d2c82e6a4069",
+      "exports": ["APP_QUIT_CLEANUP_TIMEOUT_MS", "raceWithTimeout", "settlesWithinTimeout"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/attachments/localFiles.ts",
+      "source": "src/main/attachments/localFiles.ts",
+      "digest": "de6879dafa943c11978416325df74705d3f320d072c599b4463caa48d83bf683",
+      "exports": [
+        "installLocalFileProtocolHandler",
+        "readClientDraftFile",
+        "readLocalImageFile",
+        "registerLocalFileProtocolScheme",
+        "resolveProjectFsPath",
+        "saveClipboardImageFile",
+        "saveHandoffContextFile",
+        "writeImageFile"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/attachments/localImageThumb.ts",
+      "source": "src/main/attachments/localImageThumb.ts",
+      "digest": "3eaeebced087147ae39b858f751c04e47ce513dd38cd3bedb4815240682bac17",
+      "exports": ["createLocalImageThumb"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/BackendHostClient.ts",
+      "source": "src/main/backend/BackendHostClient.ts",
+      "digest": "46a89f016d799c31761bb46a3a38572b27cdb718d7d1b459bb75807b85783c3e",
+      "exports": [
+        "BACKEND_HOST_INITIALIZATION_DEADLINE_MS",
+        "BACKEND_HOST_INIT_WAIT_TIMEOUT_MS",
+        "BACKEND_HOST_MAX_PENDING_REQUESTS",
+        "BackendHostClient"
+      ],
+      "status": "partial",
+      "proofs": ["managed"]
+    },
+    {
+      "id": "shell:src/main/backend/BackendStateStore.ts",
+      "source": "src/main/backend/BackendStateStore.ts",
+      "digest": "89af47f4ba6a011496972df32b4de2566b4ca5dd0d39f83b1e0f6d2773bcdbf1",
+      "exports": ["BackendStateStore"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/backendShutdownBudget.ts",
+      "source": "src/main/backend/backendShutdownBudget.ts",
+      "digest": "3c51f2cc1c9d0c844653bb8049c62cd1c0361632217a13bd321886ca6491abbf",
+      "exports": [
+        "BACKEND_HOST_DISPOSAL_FORCE_KILL_RESERVE_MS",
+        "BACKEND_HOST_DISPOSE_TIMEOUT_MS",
+        "BACKEND_HOST_FORCE_KILL_GRACE_MS"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/desktopActionBroker.ts",
+      "source": "src/main/backend/desktopActionBroker.ts",
+      "digest": "5af3b1d0e7baf9738c4bbf5756e345c009707b984787d8e57b084aa2d5cc5684",
+      "exports": [
+        "requestDesktopAction",
+        "requestDesktopCrossHostThreadRead",
+        "requestDesktopExperiment",
+        "requestDesktopMemorySync",
+        "requestDesktopProviderLogin"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/desktopBackendInitialize.ts",
+      "source": "src/main/backend/desktopBackendInitialize.ts",
+      "digest": "7c63ccc00519b10a149f8480e61b2da20c16e71805338302112372c25f6bb36e",
+      "exports": ["buildDesktopBackendInitialize"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/desktopBackendShutdown.ts",
+      "source": "src/main/backend/desktopBackendShutdown.ts",
+      "digest": "52638a745b02deec0e1aab3a54a7e4ba3bcef0d44d4856fe557b13f0b5836235",
+      "exports": ["SHELL_STATE_QUIT_DRAIN_MS", "closeDesktopBackend"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/desktopOwnerAdmission.ts",
+      "source": "src/main/backend/desktopOwnerAdmission.ts",
+      "digest": "8ceea2e42a40379ecce4e71a1e3c03bbfcb1ab7a7e923d4cbc66f15e5573d4bf",
+      "exports": ["acquireDesktopOwnerLeaseWithReprobe", "admitDesktopManagedOwner"],
+      "status": "partial",
+      "proofs": ["managed"]
+    },
+    {
+      "id": "shell:src/main/backend/desktopThreadTransferBroker.ts",
+      "source": "src/main/backend/desktopThreadTransferBroker.ts",
+      "digest": "5aed12f361f5aef8c5ce2aa94d3d53a6ba85a2aae86193cc3eef73a1b00b745e",
+      "exports": ["requestDesktopThreadTransfer"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/managedLoopbackBootstrapPrewarm.ts",
+      "source": "src/main/backend/managedLoopbackBootstrapPrewarm.ts",
+      "digest": "ceeea9198b5ea0596d20e5078c60b6a7f8a34d0547afd02157d77e762be79ab2",
+      "exports": ["consumeManagedLoopbackBootstrap", "prewarmManagedLoopbackBootstrap"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/nativeCredentialCodec.ts",
+      "source": "src/main/backend/nativeCredentialCodec.ts",
+      "digest": "4c149b84fed058d714028480cba5ab298b73ce5a31ea03f2a259cf8c6d70a275",
+      "exports": [
+        "createNativeCredentialUnsealer",
+        "resolveNativeCredentialMode",
+        "transformNativeCredentialKey"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/standaloneAttach.ts",
+      "source": "src/main/backend/standaloneAttach.ts",
+      "digest": "bb730f8c76d39045728b836b23e9206259248573d83e39ee49f7ce40f15a87e0",
+      "exports": [
+        "decideStandaloneAttach",
+        "peekStandaloneOwnerDiscovery",
+        "requestStandalonePairing"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/standaloneAttachBootstrap.ts",
+      "source": "src/main/backend/standaloneAttachBootstrap.ts",
+      "digest": "ceb0a81b18da11e84ef0675af3c170e9702d2094397fcd9d0fc37889298f5bc6",
+      "exports": [
+        "buildStandaloneAttachInfoForRenderer",
+        "createEphemeralShellState",
+        "createStandaloneAttachSession",
+        "decideDeferredStandaloneAttach",
+        "describeAttachRefusal",
+        "resolveDesktopBaseDir",
+        "shouldDeferLeaseForAttachProbe"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/backend/standaloneAttachIpc.ts",
+      "source": "src/main/backend/standaloneAttachIpc.ts",
+      "digest": "9dd61b8d910dd1660732f8f3d2b8ed312cd33863840198a04a91d935d6783c06",
+      "exports": ["registerStandaloneAttachIpc"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/cdp/dialogController.ts",
+      "source": "src/main/browser-host/cdp/dialogController.ts",
+      "digest": "2eed77fe797a60796791148f1a9696d3af061ae089e3bd117a0637e07ae4d843",
+      "exports": ["DialogController"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/cdp/networkCapture.ts",
+      "source": "src/main/browser-host/cdp/networkCapture.ts",
+      "digest": "7c7dc4a3e279b59aed7065ca854604d739e78c4885afc849797dbf233b2837f7",
+      "exports": ["NetworkCapture"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/cdp/session.ts",
+      "source": "src/main/browser-host/cdp/session.ts",
+      "digest": "21d6b0aeba74fb19dcf7173f41d93933bec992f21d3fe1981ce47b534f82225c",
+      "exports": ["CDP_DETACHED_EVENT"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/cdp/tools.ts",
+      "source": "src/main/browser-host/cdp/tools.ts",
+      "digest": "8d823a6b0a0b1263b0ed15c6a9859fc915a953fa1e742240ec83d541a13c84c3",
+      "exports": [
+        "addInitScript",
+        "addInitStyle",
+        "back",
+        "captureScreenshotPng",
+        "clearCookies",
+        "evalJs",
+        "evaluateOneShotStyle",
+        "findByA11y",
+        "forward",
+        "getCookies",
+        "getElementInfo",
+        "getElementState",
+        "getFrameTree",
+        "navigate",
+        "pageSnapshot",
+        "queryFirstDocumentRect",
+        "queryFirstRect",
+        "querySelectorAllSnapshot",
+        "reload",
+        "removeInitScript",
+        "setCookie",
+        "storageClear",
+        "storageGet",
+        "storageGetAll",
+        "storageRemove",
+        "storageSet",
+        "waitForJs",
+        "waitForSelector",
+        "waitForText",
+        "waitForUrl"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/cursorOverlay.ts",
+      "source": "src/main/browser-host/cursorOverlay.ts",
+      "digest": "ff3f07eb8c64bf308c90567160f8ca45b94d27b3ee68730b68e977801360fe01",
+      "exports": [
+        "cursorGlideExpr",
+        "glideCursorToRef",
+        "glideCursorToSelector",
+        "isCursorOverlayHidden",
+        "setCursorOverlayVisible",
+        "withCursorOverlayHidden"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/external/ChromeBridgeServer.ts",
+      "source": "src/main/browser-host/external/ChromeBridgeServer.ts",
+      "digest": "1563eaf8250554d3953f8d4d2dd1d84c788ef63ad689bd237c59b32e60a5680e",
+      "exports": ["ChromeBridgeServer"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/external/ChromeMcpIngress.ts",
+      "source": "src/main/browser-host/external/ChromeMcpIngress.ts",
+      "digest": "69bfc358bc411e5edd8796961128eb59a1e894bf21c829175df4adc0c57be523",
+      "exports": ["ChromeMcpIngress"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/external/ExternalChromeConnection.ts",
+      "source": "src/main/browser-host/external/ExternalChromeConnection.ts",
+      "digest": "72ead83e238e2d661193f8a174cc550b49030a804cf82d4ae90254aadd1e87ec",
+      "exports": ["ExternalChromeConnection"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/external/chromeNativeHost.fixture.ts",
+      "source": "src/main/browser-host/external/chromeNativeHost.fixture.ts",
+      "digest": "605f0e483dace00b64f56e47debc7a37f8c6a4c5b893a6339f382dda1fb0f5f1",
+      "exports": ["callNativeHost"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/external/chromeTools.ts",
+      "source": "src/main/browser-host/external/chromeTools.ts",
+      "digest": "6990ad78ef029269e41eef4ed50799c674d0e41fece959e1c22410f3a7e332d1",
+      "exports": [
+        "ADVERTISED_CHROME_TOOLS",
+        "ADVERTISED_CHROME_TOOL_NAMES",
+        "CHROME_MCP_INSTRUCTIONS",
+        "CHROME_TOOLS",
+        "dispatchChromeTool",
+        "formatChromeToolResult",
+        "normalizeChromeToolName"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/mcp/tools/helpers.ts",
+      "source": "src/main/browser-host/mcp/tools/helpers.ts",
+      "digest": "27c766a83832c170039bd6067a7527eaeac39a7addea5a439b5467ba55201daa",
+      "exports": ["clampInteger", "resolveSelectorArg"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/mcp/tools/page.ts",
+      "source": "src/main/browser-host/mcp/tools/page.ts",
+      "digest": "954202ff18070e321e58947a82465233b763de8ab588ed657fc132a4ed9ba55e",
+      "exports": ["PAGE_TOOL_NAMES", "dispatchPageTool"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/mcp/tools/perform.ts",
+      "source": "src/main/browser-host/mcp/tools/perform.ts",
+      "digest": "e21e46adbb880964e62f82dc38959fce05d57f32bfe8b4e35223284b3be42f43",
+      "exports": [
+        "PERFORM_EXTENDED_PAGE_ACTIONS_SUMMARY",
+        "PERFORM_TOOL",
+        "performPageActions",
+        "readPerformSteps"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/mcp/tools/specs.ts",
+      "source": "src/main/browser-host/mcp/tools/specs.ts",
+      "digest": "1ca8be02bf74c1679da9dbf07b332a15374c9a044f0c353f4a621ae24e38b1e6",
+      "exports": [
+        "ADVERTISED_BROWSER_TOOL_NAMES",
+        "ADVERTISED_TOOLS",
+        "BROWSER_MCP_INSTRUCTIONS",
+        "TOOLS",
+        "TOOL_NAMES",
+        "compactToolSpec",
+        "isKnownToolName",
+        "normalizeToolName"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/mcp/tools/types.ts",
+      "source": "src/main/browser-host/mcp/tools/types.ts",
+      "digest": "2a72af2627fff4a530d5943564208fcd10210999af529cbdfd7f6c224c530100",
+      "exports": [],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/pageDriver.ts",
+      "source": "src/main/browser-host/pageDriver.ts",
+      "digest": "74ea117aef990f17ccce84652da130153094112d78b6b1501129bc4e4a2be6fa",
+      "exports": [
+        "clickSelector",
+        "doubleClickSelector",
+        "fillSelector",
+        "focusSelector",
+        "hoverSelector",
+        "pressKey",
+        "resolveRefToSelector",
+        "scrollPage",
+        "selectOption",
+        "setCheckedSelector",
+        "typeIntoSelector"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser-host/tabScreencast.ts",
+      "source": "src/main/browser-host/tabScreencast.ts",
+      "digest": "2579b85f2ef3f284bf04df4fc508eda3ee81aec4d471dfcd6e9ccae88ba2d56e",
+      "exports": ["subscribeTabScreencast"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserCredentialStore.ts",
+      "source": "src/main/browser/BrowserCredentialStore.ts",
+      "digest": "8e304cd99278e15913c9ed48c3afdab2db86059555f300626bd177169dfe7e1f",
+      "exports": ["BrowserCredentialStore", "normalizeBrowserCredentialOrigin"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserDownloadManager.ts",
+      "source": "src/main/browser/BrowserDownloadManager.ts",
+      "digest": "ec34291eb5ef530b4b112a3b8c6a63c13695f41bff75bf2a04d391cae0b10683",
+      "exports": ["BrowserDownloadManager"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserLoginCaptureCoordinator.ts",
+      "source": "src/main/browser/BrowserLoginCaptureCoordinator.ts",
+      "digest": "b716bac00a8793020065534a19e8107eb026a573db55f2acc57d706e30fee027",
+      "exports": ["BrowserLoginCaptureCoordinator"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserMcpIngress.ts",
+      "source": "src/main/browser/BrowserMcpIngress.ts",
+      "digest": "f50d902f632fb89a532a547ea942fd478d860bc4c0f647684b08142968b0375e",
+      "exports": ["BrowserMcpIngress"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserPanelManager.ts",
+      "source": "src/main/browser/BrowserPanelManager.ts",
+      "digest": "1a5d6b74af07de9b77b4d436d9c9789567c4de045b93d93877fc3e4cd64d8cca",
+      "exports": ["BrowserPanelManager"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserTab.ts",
+      "source": "src/main/browser/BrowserTab.ts",
+      "digest": "9735d20b63be69c5175f11e84ff634eea3d1cedf442c3712b959862df720d4f3",
+      "exports": ["BrowserTab", "resolveWebContentsById"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/BrowserTabGroups.ts",
+      "source": "src/main/browser/BrowserTabGroups.ts",
+      "digest": "c805e671689e23b52368a0e47470f49ca16fba0069170dc29d9101fe4a27d318",
+      "exports": ["BrowserTabGroups"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/ChromiumImportService.ts",
+      "source": "src/main/browser/ChromiumImportService.ts",
+      "digest": "9fd299d91037d5a650f3f3d82aea6a305638ce2a65a03ccab7514d8b7ef3ba24",
+      "exports": [
+        "BROWSER_IMPORT_ERROR_CODES",
+        "ChromiumImportService",
+        "decryptDpapiWithPowerShell"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/agentVisionFeed.ts",
+      "source": "src/main/browser/agentVisionFeed.ts",
+      "digest": "79d69d4ee8eda00256b8e30bdf80787c7895e678fd6bfcd4a79ae5fcaf3a8026",
+      "exports": ["AGENT_VISION_MAX_SIZE", "readAgentVisionFeed"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/browserBookmarks.ts",
+      "source": "src/main/browser/browserBookmarks.ts",
+      "digest": "af38a589f1a00d5cae2d3aeccb38b935fdf6b88af9eaff00e65ecd934545e180",
+      "exports": ["BrowserBookmarkStore"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/browserCaptureGeometry.ts",
+      "source": "src/main/browser/browserCaptureGeometry.ts",
+      "digest": "b0dff74d4b1937a8a17dec06974103c07b4a4e8530f49a21a1ec1a4bca3e4574",
+      "exports": ["browserCaptureClip"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/browserHistory.ts",
+      "source": "src/main/browser/browserHistory.ts",
+      "digest": "2dd7214287a76eb5f5bfd0444451a205a951015001996477a2b65571cb593741",
+      "exports": ["BrowserHistoryStore", "fetchSearchSuggestions"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/cdp/cdpClient.ts",
+      "source": "src/main/browser/cdp/cdpClient.ts",
+      "digest": "220abcec4d38f2118738bc9f9fa56f54da4a60c39562505658ad6d2e0c738bdb",
+      "exports": ["CdpClient"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/chromiumImportCrypto.ts",
+      "source": "src/main/browser/chromiumImportCrypto.ts",
+      "digest": "71d2da4d9b2532e4dac4b2fb72906324fe56d71eb7cfd70d902c6b3e4c32ef39",
+      "exports": [
+        "decryptChromiumCbc",
+        "decryptChromiumGcm",
+        "decryptChromiumLinuxCbc",
+        "deriveChromiumCbcKey",
+        "readChromiumKeychainPassword",
+        "readChromiumKeyringPassword"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/chromiumImportSources.ts",
+      "source": "src/main/browser/chromiumImportSources.ts",
+      "digest": "ed8a0bf92259ad46f22483199a7f22f480cf17de4dc0d9c9a9bd3cf85e76539d",
+      "exports": ["CHROMIUM_IMPORT_BROWSERS", "chromiumProfileRoots"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/clientPdfPreview.ts",
+      "source": "src/main/browser/clientPdfPreview.ts",
+      "digest": "7998a5f53d1b414df6baa2815e76d47d21714f5af0d8206cc31fd3ae9b61cdf7",
+      "exports": ["createClientPdfPreview"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/index.ts",
+      "source": "src/main/browser/index.ts",
+      "digest": "e6b8e12353fa92fd4896fe557978fe2c1bffd782451d4408028ba910fd5269a8",
+      "exports": [
+        "BrowserMcpIngress",
+        "BrowserPanelManager",
+        "ChromeBridgeServer",
+        "ChromeMcpIngress",
+        "installPickerProtocolHandler",
+        "registerPickerProtocolScheme"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/localFontPermissions.ts",
+      "source": "src/main/browser/localFontPermissions.ts",
+      "digest": "a2e751703504780ed74837aac4da1a02be74f099617e65c746a1e1421173e28e",
+      "exports": ["canEnumerateLocalFonts", "registerLocalFontRenderer"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/mcp/toolRegistry.ts",
+      "source": "src/main/browser/mcp/toolRegistry.ts",
+      "digest": "6f453c1fef73ed55141c1d100588372305dd5c863a1152335a472824ace70a00",
+      "exports": [
+        "ADVERTISED_TOOLS",
+        "BROWSER_MCP_INSTRUCTIONS",
+        "TOOLS",
+        "dispatchTool",
+        "formatToolResult",
+        "isKnownToolName",
+        "normalizeToolName"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/mcp/tools/dispatch.ts",
+      "source": "src/main/browser/mcp/tools/dispatch.ts",
+      "digest": "7855df3aa7c02d61eedb81ffcf3aa163f9a1b74dcef528d7eed04d6c2d0587df",
+      "exports": ["dispatchTool"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/mcp/tools/formatResult.ts",
+      "source": "src/main/browser/mcp/tools/formatResult.ts",
+      "digest": "767df3d77027aae825b19d0579569f1420daadb395624c1220787600954d2091",
+      "exports": ["formatToolResult"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/mcp/tools/helpers.ts",
+      "source": "src/main/browser/mcp/tools/helpers.ts",
+      "digest": "f3be5ed26d660c4e276716272f1a713eb5dd84665e530bcccc5eb8950246ff10",
+      "exports": ["agentTabOpts", "requireTab", "resolveTabId"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/mcp/tools/screenshot.ts",
+      "source": "src/main/browser/mcp/tools/screenshot.ts",
+      "digest": "b4ad2b4cda4cc5eb8689cdb5d325c3f74656aad2439fadb76076867061bac4e3",
+      "exports": ["runScreenshotTool"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/mcp/tools/types.ts",
+      "source": "src/main/browser/mcp/tools/types.ts",
+      "digest": "96b2ad8256860ed563f2af62ec721ce75b8971331a01e1761ba5ae0026004f5c",
+      "exports": [],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/permissions.ts",
+      "source": "src/main/browser/permissions.ts",
+      "digest": "ba3fd69a3aacb60cd447310b68a5feee924a65a669fbc795feeccd82fc498317",
+      "exports": [
+        "installNavigationGuards",
+        "installSessionPermissions",
+        "isLocalPdfFileUrl",
+        "isNavigationUrlAllowed",
+        "isPdfViewerFrameUrl",
+        "openMicrophoneSettings"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/picker/pickerProtocol.ts",
+      "source": "src/main/browser/picker/pickerProtocol.ts",
+      "digest": "64e4388fcaffed69ecad3883597073977d50750087600185567d2e4b7a1cf252",
+      "exports": [
+        "PICKER_COMMIT_ORIGIN",
+        "PICKER_SCHEME",
+        "installPickerProtocolHandler",
+        "onPickerCommit",
+        "registerPickerProtocolScheme"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/picker/pickerScript.ts",
+      "source": "src/main/browser/picker/pickerScript.ts",
+      "digest": "056b75cac00838124c32ed990f88b25dade4876ae99e4e49f7d54274c83c542d",
+      "exports": ["buildPickerScript"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/browser/userAgent.ts",
+      "source": "src/main/browser/userAgent.ts",
+      "digest": "49c191ddf622dbe3913f1bf95729178f0d42be6cfeb736b2989fe8a1d4c106c0",
+      "exports": ["buildBrowserUserAgent"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/ComputerUseActivityTracker.ts",
+      "source": "src/main/computer-use/ComputerUseActivityTracker.ts",
+      "digest": "224997aea1d7a0242d6d3fb9ff2060a4abc256cbb0d09a37fef2d8c7aa65eced",
+      "exports": ["ComputerUseActivityTracker"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/ComputerUseDesktopOverlay.ts",
+      "source": "src/main/computer-use/ComputerUseDesktopOverlay.ts",
+      "digest": "36ff80aa652dd28b4afd51942790d0974ddea50737f02fcd442a9601c669c9f7",
+      "exports": ["COMPUTER_USE_OVERLAY_RELEASE_DELAY_MS", "ComputerUseDesktopOverlay"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/ComputerUseOverlayHtml.ts",
+      "source": "src/main/computer-use/ComputerUseOverlayHtml.ts",
+      "digest": "e311ec261b5c5b75fbf138063a13c2745e2c855e0504dc16b394e7c665346721",
+      "exports": [
+        "COMPUTER_USE_BADGE_BACKGROUND",
+        "COMPUTER_USE_OVERLAY_TITLE",
+        "OVERLAY_EXIT_URL",
+        "TAKEOVER_OVERLAY_URL",
+        "createBadgeOverlayUrl"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/adminCommand.ts",
+      "source": "src/main/computer-use/adminCommand.ts",
+      "digest": "68960ed4e3356d586286c73ad1aaa177475366b03872f3df484058b551f02e97",
+      "exports": [
+        "buildAdminPromptArgs",
+        "buildInstallerShellCommand",
+        "mapInstallerFailure",
+        "quoteAppleScriptString",
+        "quoteShellArgument",
+        "readAdminPromptExitCode"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/index.ts",
+      "source": "src/main/computer-use/index.ts",
+      "digest": "8d7be1942f9fdc0dca7afcf22ef1649cb2ad6027c2e761ed249b66e4cf5977a1",
+      "exports": [
+        "ComputerUseDesktopOverlay",
+        "LockedComputerUseAdmin",
+        "resolveLockedComputerUseResourcesDir"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/computer-use/lockedUseAdmin.ts",
+      "source": "src/main/computer-use/lockedUseAdmin.ts",
+      "digest": "4c72ff90d0af5e48c7b28f03a72e02e7fbc4dd4a20456a65bb92dfcb09b93908",
+      "exports": [
+        "LOCKED_USE_INSTALLER_NAME",
+        "LOCKED_USE_RESOURCES_DIR_NAME",
+        "LockedComputerUseAdmin",
+        "defaultAdminPromptRunner",
+        "resolveLockedComputerUseResourcesDir"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppAdmission.ts",
+      "source": "src/main/desktopAppAdmission.ts",
+      "digest": "eceeaa1a9075c1afe2fd958fedcbdb000e5f65d6738abc13fb84f8ab777ed884",
+      "exports": ["admitDesktopStartup"],
+      "status": "partial",
+      "proofs": ["managed"]
+    },
+    {
+      "id": "shell:src/main/desktopAppBackendHost.ts",
+      "source": "src/main/desktopAppBackendHost.ts",
+      "digest": "651a52a496e879deb9d6af42e29b663dd8d68ea0386a57185ff48b9c5b000fea",
+      "exports": ["createDesktopBackendHost"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppHostServices.ts",
+      "source": "src/main/desktopAppHostServices.ts",
+      "digest": "a3e270ba333598a6dfd82da91fd2eb4ec4006a7e0289929d26316a22dccc289a",
+      "exports": ["createDesktopHostServices"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppIpc.ts",
+      "source": "src/main/desktopAppIpc.ts",
+      "digest": "2d59dfd6f743830b7e157c726d82382160d9de97f46f3e60e583480e61ead390",
+      "exports": ["registerDesktopIpc"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppLifecycle.ts",
+      "source": "src/main/desktopAppLifecycle.ts",
+      "digest": "5729163ab8d64806861037bbbf81597d19fb8f5b03dc638c3f88a36d613fb63b",
+      "exports": [
+        "createDesktopTray",
+        "publishDesktopOwnerServices",
+        "registerDesktopAppLifecycle"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppReady.ts",
+      "source": "src/main/desktopAppReady.ts",
+      "digest": "0d00a398727c4b41436aa1ec255c314be21f0e16eef54dd867a70e9d0698bbc6",
+      "exports": ["startDesktopApp"],
+      "status": "partial",
+      "proofs": ["managed"]
+    },
+    {
+      "id": "shell:src/main/desktopAppShell.ts",
+      "source": "src/main/desktopAppShell.ts",
+      "digest": "9202b8cb20743a1d2b32c88357975c0b458a0b55fdf80ebb0f2e44cbeea33331",
+      "exports": [
+        "applyThreadActivity",
+        "handleSharedSettingsChanged",
+        "prepareDesktopNativeShell",
+        "resetThreadActivity",
+        "resolveDesktopResourceDirs",
+        "setComputerUseThreads",
+        "updatePowerSaveBlocker"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppState.ts",
+      "source": "src/main/desktopAppState.ts",
+      "digest": "7c63e8871ccdd17030f28ea1eaed40543fb98f347ed3d49f930df9f0dc213854",
+      "exports": [
+        "PENDING_THREAD_COMMAND_LIMIT",
+        "WINDOW_CHROME_HEIGHT",
+        "baseDirOverride",
+        "channel",
+        "defaultElectronUserDataDir",
+        "desktopApp",
+        "isDev",
+        "posthogEnableDev",
+        "posthogEnabled",
+        "posthogHost",
+        "posthogKey",
+        "preserveLegacySafeStorageIdentity",
+        "requireBackendStateStore",
+        "requirePoracodePaths",
+        "telemetryHardDisabled"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopAppWindows.ts",
+      "source": "src/main/desktopAppWindows.ts",
+      "digest": "8102f2db20b7c5c8329ebf33b7eeaf69b670f1c62df2d95703ec54a729db33b9",
+      "exports": [
+        "createQuickComposerLifecycleHost",
+        "createSideChatAppWindow",
+        "createThreadAppWindow",
+        "ensureMainWindow",
+        "ensureReadyMainWindowForDesktopAction",
+        "extractBrowserToWindow",
+        "finishQuickComposerDismiss",
+        "flushPendingThreadCommands",
+        "flushTrayThreadOpen",
+        "focusBrowserExtractWindow",
+        "injectBrowserToMain",
+        "notifyMainWindowReady",
+        "openThreadFromTray",
+        "quickComposerWindowFor",
+        "syncRendererWindowPresence",
+        "toggleQuickComposerWindow"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopCliRegistration.ts",
+      "source": "src/main/desktopCliRegistration.ts",
+      "digest": "fdffffc077221884e9822bedcfdba05be1b8ddd6397b0716fe4f35b5478bb5d9",
+      "exports": [
+        "DESKTOP_CLI_REGISTRATION_VERSION",
+        "registerPosixDesktopCli",
+        "shouldRegisterPosixDesktopCli"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopCliShell.ts",
+      "source": "src/main/desktopCliShell.ts",
+      "digest": "0cfe8d83279039d01618fb529cb0192aab32446a99081a2fdc8f5f9fa90e3af0",
+      "exports": ["registerPosixDesktopCliForShell"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/desktopPromotionProgress.ts",
+      "source": "src/main/desktopPromotionProgress.ts",
+      "digest": "a1797cca3dd23827a53ac0f140491b18da7299a81b03cef0b5e2fb1aabbcc371",
+      "exports": ["PROMOTION_PROGRESS_THRESHOLD_BYTES", "openDesktopPromotionProgress"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/diagnostics/appMetricsSample.ts",
+      "source": "src/main/diagnostics/appMetricsSample.ts",
+      "digest": "62b15c55cfed23c803224a840961a50a789f9fc3ccc2b401ba7e8c5993dc25ab",
+      "exports": ["sampleElectronAppMetrics"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/diagnostics/mainEvent.ts",
+      "source": "src/main/diagnostics/mainEvent.ts",
+      "digest": "9b82feb6aa8dbf524aac91e6d3420d195d0606600e1b3fc2cbb1c3ecbbe0bd03",
+      "exports": ["prepareMainSentryEvent"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/diagnostics/nativeCrash.ts",
+      "source": "src/main/diagnostics/nativeCrash.ts",
+      "digest": "96261b43522e5254ee550f92a0a02e027dd4e36919c795ae5e6ddfef4145e437",
+      "exports": ["classifyNativeCrashEvent"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/diagnostics/processGone.ts",
+      "source": "src/main/diagnostics/processGone.ts",
+      "digest": "665a132d7ea92dcbf0f7b266d3de2e4ea65112951ce2eef3edffa8110cd166b7",
+      "exports": ["classifyRendererProcessGone"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/diagnostics/sentry.ts",
+      "source": "src/main/diagnostics/sentry.ts",
+      "digest": "1e1901cb5882280db1790a4d0ea4786105e8b95df239f33d6fd61739397e1e60",
+      "exports": ["captureMainException", "initializeMainSentry", "isSentryConfigured"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/AgentVisionService.ts",
+      "source": "src/main/hostServices/AgentVisionService.ts",
+      "digest": "553e9b873bfaed84001bc4a254bb0ed2debc809bf23b6dcb784def94d3cc3514",
+      "exports": ["AgentVisionService"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/RemoteBrowserGateway.ts",
+      "source": "src/main/hostServices/RemoteBrowserGateway.ts",
+      "digest": "359e980a04858996f5d984abb8e0a456416cf6cc29ef3e0e73bdb141d38da313",
+      "exports": ["RemoteBrowserGateway"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/StreamableHttpMcpIngress.ts",
+      "source": "src/main/hostServices/StreamableHttpMcpIngress.ts",
+      "digest": "07908d43e9c871bec34b4627ced0506ca949181f57d876eb384bda4283aa1b0f",
+      "exports": ["StreamableHttpMcpIngress"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/composeHostServices.ts",
+      "source": "src/main/hostServices/composeHostServices.ts",
+      "digest": "afae63ad73d23264b95cb07b2343c292bcee0987e6116f50e85c3010640e1c9a",
+      "exports": ["composeHostServices"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/discoverProjectIcon.ts",
+      "source": "src/main/hostServices/discoverProjectIcon.ts",
+      "digest": "a5f3ec7de2c9b8b43ef0f2d07d109aba00b0c9eb06a571d19d72aa945b736f8b",
+      "exports": [
+        "detectProjectIconFile",
+        "isReadableImageFile",
+        "listProjectIconFiles",
+        "pickDirectoryIconFile",
+        "resolveContainedFile",
+        "scanProjectIconCandidates"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/hostServices/publishToolInputSchema.ts",
+      "source": "src/main/hostServices/publishToolInputSchema.ts",
+      "digest": "b128c4a6da8de36b4242c2769885070f458ff6e889fe7bdaa430a8036c48704e",
+      "exports": ["isJsonRecord", "publishToolInputSchema"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/i18n/promotionMessages.generated.ts",
+      "source": "src/main/i18n/promotionMessages.generated.ts",
+      "digest": "eaa58e492dda4ceca18f14f25806435b03a8f0f7bd64e2d8066d45b97cb4b953",
+      "exports": ["PROMOTION_PROGRESS_MESSAGES"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/i18n/promotionProgressLocale.ts",
+      "source": "src/main/i18n/promotionProgressLocale.ts",
+      "digest": "3b743f096697d2a1c652f9d740ae21533408cb29e61c6ded699d62f8654a5e1f",
+      "exports": [
+        "PROMOTION_SETTINGS_READ_MAX_BYTES",
+        "promotionProgressStringsFor",
+        "readSavedLocaleSetting",
+        "resolvePromotionProgressStrings"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/ipc/localHandlers.ts",
+      "source": "src/main/ipc/localHandlers.ts",
+      "digest": "50006e530b7ea848110cad18600bd65e60a06199865c62e5580406113ea46f22",
+      "exports": ["createLocalIpcHandlers", "showAddFilesDialog"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/ipc/registerHandlers.ts",
+      "source": "src/main/ipc/registerHandlers.ts",
+      "digest": "506c16de2a49bae228a6d1445bcd57a9b2fa8cf461616b9217042a87951cdd67",
+      "exports": ["registerIpcHandlers"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/keybindingsApply.ts",
+      "source": "src/main/keybindingsApply.ts",
+      "digest": "202de03c20018ded311b1139f420b4d980fee4b2333c11812eee62bd57b2277e",
+      "exports": ["applyKeybindingsWrite"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/keybindingsFile.ts",
+      "source": "src/main/keybindingsFile.ts",
+      "digest": "dd721dd56ec5d757e7876c709c580cf6ff36b54e728f8f8e44530d75fb96a596",
+      "exports": ["readKeybindingsFile", "writeKeybindingsFile"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/linuxDesktopEnv.ts",
+      "source": "src/main/linuxDesktopEnv.ts",
+      "digest": "fc8ba79ab7e1785e72d584c730c5fc6ba8ca837456c80b134122a091e25724eb",
+      "exports": ["configureLinuxDesktopSwitches", "isHyprlandOrOmarchySession"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/macAppPathMigration.ts",
+      "source": "src/main/macAppPathMigration.ts",
+      "digest": "6a0fc70be7dd5786d87385df6884b8de5e52cf8ac9bf1c934d0d38fa762d1b6b",
+      "exports": ["repairLegacyMacAppPath"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/macDockIcon.ts",
+      "source": "src/main/macDockIcon.ts",
+      "digest": "a517e735839158711b70b9b1d5431c32cbee8719faa039a55a94617e43c083e6",
+      "exports": ["refreshMacDockIcon"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/main.ts",
+      "source": "src/main/main.ts",
+      "digest": "45dffb97947811d2100ec4984ecd3fcc4d24408ada6b33958b214bf385a81eb0",
+      "exports": [],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/mockKeychain.ts",
+      "source": "src/main/mockKeychain.ts",
+      "digest": "0ea9bb30bde5b8abed0fc38cdc038d694c73c5bd595d8f8ae4b11cf08af154ef",
+      "exports": ["shouldUseMockKeychain"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/osNotifications.ts",
+      "source": "src/main/osNotifications.ts",
+      "digest": "910ff92da35e27898b8bed87219123968a1edb312e961c9bd8a4475ce3bcdef5",
+      "exports": ["showOsNotification", "showUserNotificationFallback"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/preload.ts",
+      "source": "src/main/preload.ts",
+      "digest": "4c60a44edc67957a7e6ed6168134929cb8385f85f0260bc0b8f538112efa0352",
+      "exports": [],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/processStdio.ts",
+      "source": "src/main/processStdio.ts",
+      "digest": "85323552e869678c8e95a39819684fda10a1d62867860fb6609f0a3eeb2edce8",
+      "exports": ["installProcessStdioErrorHandlers"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/projectDirectory.ts",
+      "source": "src/main/projectDirectory.ts",
+      "digest": "9bc008574a83648f58baab6aaea6d249795ba49699d18e680ced1e67f43b761b",
+      "exports": ["createProjectDirectory", "describeMkdirError"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/projectIconDetect.ts",
+      "source": "src/main/projectIconDetect.ts",
+      "digest": "0aa5b4c9d269242131bf8c55bddef0c335a55591072260b237fd2edc80c87ef3",
+      "exports": ["detectProjectIconFile", "listProjectIconFiles"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/quickComposerShortcut.ts",
+      "source": "src/main/quickComposerShortcut.ts",
+      "digest": "93b138c40671f91722901c1d8aff3e2b2cba728ab14f647f523b9a372692b600",
+      "exports": [
+        "QuickComposerShortcutManager",
+        "QuickComposerShortcutUnavailableError",
+        "resolveQuickComposerAccelerators"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/remote/loopbackCertificatePin.ts",
+      "source": "src/main/remote/loopbackCertificatePin.ts",
+      "digest": "4fbf32db1b47bfdae087538eb3e4d2fcc50644ac35b4f37f53375fdd3c9e462f",
+      "exports": ["installLoopbackCertificatePin", "isLoopbackCertificateHostname"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/remote/managedLoopbackCertificatePin.ts",
+      "source": "src/main/remote/managedLoopbackCertificatePin.ts",
+      "digest": "7805519e76cff364f88c8b8cc6377aee89cc92fa8ddb25074b3864d67602f732",
+      "exports": ["installManagedLoopbackCertificatePin"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/remote/remoteCertificatePins.ts",
+      "source": "src/main/remote/remoteCertificatePins.ts",
+      "digest": "2e7243036aa98b6c802ae188af453f78b213a91eb11d43fd37781af68d6285ef",
+      "exports": [
+        "chromiumCertificateVerdict",
+        "hasRemoteCertificatePin",
+        "hasRemoteCertificatePinForHost",
+        "matchesRemoteCertificatePin",
+        "recordChromiumCertificateVerdict",
+        "registerRemoteCertificatePin",
+        "removeRemoteCertificatePin"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/remoteHttp/RemoteHttpBridgeSupervisor.ts",
+      "source": "src/main/remoteHttp/RemoteHttpBridgeSupervisor.ts",
+      "digest": "71135c23686ca6e451c829ba018335f66ffb19fa318e217fa43db4d487aa87aa",
+      "exports": ["RemoteHttpBridgeSupervisor"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/remoteHttp/RemoteHttpBridgeSupervisorSupport.ts",
+      "source": "src/main/remoteHttp/RemoteHttpBridgeSupervisorSupport.ts",
+      "digest": "bd3b37df4b47b60cf5aafcdbd48e5fcde62c1485d5173765efe9446cb90e06a5",
+      "exports": [
+        "EMPTY_STATS",
+        "SPAWN_TIMEOUT_MS",
+        "STATS_QUERY_TIMEOUT_MS",
+        "clearTimer",
+        "unrefTimer"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/remoteHttp/registerRemoteHttpBridgeIpc.ts",
+      "source": "src/main/remoteHttp/registerRemoteHttpBridgeIpc.ts",
+      "digest": "912c0b28191c38bf9f61190ae2d1a95a26e1e5f74dc2180cd737bb231d420e15",
+      "exports": ["registerRemoteHttpBridgeIpc"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/remoteHttp/remoteHttpBridgeTestHarness.ts",
+      "source": "src/main/remoteHttp/remoteHttpBridgeTestHarness.ts",
+      "digest": "db6a2d627b414ed4c48c82b5b79e7d595325003d9e1975b5ebb3e229d4e2c8d2",
+      "exports": [
+        "createInMemoryBridgePortPair",
+        "createQueuedCloningBridgePortPair",
+        "payloadOf",
+        "sha256Bytes",
+        "spawnHostdRemoteHttpBridge",
+        "startLoopbackHttpServer",
+        "toClientPort",
+        "toWorkerPort"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/safeStorageHealth.ts",
+      "source": "src/main/safeStorageHealth.ts",
+      "digest": "b397f6c24ff152fa9e354d00ba23b3ebe3687a5702bbf27dea6ce2dd7eecca33",
+      "exports": [
+        "SAFE_STORAGE_LATCH_WARNING",
+        "reprobeSafeStorageHealth",
+        "resetSafeStorageHealthForTests",
+        "safeStorageHealth"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/singleInstanceRefusal.ts",
+      "source": "src/main/singleInstanceRefusal.ts",
+      "digest": "999d52acb2c1c318efc39c063a2d4f4b303d6d2dbf42709027a6f4d053c6243c",
+      "exports": [
+        "describeSingleInstanceRefusal",
+        "isProcessAlive",
+        "parseSingletonLockTarget",
+        "readSingletonLockTarget",
+        "reportSingleInstanceRefusal"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/sleepInhibitor.ts",
+      "source": "src/main/sleepInhibitor.ts",
+      "digest": "3186732a060df6d8de7d565d3c40240f113182cf9dd5be2ab5e22015e2689071",
+      "exports": ["createScreenLockInhibitor", "createSleepInhibitor"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/sleepPolicy.ts",
+      "source": "src/main/sleepPolicy.ts",
+      "digest": "d60a7772c2cf37abc7220f29b4631dda5626f22cf1af2a76386e8a99d3e42276",
+      "exports": ["shouldPreventScreenLock", "shouldPreventSystemSleep"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/standaloneAttachMode.ts",
+      "source": "src/main/standaloneAttachMode.ts",
+      "digest": "df6b6a21d65692fa44f13750ef460b88fec78a07d95d32246de4a108bc9cec4b",
+      "exports": ["startStandaloneAttachMode"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/startupFailureDialog.ts",
+      "source": "src/main/startupFailureDialog.ts",
+      "digest": "538d1cebf81056f7add9f2311d967126cd6aeaf0de0d330b2fea6a0c4aafa23b",
+      "exports": [
+        "applyStartupFailureChoice",
+        "describeStartupFailureDialog",
+        "handleStartupFailure",
+        "shouldShowStartupFailureDialog",
+        "showStartupFailureDialog"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/startupSettings.ts",
+      "source": "src/main/startupSettings.ts",
+      "digest": "bb96ce498cc3bce49d4cbdb61fb82d58aaf05e34ecfd69a56a08d15980579898",
+      "exports": [
+        "WINDOWS_STARTUP_ARGUMENT",
+        "isWindowsStartupLaunch",
+        "shouldStartMinimized",
+        "syncWindowsStartupRegistration"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/testing/smokeNativeControls.ts",
+      "source": "src/main/testing/smokeNativeControls.ts",
+      "digest": "62a62b2929a37b36b77dc8f168eea0c75285c130e55d9b3e5eac7c04e3a68e25",
+      "exports": ["installSmokeNativePreload", "registerSmokeNativeControls"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/tray.ts",
+      "source": "src/main/tray.ts",
+      "digest": "c7f50cf0afddf910024b3e30da3894fa77b5f3dad24d3c617d4b704f93ec3963",
+      "exports": ["createTray", "resolveTrayIconPath"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/updates/autoUpdater.ts",
+      "source": "src/main/updates/autoUpdater.ts",
+      "digest": "0082a749bb2f32bd704d28c2c578717336eaae4401ece96c555f17a0de9baeaf",
+      "exports": ["createAutoUpdaterController"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/updates/updateDownload.ts",
+      "source": "src/main/updates/updateDownload.ts",
+      "digest": "9c444793a5094321f5696264cc397d3b0a770c404b7006ce712493ae7be6b1ab",
+      "exports": [
+        "UPDATE_DOWNLOAD_FIRST_PROGRESS_STALL_MS",
+        "UPDATE_DOWNLOAD_PROGRESS_STALL_MS",
+        "UpdateDownloadStallError",
+        "createDownloadStallWatch",
+        "createUpdaterCancellationToken",
+        "downloadUpdateWithStallFallback"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/updates/updateErrorPolicy.ts",
+      "source": "src/main/updates/updateErrorPolicy.ts",
+      "digest": "588fb18422b8bcf2a762f254260c4d760bfd633e7f68e7feb6d971e5991aadd5",
+      "exports": ["UpdateDiagnosticError", "buildUpdateDiagnosticTags", "classifyUpdateFailure"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/UsageLoginCookieMirror.ts",
+      "source": "src/main/usageLogin/UsageLoginCookieMirror.ts",
+      "digest": "49807ad8ae95742e0e2f2e54949e5737b8f60fc796961eb78b40222b8245711a",
+      "exports": ["startUsageLoginCookieMirror"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/UsageLoginManager.ts",
+      "source": "src/main/usageLogin/UsageLoginManager.ts",
+      "digest": "8663de5d3e6724e6d5162ea08130fc4e3deb395cf4808388a4c784954cb1a221",
+      "exports": ["UsageLoginManager"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/aiStudioBalance.ts",
+      "source": "src/main/usageLogin/aiStudioBalance.ts",
+      "digest": "17f3f95e92f8afe439dd15fece4b31e512de2b0761aff8e7ff6c5dd1758a68bd",
+      "exports": [
+        "billingUrl",
+        "parseAiStudioCents",
+        "parseAiStudioGcpCents",
+        "readAiStudioBalance"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/fetchHttpClient.ts",
+      "source": "src/main/usageLogin/fetchHttpClient.ts",
+      "digest": "d8f3690327ed265508a8e6f112ff43d49b148f10eeb25e4fb35b654f93e362bf",
+      "exports": ["fetchHttpClient"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/openCodeLoginProbe.ts",
+      "source": "src/main/usageLogin/openCodeLoginProbe.ts",
+      "digest": "dc7eddeba838db7b8d9f7302fee41cf40ee858cdcae13345db860c6443d23972",
+      "exports": ["isOpenCodeLoginCookieLive"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/providerLoginConfigs.ts",
+      "source": "src/main/usageLogin/providerLoginConfigs.ts",
+      "digest": "af391704c82f2f79db4f6ef766efc200ef725c968a15490aac66532e9963b350",
+      "exports": [
+        "PROVIDER_CONFIGS",
+        "USAGE_PROVIDER_BY_ID",
+        "cookieLoginTargets",
+        "usageProviderLabel"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/qoderLoginProbe.ts",
+      "source": "src/main/usageLogin/qoderLoginProbe.ts",
+      "digest": "80f5df2535a739f2c1fb2b03486b644aa3a6a791593bd0b03cb4ab876437add3",
+      "exports": ["isQoderLoginCookieLive"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/reloadBalance.ts",
+      "source": "src/main/usageLogin/reloadBalance.ts",
+      "digest": "2b11651b2f5f15e63105abe8218efc5351d7818549d6d7e8d77f411560953a0e",
+      "exports": ["reloadBalance"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/usageLogin/visibleBalance.ts",
+      "source": "src/main/usageLogin/visibleBalance.ts",
+      "digest": "fbcad104925561daaace1b63386617667e98963362b7118e34ed27f32b3d58ad",
+      "exports": ["accountTag", "observeVisibleBalances"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/userDataPath.ts",
+      "source": "src/main/userDataPath.ts",
+      "digest": "fcd4d0da03b7acfba4f3e192eb16d51251de21a54bb334018d62360787389ac8",
+      "exports": ["resolveElectronUserDataPath"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/createMainWindow.ts",
+      "source": "src/main/window/createMainWindow.ts",
+      "digest": "fd0ec1fb99de95910537f330f6a0da86bf2d39b77f63288d1fb1c3638047e136",
+      "exports": ["createMainWindow", "saveWindowBounds"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/createQuickComposerWindow.ts",
+      "source": "src/main/window/createQuickComposerWindow.ts",
+      "digest": "dd157b149a9a5d0912d16606d01c7c24728dc74f7e399f28b3f9b39ca87a05bf",
+      "exports": [
+        "QUICK_COMPOSER_HEIGHT",
+        "QUICK_COMPOSER_WIDTH",
+        "createQuickComposerWindow",
+        "isQuickComposerBoundsVisible",
+        "positionQuickComposerWindow",
+        "resolveQuickComposerBounds",
+        "showQuickComposerWindow"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/deferredDevTools.ts",
+      "source": "src/main/window/deferredDevTools.ts",
+      "digest": "d0c7538ca1b553f10f8ff2a5cad26ca9a570ab0c8dcc0bd8f9c0e0b59f45bbc5",
+      "exports": [
+        "DEFERRED_DEVTOOLS_TIMEOUT_MS",
+        "notifyRendererStartupReady",
+        "openDevToolsAfterStartup"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/loginLaunchWindow.ts",
+      "source": "src/main/window/loginLaunchWindow.ts",
+      "digest": "0770b9c07b5f2409bcfe8b079260788d8dabfab089b5bc453a77da9a2a49c5fd",
+      "exports": ["LOGIN_LAUNCH_WINDOW_DELAY_MS", "deferLoginLaunchWindow"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/mainRendererInvalidation.ts",
+      "source": "src/main/window/mainRendererInvalidation.ts",
+      "digest": "3dc6abde1fb2b0cb23fa51dfd231faf56683c26b49b3764e2ee37ebbcd610c6c",
+      "exports": ["installMainRendererInvalidation"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/mainWindowClose.ts",
+      "source": "src/main/window/mainWindowClose.ts",
+      "digest": "1e126fb52ccab56709c8fb93735848e9998d3fccd02ed4c3955aa8266bb1fa14",
+      "exports": ["createMainWindowCloseLifecycle"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/onceWindowReady.ts",
+      "source": "src/main/window/onceWindowReady.ts",
+      "digest": "b5ea80fbb4df7d3e534ccabc459912782200052c0506f8f4f48eb75c172b17a9",
+      "exports": ["onceWindowReady"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/quickComposerLifecycle.ts",
+      "source": "src/main/window/quickComposerLifecycle.ts",
+      "digest": "ddfefcd39c1364dcde0afe188e575ef636b80fb5a66825d82c9fd2f839120961",
+      "exports": [
+        "QUICK_COMPOSER_REQUEST_DISMISS_DELAY_MS",
+        "QUICK_COMPOSER_SUBMIT_DISMISS_DELAY_MS",
+        "QuickComposerLifecycle"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/quitUiConceal.ts",
+      "source": "src/main/window/quitUiConceal.ts",
+      "digest": "88992c0914c2641cec13bac8e92fa13f80222df80638fe92eb617fc8d8b0149b",
+      "exports": ["concealAppUiForQuit"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/showAndFocusWindow.ts",
+      "source": "src/main/window/showAndFocusWindow.ts",
+      "digest": "042e190008a83da39eb3215d4bba6314ef06c89e0db5174467d7658e99f25481",
+      "exports": ["keepWindowsHiddenForQuit", "showAndFocusWindow", "windowsKeptHiddenForQuit"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/sideChatOwnershipStorage.ts",
+      "source": "src/main/window/sideChatOwnershipStorage.ts",
+      "digest": "de5f82758dd78a32d6094489da0d3a5828889adbcb96e5f523e07ac31f0844f9",
+      "exports": ["createSideChatOwnershipStorage", "sideChatOwnershipSchema"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/sideChatWindows.ts",
+      "source": "src/main/window/sideChatWindows.ts",
+      "digest": "27d5a2a61c07fc1b3d75d1d18b4e234adad29f3dd08e8ac0bd5ecab33220a478",
+      "exports": ["getSideChatWindows", "isSideChatWindow", "registerSideChatWindowIpc"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/threadWindows.ts",
+      "source": "src/main/window/threadWindows.ts",
+      "digest": "6e9c3054a9b7afa76242798193c17bfebf1d3e13fa0beb98891baf71b6966258",
+      "exports": [
+        "findThreadWindow",
+        "getThreadWindows",
+        "isThreadWindow",
+        "registerThreadWindowIpc"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/windowChromeHeight.ts",
+      "source": "src/main/window/windowChromeHeight.ts",
+      "digest": "6389722318f4fdf626d89d06adbc7172563a57a3c0b84fac3f6200e4b597ece0",
+      "exports": ["DEFAULT_WINDOW_CHROME_HEIGHT"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/windowDrag.ts",
+      "source": "src/main/window/windowDrag.ts",
+      "digest": "c05e53a7450bd582d49a8d4cbb32aadcf3e42839cffc3c271647c2fe09482de4",
+      "exports": ["registerWindowDragIpc"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/windowGeometry.ts",
+      "source": "src/main/window/windowGeometry.ts",
+      "digest": "6f8c153c1db7e2f240849f09f2115327b82ff89042744026f58a7d54c7eca7cc",
+      "exports": ["MIN_VISIBLE_WINDOW_OVERLAP_PX", "rectOverlapsWorkArea"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/windowHardening.ts",
+      "source": "src/main/window/windowHardening.ts",
+      "digest": "9c1c13a37874775965de1495d8d2d88be0a9d1287399aac2c28a12e376129cf2",
+      "exports": [
+        "buildRendererAdditionalArguments",
+        "installAppNavigationGuards",
+        "installRendererReloadGuard",
+        "noteRendererWindowClose",
+        "requestTrackedRendererReload",
+        "setManagedMcpAppSandboxEndpoint"
+      ],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/window/windowMaterial.ts",
+      "source": "src/main/window/windowMaterial.ts",
+      "digest": "e7c0b710cbd1b15482fa39bd7ea9213c0abb2db717c6575cd5f76b8b3753eac7",
+      "exports": ["supportsNativeWindowMaterial", "syncNativeThemeForMaterial"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/windowsCameraAccess.ts",
+      "source": "src/main/windowsCameraAccess.ts",
+      "digest": "49babe82b91952bbae1c2947abb41b6e65ba595867933841964f79643346245b",
+      "exports": ["disableWindowsCameraAccess"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/windowsJobObject.ts",
+      "source": "src/main/windowsJobObject.ts",
+      "digest": "b849b1fc290ff054b0b964e368e1209671cf2c011573f817102c3d5cce3b1b60",
+      "exports": ["WindowsJobObjectManager"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shell:src/main/windowsNativeJobObject.ts",
+      "source": "src/main/windowsNativeJobObject.ts",
+      "digest": "f43c8ed07baa500f4a81227b52d4248449a2fd1d13131824e2966edc70c6988c",
+      "exports": ["NativeWindowsJobObjectManager", "createWindowsJobObjectOwner"],
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:browser.back",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:browser.focus-address-bar",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:browser.forward",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:browser.hard-reload",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:browser.reload",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:browser.tab.new",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:browser.toggle",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:changelog.open",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:chat.command.${command.id}",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:composer.cycle-effort",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:composer.cycle-permission",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:composer.new-line",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:composer.next-sent-message",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:composer.open-model-picker",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:composer.previous-sent-message",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:composer.send",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:composer.start-dictation",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:composer.toggle-fast",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:composer.toggle-work-plan",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:custom:${binding.command}:${binding.key ?? binding.mac ?? binding.windows ?? binding.linux ?? \"\"}",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:editor.close",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:editor.open",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:editor.save",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:editor.toggle-markdown-preview",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:files.open",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:files.toggle",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:find.open",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:git.open",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:git.submit-form",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:overlay.close",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:palette.open",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:pane.close",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:project.add",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:project.settings.open",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:quick-composer.toggle",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:script.${action.id}.run",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:settings.open",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:sidebar.toggle",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:tab.next",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:tab.previous",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:terminal.command.run",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:terminal.copy",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:terminal.paste",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:terminal.toggle",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.archive",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.new",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.new.panel",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.next",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.nextInWorkspace",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.previous",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.previousInWorkspace",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.recent.next",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.recent.previous",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.rename",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.search.open",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "shortcut:thread.star",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:AutomationsView",
+      "source": "src/renderer/views/AutomationsView",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:ExperimentView",
+      "source": "src/renderer/views/ExperimentView",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:FileEditorOverlay",
+      "source": "src/renderer/views/FileEditorOverlay",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:GitHubActionsView",
+      "source": "src/renderer/views/GitHubActionsView",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:GitReviewOverlay",
+      "source": "src/renderer/views/GitReviewOverlay",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:GlobalTerminalPanel",
+      "source": "src/renderer/views/GlobalTerminalPanel",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:HomeView",
+      "source": "src/renderer/views/HomeView.tsx",
+      "status": "partial",
+      "proofs": ["concurrent-projects"]
+    },
+    {
+      "id": "view:LoginTerminalOverlay",
+      "source": "src/renderer/views/LoginTerminalOverlay",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:MainView",
+      "source": "src/renderer/views/MainView",
+      "status": "partial",
+      "proofs": ["concurrent-projects"]
+    },
+    {
+      "id": "view:ProfileOverlay",
+      "source": "src/renderer/views/ProfileOverlay",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:ProjectSettingsOverlay",
+      "source": "src/renderer/views/ProjectSettingsOverlay",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:PullRequestsOverlay",
+      "source": "src/renderer/views/PullRequestsOverlay",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:PullRequestsView",
+      "source": "src/renderer/views/PullRequestsView",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:QuickComposerOverlay",
+      "source": "src/renderer/views/QuickComposerOverlay",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:SettingsOverlay",
+      "source": "src/renderer/views/SettingsOverlay",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "view:WelcomeOverlay",
+      "source": "src/renderer/views/WelcomeOverlay.tsx",
+      "status": "partial",
+      "proofs": ["concurrent-projects"]
+    },
+    {
+      "id": "view:WhatsNewOverlay",
+      "source": "src/renderer/views/WhatsNewOverlay.tsx",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:agent-vision-unwatch",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:agent-vision-watch",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:browser-input",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:browser-unwatch",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:browser-watch",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:cross-host-read-result",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:git-state-interests",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:ping",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:terminal-input",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:terminal-unwatch",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:terminal-watch",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:terminal-watch-baseline-ack",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-client:thread-item-interests",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-server:agent-vision-frame",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-server:browser-frame",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-server:browser-mirror-status",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-server:browser-state",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-server:cross-host-read-cancel",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-server:cross-host-read-request",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-server:desktop-event",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-server:event",
+      "status": "partial",
+      "proofs": ["concurrent-projects"]
+    },
+    {
+      "id": "ws-server:pong",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-server:ready",
+      "status": "verified",
+      "proofs": ["session"]
+    },
+    {
+      "id": "ws-server:resync-required",
+      "status": "verified",
+      "proofs": ["session"]
+    },
+    {
+      "id": "ws-server:terminal-output",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-server:terminal-watch-baseline-chunk",
+      "status": "planned",
+      "proofs": []
+    },
+    {
+      "id": "ws-server:terminal-watch-result",
+      "status": "planned",
+      "proofs": []
+    }
+  ]
+}

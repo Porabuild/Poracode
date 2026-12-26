@@ -1,0 +1,52 @@
+"""Integrity checks for the inventory and proof registry, independent of progress."""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import check_parity as parity
+
+
+class InventoryTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.features, cls.tests, cls.findings = parity.build()
+        cls.suites = {row["source"]:row for row in cls.tests["suites"]}
+        cls.inventory = {row["id"]:row for row in cls.features["features"]}
+
+    def test_inventory(self):
+        self.assertEqual(self.findings, [])
+        self.assertEqual(parity.read(parity.FEATURES), self.features)
+        self.assertEqual(parity.read(parity.TESTS), self.tests)
+        self.assertEqual(self.features["inventory"]["view"], 17)
+        self.assertEqual(self.features["inventory"]["component"], 27)
+        self.assertEqual(self.features["inventory"]["fixture"], 77)
+        self.assertEqual(self.features["inventory"]["certificate"], 2)
+        self.assertEqual(self.tests["inventory"]["renderer"], 1362)
+        self.assertEqual(self.tests["inventory"]["main"], 131)
+        self.assertEqual(self.tests["inventory"]["protocol"], 17)
+        self.assertTrue(all(row["cases"] for row in self.suites.values()))
+
+    def test_stale_reference_or_missing_check_is_rejected(self):
+        proof = parity.read(parity.EVIDENCE)["unicode"]
+        proof["suites"]["protocol/remote/v3/unicode-string-length.test.ts"]["digest"] = "stale"
+        with self.assertRaisesRegex(ValueError, "changed reference"):
+            parity.proof_index({"stale": proof}, self.inventory, self.suites)
+        proof["checks"] = ["packages/protocol/lengths_tests.blood#does not exist"]
+        with self.assertRaisesRegex(ValueError, "test anchor missing"):
+            parity.proof_index({"missing": proof}, self.inventory, self.suites)
+
+    def test_registration_is_not_feature_coverage(self):
+        features, tests = parity.proof_index({}, self.inventory, self.suites)
+        self.assertEqual(features, {})
+        self.assertEqual(tests, {})
+        for row in self.features["features"]:
+            if row["status"] == "verified":
+                self.assertTrue(row["proofs"])
+        for suite in self.suites.values():
+            if suite["status"] == "verified":
+                self.assertEqual(suite["verifiedCases"], len(suite["cases"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
