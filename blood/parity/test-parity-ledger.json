@@ -29466,9 +29466,11 @@
       "cases": [
         "pins the native settings fixture to PWA family, surface, defaults and edit semantics"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["model-visibility"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.test.ts",

@@ -79,7 +79,7 @@ test "only launch installed models, keep the prompt on rejection, and never redi
         model: "selected", prompt: "Quoted \"hello\"\n☃", effort: "high", mode: "plan"
     }
     assert !s.start_thread(draft)
-    s.providers.push(agent(std.json.Cursor.new("{\"kind\":\"custom\",\"label\":\"New\",\"installed\":true,\"capabilities\":{\"presentationMode\":\"gui\",\"models\":[{\"id\":\"selected\"}]}}"))?)
+    s.providers.push(agent(std.json.Cursor.new("{\"kind\":\"custom\",\"label\":\"New\",\"installed\":true,\"capabilities\":{\"presentationMode\":\"gui\",\"modes\":[\"plan\"],\"efforts\":[\"high\"],\"models\":[{\"id\":\"selected\"}]}}"))?)
     assert s.start_thread(draft)
     assert !s.start_thread(draft) && !s.send_prompt("again")
     let _ = s.take()

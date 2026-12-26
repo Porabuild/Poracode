@@ -100,6 +100,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             }
             replace_agents(mut s, move updates, kind == "wsl-agent-statuses")
             s.agent_seq = seq
+            s.refresh_picker()?
         }
         "agent-status-updated" => {
             let update = agent(event.field("status")?)?
@@ -113,6 +114,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
                 s.providers.push(move update)
             }
             s.agent_seq = seq
+            s.refresh_picker()?
         }
         "remote-git-summaries" => s.workspace.git_summaries = protocol.field_json(event, "summaries")?
         "thread-exited" | "thread-reset" => {

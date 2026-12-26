@@ -671,5 +671,26 @@
       "packages/state/chat_tests.blood#replay only the suffix",
       "packages/state/chat_tests.blood#selection while loading"
     ]
+  },
+  "model-visibility": {
+    "complete": true,
+    "features": ["fixture:client-model-visibility"],
+    "implementation": [
+      "packages/state/models.blood",
+      "packages/state/visibility.blood",
+      "packages/state/picker.blood"
+    ],
+    "checks": [
+      "packages/state/visibility_tests.blood#client-model-visibility:",
+      "packages/state/visibility_tests.blood#model effort, presentation",
+      "packages/state/visibility_tests.blood#picker excludes hidden"
+    ],
+    "inputHash": "aae8de24770cb5939b2e6637a60d416b7eb077dcdefc523f1b0fc8766952fd5e",
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.native.test.ts": {
+        "digest": "0bac401299255430491e4642167e73e16625c4124aa203a7e7e3ab65f7c2d1e9",
+        "cases": [1]
+      }
+    }
   }
 }

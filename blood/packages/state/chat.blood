@@ -11,6 +11,8 @@ pub struct Draft {
     pub project: str
     pub provider: str
     pub model: str
+    pub runtime: str = ""
+    pub environment: str = ""
     pub presentation: str
     pub prompt: str
     pub effort: str = ""
@@ -104,6 +106,7 @@ pub fn start_body(d: Draft, message_id: str) -> str fails { protocol.Rejection }
     if d.prompt.trim().is_empty() || d.project.is_empty() || d.provider.is_empty() || d.model.is_empty() ||
         (d.presentation != "terminal" && d.presentation != "gui") { fail .Invalid }
     let config = "{\"model\":${std.json.encode(d.model)}"
+    if !d.runtime.is_empty() { config.push(",\"runtimeVariant\":${std.json.encode(d.runtime)}") }
     if !d.effort.is_empty() { config.push(",\"effort\":${std.json.encode(d.effort)}") }
     if !d.mode.is_empty() { config.push(",\"mode\":${std.json.encode(d.mode)}") }
     config.push("}")
@@ -117,8 +120,13 @@ pub fn start_body(d: Draft, message_id: str) -> str fails { protocol.Rejection }
 pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
     if s.phase != .Live || s.sending || s.nonce.is_empty() || !s.permits("thread-command") { return false }
     let installed = for agent in s.providers {
-        if agent.kind == draft.provider && agent.installed && agent.models.contains(draft.model) &&
-            (agent.presentation == draft.presentation || agent.presentation.is_empty()) { break true }
+        if agent.kind != draft.provider || (!draft.environment.is_empty() && agent.environment != draft.environment) { continue }
+        let available = for surface in agent.surfaces {
+            if surface.installed && surface.presentation == draft.presentation && surface.runtime == draft.runtime &&
+                surface.supports(draft.model) && (draft.effort.is_empty() || surface.choices.any { m => m.ids.contains(draft.model) && m.efforts.contains(draft.effort) }) &&
+                (draft.mode.is_empty() || surface.modes.contains(draft.mode)) { break true }
+        } else { false }
+        if available { break true }
     } else { false }
     if !installed { return false }
     let id = s.identity("thread")

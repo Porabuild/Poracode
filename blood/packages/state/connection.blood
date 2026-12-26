@@ -25,6 +25,8 @@ pub struct Connection {
     priv frames: Vec<protocol.Request> = []
     priv frame_bytes: u64 = 0
     pub providers: Vec<Agent> = []
+    pub picker: Vec<Slot> = []
+    pub model_revision: u64 = 0
     pub timeline: Timeline = Timeline.new("", "")
     pub requests: Vec<protocol.RuntimeEvent> = []
     pub controls: Vec<ThreadControl> = []
@@ -263,9 +265,12 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
         }
         "websocket-ticket" => open_socket(mut s, data)?
         "agent-statuses" => {
-            if s.agent_seq <= s.active_seq { s.providers = agents(data)? }
+            if s.agent_seq <= s.active_seq { s.providers = agents(data)?; s.refresh_picker()? }
         }
-        "settings-read" | "settings-write" => s.settings = protocol.field_json(std.json.Cursor.new(data), "settings")?
+        "settings-read" | "settings-write" => {
+            s.settings = protocol.field_json(std.json.Cursor.new(data), "settings")?
+            s.refresh_picker()?
+        }
         "terminal-start" | "terminal-resize" | "terminal-close" => {
             if !std.json.Cursor.new(data).field("ok")?.as_bool()? { fail .Transport }
             if op == "terminal-start" {

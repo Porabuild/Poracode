@@ -599,8 +599,8 @@
     {
       "id": "fixture:client-model-visibility",
       "digest": "aae8de24770cb5939b2e6637a60d416b7eb077dcdefc523f1b0fc8766952fd5e",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["model-visibility"]
     },
     {
       "id": "fixture:client-news-feed",

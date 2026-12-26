@@ -9,27 +9,19 @@ pub struct Agent {
     pub auth: str
     pub environment: str
     pub presentation: str
-    pub models: Vec<str> = []
+    pub surfaces: Vec<RuntimeSurface> = []
     pub capabilities: str
     pub raw: str
 }
 
 pub fn agent(row: std.json.Cursor) -> Agent fails { std.json.Bad, protocol.Rejection } {
     let caps = row.field("capabilities")?
-    let models: Vec<str> = []
-    if caps.opt_field("models")? is .Some(list) {
-        let items = list
-        while items.next_elem()? is .Some(item) {
-            if models.len() >= 8192 { fail .Limit }
-            if item.kind()? is .Str { models.push(item.as_str()?) }
-            else { models.push(protocol.required(item, "id")?) }
-        }
-    }
+    let kind = protocol.required(row, "kind")?
     Agent {
-        kind: protocol.required(row, "kind")?, name: protocol.required(row, "label")?
+        kind: kind.clone(), name: protocol.required(row, "label")?
         installed: row.field("installed")?.as_bool()?, auth: row.str_or("authState", "unknown")?
         environment: row.str_or("envKind", "")?, presentation: caps.str_or("presentationMode", "")?
-        models: move models, capabilities: protocol.field_json(row, "capabilities")?
+        surfaces: surfaces(row, caps, kind)?, capabilities: protocol.field_json(row, "capabilities")?
         raw: std.text.from_utf8_slice(row.raw()?) ?? ""
     }
 }
