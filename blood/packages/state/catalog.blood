@@ -8,11 +8,16 @@ pub struct Agent {
     pub installed: bool
     pub auth: str
     pub environment: str
+    pub distro: str = ""
+    pub can_resume: bool = false
+    pub direct_input: bool = true
     pub presentation: str
     pub surfaces: Vec<RuntimeSurface> = []
     pub capabilities: str
     pub raw: str
 }
+
+pub fn Agent.identity(a: Agent) -> str { "${a.kind}|${a.environment}|${a.distro}" }
 
 pub fn agent(row: std.json.Cursor) -> Agent fails { std.json.Bad, protocol.Rejection } {
     let caps = row.field("capabilities")?
@@ -20,7 +25,9 @@ pub fn agent(row: std.json.Cursor) -> Agent fails { std.json.Bad, protocol.Rejec
     Agent {
         kind: kind.clone(), name: protocol.required(row, "label")?
         installed: row.field("installed")?.as_bool()?, auth: row.str_or("authState", "unknown")?
-        environment: row.str_or("envKind", "")?, presentation: caps.str_or("presentationMode", "")?
+        environment: row.str_or("envKind", "")?, presentation: caps.str_or("presentationMode", "terminal")?
+        distro: row.str_or("envDistro", "")?, can_resume: caps.bool_or("supportsResume", false)?
+        direct_input: caps.bool_or("supportsDirectInput", true)?
         surfaces: surfaces(row, caps, kind)?, capabilities: protocol.field_json(row, "capabilities")?
         raw: std.text.from_utf8_slice(row.raw()?) ?? ""
     }

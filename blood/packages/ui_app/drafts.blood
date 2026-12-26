@@ -115,7 +115,7 @@ pub fn Model.send(mut s: Model) {
         s.connection.start_thread(state.Draft {
             project: s.selected_project.clone(), provider: resolved.provider.clone()
             model: resolved.model.clone(), runtime: resolved.runtime.clone()
-            environment: resolved.environment.clone(), presentation: resolved.presentation.clone()
+            environment: resolved.environment.clone(), distro: resolved.distro.clone(), presentation: resolved.presentation.clone()
             prompt: text.clone(), mode: selection.mode.clone()
             effort: if selection.effort.is_empty() { resolved.effort.clone() } else { selection.effort.clone() }
         })

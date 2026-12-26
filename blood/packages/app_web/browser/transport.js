@@ -70,6 +70,7 @@ export function bridge(exports, handle, guard, reserve) {
           BigInt(req.serial),
           req.method === "WS",
           code,
+          BigInt(Math.floor(performance.now())),
           ptr,
           n,
         ),

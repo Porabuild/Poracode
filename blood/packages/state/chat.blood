@@ -1,18 +1,12 @@
 namespace state
 
-/// A snapshot may pass a WebSocket batch on the wire. Retain only events
-/// received during the active history read and apply the suffix above its cut.
-pub struct Deferred {
-    pub seq: u64
-    pub events: str
-}
-
 pub struct Draft {
     pub project: str
     pub provider: str
     pub model: str
     pub runtime: str = ""
     pub environment: str = ""
+    pub distro: str = ""
     pub presentation: str
     pub prompt: str
     pub effort: str = ""
@@ -31,8 +25,7 @@ pub fn Connection.read_thread(mut s: Connection, id: str) fails { protocol.Rejec
     s.history_read = s.next_id
     if s.timeline.thread != id { s.timeline = Timeline.new(id, s.nonce) }
     s.timeline.loading = true
-    s.backlog.clear()
-    s.backlog_bytes = 0
+    s.backlog.begin(id)
 }
 
 pub fn Connection.select_thread(mut s: Connection, id: str) fails { protocol.Rejection } {
@@ -41,7 +34,6 @@ pub fn Connection.select_thread(mut s: Connection, id: str) fails { protocol.Rej
         s.timeline = Timeline.new("", s.nonce)
         s.history_read = 0
         s.backlog.clear()
-        s.backlog_bytes = 0
         s.follow("")?
         return
     }
@@ -54,17 +46,22 @@ pub fn Connection.publish_history(mut s: Connection, serial: u64, data: str)
     if s.history_read != serial { return }
     let next = history(data, s.nonce)?
     if next.thread != s.timeline.thread { fail .Stale }
-    let cut = next.seq
-    for batch in s.backlog {
-        if batch.seq > cut {
-            next.batch(std.json.Cursor.new(batch.events))?
-            next.seq = batch.seq
-        }
+    let suffix = s.backlog.commit(next.thread, next.seq)
+    if suffix.stale { fail .Stale }
+    if suffix.lost {
+        // An evicted suffix cannot be declared converged. The read cut
+        // belongs only to the discarded candidate, never the active state.
+        s.history_read = 0
+        if s.socket != 0 { s.read_thread(next.thread)? }
+        return
+    }
+    for batch in suffix.frames {
+        next.batch(std.json.Cursor.new(batch.events))?
+        next.seq = batch.seq
     }
     s.timeline = move next
     s.refresh_control()
     s.backlog.clear()
-    s.backlog_bytes = 0
     s.history_read = 0
     s.revision += 1
 }
@@ -86,9 +83,11 @@ pub fn Connection.runtime_batch(mut s: Connection, id: str, seq: u64, events: st
     // of a single multi-thread envelope may share a thread id and sequence.
     if id != s.timeline.thread { return }
     if s.timeline.loading {
-        if s.backlog.len() >= 2048 || events.len() > 16777216 - s.backlog_bytes { fail .Limit }
-        s.backlog_bytes += events.len()
-        s.backlog.push(Deferred { seq, events: events.clone() })
+        let event = Deferred {
+            seq, events: if events.len() <= s.backlog.limits.bytes { events.clone() } else { "" }
+            bytes: events.len(), at_ms: s.backlog.clock
+        }
+        if !s.backlog.append(move event) { fail .Stale }
         return
     }
     if seq <= s.timeline.cut { return }
@@ -106,6 +105,10 @@ pub fn start_body(d: Draft, message_id: str) -> str fails { protocol.Rejection }
     if d.prompt.trim().is_empty() || d.project.is_empty() || d.provider.is_empty() || d.model.is_empty() ||
         (d.presentation != "terminal" && d.presentation != "gui") { fail .Invalid }
     let config = "{\"model\":${std.json.encode(d.model)}"
+    if d.environment == "wsl" {
+        if d.distro.is_empty() { fail .Invalid }
+        config.push(",\"executionEnvironment\":{\"kind\":\"wsl\",\"distro\":${std.json.encode(d.distro)}}")
+    }
     if !d.runtime.is_empty() { config.push(",\"runtimeVariant\":${std.json.encode(d.runtime)}") }
     if !d.effort.is_empty() { config.push(",\"effort\":${std.json.encode(d.effort)}") }
     if !d.mode.is_empty() { config.push(",\"mode\":${std.json.encode(d.mode)}") }
@@ -120,7 +123,7 @@ pub fn start_body(d: Draft, message_id: str) -> str fails { protocol.Rejection }
 pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
     if s.phase != .Live || s.sending || s.nonce.is_empty() || !s.permits("thread-command") { return false }
     let installed = for agent in s.providers {
-        if agent.kind != draft.provider || (!draft.environment.is_empty() && agent.environment != draft.environment) { continue }
+        if agent.kind != draft.provider || (!draft.environment.is_empty() && agent.environment != draft.environment) || agent.distro != draft.distro { continue }
         let available = for surface in agent.surfaces {
             if surface.installed && surface.presentation == draft.presentation && surface.runtime == draft.runtime &&
                 surface.supports(draft.model) && (draft.effort.is_empty() || surface.choices.any { m => m.ids.contains(draft.model) && m.efforts.contains(draft.effort) }) &&
@@ -140,7 +143,6 @@ pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
     if (try s.follow(id)).is_err() || (try s.enqueue("thread-command", body)).is_err() { return false }
     s.history_read = 0
     s.backlog.clear()
-    s.backlog_bytes = 0
     s.timeline = Timeline.new(id, s.nonce)
     s.sending_to = id.clone()
     s.starting = true

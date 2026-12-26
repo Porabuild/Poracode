@@ -6,8 +6,7 @@ pub struct ThreadControl {
     pub thread: str
     pub steer: Option<protocol.Staged> = .None
     pub steer_seq: u64 = 0
-    pub queue: Option<protocol.QueueState> = .None
-    pub queue_seq: u64 = 0
+    pub queue: Replacement<Option<protocol.QueueState>> = Replacement.new<Option<protocol.QueueState>>()
     pub turn: str = ""
     pub outcome: str = ""
     pub turn_seq: u64 = 0
@@ -47,7 +46,9 @@ pub fn Connection.refresh_control(mut s: Connection) {
     for control in s.controls {
         if control.thread != s.timeline.thread { continue }
         if control.steer_seq > 0 { s.timeline.pending_steer = control.steer.clone() }
-        if control.queue_seq > s.timeline.cut { s.timeline.followups = control.queue.clone() }
+        if control.queue.newer(s.timeline.thread, s.timeline.cut) && control.queue.value is .Some(queue) {
+            s.timeline.followups = queue.clone()
+        }
         if control.turn_seq > 0 {
             s.timeline.open_turn = control.turn.clone()
             s.timeline.turn_state = control.outcome.clone()

@@ -102,7 +102,7 @@ priv fn worker(window: u64, watch: transport_native.Observer, inbox: std.sync.Ch
 
 priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native.Watch,
     inbox: std.sync.Channel<protocol.Request>, out: std.sync.Channel<Delivery>) -> u8
-    needs { ui.WindowHost, transport_native.Network } {
+    needs { ui.WindowHost, transport_native.Network, std.sys.Clock } {
     let scene = ui.Scene.open<ui_app.Msg>(1024, 1440.0, 900.0)
     defer scene.close()
     hero.scene.reserve_motion(mut scene)
@@ -112,6 +112,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
             if reply.epoch == 0 { return 1 }
+            model.connection.advance(std.sys.Clock.now() / 1000000)
             let _ = model.connection.receive(reply.epoch, reply.serial, reply.socket, reply.status, reply.data, reply.pin)
             model.reconcile()
             scene.invalidate()

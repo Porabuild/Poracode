@@ -1,0 +1,138 @@
+namespace state
+
+/// Arrival times and the commit clock share the shell's monotonic clock.
+/// Revoking any part of an incremental suffix makes the whole read unsafe.
+@derive(Copy)
+pub struct Limits {
+    pub count: u64 = 2048
+    pub bytes: u64 = 16777216
+    pub age_ms: u64 = 30000
+}
+
+pub struct Deferred {
+    pub seq: u64
+    pub events: str
+    pub bytes: u64
+    pub at_ms: u64
+}
+
+pub struct Replay {
+    pub stale: bool = false
+    pub lost: bool
+    pub released: bool = true
+    pub frames: Vec<Deferred> = []
+}
+
+pub struct Recovery {
+    pub limits: Limits = Limits {}
+    pub bytes: u64 = 0
+    pub lost: bool = false
+    pub clock: u64 = 0
+    priv frames: Vec<Deferred> = []
+    priv start: u64 = 0
+    priv owner: str = ""
+}
+
+pub fn Recovery.advance(mut r: Recovery, ms: u64) {
+    r.clock = std.num.max(r.clock, ms)
+}
+
+pub fn Recovery.clear(mut r: Recovery) {
+    r.owner = ""
+    r.frames.clear()
+    r.start = 0
+    r.lost = false
+    r.bytes = 0
+}
+
+pub fn Recovery.begin(mut r: Recovery, owner: str) {
+    r.clear()
+    r.owner = owner.clone()
+}
+
+pub fn Recovery.append(mut r: Recovery, move event: Deferred) -> bool {
+    if r.owner.is_empty() { return false }
+    r.advance(event.at_ms)
+    if event.bytes > r.limits.bytes || r.limits.count == 0 {
+        r.frames.clear()
+        r.start = 0
+        r.bytes = 0
+        r.lost = true
+        return true
+    }
+    while r.start < r.frames.len() {
+        let head = r.frames[r.start]
+        if r.frames.len() - r.start < r.limits.count && r.bytes <= r.limits.bytes - event.bytes &&
+            r.clock.saturating_sub(head.at_ms) <= r.limits.age_ms { break }
+        r.bytes -= head.bytes
+        r.frames[r.start].events = ""
+        r.start += 1
+        r.lost = true
+    }
+    // Amortize front removal. Evicted text is always released immediately.
+    if r.start > 0 && r.start >= r.frames.len() - r.start {
+        let i = r.start
+        while i < r.frames.len() {
+            r.frames.swap(i - r.start, i)
+            i += 1
+        }
+        r.frames.truncate(r.frames.len() - r.start)
+        r.start = 0
+    }
+    r.bytes += event.bytes
+    r.frames.push(move event)
+    true
+}
+
+pub fn Recovery.sequences(r: Recovery) -> Vec<u64> {
+    let seqs: Vec<u64> = []
+    for i in r.start..r.frames.len() { seqs.push(r.frames[i].seq) }
+    move seqs
+}
+
+pub fn Recovery.commit(mut r: Recovery, owner: str, cut: u64) -> Replay {
+    if owner != r.owner || owner.is_empty() {
+        return Replay { stale: true, lost: r.lost, released: r.frames.len() == r.start }
+    }
+    let frames = std.mem.replace(mut r.frames, [])
+    let skip = r.start
+    let lost = r.lost
+    let expired = Set.new<u64>()
+    for i in skip..frames.len() {
+        if r.clock.saturating_sub(frames[i].at_ms) > r.limits.age_ms { let _ = expired.insert(frames[i].seq) }
+    }
+    r.clear()
+    let pos = 0u64
+    frames.retain { frame =>
+        pos += 1
+        pos > skip && frame.seq > cut && !expired.contains(frame.seq)
+    }
+    Replay { lost: lost || !expired.is_empty(), frames: move frames }
+}
+
+/// A later full replacement supersedes the older one without a gap. Equal
+/// sequences retain the last arrival for that exact owning target.
+pub struct Replacement<T> {
+    pub sequence: Option<u64> = .None
+    pub target: str = ""
+    pub value: Option<T> = .None
+}
+
+pub fn Replacement.record<T>(mut slot: Replacement<T>, target: str, seq: u64, move value: T) {
+    if slot.sequence is .Some(previous) { if seq < previous { return } }
+    slot.target = target.clone()
+    slot.sequence = .Some(seq)
+    slot.value = .Some(move value)
+}
+
+pub fn Replacement.newer<T>(slot: Replacement<T>, target: str, cut: u64) -> bool {
+    slot.target == target && slot.sequence is .Some(seq) && seq > cut
+}
+
+pub fn Replacement.reset<T>(mut slot: Replacement<T>) {
+    slot.value = .None
+    slot.sequence = .None
+    slot.target = ""
+}
+
+pub fn Replacement.new<T>() -> Replacement<T> { Replacement {} }

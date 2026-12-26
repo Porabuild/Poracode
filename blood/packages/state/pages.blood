@@ -110,6 +110,7 @@ pub fn Connection.accept_threads(mut s: Connection, data: str) fails { protocol.
         s.workspace.index_threads()
         s.workspace.runtime_summaries = std.mem.replace(mut pages.runtime, "")
         s.workspace.git_summaries = std.mem.replace(mut pages.git, "")
+        if !s.workspace.git_summaries.is_empty() { s.workspace.summaries = protocol.summaries(std.json.Cursor.new(s.workspace.git_summaries))? }
         s.revision += 1
     }
     s.continue_pages()?

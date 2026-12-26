@@ -1,0 +1,201 @@
+namespace state
+
+priv fn replay_fixture() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    read_case("replay-git-state-parity-tape")?
+}
+
+test "replayable-state-events: sequenced envelopes, exit discrimination, empty status lists and canonical defaults" {
+    let text = provide { std.sys.Host } { read_case("replayable-state-events")? }
+    let events = std.json.Cursor.new(text).field("events")?
+    let names = ["thread-reset", "thread-exited", "thread-exited", "agent-status-updated",
+        "windows-agent-statuses", "wsl-agent-statuses", "remote-git-summaries", "remote-git-state"]
+    let s = Connection.new()
+    s.socket = 1
+    s.phase = .Live
+    let n = 0u64
+    while events.next_elem()? is .Some(entry) {
+        let event = entry.field("event")?
+        let kind = protocol.required(event, "type")?
+        assert kind == names[n] && protocol.replayable_event(kind)
+        n += 1
+        let body = protocol.field_json(entry, "event")?
+        let message = "{\"type\":\"event\",\"seq\":$n,\"event\":$body}"
+        s.message(0, 1, message)?
+        assert s.cursor == n && s.phase == .Live
+        assert same_json(std.json.Cursor.new(message).field("event")?, body)?
+        if n == 2 { assert protocol.exit_code(event)? == .Some(0) }
+        if n == 3 { assert protocol.exit_code(event)?.is_none() }
+        if n == 4 {
+            let value = s.providers[0]
+            assert value.can_resume && value.direct_input
+            assert value.surfaces[0].input == "server" && value.presentation == "gui"
+        }
+        if n == 6 { assert s.wsl_loaded && !(s.providers.any { provider => provider.environment == "wsl" }) }
+    }
+    assert n == 8 && s.workspace.git.revision == 9
+}
+
+test "reject malformed lifecycle, agent identity, negative summary counts and nonpositive Git revisions" {
+    for data in [
+        "{\"type\":\"thread-reset\",\"threadId\":\"\"}",
+        "{\"type\":\"thread-exited\",\"threadId\":\"t\",\"exitCode\":1.5}",
+        "{\"type\":\"agent-status-updated\",\"status\":{\"kind\":\"generic\",\"label\":\"\",\"installed\":true}}",
+        "{\"type\":\"remote-git-summaries\",\"summaries\":{\"t\":{\"isRepo\":true,\"branch\":\"main\",\"totalInsertions\":-1}}}",
+        "{\"type\":\"remote-git-state\",\"patch\":{\"revision\":0}}"
+    ] {
+        let s = Connection.new()
+        let result: Option<bool> = try s.apply(std.json.Cursor.new(data), 1)
+        assert result.is_none() && s.cursor == 0
+    }
+}
+
+test "exact environment and distro identity in incremental statuses and explicit replacement of loaded empty lists" {
+    let text = provide { std.sys.Host } { replay_fixture()? }
+    let agent_data = std.json.Cursor.new(text).field("agentStatus")?
+    assert agent_data.field("identityFormula")?.decode<Vec<str>>()? == ["kind", "envKind", "envDistro"]
+    let s = Connection.new()
+    let never = agent_data.field("neverLoaded")?
+    assert s.native_loaded == never.field("windows")?.as_bool()? && !s.native_loaded
+    assert s.wsl_loaded == never.field("wsl")?.as_bool()? && !s.wsl_loaded
+    let events = agent_data.field("events")?
+    let updated: Vec<str> = []
+    let native: Vec<str> = []
+    let wsl: Vec<str> = []
+    let provider = ""
+    let i = 0u64
+    while events.next_elem()? is .Some(step) {
+        let event = fixture_event(step)?
+        let expected = step.field("expected")?
+        assert s.apply(event, step.field("message")?.field("seq")?.as_u64()?)?
+        let kind = protocol.required(event, "type")?
+        if kind == "agent-status-updated" {
+            updated.clear()
+            for item in s.providers {
+                if provider.is_empty() { provider = item.kind.clone() }
+                assert item.kind == provider
+                updated.push(item.identity())
+            }
+        } else if kind == "windows-agent-statuses" {
+            native.clear()
+            for row in s.providers { if row.environment != "wsl" { native.push(row.identity()) } }
+        } else {
+            wsl.clear()
+            for row in s.providers { if row.environment == "wsl" { wsl.push(row.identity()) } }
+        }
+        assert updated == expected.field("updated")?.decode<Vec<str>>()?
+        assert native == expected.field("windows")?.decode<Vec<str>>()?
+        assert wsl == expected.field("wsl")?.decode<Vec<str>>()?
+        assert s.native_loaded == expected.field("loaded")?.field("windows")?.as_bool()?
+        assert s.wsl_loaded == expected.field("loaded")?.field("wsl")?.as_bool()?
+        i += 1
+    }
+    assert i == 8 && s.native_loaded && s.wsl_loaded && s.providers.is_empty()
+    assert updated == ["$provider|posix|", "$provider|windows|", "$provider|wsl|Ubuntu", "$provider|wsl|Debian"]
+}
+
+test "WS sequencing keeps duplicates, gaps, ready and out-of-band traffic from advancing replay" {
+    let text = provide { std.sys.Host } { replay_fixture()? }
+    let manifest = provide { std.sys.Host } { std.sys.Fs.read_text("../protocol/remote/v3/generated/manifest.json")? }
+    let seq = std.json.Cursor.new(text).field("sequencing")?
+    let types = seq.field("outOfBandTypes")?.decode<Vec<str>>()?
+    let names = std.json.Cursor.new(manifest).field("webSocket")?.field("outOfBandMessages")?.decode<Vec<str>>()?
+    types.sort()
+    names.sort()
+    assert types == names
+    for name in types { assert protocol.out_of_band(name) && protocol.server_message(name) }
+    let messages = seq.field("messages")?
+    let cursor = 0u64
+    let n = 0u64
+    while messages.next_elem()? is .Some(entry) {
+        let message = entry.field("message")?
+        let kind = protocol.required(message, "type")?
+        let expected = entry.field("expected")?
+        let decision = protocol.sequence(message, cursor)?
+        let label = match decision.disposition {
+            .Ready => "ready"
+            .Applied => "applied"
+            .Duplicate => "duplicate"
+            .Gap => "gap"
+            .Authoritative => "authoritative-resync"
+            .OutOfBand => "out-of-band"
+        }
+        if kind == "event" { let _ = fixture_event(entry)? }
+        assert types.contains(kind) == (decision.disposition == .OutOfBand)
+        assert label == expected.field("disposition")?.as_str()?
+        cursor = decision.next
+        assert cursor == expected.field("cursor")?.as_u64()?
+        n += 1
+    }
+    assert cursor == 5 && n == 14
+}
+
+test "lifecycle resets only the target, preserves exit transcripts and refreshes the watched terminal baseline" {
+    let source = provide { std.sys.Host } { replay_fixture()? }
+    let entries = std.json.Cursor.new(source).field("lifecycle")?.field("transitions")?
+    let names: Vec<str> = []
+    let ids: Vec<str> = []
+    let exits: Vec<Option<i64>> = []
+    let hints: Vec<str> = []
+    while entries.next_elem()? is .Some(entry) {
+        let event = fixture_event(entry)?
+        let id = protocol.required(event, "threadId")?
+        let kind = protocol.required(event, "type")?
+        let snapshot = entry.field("before")?
+        let result = entry.field("expectedAfter")?
+        names.push(kind.clone())
+        if kind == "thread-reset" { ids.push(id.clone()) } else { exits.push(protocol.exit_code(event)?) }
+        hints.append_move(entry.field("assertions")?.decode<Vec<str>>()?)
+        for key in ["thread-target","thread-other"] {
+            let before = snapshot.field(key)?
+            let after = result.field(key)?
+            let s = provide { std.sys.Host } { paired()? }
+            let _ = s.take()
+            s.phase = .Live
+            s.timeline = Timeline.new(key, "")
+            let text = before.field("transcript")?.as_str()?
+            s.timeline.append(Item { id: "one", kind: "assistant_message", status: "completed", text: text.clone() })?
+            if before.opt_str("pendingSteerId")? is .Some(steer) {
+                s.timeline.pending_steer = .Some(protocol.Staged { id: steer.clone(), prompt: "", at: 0.0, parts: [] })
+            }
+            if before.field("terminalWatchIntent")?.as_bool()? {
+                let base = before.field("terminalBaseline")?
+                let tape = Tape.open(key, "")
+                tape.generation = base.field("generation")?.as_str()?
+                tape.cursor = base.field("outputLength")?.as_u64()?
+                tape.ready = true
+                s.terminals.push(move tape)
+            }
+            assert s.apply(event, entry.field("message")?.field("seq")?.as_u64()?)?
+            let content = if s.timeline.items.is_empty() { "" } else { s.timeline.items[0].text.clone() }
+            assert content == after.field("transcript")?.as_str()?
+            if s.timeline.pending_steer is .Some(active) {
+                assert active.id == after.field("pendingSteerId")?.as_str()?
+            } else { assert after.field("pendingSteerId")?.kind()? is .Null }
+            assert !s.terminals.is_empty() == after.field("terminalWatchIntent")?.as_bool()?
+            if id != key {
+                assert before.decode<std.json.Value>()?.encode() == after.decode<std.json.Value>()?.encode()
+            }
+            if !s.terminals.is_empty() {
+                let target = after.field("terminalBaseline")?
+                if id == key && kind == "thread-reset" {
+                    assert !s.terminals[0].ready && s.terminals[0].cursor == 0
+                    let .Some(watch) = s.take() else { assert false; return }
+                    assert protocol.watch_request(watch.body)?.id == key
+                    let frame = protocol.TerminalFrame {
+                        id: key.clone(), watch: s.terminals[0].watch.clone(), baseline: true
+                        generation: target.field("generation")?.as_str()?, cols: 120, rows: 30
+                    }
+                    assert s.terminals[0].apply(move frame) == .Replace
+                }
+                assert s.terminals[0].generation == target.field("generation")?.as_str()?
+                assert s.terminals[0].cursor == target.field("outputLength")?.as_u64()?
+            }
+        }
+    }
+    assert names == ["thread-reset","thread-reset","thread-exited","thread-exited"]
+    assert ids == ["thread-target","thread-other"]
+    assert exits.len() == 2 && exits[0] == .Some(17) && exits[1].is_none()
+    for hint in ["clear-only-thread-target","preserve-transcript-on-exit","clear-pending-steer-on-exit","preserve-terminal-watch-intent-with-fresh-baseline"] {
+        assert hints.contains(hint)
+    }
+}

@@ -194,8 +194,8 @@
     {
       "id": "component:composer",
       "source": "src/renderer/components/composer",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["ui-chat"]
     },
     {
       "id": "component:crew",
@@ -230,8 +230,8 @@
     {
       "id": "component:layout",
       "source": "src/renderer/components/layout",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["ui-chat"]
     },
     {
       "id": "component:machineScope",
@@ -254,8 +254,8 @@
     {
       "id": "component:mobileComposer",
       "source": "src/renderer/components/mobileComposer",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["ui-chat"]
     },
     {
       "id": "component:newsLine",
@@ -290,8 +290,8 @@
     {
       "id": "component:providers",
       "source": "src/renderer/components/providers",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["ui-chat"]
     },
     {
       "id": "component:repositories",
@@ -326,8 +326,8 @@
     {
       "id": "component:thread",
       "source": "src/renderer/components/thread",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["ui-chat"]
     },
     {
       "id": "component:ui",
@@ -428,8 +428,8 @@
     },
     {
       "id": "event:agent-status-updated",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["state-events"]
     },
     {
       "id": "event:remote-forge-activity",
@@ -438,13 +438,13 @@
     },
     {
       "id": "event:remote-git-state",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["git-replay"]
     },
     {
       "id": "event:remote-git-summaries",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["git-replay"]
     },
     {
       "id": "event:remote-projects-changed",
@@ -453,8 +453,8 @@
     },
     {
       "id": "event:remote-threads-changed",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["catalog-pages"]
     },
     {
       "id": "event:remote-user-notification",
@@ -528,13 +528,13 @@
     },
     {
       "id": "event:windows-agent-statuses",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["state-events"]
     },
     {
       "id": "event:wsl-agent-statuses",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["state-events"]
     },
     {
       "id": "fixture:advanced-operations",
@@ -551,8 +551,8 @@
     {
       "id": "fixture:bounded-recovery-tape",
       "digest": "80789aaa1bb6132eb7a01c109c370e1de2fafdb7c04a24972093f0f6e2d6664f",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["recovery"]
     },
     {
       "id": "fixture:browser-mirror",
@@ -689,8 +689,8 @@
     {
       "id": "fixture:git-state-stream",
       "digest": "d81c0e48dad3c1dbc69a0743da6e897dfa5d75c9b3206c1c624a2e011dceca0b",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["git-stream"]
     },
     {
       "id": "fixture:image-ref",
@@ -797,14 +797,14 @@
     {
       "id": "fixture:replay-git-state-parity-tape",
       "digest": "6103577ba6e607e1c7f2448b3570326b9958c7c9f0a89d30fc879cd93e5a1357",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["git-replay"]
     },
     {
       "id": "fixture:replayable-state-events",
       "digest": "157a414679af63f4aaa41654bf3abbd7eb7acdd6ba13b6abc332ae41e9c3d266",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["state-events"]
     },
     {
       "id": "fixture:rich-activity-categories",
@@ -1597,8 +1597,8 @@
       "id": "http:project-list",
       "method": "GET",
       "path": "/api/projects",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["catalog-pages"]
     },
     {
       "id": "http:project-notes-read",
@@ -1842,8 +1842,8 @@
       "id": "http:thread-list",
       "method": "GET",
       "path": "/api/threads",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["catalog-pages"]
     },
     {
       "id": "http:thread-runtime-command",

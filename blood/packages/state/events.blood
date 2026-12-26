@@ -64,8 +64,8 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
                 s.controls[i].steer_seq = seq
             } else {
                 let raw = event.field("queue")?
-                s.controls[i].queue = if raw.kind()? is .Null { .None } else { .Some(protocol.queue_state(raw)?) }
-                s.controls[i].queue_seq = seq
+                let next: Option<protocol.QueueState> = if raw.kind()? is .Null { .None } else { .Some(protocol.queue_state(raw)?) }
+                s.controls[i].queue.record(id, seq, move next)
             }
             if id == s.timeline.thread { s.refresh_control() }
         }
@@ -110,6 +110,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
                 updates.push(agent(item)?)
             }
             replace_agents(mut s, move updates, kind == "wsl-agent-statuses")
+            if kind == "wsl-agent-statuses" { s.wsl_loaded = true } else { s.native_loaded = true }
             s.agent_seq = seq
             s.refresh_picker()?
         }
@@ -117,7 +118,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             let update = agent(event.field("status")?)?
             let found: Option<u64> = for i in 0..s.providers.len() {
                 let current = s.providers[i]
-                if current.kind == update.kind && current.environment == update.environment { break Option.Some(i) }
+                if current.kind == update.kind && current.environment == update.environment && current.distro == update.distro { break Option.Some(i) }
             } else { .None }
             if found is .Some(i) { s.providers[i] = move update }
             else {
@@ -127,15 +128,45 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             s.agent_seq = seq
             s.refresh_picker()?
         }
-        "remote-git-summaries" => s.workspace.git_summaries = protocol.field_json(event, "summaries")?
+        "remote-git-summaries" => {
+            s.workspace.summaries = protocol.summaries(event.field("summaries")?)?
+            s.workspace.git_summaries = protocol.field_json(event, "summaries")?
+            s.thread_seq = seq
+        }
+        "remote-git-state" => { let _ = s.workspace.git.patch(event.field("patch")?)? }
+        "thread-scrollback-resync" | "thread-stream-generation" => {
+            let id = protocol.required(event, "threadId")?
+            if kind == "thread-stream-generation" {
+                let _ = protocol.required(event, "generation")?
+                let _ = event.field("fromCursor")?.as_u64()?
+            }
+            if (s.terminals.any { pane => pane.id == id }) { s.watch_terminal(id, true)? }
+        }
         "thread-exited" | "thread-reset" => {
             let id = protocol.required(event, "threadId")?
+            if kind == "thread-exited" { let _ = protocol.exit_code(event)? }
+            s.thread_seq = seq
             s.requests.retain { prior => prior.thread != id }
             s.controls.retain { prior => prior.thread != id }
             if id == s.timeline.thread {
                 s.timeline.open_turn = ""
                 s.timeline.requests.clear()
-                if kind == "thread-reset" { s.read_thread(id)? }
+                s.timeline.pending_steer = .None
+                if kind == "thread-reset" {
+                    s.timeline = Timeline.new(id, s.nonce)
+                    s.read_thread(id)?
+                }
+            }
+            for i in 0..s.terminals.len() {
+                if s.terminals[i].id != id { continue }
+                if kind == "thread-reset" {
+                    s.terminals[i] = Tape.open(id, "")
+                    s.watch_terminal(id, true)?
+                } else {
+                    s.terminals[i].running = false
+                    s.terminals[i].input.stop(false)
+                }
+                break
             }
             for thread in mut s.workspace.threads {
                 if thread.id == id { thread.status = if kind == "thread-reset" { "idle" } else { "exited" } }

@@ -13,6 +13,7 @@ pub struct Slot {
 pub struct Selection {
     pub provider: str = ""
     pub environment: str = ""
+    pub distro: str = ""
     pub runtime: str = ""
     pub presentation: str = "gui"
     pub model: str = ""
@@ -26,6 +27,7 @@ pub fn Connection.selection(s: Connection, key: Slot) -> Option<Selection> {
     let surface = provider.surfaces[key.surface]
     let choice = surface.choices[key.choice]
     .Some(Selection {
+        distro: provider.distro.clone(),
         provider: provider.kind.clone(), environment: provider.environment.clone()
         presentation: surface.presentation.clone(), runtime: surface.runtime.clone()
         model: choice.id.clone(), effort: choice.preferred.clone()
@@ -38,7 +40,7 @@ pub fn Connection.resolve(s: Connection, selection: Selection) -> Option<Slot> {
         let agent = s.providers[slot.provider]
         let surface = agent.surfaces[slot.surface]
         if !selection.provider.is_empty() && (selection.provider != agent.kind ||
-                (!selection.environment.is_empty() && selection.environment != agent.environment) || selection.runtime != surface.runtime) { continue }
+                (!selection.environment.is_empty() && selection.environment != agent.environment) || selection.distro != agent.distro || selection.runtime != surface.runtime) { continue }
         if !selection.model.is_empty() && !surface.choices[slot.choice].ids.contains(selection.model) { continue }
         if selection.presentation == surface.presentation { return .Some(slot) }
         if candidate.is_none() && selection.provider.is_empty() { candidate = .Some(slot) }

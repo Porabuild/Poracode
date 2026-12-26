@@ -31,9 +31,13 @@
         "incremental: %s",
         "replacement: %s"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["recovery"],
+        "2": ["recovery"],
+        "3": ["recovery"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/browser-fixtures.test.ts",
@@ -108,9 +112,13 @@
         "validates summary and patch events inside contiguous sequenced envelopes",
         "enforces the 500-interest bound and exact variant constraints"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["git-stream"],
+        "2": ["git-stream"],
+        "3": ["git-stream"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/native-parity.test.ts",
@@ -212,9 +220,17 @@
         "uses the real bounded target policy and keeps review bundles explicit",
         "keeps the cursor on ready, duplicates, gaps, and all declared out-of-band messages"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["git-replay"],
+        "2": ["git-replay"],
+        "3": ["git-replay"],
+        "4": ["git-replay"],
+        "5": ["git-replay"],
+        "6": ["git-replay"],
+        "7": ["git-replay"]
+      },
+      "verifiedCases": 7,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/replayable-state-fixtures.test.ts",
@@ -226,9 +242,14 @@
         "materializes authoritative agent capability defaults",
         "rejects malformed lifecycle, agent, summary, and patch payloads"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["state-events"],
+        "2": ["state-events"],
+        "3": ["state-events"],
+        "4": ["state-events"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/rich-chat-fixtures.test.ts",

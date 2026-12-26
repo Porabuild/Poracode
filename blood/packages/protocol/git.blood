@@ -1,0 +1,135 @@
+namespace protocol
+
+pub struct Interest {
+    pub kind: str = "target"
+    pub project: str
+    pub path: str = ""
+    pub branch: str = ""
+    pub number: u64 = 0
+    pub details: Option<bool> = .None
+    pub review: Option<bool> = .None
+}
+
+pub fn interest(row: std.json.Cursor) -> Interest fails { std.json.Bad, Rejection } {
+    let pick = Interest { kind: required(row, "kind")?, project: required(row, "projectId")? }
+    match pick.kind {
+        "target" => {
+            pick.path = optional_name(row, "worktreePath")?
+            pick.branch = optional_name(row, "branch")?
+            if row.get_field("includePrDetails")? is .Some(value) { pick.details = .Some(value.as_bool()?) }
+        }
+        "pull-request" => {
+            pick.number = row.field("prNumber")?.as_u64()?
+            if pick.number == 0 { fail .Invalid }
+            pick.branch = optional_name(row, "branch")?
+            if row.get_field("includeReviewBundle")? is .Some(value) { pick.review = .Some(value.as_bool()?) }
+        }
+        "project-pull-requests" => ()
+        _ => fail .Invalid
+    }
+    move pick
+}
+
+pub fn interests(row: std.json.Cursor) -> Vec<Interest> fails { std.json.Bad, Rejection } {
+    if required(row, "type")? != "git-state-interests" { fail .Invalid }
+    let entries = row.field("interests")?
+    let result: Vec<Interest> = []
+    while entries.next_elem()? is .Some(value) {
+        if result.len() >= 500 { fail .Limit }
+        result.push(interest(value)?)
+    }
+    move result
+}
+
+pub fn Interest.encode(item: Interest) -> str fails { Rejection } {
+    if item.project.is_empty() { fail .Invalid }
+    let body = "{\"kind\":${std.json.encode(item.kind)},\"projectId\":${std.json.encode(item.project)}"
+    match item.kind {
+        "target" => {
+            if !item.path.is_empty() { body.push(",\"worktreePath\":${std.json.encode(item.path)}") }
+        }
+        "pull-request" => {
+            if item.number == 0 { fail .Invalid }
+            body.push(",\"prNumber\":${item.number}")
+        }
+        "project-pull-requests" => ()
+        _ => fail .Invalid
+    }
+    if !item.branch.is_empty() && item.kind != "project-pull-requests" { body.push(",\"branch\":${std.json.encode(item.branch)}") }
+    if item.kind == "target" && item.details is .Some(more) { body.push(",\"includePrDetails\":${std.json.encode(more)}") }
+    if item.kind == "pull-request" && item.review is .Some(detail) { body.push(",\"includeReviewBundle\":${std.json.encode(detail)}") }
+    body.push("}")
+    move body
+}
+
+pub fn interest_message(list: Vec<Interest>) -> str fails { Rejection } {
+    if list.len() > 500 { fail .Limit }
+    let body = "{\"type\":\"git-state-interests\",\"interests\":["
+    for i in 0..list.len() {
+        if i > 0 { body.push(",") }
+        body.push(list[i].encode()?)
+    }
+    body.push("]}")
+    move body
+}
+
+pub struct Summary {
+    pub repo: bool
+    pub branch: str
+    pub additions: u64
+    pub deletions: u64
+    pub ahead: u64
+    pub behind: u64
+    pub pr: str
+    pub raw: str
+}
+
+pub fn summary(row: std.json.Cursor) -> Summary fails { std.json.Bad, Rejection } {
+    let pr = row.field("pr")?
+    if !(pr.kind()? is .Null) {
+        let _ = pr.field("number")?.as_i64()?
+        let status = required(pr, "state")?
+        if status != "open" && status != "draft" && status != "merged" && status != "closed" { fail .Invalid }
+        let _ = pr.field("title")?.as_str()?
+        let _ = pr.field("url")?.as_str()?
+        let _ = pr.field("isDraft")?.as_bool()?
+        if pr.get_field("checksStatus")? is .Some(value) { let _ = value.as_str()? }
+        if pr.get_field("isInMergeQueue")? is .Some(value) { let _ = value.as_bool()? }
+    }
+    if row.get_field("remoteFetchProblem")? is .Some(problem) {
+        let _ = problem.field("remote")?.as_str()?
+        if !bounded_length(problem.field("message")?.as_str()?, 0, 1000) { fail .Limit }
+        let _ = problem.field("failedAt")?.as_str()?
+    }
+    Summary {
+        repo: row.field("isRepo")?.as_bool()?, branch: row.field("branch")?.as_str()?
+        additions: row.field("totalInsertions")?.as_u64()?, deletions: row.field("totalDeletions")?.as_u64()?
+        ahead: row.field("ahead")?.as_u64()?, behind: row.field("behind")?.as_u64()?
+        pr: field_json(row, "pr")?, raw: std.text.from_utf8_slice(row.raw()?) ?? ""
+    }
+}
+
+pub fn summaries(rows: std.json.Cursor) -> std.OrderedMap<str, Summary> fails { std.json.Bad, Rejection } {
+    let result = std.OrderedMap.new<str, Summary>()
+    let it = rows
+    while it.next_field()? is .Some(entry) {
+        if result.len() >= 250000 { fail .Limit }
+        result.insert(entry.key_str()?, summary(entry.value)?)
+    }
+    move result
+}
+
+pub struct ProjectRef {
+    pub host: str
+    pub project: str
+}
+
+/// Identity uses JS code-unit lengths to preserve keys across runtimes,
+/// including worktrees with supplementary Unicode characters.
+pub fn ProjectRef.key(ref: ProjectRef, kind: str, extra: str) -> str {
+    let host = ref.host
+    let project = ref.project
+    let key = "$kind\x00${utf16_len(host)}:$host\x00${utf16_len(project)}:$project"
+    if kind != "project" { key.push("\x00${utf16_len(extra)}:$extra") }
+    move key
+}

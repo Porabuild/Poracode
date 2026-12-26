@@ -13,6 +13,7 @@ pub struct Thread {
     pub project: str
     pub title: str
     pub provider: str
+    pub worktree: str = ""
     pub config: str = ""
     pub error: str = ""
     pub done: bool = false
@@ -32,7 +33,8 @@ pub struct Workspace {
     pub projects: Vec<Project> = []
     pub threads: Vec<Thread> = []
     pub runtime_summaries: str = ""
-    pub git_state: str = ""
+    pub git: GitState = GitState {}
+    pub summaries: std.OrderedMap<str, protocol.Summary> = std.OrderedMap.new<str, protocol.Summary>()
     pub git_summaries: str = ""
     pub workspaces: str = ""
     pub updated: str = ""
@@ -53,7 +55,7 @@ pub fn thread(row: std.json.Cursor) -> Thread fails { std.json.Bad, protocol.Rej
         id: protocol.required(row, "id")?, project: row.str_or("projectId", "")?
         title: row.str_or("title", "")?, provider: row.str_or("agentKind", "")?
         done: row.bool_or("done", false)?, archived: row.bool_or("archived", false)?, starred: row.bool_or("starred", false)?
-        config: protocol.field_json(row, "config")?, error: row.str_or("errorMessage", "")?
+        worktree: row.str_or("worktreePath", "")?, config: protocol.field_json(row, "config")?, error: row.str_or("errorMessage", "")?
         presentation: row.str_or("presentationMode", "")?, status: row.str_or("status", "")?
         attention: row.str_or("attention", "")?, updated: row.str_or("updatedAt", "")?
         raw: std.text.from_utf8_slice(row.raw()?) ?? ""
@@ -70,9 +72,11 @@ pub fn snapshot(data: str) -> Workspace fails { std.json.Bad, protocol.Rejection
         seq: row.field("snapshotSeq")?.as_u64()?, origin: row.str_or("snapshotEpoch", "")?
         updated: protocol.required(row, "updatedAt")?
         runtime_summaries: protocol.field_json(row, "runtimeSummariesByThread")?
-        git_state: protocol.field_json(row, "gitState")?, git_summaries: protocol.field_json(row, "gitSummariesByThread")?
+        git_summaries: protocol.field_json(row, "gitSummariesByThread")?
         workspaces: protocol.field_json(row, "workspaces")?
     }
+    if row.opt_field("gitState")? is .Some(state) { candidate.git = git_snapshot(state)? }
+    if row.opt_field("gitSummariesByThread")? is .Some(summaries) { candidate.summaries = protocol.summaries(summaries)? }
     candidate.index_threads()
     move candidate
 }

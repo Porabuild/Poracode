@@ -27,6 +27,8 @@ pub struct Connection {
     pub active_terminal: str = ""
     priv frames: Vec<protocol.Request> = []
     priv frame_bytes: u64 = 0
+    pub native_loaded: bool = false
+    pub wsl_loaded: bool = false
     pub providers: Vec<Agent> = []
     pub picker: Vec<Slot> = []
     pub model_revision: u64 = 0
@@ -39,8 +41,7 @@ pub struct Connection {
     pub sending: bool = false
     pub send_failed: bool = false
     priv history_read: u64 = 0
-    priv backlog: Vec<Deferred> = []
-    priv backlog_bytes: u64 = 0
+    priv backlog: Recovery = Recovery {}
     pub settings: str = ""
     pub mutating: bool = false
     pub last_status: u64 = 0
@@ -60,6 +61,10 @@ pub struct Connection {
     priv deferred_recovery: Option<bool> = .None
     priv replay_through: u64 = 0
     priv recovering: bool = false
+}
+
+pub fn Connection.advance(mut s: Connection, now_ms: u64) {
+    s.backlog.advance(now_ms)
 }
 
 pub fn Connection.start(mut s: Connection, move link: protocol.Pairing, device: str)
@@ -204,6 +209,7 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             if s.history_read == serial {
                 s.timeline.loading = false
                 s.timeline.last_error = "history"
+                s.backlog.clear()
                 s.history_read = 0
             }
             return
@@ -272,7 +278,12 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
         "project-list" => s.accept_projects(data)?
         "websocket-ticket" => open_socket(mut s, data)?
         "agent-statuses" => {
-            if s.agent_seq <= s.active_seq { s.providers = agents(data)?; s.refresh_picker()? }
+            if s.agent_seq <= s.active_seq {
+                s.providers = agents(data)?
+                s.native_loaded = true
+                s.wsl_loaded = true
+                s.refresh_picker()?
+            }
         }
         "settings-read" | "settings-write" => {
             s.settings = protocol.field_json(std.json.Cursor.new(data), "settings")?
@@ -348,7 +359,7 @@ pub fn Connection.message(mut s: Connection, epoch: u64, serial: u64, data: str)
     if epoch != s.epoch || serial == 0 || serial != s.socket { fail .Stale }
     let row = std.json.Cursor.new(data)
     let kind = protocol.required(row, "type")?
-    if !protocol.server_message(kind) { fail .Invalid }
+    let decision = protocol.sequence(row, s.cursor)?
     match kind {
         "ready" => {
             let head = row.field("seq")?.as_u64()?
@@ -367,9 +378,9 @@ pub fn Connection.message(mut s: Connection, epoch: u64, serial: u64, data: str)
             s.reconnect(true)?
         }
         "event" => {
-            let seq = row.field("seq")?.as_u64()?
-            if seq <= s.cursor { return }
-            if seq - s.cursor != 1 || !protocol.replayable_event(protocol.required(row.field("event")?, "type")?) {
+            if decision.disposition == .Duplicate { return }
+            let seq = decision.next
+            if decision.disposition == .Gap || !protocol.replayable_event(protocol.required(row.field("event")?, "type")?) {
                 s.reconnect(true)?
                 return
             }

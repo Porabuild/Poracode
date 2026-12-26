@@ -1,0 +1,173 @@
+namespace state
+
+priv fn same_json(row: std.json.Cursor, text: str) -> bool fails { std.json.Bad } {
+    row.decode<std.json.Value>()?.encode() == std.json.Value.parse(text)?.encode()
+}
+
+priv fn fixture_event(entry: std.json.Cursor) -> std.json.Cursor fails { std.json.Bad, protocol.Rejection } {
+    let message = entry.field("message")?
+    if protocol.required(message, "type")? != "event" || message.field("seq")?.as_u64()? == 0 { fail .Invalid }
+    let event = message.field("event")?
+    if !protocol.replayable_event(protocol.required(event, "type")?) { fail .Invalid }
+    event
+}
+
+test "git-state-stream: exact target and PR shapes, contiguous event routing and invalid interest boundaries" {
+    let data = provide { std.sys.Host } { read_case("git-state-stream")? }
+    let root = std.json.Cursor.new(data)
+    let input = root.field("client")?
+    let parsed = protocol.interests(input)?
+    assert parsed.len() == 3 && parsed[0].kind == "target" && parsed[1].kind == "pull-request" && parsed[2].kind == "project-pull-requests"
+    for i in 0..3u64 { assert same_json(input.field("interests")?.index(i)?, parsed[i].encode()?)? }
+    assert same_json(input, protocol.interest_message(parsed)?)?
+    let s = Connection.new()
+    s.socket = 1
+    s.cursor = 40
+    s.phase = .Live
+    let events = root.field("server")?
+    let count = 0u64
+    while events.next_elem()? is .Some(message) {
+        let wire = std.text.from_utf8_slice(message.raw()?)?
+        assert s.accept(protocol.Request { epoch: 0, serial: 1, method: "WS", operation: "socket", path: "/ws", endpoint: "" }, 101, wire, "")
+        count += 1
+        assert s.cursor == 40 + count
+        let outer = message.field("event")?
+        if count == 1 {
+            assert outer.field("type")?.as_str()? == "remote-git-summaries"
+            let .Some(summary) = s.workspace.summaries.get_view("thread-1") else { assert false; return }
+            assert summary.repo && summary.additions == 12 && summary.deletions == 3 && summary.ahead == 1 && summary.behind == 0
+            assert same_json(outer.field("summaries")?.field("thread-1")?, summary.raw)?
+        } else {
+            assert outer.field("type")?.as_str()? == "remote-git-state"
+            assert s.workspace.git.revision == outer.field("patch")?.field("revision")?.as_u64()?
+        }
+    }
+    assert count == 2 && s.phase == .Live
+    let targets: Vec<protocol.Interest> = []
+    for _i in 0..500 { targets.push(parsed[2].clone()) }
+    let full = protocol.interest_message(targets)?
+    assert protocol.interests(std.json.Cursor.new(full))?.len() == 500
+    targets.push(parsed[2].clone())
+    assert (try protocol.interest_message(targets)).is_err()
+    let extra = full.replace("{\"type\":\"git-state-interests\",\"interests\":[", "{\"type\":\"git-state-interests\",\"interests\":[${parsed[2].encode()?},")
+    let overflow: Option<Vec<protocol.Interest>> = try protocol.interests(std.json.Cursor.new(extra))
+    assert overflow.is_none()
+    for bad in ["{\"kind\":\"pull-request\",\"projectId\":\"p\",\"prNumber\":0}", "{\"kind\":\"target\",\"projectId\":\"\",\"worktreePath\":\"/repo\"}"] {
+        let invalid: Option<protocol.Interest> = try protocol.interest(std.json.Cursor.new(bad))
+        assert invalid.is_none()
+    }
+}
+
+priv fn assert_section(section: GitSection, expected: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let it = expected
+    let count = 0u64
+    while it.next_field()? is .Some(field) {
+        let .Some(value) = section.rows.get_view(field.key_str()?) else { return false }
+        if !same_json(field.value, value)? { return false }
+        count += 1
+    }
+    count == section.rows.len()
+}
+
+test "replay-git-state-parity-tape: exact UTF-16 keys, full replacements, deletion ordering and every revision" {
+    let text = provide { std.sys.Host } { read_case("replay-git-state-parity-tape")? }
+    let root = std.json.Cursor.new(text)
+    assert root.field("protocolVersion")?.as_u64()? == protocol.VERSION
+    assert root.field("versionBoundary")?.as_str()? == "fixture-only-additive"
+    let summaries = root.field("gitSummaries")?.field("events")?
+    let count = 0u64
+    let s = Connection.new()
+    while summaries.next_elem()? is .Some(step) {
+        let event = fixture_event(step)?
+        assert s.apply(event, step.field("message")?.field("seq")?.as_u64()?)?
+        let ids = s.workspace.summaries.keys()
+        let expected = step.field("expectedThreadIds")?.decode<Vec<str>>()?
+        ids.sort()
+        expected.sort()
+        assert ids == expected
+        if count == 1 { assert ids.is_empty() }
+        count += 1
+    }
+    assert count == 3 && s.workspace.summaries.keys() == ["thread-summary-c"]
+    let .Some(last) = s.workspace.summaries.get_view("thread-summary-c") else { assert false; return }
+    assert last.branch == "release/naïve-路径" && last.pr == "null"
+    let state = root.field("gitState")?
+    let keys = state.field("keys")?
+    let project = protocol.ProjectRef { host: "desktop-fixture", project: "project-alpha" }
+    assert project.key("project", "") == keys.field("project")?.as_str()?
+    assert project.key("target", "/repo/main") == keys.field("targetMain")?.as_str()?
+    assert project.key("pr", "42") == keys.field("pullRequest")?.as_str()?
+    assert project.key("pr-branch", "feature/old") == keys.field("oldBranch")?.as_str()?
+    assert project.key("pr-branch", "feature/current") == keys.field("currentBranch")?.as_str()?
+    assert protocol.ProjectRef { host: "🌿", project: "x" }.key("target", "路径") == "target\x002:🌿\x001:x\x002:路径"
+    let git = git_snapshot(state.field("initialSnapshot")?)?
+    assert git.revision == 0 && git.projects.rows.is_empty() && git.targets.rows.is_empty()
+    assert git.requests.rows.is_empty() && git.lists.rows.is_empty() && git.branches.rows.is_empty()
+    let patches = state.field("patches")?
+    count = 0
+    while patches.next_elem()? is .Some(step) {
+        let patch = fixture_event(step)?.field("patch")?
+        let before = [git.projects.revision, git.targets.revision, git.requests.revision, git.branches.revision, git.lists.revision]
+        let changed = git.patch(patch)?
+        let expected = step.field("expected")?
+        assert !changed == (expected.field("disposition")?.as_str()? == "ignored")
+        assert git.revision == expected.field("revision")?.as_u64()?
+        let ids: Vec<str> = []
+        let targets = expected.field("targetKeys")?
+        while targets.next_elem()? is .Some(name) { ids.push(keys.field(name.as_str()?)?.as_str()?) }
+        assert git.targets.rows.keys() == ids
+        if patch.field("revision")?.as_u64()? == 4 || !changed {
+            assert before == [git.projects.revision, git.targets.revision, git.requests.revision, git.branches.revision, git.lists.revision]
+        }
+        count += 1
+    }
+    assert count == 6
+    let final = state.field("expectedFinalSnapshot")?
+    assert git.revision == final.field("revision")?.as_u64()?
+    assert assert_section(git.projects, final.field("projects")?)?
+    assert assert_section(git.targets, final.field("targets")?)?
+    assert assert_section(git.requests, final.field("pullRequests")?)?
+    assert assert_section(git.branches, final.field("pullRequestKeyByBranch")?)?
+    assert assert_section(git.lists, final.field("projectPullRequestLists")?)?
+    assert !git.branches.rows.contains(keys.field("oldBranch")?.as_str()?)
+    let .Some(branch) = git.branches.rows.get_view(keys.field("currentBranch")?.as_str()?) else { assert false; return }
+    assert std.json.Cursor.new(branch).as_str()? == keys.field("pullRequest")?.as_str()?
+}
+
+test "passive Git interests prefer selection and live turns and never subscribe to a review bundle implicitly" {
+    let source = provide { std.sys.Host } { read_case("replay-git-state-parity-tape")? }
+    let root = std.json.Cursor.new(source).field("gitInterests")?
+    let rows = thread_list(root.field("threads")?)?
+    let selected = root.field("selectedThreadId")?.as_str()?
+    let targets = git_interests(rows, selected, false, TARGET_LIMIT)
+    assert targets.len() == TARGET_LIMIT && TARGET_LIMIT == 4
+    let duplicates = 0u64
+    let expected = root.field("expectedPassiveTargetInterests")?
+    for i in 0..targets.len() {
+        let item = targets[i]
+        assert item.kind == "target" && item.review.is_none()
+        assert same_json(expected.index(i)?, item.encode()?)?
+        if item.project == "project-alpha" && item.path == "/repo/shared" { duplicates += 1 }
+        assert item.project != "project-zeta"
+    }
+    assert duplicates == 1
+    assert git_interests(rows, selected, true, 0).is_empty()
+    let messages = root.field("messages")?
+    let full = protocol.interests(messages.index(0)?.field("message")?)?
+    let visited = 0u64
+    let count = 0u64
+    for interest in full {
+        if interest.kind == "target" {
+            visited = visited | 1
+            assert interest.encode()? == targets[count].encode()?
+            count += 1
+        } else if interest.kind == "pull-request" {
+            visited = visited | 2
+            assert same_json(root.field("explicitPullRequestUiInterest")?, interest.encode()?)?
+        } else if interest.kind == "project-pull-requests" { visited = visited | 4 }
+    }
+    assert visited == 7 && count == TARGET_LIMIT
+    let clear = messages.index(1)?.field("message")?
+    assert protocol.interests(clear)?.is_empty()
+    assert same_json(clear, protocol.interest_message([])?)?
+}

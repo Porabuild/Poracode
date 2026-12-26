@@ -118,7 +118,7 @@ priv fn surface_for(source: std.json.Cursor, caps: std.json.Cursor, kind: str, m
         auth: source.str_or("authState", "unknown")?, installed: source.bool_or("installed", false)?
         label: caps.str_or("runtimeLabel", "")?, modes: strings(caps, "modes")?
         hidden: strings(caps, "defaultHiddenModels")?, choices: resolve_choices(caps, kind)?
-        input: caps.str_or("liveInputMode", "")?, raw: std.text.from_utf8_slice(caps.raw()?) ?? ""
+        input: caps.str_or("liveInputMode", "terminal")?, raw: std.text.from_utf8_slice(caps.raw()?) ?? ""
     }
 }
 
@@ -126,7 +126,7 @@ pub fn surfaces(row: std.json.Cursor, caps: std.json.Cursor, kind: str) -> Vec<R
     fails { std.json.Bad, protocol.Rejection } {
     let entries: Vec<RuntimeSurface> = []
     let supported = strings(caps, "presentationModes")?
-    if supported.is_empty() { supported.push(caps.str_or("presentationMode", "gui")?) }
+    if supported.is_empty() { supported.push(caps.str_or("presentationMode", "terminal")?) }
     let available = row.opt_field("runtimeVariants")?
     for mode in supported {
         if mode != "terminal" && mode != "gui" { continue }
@@ -145,7 +145,7 @@ pub fn surfaces(row: std.json.Cursor, caps: std.json.Cursor, kind: str) -> Vec<R
         if caps.opt_field("presentationCapabilities")? is .Some(by_mode) && by_mode.opt_field(mode)? is .Some(over) {
             let scoped = surface_for(row, over, kind, mode, "")?
             if over.get_field("modes")?.is_none() { scoped.modes = strings(caps, "modes")? }
-            if over.get_field("liveInputMode")?.is_none() { scoped.input = caps.str_or("liveInputMode", "")? }
+            if over.get_field("liveInputMode")?.is_none() { scoped.input = caps.str_or("liveInputMode", "terminal")? }
             entries.push(move scoped)
         } else {
             entries.push(surface_for(row, caps, kind, mode, "")?)

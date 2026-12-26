@@ -1,0 +1,119 @@
+namespace state
+
+priv fn retained(r: Recovery, expected: std.json.Cursor) -> bool fails { std.json.Bad } {
+    r.sequences() == expected.field("retainedSeqs")?.decode<Vec<u64>>()? &&
+        r.bytes == expected.field("retainedBytes")?.as_u64()? && r.lost == expected.field("coverageLost")?.as_bool()?
+}
+
+test "bounded-recovery-tape: incremental count, byte and age windows retain one owner and release on commit" {
+    let source = provide { std.sys.Host } { read_case("bounded-recovery-tape")? }
+    let root = std.json.Cursor.new(source)
+    assert root.field("protocolVersion")?.as_u64()? == protocol.VERSION
+    assert root.field("versionBoundary")?.as_str()? == "fixture-only-additive"
+    let semantics = root.field("semantics")?
+    let incremental = semantics.field("incremental")?
+    assert incremental.field("overflow")?.as_str()?.contains("authoritative recovery")
+    assert incremental.field("bounds")?.as_str()?.contains("monotonic")
+    assert incremental.field("age")?.as_str()?.contains("commit")
+    assert semantics.field("replacement")?.field("overflow")?.as_str()?.contains("never")
+    let cases = root.field("incrementalCases")?
+    let total = 0u64
+    while cases.next_elem()? is .Some(entry) {
+        let policy = entry.field("policy")?
+        let r = Recovery { limits: Limits {
+            count: policy.field("maxCount")?.as_u64()?, bytes: policy.field("maxBytes")?.as_u64()?
+            age_ms: policy.field("maxAgeMs")?.as_u64()?
+        } }
+        let expected = entry.field("expected")?
+        let commits = expected.field("commits")?
+        let count = 0u64
+        let steps = entry.field("steps")?
+        while steps.next_elem()? is .Some(step) {
+            match step.field("op")?.as_str()? {
+                "begin" => {
+                    r.begin(step.field("owner")?.as_str()?)
+                    if step.opt_field("expectAfter")? is .Some(after) { assert retained(r, after)? }
+                }
+                "reset" => { r.clear(); assert retained(r, step.field("expectAfter")?)? }
+                "advance" => r.advance(step.field("atMs")?.as_u64()?)
+                "append" => {
+                    assert r.append(Deferred {
+                        seq: step.field("seq")?.as_u64()?, at_ms: step.field("atMs")?.as_u64()?
+                        bytes: step.field("bytes")?.as_u64()?, events: ""
+                    })
+                }
+                "commit" => {
+                    if count == 0 { assert retained(r, expected)? }
+                    let .Some(want) = commits.next_elem()? else { assert false; return }
+                    let owner = step.field("owner")?.as_str()?
+                    let cut = step.field("snapshotSeq")?.as_u64()?
+                    assert owner == want.field("owner")?.as_str()? && cut == want.field("snapshotSeq")?.as_u64()?
+                    let result = r.commit(owner, cut)
+                    let outcome = if result.stale { "stale" } else { "replayed" }
+                    assert outcome == want.field("outcome")?.as_str()?
+                    assert result.lost == want.field("coverageLost")?.as_bool()?
+                    assert result.released == want.field("released")?.as_bool()?
+                    let seqs: Vec<u64> = []
+                    for frame in result.frames { seqs.push(frame.seq) }
+                    assert seqs == want.field("replaySeqs")?.decode<Vec<u64>>()?
+                    count += 1
+                }
+                _ => assert false
+            }
+        }
+        assert count > 0 && commits.next_elem()?.is_none()
+        total += 1
+    }
+    assert total == 12
+}
+
+test "bounded-recovery-tape: replacement slot supersedes without loss, is target-specific and ignores stale sequences" {
+    let source = provide { std.sys.Host } { read_case("bounded-recovery-tape")? }
+    let cases = std.json.Cursor.new(source).field("replacementCases")?
+    let total = 0u64
+    while cases.next_elem()? is .Some(entry) {
+        let expected = entry.field("expected")?
+        let slot = Replacement.new<str>()
+        let records = entry.field("records")?
+        while records.next_elem()? is .Some(row) {
+            slot.record(row.str_or("target", "target-1")?, row.field("sequence")?.as_u64()?, row.field("state")?.as_str()?)
+        }
+        if entry.bool_or("reset", false)? { slot.reset() }
+        let count: u64 = if slot.sequence.is_some() { 1 } else { 0 }
+        assert expected.field("retainedCount")?.as_u64()? == count
+        assert expected.opt_u64("retainedSequence")? == slot.sequence
+        assert expected.opt_str("retainedState")? == slot.value
+        assert !expected.field("coverageLost")?.as_bool()?
+        let target = entry.str_or("replayTarget", "target-1")?
+        let scenarios = expected.field("replays")?
+        while scenarios.next_elem()? is .Some(replay) {
+            let state = replay.field("over")?.as_str()?
+            if slot.newer(target, replay.field("snapshotSeq")?.as_u64()?) {
+                let .Some(value) = slot.value else { assert false; return }
+                state = value.clone()
+            }
+            assert replay.field("state")?.as_str()? == state
+        }
+        total += 1
+    }
+    assert total == 4
+}
+
+test "loss during a real history read asks for a new snapshot without publishing any retained suffix" {
+    let s = provide { std.sys.Host } { paired()? }
+    let .Some(ws) = s.take() else { assert false; return }
+    s.phase = .Live
+    s.select_thread("thread-fixture-001")?
+    let _ = s.take()
+    let .Some(read) = s.take() else { assert false; return }
+    s.advance(20)
+    assert s.accept(ws, 101, delta_envelope(43, "expired", "expired"), "")
+    s.advance(30021)
+    let data = provide { std.sys.Host } { read_case("thread-history")? }
+    assert s.accept(read, 200, data, "")
+    assert s.timeline.loading && s.timeline.items.is_empty()
+    let .Some(second) = s.take() else { assert false; return }
+    assert second.path == read.path && second.serial > read.serial
+    assert s.accept(second, 200, data.replace("42", "43"), "")
+    assert !s.timeline.loading && s.timeline.items[0].body() == "Fixture response"
+}

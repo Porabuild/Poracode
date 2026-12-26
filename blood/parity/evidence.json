@@ -692,5 +692,150 @@
         "cases": [1]
       }
     }
+  },
+  "recovery": {
+    "complete": true,
+    "features": ["fixture:bounded-recovery-tape"],
+    "implementation": [
+      "packages/state/recovery.blood",
+      "packages/state/chat.blood",
+      "packages/state/events.blood",
+      "packages/state/controls.blood",
+      "packages/app_web/browser/transport.js",
+      "packages/shell_desktop/worker.blood"
+    ],
+    "checks": [
+      "packages/state/recovery_tests.blood#bounded-recovery-tape: incremental",
+      "packages/state/recovery_tests.blood#bounded-recovery-tape: replacement",
+      "packages/state/recovery_tests.blood#loss during a real history"
+    ],
+    "inputHash": "80789aaa1bb6132eb7a01c109c370e1de2fafdb7c04a24972093f0f6e2d6664f",
+    "suites": {
+      "protocol/remote/v3/bounded-recovery-tape.test.ts": {
+        "digest": "92913b730a2a797bdd83a3a0b7ffefd8be49f1ae5a942d7ceea9a7b5f23de87b",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "git-stream": {
+    "complete": true,
+    "features": ["fixture:git-state-stream"],
+    "implementation": [
+      "packages/state/events.blood",
+      "packages/state/git_state.blood",
+      "packages/state/workspace.blood",
+      "packages/protocol/git.blood"
+    ],
+    "checks": ["packages/state/git_tests.blood#git-state-stream:"],
+    "inputHash": "d81c0e48dad3c1dbc69a0743da6e897dfa5d75c9b3206c1c624a2e011dceca0b",
+    "suites": {
+      "protocol/remote/v3/git-state-stream-fixtures.test.ts": {
+        "digest": "b5e14fee5db7bb890fa483a9896e76e050dd3af225cf86b5172aabf175fc2e7d",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "git-replay": {
+    "complete": true,
+    "features": [
+      "fixture:replay-git-state-parity-tape",
+      "event:remote-git-state",
+      "event:remote-git-summaries"
+    ],
+    "implementation": [
+      "packages/state/events.blood",
+      "packages/state/git_state.blood",
+      "packages/state/workspace.blood",
+      "packages/protocol/git.blood",
+      "packages/state/connection.blood",
+      "packages/state/terminal_session.blood",
+      "packages/state/catalog.blood",
+      "packages/protocol/sequence.blood"
+    ],
+    "checks": [
+      "packages/state/git_tests.blood#replay-git-state-parity-tape:",
+      "packages/state/git_tests.blood#passive Git interests",
+      "packages/state/replay_tests.blood#lifecycle resets only",
+      "packages/state/replay_tests.blood#exact environment and distro",
+      "packages/state/replay_tests.blood#WS sequencing keeps"
+    ],
+    "inputHash": "6103577ba6e607e1c7f2448b3570326b9958c7c9f0a89d30fc879cd93e5a1357",
+    "suites": {
+      "protocol/remote/v3/replay-git-state-parity.test.ts": {
+        "digest": "872ec5fa36777924d1eb0aabeb4a1e1e0dd5c76d8ea55d49d4955094e45f6add",
+        "cases": [1, 2, 3, 4, 5, 6, 7]
+      }
+    }
+  },
+  "state-events": {
+    "complete": true,
+    "features": [
+      "fixture:replayable-state-events",
+      "event:windows-agent-statuses",
+      "event:wsl-agent-statuses",
+      "event:agent-status-updated"
+    ],
+    "implementation": [
+      "packages/state/events.blood",
+      "packages/state/git_state.blood",
+      "packages/state/workspace.blood",
+      "packages/protocol/git.blood",
+      "packages/state/catalog.blood",
+      "packages/protocol/sequence.blood"
+    ],
+    "checks": [
+      "packages/state/replay_tests.blood#replayable-state-events:",
+      "packages/state/replay_tests.blood#exact environment and distro",
+      "packages/state/replay_tests.blood#reject malformed lifecycle"
+    ],
+    "inputHash": "157a414679af63f4aaa41654bf3abbd7eb7acdd6ba13b6abc332ae41e9c3d266",
+    "suites": {
+      "protocol/remote/v3/replayable-state-fixtures.test.ts": {
+        "digest": "cb7ce80a599f1ada9ab9dc91b0385ca2b4032212dfede1eb5d3193905ed47c99",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "ui-chat": {
+    "complete": false,
+    "features": [
+      "component:composer",
+      "component:mobileComposer",
+      "component:thread",
+      "component:providers",
+      "component:layout"
+    ],
+    "implementation": [
+      "packages/ui_app/composer.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/menus.blood",
+      "packages/ui_app/workspace.blood",
+      "packages/ui_app/navigation.blood",
+      "packages/ui_app/timeline.blood",
+      "packages/ui_app/sidebar.blood",
+      "packages/app_web/edit.blood"
+    ],
+    "checks": [
+      "packages/ui_app/frame_tests.blood#draft, sidebar",
+      "packages/ui_app/frame_tests.blood#timeline projects",
+      "packages/ui_app/composer_tests.blood#composer supports",
+      "packages/ui_app/composer_tests.blood#compact draft",
+      "tests/composer.test.mjs#Wasm composer keeps IME input"
+    ]
+  },
+  "catalog-pages": {
+    "complete": false,
+    "features": ["event:remote-threads-changed", "http:thread-list", "http:project-list"],
+    "implementation": [
+      "packages/state/pages.blood",
+      "packages/protocol/pages.blood",
+      "packages/state/events.blood"
+    ],
+    "checks": [
+      "packages/state/pages_tests.blood#thread ID signals",
+      "packages/state/pages_tests.blood#catalog cursors",
+      "packages/state/pages_tests.blood#an older host",
+      "tests/composer.test.mjs#Wasm composer keeps IME input"
+    ]
   }
 }
