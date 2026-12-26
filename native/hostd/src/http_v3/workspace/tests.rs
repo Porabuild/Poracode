@@ -604,6 +604,62 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     .expect("matched escape");
     assert_eq!(escape_resp.status, 403);
 
+    let large_size = MAX_LOCAL_PROJECT_FILE_BYTES + 1;
+    std::fs::File::create(media_dir.join("archive.zip"))
+        .unwrap()
+        .set_len(large_size)
+        .unwrap();
+    let issue = |attachment: bool| {
+        let mut request = json!({
+            "access": "project",
+            "projectLocation": { "kind": "posix", "path": media_dir.to_string_lossy() },
+            "path": "archive.zip",
+        });
+        if attachment {
+            request["disposition"] = json!("attachment");
+        }
+        let body = serde_json::to_vec(&request).unwrap();
+        dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/files/media-ticket",
+                query: &[],
+                headers: &auth_headers,
+                body: &body,
+            },
+            &ctx,
+        )
+        .unwrap()
+    };
+    assert_eq!(issue(false).status, 413);
+    let download = issue(true);
+    assert_eq!(download.status, 200);
+    let grant: Value = serde_json::from_slice(&download.body).unwrap();
+    let query = [(
+        "ticket".to_owned(),
+        grant["ticket"].as_str().unwrap().to_owned(),
+    )];
+    let fetch = |headers: &[(String, String)]| {
+        dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/files/media",
+                query: &query,
+                headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .unwrap()
+    };
+    let full = fetch(&[]);
+    assert_eq!(full.status, 200);
+    assert_eq!(full.content_length, Some(large_size as usize));
+    assert!(full.file.is_some() && full.body.is_empty());
+    let tail = fetch(&[("range".to_owned(), "bytes=-1".to_owned())]);
+    assert_eq!(tail.status, 206);
+    assert_eq!(tail.content_length, Some(1));
+
     // 1. Issue media ticket
     let ticket_body = serde_json::to_vec(&json!({
         "access": "project",
