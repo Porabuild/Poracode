@@ -1,24 +1,21 @@
-import { Trans } from "@lingui/react/macro";
+import { useLingui } from "@lingui/react/macro";
 import { ImportSessionsPanel } from "@/renderer/components/sessionImport/ImportSessionsPanel";
+import { SettingsPage } from "./SettingsForm";
 
 /** Settings → Import: every discovered session across agents and profiles. */
 export function ImportSettings(props: { connectionKey?: string }) {
+  const { t } = useLingui();
   return (
-    <div className="flex flex-col gap-4 border-t border-border/10 pt-4">
-      <div>
-        <p className="text-sm font-medium text-foreground">
-          <Trans>Import sessions</Trans>
-        </p>
-        <p className="text-xs text-muted">
-          <Trans>
-            Bring conversations you started in an agent CLI into Poracode. Transcript files are
-            read, never modified.
-          </Trans>
-        </p>
+    <SettingsPage
+      title={t`Import sessions`}
+      description={t`Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session.`}
+      bodyClassName="space-y-4"
+    >
+      <div data-settings-anchor="import.sessions">
+        <ImportSessionsPanel
+          {...(props.connectionKey ? { connectionKey: props.connectionKey } : {})}
+        />
       </div>
-      <ImportSessionsPanel
-        {...(props.connectionKey ? { connectionKey: props.connectionKey } : {})}
-      />
-    </div>
+    </SettingsPage>
   );
 }

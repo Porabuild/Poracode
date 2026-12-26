@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::session_import::{
-    ImportFile, ImportRole, ImportSummary, ImportedTranscript, SessionImportSupport, json_record,
-    read_lines, strip_injected_context, text_field,
+    ImportFile, ImportRole, ImportSummary, ImportedTranscript, SessionImportSupport,
+    bytes_contains, complete_head_lines, read_lines, strip_injected_context,
 };
 
 pub(super) const SUPPORT: SessionImportSupport = SessionImportSupport {
@@ -19,6 +20,7 @@ pub(super) const SUPPORT: SessionImportSupport = SessionImportSupport {
     accepts,
     summarize,
     titles: Some(titles),
+    titles_file: Some("session_index.jsonl"),
     transcript,
 };
 
@@ -51,37 +53,70 @@ fn strip_agents_heading(text: &str) -> &str {
     text.split_once('\n').map_or("", |(_, rest)| rest)
 }
 
-fn message_from(record: &Value) -> Option<(ImportRole, String)> {
-    let item = &record["payload"];
-    if record["type"] != "response_item" || item["type"] != "message" {
-        return None;
-    }
-    let role = match item["role"].as_str()? {
-        "user" => ImportRole::User,
-        "assistant" => ImportRole::Assistant,
-        _ => return None,
-    };
-    let raw: String = item["content"]
-        .as_array()?
-        .iter()
-        .filter(|block| block["type"] == "input_text" || block["type"] == "output_text")
-        .filter_map(|block| block["text"].as_str())
-        .collect();
-    let text = match role {
-        ImportRole::User => strip_agents_heading(&strip_injected_context(&raw, INJECTED_TAGS))
-            .trim()
-            .to_owned(),
-        ImportRole::Assistant => raw.trim().to_owned(),
-    };
-    (!text.is_empty()).then_some((role, text))
-}
-
 struct RolloutMeta {
     id: String,
     cwd: Option<String>,
     started_at: Option<String>,
     /// A sub-agent, `codex exec` or memory run rather than a conversation.
     internal: bool,
+}
+
+#[derive(Deserialize)]
+struct RolloutMetaRecord {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    payload: Option<RolloutMetaPayload>,
+}
+
+#[derive(Deserialize)]
+struct RolloutMetaPayload {
+    id: Option<String>,
+    cwd: Option<String>,
+    timestamp: Option<String>,
+    thread_source: Option<String>,
+    source: Option<Value>,
+    originator: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TurnContextRecord {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    payload: Option<TurnContextPayload>,
+}
+
+#[derive(Deserialize)]
+struct TurnContextPayload {
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ResponseItemRecord {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    payload: Option<ResponseItemPayload>,
+}
+
+#[derive(Deserialize)]
+struct ResponseItemPayload {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    role: Option<String>,
+    content: Option<Vec<ResponseItemContent>>,
+}
+
+#[derive(Deserialize)]
+struct ResponseItemContent {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IndexEntry {
+    id: Option<String>,
+    updated_at: Option<String>,
+    thread_name: Option<String>,
 }
 
 /// The id after `rollout-YYYY-MM-DDTHH-MM-SS-`.
@@ -100,11 +135,11 @@ fn id_from_name(path: &Path) -> Option<&str> {
     rest.get(20..).filter(|id| shaped && !id.is_empty())
 }
 
-fn rollout_meta(path: &Path, first_line: &str) -> Option<RolloutMeta> {
+fn rollout_meta_from_bytes(path: &Path, first_line: &[u8]) -> Option<RolloutMeta> {
     let id = id_from_name(path)?;
     // A header longer than the read budget does not parse; the filename still
     // carries the id.
-    let Some(record) = json_record(first_line) else {
+    let Ok(record) = serde_json::from_slice::<RolloutMetaRecord>(first_line) else {
         return Some(RolloutMeta {
             id: id.to_owned(),
             cwd: None,
@@ -112,25 +147,61 @@ fn rollout_meta(path: &Path, first_line: &str) -> Option<RolloutMeta> {
             internal: false,
         });
     };
-    let payload = &record["payload"];
-    let id = text_field(payload, "id").filter(|_| record["type"] == "session_meta")?;
+    if record.kind.as_deref() != Some("session_meta") {
+        return None;
+    }
+    let payload = record.payload?;
+    let id = payload.id.filter(|value| !value.is_empty())?;
+    let source = payload.source.as_ref();
+    let internal = payload.thread_source.as_deref() == Some("subagent")
+        || source.is_some_and(|value| value.get("subagent").is_some())
+        || matches!(
+            source.and_then(Value::as_str),
+            Some("exec" | "memory_consolidation")
+        )
+        || payload.originator.as_deref() == Some("codex_exec");
     Some(RolloutMeta {
-        id: id.to_owned(),
-        cwd: text_field(payload, "cwd").map(str::to_owned),
-        started_at: text_field(payload, "timestamp").map(str::to_owned),
-        internal: payload["thread_source"] == "subagent"
-            || payload["source"].get("subagent").is_some()
-            || matches!(
-                payload["source"].as_str(),
-                Some("exec" | "memory_consolidation")
-            )
-            || payload["originator"] == "codex_exec",
+        id,
+        cwd: payload.cwd.filter(|value| !value.is_empty()),
+        started_at: payload.timestamp.filter(|value| !value.is_empty()),
+        internal,
     })
 }
 
+fn message_from_line(line: &[u8]) -> Option<(ImportRole, String)> {
+    let record = serde_json::from_slice::<ResponseItemRecord>(line).ok()?;
+    if record.kind.as_deref() != Some("response_item") {
+        return None;
+    }
+    let item = record.payload?;
+    if item.kind.as_deref() != Some("message") {
+        return None;
+    }
+    let role = match item.role.as_deref()? {
+        "user" => ImportRole::User,
+        "assistant" => ImportRole::Assistant,
+        _ => return None,
+    };
+    let raw: String = item
+        .content?
+        .iter()
+        .filter(|block| matches!(block.kind.as_deref(), Some("input_text" | "output_text")))
+        .filter_map(|block| block.text.as_deref())
+        .collect();
+    let text = match role {
+        ImportRole::User => strip_agents_heading(&strip_injected_context(&raw, INJECTED_TAGS))
+            .trim()
+            .to_owned(),
+        ImportRole::Assistant => raw.trim().to_owned(),
+    };
+    (!text.is_empty()).then_some((role, text))
+}
+
 fn summarize(file: &ImportFile<'_>) -> Option<ImportSummary> {
-    let mut lines = file.head_lines();
-    let meta = rollout_meta(file.path, &lines.next().unwrap_or_default())?;
+    let data = file.read_head_and_tail(None)?;
+    let mut lines = complete_head_lines(&data.head, data.head_truncated);
+    let first = lines.next().unwrap_or_default();
+    let meta = rollout_meta_from_bytes(file.path, first)?;
     if meta.internal {
         return None;
     }
@@ -140,12 +211,20 @@ fn summarize(file: &ImportFile<'_>) -> Option<ImportSummary> {
         started_at: meta.started_at,
         ..ImportSummary::default()
     };
-    for record in lines.filter_map(|line| json_record(&line)) {
-        if summary.model.is_none() && record["type"] == "turn_context" {
-            summary.model = text_field(&record["payload"], "model").map(str::to_owned);
-        }
-        if summary.preview.is_none()
-            && let Some((ImportRole::User, text)) = message_from(&record)
+    for line in lines {
+        if summary.model.is_none()
+            && bytes_contains(line, b"\"turn_context\"")
+            && let Ok(record) = serde_json::from_slice::<TurnContextRecord>(line)
+            && record.kind.as_deref() == Some("turn_context")
+        {
+            summary.model = record
+                .payload
+                .and_then(|payload| payload.model)
+                .filter(|model| !model.is_empty());
+        } else if summary.preview.is_none()
+            && bytes_contains(line, b"\"response_item\"")
+            && bytes_contains(line, b"\"user\"")
+            && let Some((ImportRole::User, text)) = message_from_line(line)
         {
             summary.preview = Some(text);
         }
@@ -158,22 +237,17 @@ fn summarize(file: &ImportFile<'_>) -> Option<ImportSummary> {
 
 /// `session_index.jsonl`: the newest non-empty name of each session.
 fn titles(home: &Path) -> HashMap<String, String> {
-    let mut entries: Vec<(String, String, String)> =
+    let mut entries: Vec<(Option<jiff::Timestamp>, String, String)> =
         read_lines(&home.join("session_index.jsonl"), u64::MAX)
-            .filter_map(|line| json_record(&line))
-            .filter_map(|record| {
-                Some((
-                    text_field(&record, "updated_at")?.to_owned(),
-                    text_field(&record, "id")?.to_owned(),
-                    record["thread_name"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned(),
-                ))
+            .filter_map(|line| serde_json::from_str::<IndexEntry>(line.trim()).ok())
+            .filter_map(|entry| {
+                let updated_at = entry.updated_at.filter(|value| !value.is_empty())?;
+                let id = entry.id.filter(|value| !value.is_empty())?;
+                let name = entry.thread_name.unwrap_or_default().trim().to_owned();
+                Some((updated_at.parse::<jiff::Timestamp>().ok(), id, name))
             })
             .collect();
-    entries.sort_by_key(|(updated_at, ..)| updated_at.parse::<jiff::Timestamp>().ok());
+    entries.sort_by_key(|(updated_at, ..)| *updated_at);
     entries
         .into_iter()
         .filter(|(.., name)| !name.is_empty())
@@ -186,11 +260,11 @@ fn transcript(path: &Path) -> ImportedTranscript {
     ImportedTranscript {
         provider_session_id: lines
             .next()
-            .and_then(|first| rollout_meta(path, &first))
+            .and_then(|first| rollout_meta_from_bytes(path, first.as_bytes()))
             .map(|meta| meta.id),
         messages: lines
-            .filter_map(|line| json_record(&line))
-            .filter_map(|record| message_from(&record))
+            .filter(|line| bytes_contains(line.as_bytes(), b"\"response_item\""))
+            .filter_map(|line| message_from_line(line.trim().as_bytes()))
             .collect(),
     }
 }

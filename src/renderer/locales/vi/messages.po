@@ -142,6 +142,16 @@ msgstr "{0, plural, one {# dự án} other {# dự án}}"
 msgid "{0, plural, one {# running} other {# running}}"
 msgstr "{0, plural, other {# đang chạy}}"
 
+#. placeholder {0}: selectedImportable.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# selected} other {# selected}}"
+msgstr "{0, plural, other {Đã chọn #}}"
+
+#. placeholder {0}: visible.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# session} other {# sessions}}"
+msgstr "{0, plural, other {# phiên}}"
+
 #. placeholder {0}: entry.skills.length
 #. placeholder {0}: props.skills.length
 #. placeholder {0}: skills.length
@@ -174,7 +184,7 @@ msgstr "{0, plural, other {# dòng khoảng trắng bị ẩn}}"
 msgid "{0, plural, one {edit} other {edits}}"
 msgstr "{0, plural, one {lần sửa} other {lần sửa}}"
 
-#. placeholder {0}: selected.size
+#. placeholder {0}: selectedImportable.length
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "{0, plural, one {Import # session} other {Import # sessions}}"
 msgstr "{0, plural, one {Nhập # phiên} other {Nhập # phiên}}"
@@ -1616,6 +1626,10 @@ msgstr "Thêm một dự án trước khi đăng nhập."
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 msgid "Add a project before updating an agent."
 msgstr "Thêm dự án trước khi cập nhật tác nhân."
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Add a project first to import sessions whose original folder no longer exists."
+msgstr "Hãy thêm dự án trước để nhập các phiên có thư mục gốc không còn tồn tại."
 
 #: src/renderer/components/providers/settings/ProviderCredentialAccounts.tsx
 msgid "Add a project in this environment before signing in."
@@ -3149,6 +3163,7 @@ msgstr "Nhánh của {name}: {branch}"
 msgid "Branch or tag"
 msgstr "Nhánh hoặc thẻ"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Branch protection rules blocked this merge."
 msgstr "Quy tắc bảo vệ nhánh đã chặn lần hợp nhất này."
@@ -3166,8 +3181,8 @@ msgid "Bring back to panel"
 msgstr "Đưa về bảng điều khiển"
 
 #: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations you started in an agent CLI into Poracode. Transcript files are read, never modified."
-msgstr "Đưa các cuộc trò chuyện bạn đã bắt đầu trong CLI của tác tử vào Poracode. Tệp bản ghi chỉ được đọc, không bao giờ bị sửa đổi."
+msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
+msgstr "Đưa các cuộc trò chuyện bắt đầu trong CLI tác nhân vào Poracode. Bản ghi chỉ được đọc và mỗi luồng được nhập sẽ tiếp tục phiên nhà cung cấp gốc."
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -4181,6 +4196,7 @@ msgid "Cleanup script"
 msgstr "Tập lệnh dọn dẹp"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Clear"
 msgstr "Xóa hết"
 
@@ -4220,6 +4236,7 @@ msgstr "Xóa ngày"
 msgid "Clear filter"
 msgstr "Xóa bộ lọc"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
@@ -4231,6 +4248,7 @@ msgid "Clear goal"
 msgstr "Xóa mục tiêu"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
@@ -4472,6 +4490,7 @@ msgstr "Đóng PR"
 msgid "Close preview"
 msgstr "Đóng bản xem trước"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Close pull request"
 msgstr "Đóng pull request"
@@ -4811,12 +4830,14 @@ msgid "Comments on lines that are not shown in this diff"
 msgstr "Bình luận trên các dòng không hiển thị trong diff này"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "Commit"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Create PR"
 msgstr "Cam kết & Tạo PR"
@@ -4826,6 +4847,7 @@ msgstr "Cam kết & Tạo PR"
 msgid "Commit & PR language"
 msgstr "Ngôn ngữ commit & PR"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Push"
 msgstr "Cam kết & Đẩy"
@@ -5355,6 +5377,11 @@ msgstr "Cuộc trò chuyện"
 msgid "Conversations from all paired desktops will appear here."
 msgstr "Cuộc trò chuyện từ tất cả máy tính đã ghép đôi sẽ xuất hiện tại đây."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Conversations you start in supported agent CLIs will appear here automatically."
+msgstr "Các cuộc trò chuyện bạn bắt đầu trong các CLI tác nhân được hỗ trợ sẽ tự động xuất hiện tại đây."
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Convert to draft"
 msgstr "Chuyển thành bản nháp"
@@ -5875,6 +5902,7 @@ msgstr "Tạo tác vụ tự động"
 msgid "Create custom theme"
 msgstr "Tạo giao diện tùy chỉnh"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "Create Draft PR"
 msgstr "Tạo dự thảo PR"
@@ -5904,6 +5932,7 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "Tạo một nhóm từ mẫu, sau đó chọn nó trong Poracode ở trình chọn mô hình."
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -8825,13 +8854,13 @@ msgstr "Màn hình gập"
 msgid "Folder"
 msgstr "Thư mục"
 
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Folder missing"
+msgstr "Thiếu thư mục"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Folder name"
 msgstr "Tên thư mục"
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Folder no longer exists — imports into the project chosen above."
-msgstr "Thư mục không còn tồn tại — sẽ nhập vào dự án đã chọn ở trên."
 
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
@@ -9635,6 +9664,10 @@ msgstr "Ẩn cây tệp"
 msgid "Hide from Git"
 msgstr "Ẩn khỏi Git"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Hide imported"
+msgstr "Ẩn đã nhập"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.tsx
 msgid "Hide keyboard"
 msgstr "Ẩn bàn phím"
@@ -9783,6 +9816,10 @@ msgstr "Máy chủ ngoại tuyến. Đang hiển thị mức sử dụng đượ
 msgid "Host update failed."
 msgstr "Không thể cập nhật máy chủ."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Host update required"
+msgstr "Cần cập nhật máy chủ"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -9914,10 +9951,6 @@ msgstr "Nhàn rỗi"
 msgid "If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent."
 msgstr "Nếu tác nhân của vai trò không khả dụng, các phương án dự phòng sẽ chạy. Ưu tiên Crew cũng có thể dùng tác nhân tiếp theo trong xếp hạng."
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "If the folder no longer exists, import into"
-msgstr "Nếu thư mục không còn tồn tại, nhập vào"
-
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "If this agent is unavailable, try:"
 msgstr "Nếu tác nhân này không khả dụng, hãy thử:"
@@ -9958,6 +9991,7 @@ msgstr "Làm trọn tác vụ của mô hình chính và xác minh bằng bản 
 
 #. Settings section: import existing CLI sessions as threads
 #: src/renderer/components/newsLine/featureCatalog.ts
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Import"
@@ -10038,7 +10072,7 @@ msgstr "Nhập vào {destinationProjectName}"
 msgid "Import to Global"
 msgstr "Nhập vào phạm vi toàn cục"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Imported"
 msgstr "Đã nhập"
 
@@ -10981,7 +11015,7 @@ msgstr "Đã sao chép liên kết"
 msgid "Link on GitHub"
 msgstr "Liên kết trên GitHub"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
@@ -11911,6 +11945,7 @@ msgstr "Không thể quản lý danh mục ký ức trên kết nối này."
 msgid "Memory settings"
 msgstr "Cài đặt bộ nhớ"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 msgid "Merge"
@@ -11938,10 +11973,12 @@ msgstr "Hợp nhất & Xóa"
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "Gộp và loại ghi chú. Bỏ qua khi không có gì mới."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
 msgstr "Commit hợp nhất"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Merge conflicts must be resolved."
 msgstr "Xung đột hợp nhất phải được giải quyết."
@@ -11995,6 +12032,7 @@ msgstr "Hợp nhất PR: Squash"
 msgid "Merge readiness"
 msgstr "Mức sẵn sàng hợp nhất"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Merge requested. Refresh to check its progress."
 msgstr "Đã yêu cầu hợp nhất. Làm mới để kiểm tra tiến độ."
@@ -12184,6 +12222,10 @@ msgstr "Phút"
 msgid "Missed runs"
 msgstr "Lượt chạy bị bỏ lỡ"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Missing folder destination"
+msgstr "Đích cho thư mục bị thiếu"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Mobile push notifications"
 msgstr "Thông báo đẩy trên di động"
@@ -12309,6 +12351,8 @@ msgctxt "threadDockOverflow"
 msgid "More"
 msgstr "Thêm"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "More actions"
@@ -12357,7 +12401,6 @@ msgstr "Nhiều lựa chọn PR hơn"
 msgid "More providers"
 msgstr "Nhà cung cấp khác"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "Nhiều tùy chọn pull request hơn"
@@ -13962,6 +14005,7 @@ msgstr "Bạn chỉ có thể sửa bình luận của mình trong yêu cầu h�
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/utils/prStatus.ts
@@ -13975,6 +14019,10 @@ msgstr "Mở"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Open {0}"
 msgstr "Mở {0}"
+
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Open {heading}"
+msgstr "Mở {heading}"
 
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
@@ -14127,7 +14175,7 @@ msgid "Open fullscreen"
 msgstr "Mở toàn màn hình"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 msgid "Open Git"
 msgstr "Mở Git"
 
@@ -15863,6 +15911,7 @@ msgstr "Đã cập nhật URL công khai."
 msgid "Publish the current worktree with a proper PR description and before/after UI screenshots."
 msgstr "Đăng worktree hiện tại kèm mô tả PR đầy đủ và ảnh chụp giao diện trước và sau thay đổi."
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull"
 msgstr "Pull"
@@ -15940,7 +15989,6 @@ msgstr "Chi tiết pull request"
 msgid "Pull request lookup failed"
 msgstr "Không thể tra cứu pull request"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
@@ -15967,6 +16015,7 @@ msgstr "Pull request"
 msgid "Pulling…"
 msgstr "Đang pull…"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -15974,12 +16023,14 @@ msgstr "Đang pull…"
 msgid "Push"
 msgstr "Push"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "Đẩy ({ahead})"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "Push & Tạo PR"
@@ -16017,6 +16068,7 @@ msgstr "Mã QR"
 msgid "Questions"
 msgstr "Câu hỏi"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Queue"
 msgstr "Xếp hàng"
@@ -16209,6 +16261,7 @@ msgstr "Sẵn sàng · {0}"
 msgid "Ready for dictation."
 msgstr "Sẵn sàng để đọc chính tả."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Ready for review"
 msgstr "Sẵn sàng để đánh giá"
@@ -16243,6 +16296,7 @@ msgstr "Suy luận cho {memberLabel}"
 msgid "Reattach this file on this device before sending it to another environment."
 msgstr "Hãy đính kèm lại tệp này trên thiết bị trước khi gửi sang môi trường khác."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Rebase and merge"
 msgstr "Rebase và hợp nhất"
@@ -16430,6 +16484,10 @@ msgstr "Làm mới registry"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Refresh run"
 msgstr "Làm mới lượt chạy"
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Refresh sessions"
+msgstr "Làm mới phiên"
 
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Refresh skills"
@@ -16803,14 +16861,12 @@ msgstr "Xóa plugin này và các tài khoản dịch vụ của plugin khỏi P
 msgid "Remove worktree?"
 msgstr "Xóa worktree?"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue"
 msgstr "Đã xóa khỏi hàng đợi hợp nhất"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16821,7 +16877,6 @@ msgstr "Đã xóa khỏi hàng đợi hợp nhất: kiểm tra thất bại"
 msgid "Removed from merge queue: checks failed."
 msgstr "Đã xóa khỏi hàng đợi hợp nhất: kiểm tra thất bại."
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16937,6 +16992,7 @@ msgstr "Trình kết xuất gặp lỗi chưa được bắt"
 msgid "Renderer hit an unhandled promise rejection"
 msgstr "Trình kết xuất gặp một promise rejection chưa được xử lý"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Reopen pull request"
 msgstr "Mở lại pull request"
@@ -17345,6 +17401,7 @@ msgstr "Chỉ mức sử dụng được lưu trên máy chủ này."
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
@@ -17437,6 +17494,7 @@ msgstr "Thử chép lại"
 msgid "Retry when a run fails before it completes."
 msgstr "Thử lại khi một lượt chạy thất bại trước khi hoàn thành."
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Retry with admin"
 msgstr "Thử lại với quản trị viên"
@@ -18147,6 +18205,10 @@ msgstr "Quét cần kết nối an toàn"
 msgid "Scanning provider configurations…"
 msgstr "Đang quét cấu hình nhà cung cấp…"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Scanning sessions…"
+msgstr "Đang quét phiên…"
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Scanning Windows and WSL for installed CLIs. This usually takes a couple of seconds."
 msgstr "Quét Windows và WSL để tìm CLI đã cài đặt. Việc này thường mất vài giây."
@@ -18439,8 +18501,8 @@ msgid "Search threads, commands, settings, and files…"
 msgstr "Tìm luồng, lệnh, cài đặt và tệp…"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Search titles, messages and folders"
-msgstr "Tìm trong tiêu đề, tin nhắn và thư mục"
+msgid "Search titles, messages, and folders…"
+msgstr "Tìm tiêu đề, tin nhắn và thư mục…"
 
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 msgid "Search: \"{query}\" in {scope}"
@@ -18779,6 +18841,10 @@ msgstr "Tìm kiếm lịch sử phiên"
 msgid "Session ID"
 msgstr "ID phiên"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Sessions whose original folder no longer exists will import here."
+msgstr "Các phiên có thư mục gốc không còn tồn tại sẽ được nhập vào đây."
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "Set group color"
 msgstr "Đặt màu nhóm"
@@ -19103,6 +19169,7 @@ msgstr "Hiện gợi ý mô hình"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Show more"
 msgstr "Hiển thị thêm"
 
@@ -19210,8 +19277,8 @@ msgid "Showing the last loaded version. Read-only until it refreshes."
 msgstr "Đang hiển thị phiên bản đã tải gần nhất. Chỉ đọc cho đến khi được làm mới."
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Showing the most recent sessions — narrow the filters to see more."
-msgstr "Đang hiển thị các phiên gần đây nhất — thu hẹp bộ lọc để xem thêm."
+msgid "Showing the most recent sessions. Narrow the search or filters to find older ones."
+msgstr "Đang hiển thị các phiên gần đây nhất. Hãy thu hẹp tìm kiếm hoặc bộ lọc để xem các phiên cũ hơn."
 
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Showing tokens (model is unpriced)"
@@ -19700,6 +19767,7 @@ msgstr "Chia đôi Terminal"
 msgid "Split view"
 msgstr "Chế độ xem chia đôi"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Squash and merge"
 msgstr "Squash và hợp nhất"
@@ -20385,6 +20453,7 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "Chuyển đổi sẽ bắt đầu một luồng mới với cùng tiêu đề, vì cuộc trò chuyện chỉ có thể tiếp tục tại chỗ giữa hai nhà cung cấp chat."
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -21438,10 +21507,6 @@ msgstr "Tác vụ chưa xác nhận đã dừng. Hãy thử lại."
 #: src/renderer/actions/clientDraftSubmission.ts
 msgid "The thread could not be started. Your draft is still saved on this device."
 msgstr "Không thể bắt đầu cuộc trò chuyện. Bản nháp của bạn vẫn được lưu trên thiết bị này."
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "The thread keeps its provider session, so your next message continues where you left off."
-msgstr "Luồng giữ nguyên phiên của nhà cung cấp, nên tin nhắn tiếp theo của bạn sẽ tiếp tục từ chỗ bạn dừng lại."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The thread moved, but your message was not sent. Send it from the moved thread."
@@ -23045,7 +23110,7 @@ msgstr "Gỡ cài đặt {name}"
 msgid "Unknown"
 msgstr "Không xác định"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Unknown folder"
 msgstr "Thư mục không xác định"
 
@@ -23250,6 +23315,7 @@ msgstr "Cập nhật Antigravity lên {minVersion} trở lên để sử dụng 
 msgid "Update available"
 msgstr "Đã có bản cập nhật"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"

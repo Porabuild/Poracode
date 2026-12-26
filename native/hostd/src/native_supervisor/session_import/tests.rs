@@ -476,3 +476,195 @@ fn saved_profiles_are_listed_from_their_own_homes() {
     );
     assert_eq!(ids(&result), ["work", PARENT_ID, "gemini-work-id"]);
 }
+
+#[test]
+fn strips_poracode_injected_context_blocks_from_previews_and_transcripts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = claude_log(
+        dir.path(),
+        &format!("{CLAUDE_ID}.jsonl"),
+        0,
+        &[
+            claude_user(
+                "<poracode_memory>\nDurable notes from earlier work.\n</poracode_memory>\n<poracode_repositories>\nThis project has several Git repositories.\n</poracode_repositories>\nRefactor the import page",
+                "/repo",
+            ),
+            claude_user(
+                "[repositories] This project has several Git repositories.\n- app: folder /repo\n\nFollow up question",
+                "/repo",
+            ),
+        ],
+    );
+    let stores = [store("claude", dir.path())];
+
+    let result = list(&stores, json!({}));
+    assert_eq!(result["sessions"][0]["preview"], "Refactor the import page");
+    assert_eq!(
+        imported(&stores, "claude", &path, CLAUDE_ID),
+        turns(&[
+            ("user", "Refactor the import page"),
+            ("user", "Follow up question"),
+        ])
+    );
+}
+
+#[test]
+fn claude_tail_custom_title_is_found_when_file_exceeds_head_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let filler = "x".repeat(40_000);
+    claude_log(
+        dir.path(),
+        &format!("{CLAUDE_ID}.jsonl"),
+        0,
+        &[
+            claude_user("Initial prompt", "/repo"),
+            json!({"type":"assistant","message":{"role":"assistant","model":"claude-opus-4-8","content":[{"type":"text","text":"reply"}]}}),
+            json!({"type":"progress","data":{"blob":filler}}),
+            json!({"type":"progress","data":{"blob":filler}}),
+            json!({"type":"progress","data":{"blob":filler}}),
+            json!({"type":"progress","data":{"blob":filler}}),
+            json!({"type":"progress","data":{"blob":filler}}),
+            json!({"type":"progress","data":{"blob":filler}}),
+            json!({"type":"progress","data":{"blob":filler}}),
+            json!({"type":"custom-title","customTitle":"Renamed in tail"}),
+        ],
+    );
+    let stores = [store("claude", dir.path())];
+
+    let result = list(&stores, json!({}));
+    assert_eq!(result["sessions"][0]["title"], "Renamed in tail");
+    assert_eq!(result["sessions"][0]["preview"], "Initial prompt");
+    assert_eq!(result["sessions"][0]["model"], "claude-opus-4-8");
+}
+
+#[test]
+fn cached_codex_titles_refresh_when_session_index_changes() {
+    let home = tempfile::tempdir().unwrap();
+    rollout(
+        home.path(),
+        "2026-09-29T01-00-00",
+        PARENT_ID,
+        2,
+        json!({"id":PARENT_ID,"cwd":"/repo"}),
+        &[codex_message("user", "hello")],
+    );
+    let index_path = home.path().join("session_index.jsonl");
+    write_lines(
+        &index_path,
+        2,
+        &[json!({"id":PARENT_ID,"thread_name":"First title","updated_at":"2026-09-29T06:00:00Z"})],
+    );
+    let stores = [store("codex", home.path())];
+    let scanner = SessionImportScanner::default();
+
+    let first = scanner.list(&stores, &json!({}));
+    assert_eq!(first["sessions"][0]["title"], "First title");
+
+    write_lines(
+        &index_path,
+        0,
+        &[
+            json!({"id":PARENT_ID,"thread_name":"First title","updated_at":"2026-09-29T06:00:00Z"}),
+            json!({"id":PARENT_ID,"thread_name":"Updated title","updated_at":"2026-09-29T07:00:00Z"}),
+        ],
+    );
+    let second = scanner.list(&stores, &json!({}));
+    assert_eq!(second["sessions"][0]["title"], "Updated title");
+}
+
+#[test]
+fn poracode_context_stripping_handles_utf8_boundaries_case_and_standalone_legacy_preamble() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = claude_log(
+        dir.path(),
+        &format!("{CLAUDE_ID}.jsonl"),
+        0,
+        &[
+            claude_user(
+                "<poracode_memory>\nAvoid </b> in headings — use strong\n</poracode_memory>\n<PORACODE_REPOSITORIES>\nRepo list\n</PORACODE_REPOSITORIES>\nKeep real prompt",
+                "/repo",
+            ),
+            claude_user(
+                "[repositories] This project has several Git repositories.\n- app: folder /repo",
+                "/repo",
+            ),
+            json!({"type":"user","cwd":"/repo","timestamp":"2026-09-20T05:00:00.000Z","isSidechain":null,"isMeta":null,"message":{"role":"user","content":"Null flags turn"}}),
+        ],
+    );
+    let stores = [store("claude", dir.path())];
+
+    let result = list(&stores, json!({}));
+    assert_eq!(result["sessions"][0]["preview"], "Keep real prompt");
+    assert_eq!(
+        imported(&stores, "claude", &path, CLAUDE_ID),
+        turns(&[("user", "Keep real prompt"), ("user", "Null flags turn")])
+    );
+}
+
+#[test]
+fn gemini_tail_summary_is_found_when_jsonl_exceeds_head_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let chats = dir.path().join("tmp/proj/chats");
+    let jsonl = chats.join("session-2026-05-02-big.jsonl");
+    let filler = "x".repeat(45_000);
+    write_lines(
+        &jsonl,
+        0,
+        &[
+            json!({"sessionId":"gemini-big","startTime":"2026-05-02T09:00:00.000Z","directories":["/workspace/app"]}),
+            json!({"id":"u1","type":"user","content":"Start debugging"}),
+            json!({"id":"g1","type":"gemini","model":"gemini-3.8-flash","content":filler}),
+            json!({"id":"g2","type":"gemini","model":"gemini-3.8-flash","content":filler}),
+            json!({"id":"g3","type":"gemini","model":"gemini-3.8-flash","content":filler}),
+            json!({"id":"g4","type":"gemini","model":"gemini-3.8-flash","content":filler}),
+            json!({"id":"g5","type":"gemini","model":"gemini-3.8-flash","content":filler}),
+            json!({"id":"g6","type":"gemini","model":"gemini-3.8-flash","content":filler}),
+            json!({"$set":{"summary":"Tail summary title"}}),
+        ],
+    );
+    let stores = [store("gemini", dir.path())];
+
+    let result = list(&stores, json!({}));
+    assert_eq!(result["sessions"][0]["title"], "Tail summary title");
+    assert_eq!(result["sessions"][0]["preview"], "Start debugging");
+}
+
+#[test]
+fn head_and_tail_read_detects_truncation_even_when_cached_size_lags_and_handles_crlf() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grow.jsonl");
+    let head_line = "{\"type\":\"user\",\"content\":\"first\"}\r\n";
+    let filler = format!(
+        "{{\"type\":\"progress\",\"pad\":\"{}\"}}\r\n",
+        "a".repeat(200)
+    );
+    let tail_line = "{\"type\":\"custom-title\",\"customTitle\":\"Live rename\"}\r\n";
+    fs::write(&path, format!("{head_line}{filler}{tail_line}")).unwrap();
+
+    // Pass stale `size: 0` (as NTFS FindNextFile can report for open writers).
+    let file = ImportFile {
+        path: &path,
+        size: 0,
+        head_bytes: 64,
+        tail_bytes: 128,
+    };
+    let data = file.read_head_and_tail(Some(b"custom-title")).unwrap();
+    assert!(data.head_truncated);
+    assert!(data.tail.is_some());
+    assert_eq!(
+        crate::native_supervisor::providers::session_import::complete_head_lines(
+            &data.head,
+            data.head_truncated
+        )
+        .collect::<Vec<_>>(),
+        vec![head_line.trim_end_matches("\r\n").as_bytes()]
+    );
+    assert_eq!(
+        crate::native_supervisor::providers::session_import::complete_tail_lines(
+            data.tail.as_deref().unwrap(),
+            data.tail_skip_first
+        )
+        .collect::<Vec<_>>(),
+        vec![tail_line.trim_end_matches("\r\n").as_bytes()]
+    );
+}

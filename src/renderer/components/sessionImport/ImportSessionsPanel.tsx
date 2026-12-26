@@ -1,32 +1,65 @@
-import { useEffect, useState } from "react";
-import { Checkbox, toast } from "@heroui/react";
+import { useEffect, useRef, useState } from "react";
+import { Checkbox, Tooltip, toast } from "@heroui/react";
 import { plural } from "@lingui/core/macro";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
+import {
+  Download,
+  EyeOff,
+  FolderInput,
+  History,
+  RefreshCw,
+  Search,
+  SearchX,
+  X,
+} from "lucide-react";
 import type {
   ImportSessionFacets,
   ImportableSession,
   ListImportableSessionsResult,
 } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
+import { isHomeProject } from "@/shared/homeScope";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
+import { openThread } from "@/renderer/actions/threadActions";
 import { Button, Input, PixelLoader, Select } from "@/renderer/components/common";
+import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
+import { iconButtonClass } from "@/renderer/components/common/IconButton";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
+import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
 import { useAppStore } from "@/renderer/state/appStore";
+import { usePanelStore } from "@/renderer/state/panelStore";
 import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSettingsHostServer } from "@/renderer/state/settingsHostStore";
-import { isHomeProject } from "@/shared/homeScope";
 import {
   ALL,
   applyImportFilters,
+  computeImportFacets,
   EMPTY_FILTERS,
+  folderBasename,
+  hasActiveImportFilters,
+  isUnfilteredImport,
   reconcileFilters,
   type ImportFilters,
 } from "./importFilters";
 import { findImportedThreadId, hostThreads, importSessions } from "./importSessionsActions";
+import { getCachedSessionImportListing, setCachedSessionImportListing } from "./sessionImportCache";
+import { SessionImportRow } from "./SessionImportRow";
 
-const SEARCH_DEBOUNCE_MS = 400;
+const SEARCH_DEBOUNCE_MS = 250;
+const LOADER_DELAY_MS = 150;
 const EMPTY_FACETS: ImportSessionFacets = { agentKinds: [], folders: [] };
+
+interface ListingState {
+  sessions: ImportableSession[];
+  facets: ImportSessionFacets;
+  truncated: boolean;
+  /** True when `sessions` holds every session on the host (`!truncated` unfiltered). */
+  isComplete: boolean;
+  hasLoaded: boolean;
+}
 
 /** An older host refuses the listing before any effect; it simply cannot import yet. */
 function isUnsupportedOnHost(error: unknown): boolean {
@@ -37,63 +70,136 @@ function isUnsupportedOnHost(error: unknown): boolean {
   );
 }
 
-function folderName(path: string): string {
-  return path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path;
+/** Delays showing a loading indicator so fast scans never flash a spinner. */
+function useDelayedFlag(active: boolean, delayMs: number): boolean {
+  const [visible, setVisible] = useState(false);
+  if (!active && visible) setVisible(false);
+  useEffect(() => {
+    if (!active) return;
+    const handle = setTimeout(() => setVisible(true), delayMs);
+    return () => clearTimeout(handle);
+  }, [active, delayMs]);
+  return active && visible;
 }
 
 /** Lists CLI conversations found on disk and turns the chosen ones into threads. */
 export function ImportSessionsPanel(props: { connectionKey?: string } = {}) {
-  const { t } = useLingui();
   // Sessions are listed from, and imported into, the addressed host: an explicit
   // paired connectionKey on desktop, a browser client's bound host, else the
   // desktop's managed host (no key). Only that host's projects and threads apply.
   const settingsHost = useSettingsHostServer();
+  const remoteSession = isRemoteSession();
   const hostKey =
     props.connectionKey ??
-    (isRemoteSession() && settingsHost ? remoteConnectionKey(settingsHost) : undefined);
+    (remoteSession && settingsHost ? remoteConnectionKey(settingsHost) : undefined);
+  // Skip the SWR cache if a remote client has not resolved its host identity yet
+  // so separate paired hosts never share a fallback key.
+  const cacheKey = remoteSession && !hostKey ? undefined : (hostKey ?? "");
+
+  return (
+    <ImportSessionsPanelBody
+      key={cacheKey ?? "__unresolved__"}
+      {...(props.connectionKey ? { connectionKey: props.connectionKey } : {})}
+      {...(hostKey !== undefined ? { hostKey } : {})}
+      {...(cacheKey !== undefined ? { cacheKey } : {})}
+    />
+  );
+}
+
+function ImportSessionsPanelBody(props: {
+  connectionKey?: string;
+  hostKey?: string;
+  cacheKey?: string;
+}) {
+  const { connectionKey, hostKey, cacheKey } = props;
+  const { t } = useLingui();
   const allProjects = useAppStore((state) => state.projects);
   const allThreads = useAppStore((state) => state.threads);
   const projects = allProjects.filter(
     (project) => project.remoteServerId === hostKey && !isHomeProject(project),
   );
   const threads = hostThreads(allThreads, hostKey);
-  const { windows: agentStatuses } = useHostAgentStatusPools(props.connectionKey);
-  const [sessions, setSessions] = useState<ImportableSession[]>([]);
-  const [facets, setFacets] = useState(EMPTY_FACETS);
-  const [truncated, setTruncated] = useState(false);
+  const { windows: agentStatuses } = useHostAgentStatusPools(connectionKey);
+
+  const [listing, setListing] = useState<ListingState>(() => {
+    const cached = cacheKey !== undefined ? getCachedSessionImportListing(cacheKey) : undefined;
+    if (!cached) {
+      return {
+        sessions: [],
+        facets: EMPTY_FACETS,
+        truncated: false,
+        isComplete: false,
+        hasLoaded: false,
+      };
+    }
+    return {
+      sessions: cached.sessions,
+      facets: cached.facets,
+      truncated: cached.truncated,
+      isComplete: !cached.truncated,
+      hasLoaded: true,
+    };
+  });
+  const hasLoadedRef = useRef(listing.hasLoaded);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [filters, setFilters] = useState<ImportFilters>(EMPTY_FILTERS);
+  const [hideImported, setHideImported] = useState(false);
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [scannedFor, setScannedFor] = useState<string | undefined>(undefined);
+  const [refreshToken, setRefreshToken] = useState(() => (listing.hasLoaded ? 1 : 0));
+  const [completedRefreshToken, setCompletedRefreshToken] = useState(0);
+  const [settledScanKey, setSettledScanKey] = useState<string | undefined>(undefined);
+  const [loadErrorState, setLoadErrorState] = useState<
+    { scanKey: string; message: string } | undefined
+  >(undefined);
   const [busy, setBusy] = useState(false);
   const [hostUnsupported, setHostUnsupported] = useState(false);
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
 
+  // Ensure a valid fallback project stays selected as the host's project list updates.
+  const effectiveProjectId = projects.some((project) => project.id === projectId)
+    ? projectId
+    : (projects[0]?.id ?? "");
+
+  const refreshPending = refreshToken !== completedRefreshToken;
+  const canFilterLocally = listing.isComplete && !refreshPending;
+
   useEffect(() => {
+    if (canFilterLocally) return;
     const handle = setTimeout(() => setDebouncedQuery(filters.query), SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(handle);
-  }, [filters.query]);
+  }, [filters.query, canFilterLocally]);
 
+  const effectiveQuery = canFilterLocally ? filters.query : debouncedQuery;
+
+  // Only ask the host for a filtered scan when the unfiltered set was truncated
+  // (or not yet known); complete hosts filter locally in 0ms and refresh unfiltered.
+  const needsHostFilter = !listing.isComplete;
+  const requestedAgentKind = needsHostFilter ? filters.agentKind : ALL;
+  const requestedFolder = needsHostFilter ? filters.folder : ALL;
+  const requestedQuery = needsHostFilter ? effectiveQuery : "";
+  const shouldScanHost = needsHostFilter || refreshPending;
   const scanKey = JSON.stringify([
-    props.connectionKey ?? "",
-    filters.agentKind,
-    filters.folder,
-    debouncedQuery,
+    hostKey ?? "",
+    requestedAgentKind,
+    requestedFolder,
+    requestedQuery,
+    refreshToken,
   ]);
-  const rescanning = scannedFor !== scanKey;
 
   useEffect(() => {
+    if (!shouldScanHost) return;
+
     let cancelled = false;
     const payload = {
-      ...(filters.agentKind === ALL ? {} : { agentKind: filters.agentKind }),
-      ...(filters.folder === ALL ? {} : { cwd: filters.folder }),
-      ...(debouncedQuery.trim() ? { query: debouncedQuery } : {}),
+      ...(requestedAgentKind === ALL ? {} : { agentKind: requestedAgentKind }),
+      ...(requestedFolder === ALL ? {} : { cwd: requestedFolder }),
+      ...(requestedQuery.trim() ? { query: requestedQuery } : {}),
     };
-    const request: Promise<ListImportableSessionsResult> = props.connectionKey
+    const request: Promise<ListImportableSessionsResult> = connectionKey
       ? useRemoteServersStore
           .getState()
           .withClient(
-            props.connectionKey,
+            connectionKey,
             (client) =>
               client.callRemoteProcedure(
                 "listImportableSessions",
@@ -101,53 +207,146 @@ export function ImportSessionsPanel(props: { connectionKey?: string } = {}) {
               ) as Promise<ListImportableSessionsResult>,
           )
       : readBridge().listImportableSessions(payload);
+
     void request
       .then((result) => {
         if (cancelled || result.superseded) return;
-        setSessions(result.sessions);
-        setFacets(result.facets);
-        setTruncated(result.truncated);
-        setFilters((current) => reconcileFilters(current, result.facets));
+        const unfilteredRequest =
+          requestedAgentKind === ALL && requestedFolder === ALL && requestedQuery.trim() === "";
+        const isComplete = unfilteredRequest && !result.truncated;
+        setListing({
+          sessions: result.sessions,
+          facets: result.facets,
+          truncated: result.truncated,
+          isComplete,
+          hasLoaded: true,
+        });
+        setHostUnsupported(false);
+        setLoadErrorState(undefined);
+        if (unfilteredRequest && cacheKey !== undefined) {
+          setCachedSessionImportListing(cacheKey, {
+            sessions: result.sessions,
+            facets: result.facets,
+            truncated: result.truncated,
+          });
+        }
+        setFilters((current) => {
+          if (isComplete) {
+            const agentKind = result.facets.agentKinds.includes(current.agentKind)
+              ? current.agentKind
+              : ALL;
+            const folderFacets = computeImportFacets(result.sessions, { agentKind, folder: ALL });
+            return reconcileFilters({ ...current, agentKind }, folderFacets);
+          }
+          return reconcileFilters(current, result.facets);
+        });
         setSelected((current) => {
           const ids = new Set(result.sessions.map((session) => session.id));
           return new Set([...current].filter((id) => ids.has(id)));
         });
-        setScannedFor(scanKey);
+        hasLoadedRef.current = true;
+        setCompletedRefreshToken(refreshToken);
+        setSettledScanKey(scanKey);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        if (isUnsupportedOnHost(error)) setHostUnsupported(true);
-        else toast.danger(friendlyError(error));
-        setScannedFor(scanKey);
+        if (isUnsupportedOnHost(error)) {
+          setHostUnsupported(true);
+        } else {
+          const message = friendlyError(error);
+          setLoadErrorState({ scanKey, message });
+          if (hasLoadedRef.current) toast.danger(message);
+        }
+        hasLoadedRef.current = true;
+        setListing((current) => (current.hasLoaded ? current : { ...current, hasLoaded: true }));
+        setCompletedRefreshToken(refreshToken);
+        setSettledScanKey(scanKey);
       });
     return () => {
       cancelled = true;
     };
-  }, [filters.agentKind, filters.folder, debouncedQuery, props.connectionKey, scanKey]);
+  }, [
+    cacheKey,
+    connectionKey,
+    requestedAgentKind,
+    requestedFolder,
+    requestedQuery,
+    refreshToken,
+    scanKey,
+    shouldScanHost,
+  ]);
 
-  if (scannedFor === undefined) {
+  const scanning = shouldScanHost && settledScanKey !== scanKey;
+  const rescanning = scanning || (needsHostFilter && filters.query !== effectiveQuery);
+  const loadError = loadErrorState?.scanKey === scanKey ? loadErrorState.message : undefined;
+  const showInitialLoader = useDelayedFlag(!listing.hasLoaded && scanning, LOADER_DELAY_MS);
+  const showRefreshIndicator = useDelayedFlag(listing.hasLoaded && rescanning, LOADER_DELAY_MS);
+
+  if (!listing.hasLoaded) {
     return (
-      <div className="flex items-center justify-center py-8">
-        <PixelLoader />
+      <div
+        className="flex min-h-40 items-center justify-center gap-2 text-sm text-muted"
+        role="status"
+      >
+        {showInitialLoader ? (
+          <>
+            <PixelLoader size="xs" aria-hidden />
+            <Trans>Scanning sessions…</Trans>
+          </>
+        ) : null}
       </div>
     );
   }
 
   if (hostUnsupported) {
     return (
-      <p className="text-xs text-muted">
-        <Trans>Update this host to import its sessions.</Trans>
-      </p>
+      <EmptyState
+        framed
+        icon={<History className="size-6" />}
+        title={<Trans>Host update required</Trans>}
+        description={<Trans>Update this host to import its sessions.</Trans>}
+      />
     );
   }
 
   const agentLabel = (kind: string) =>
     agentStatuses.find((status) => status.kind === kind)?.label ?? kind;
-  const visible = applyImportFilters(sessions, filters);
-  const importable = visible.filter((session) => !findImportedThreadId(session, threads));
-  const allSelected = importable.length > 0 && importable.every(({ id }) => selected.has(id));
-  const update = (patch: Partial<ImportFilters>) =>
+
+  const baseSessions = listing.sessions;
+  const activeFacets = listing.isComplete
+    ? computeImportFacets(baseSessions, filters)
+    : listing.facets;
+  const filteredSessions = applyImportFilters(baseSessions, filters);
+  const importedThreadBySessionId = new Map<string, string>();
+  for (const session of filteredSessions) {
+    const threadId = findImportedThreadId(session, threads);
+    if (threadId !== undefined) importedThreadBySessionId.set(session.id, threadId);
+  }
+  const importedCount = importedThreadBySessionId.size;
+  const visible = hideImported
+    ? filteredSessions.filter((session) => !importedThreadBySessionId.has(session.id))
+    : filteredSessions;
+  const importable = visible.filter((session) => !importedThreadBySessionId.has(session.id));
+  // Keep counts, "Select all", and import execution strictly scoped to currently
+  // visible importable rows so filtering never silently imports hidden sessions.
+  const selectedImportable = importable.filter(({ id }) => selected.has(id));
+  const selectedCount = selectedImportable.length;
+  const allSelected = importable.length > 0 && selectedCount === importable.length;
+  const someSelected = selectedCount > 0 && !allSelected;
+  const hasMissingFolder = importable.some((session) => !session.cwd || !session.cwdExists);
+  const activeFilters = hasActiveImportFilters(filters, hideImported);
+
+  const updateFilters = (patch: Partial<ImportFilters>) =>
     setFilters((current) => ({ ...current, ...patch }));
+
+  const clearFilters = () => {
+    setFilters(EMPTY_FILTERS);
+    setHideImported(false);
+  };
+
+  const triggerRefresh = () => {
+    setRefreshToken((token) => token + 1);
+  };
 
   const toggle = (id: string, isSelected: boolean) =>
     setSelected((current) => {
@@ -157,13 +356,17 @@ export function ImportSessionsPanel(props: { connectionKey?: string } = {}) {
       return next;
     });
 
+  const handleOpenThread = (threadId: string) => {
+    usePanelStore.getState().closeSettings();
+    openThread(threadId, { switchWorkspace: true });
+  };
+
   const runImport = async () => {
     setBusy(true);
     try {
-      const chosen = sessions.filter((session) => selected.has(session.id));
       const { imported, failed } = await importSessions({
-        sessions: chosen,
-        ...(projectId ? { fallbackProjectId: projectId } : {}),
+        sessions: selectedImportable,
+        ...(effectiveProjectId ? { fallbackProjectId: effectiveProjectId } : {}),
         ...(hostKey !== undefined ? { hostKey } : {}),
       });
       if (imported > 0) {
@@ -179,162 +382,277 @@ export function ImportSessionsPanel(props: { connectionKey?: string } = {}) {
   };
 
   return (
-    <div className="flex flex-col gap-3">
-      <p className="text-xs text-muted">
-        <Trans>
-          The thread keeps its provider session, so your next message continues where you left off.
-        </Trans>
-      </p>
+    <div className="space-y-4">
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 z-10 size-4 -translate-y-1/2 text-muted"
+              aria-hidden
+            />
+            <Input
+              aria-label={t`Search sessions`}
+              placeholder={t`Search titles, messages, and folders…`}
+              className="w-full pl-9 pr-8"
+              value={filters.query}
+              onChange={(event) => updateFilters({ query: event.target.value })}
+            />
+            {filters.query ? (
+              <button
+                type="button"
+                aria-label={t`Clear search`}
+                className={`absolute right-1.5 top-1/2 z-10 -translate-y-1/2 ${iconButtonClass({ iconSize: "xs" })}`}
+                onClick={() => updateFilters({ query: "" })}
+              >
+                <X className="size-3.5" aria-hidden />
+              </button>
+            ) : null}
+          </div>
+          <Tooltip>
+            <Tooltip.Trigger>
+              <Button
+                isIconOnly
+                size="md"
+                variant="tertiary"
+                aria-label={t`Refresh sessions`}
+                isDisabled={rescanning || busy}
+                onPress={triggerRefresh}
+              >
+                <RefreshCw
+                  className={`size-4 ${showRefreshIndicator ? "animate-spin" : ""}`}
+                  aria-hidden
+                />
+              </Button>
+            </Tooltip.Trigger>
+            <Tooltip.Content>
+              <Trans>Refresh sessions</Trans>
+            </Tooltip.Content>
+          </Tooltip>
+        </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Select
-          aria-label={t`Agent`}
-          className="w-44"
-          value={filters.agentKind}
-          options={[
-            { id: ALL, label: t`All agents` },
-            ...facets.agentKinds.map((kind) => ({ id: kind, label: agentLabel(kind) })),
-          ]}
-          onChange={(agentKind) => update({ agentKind: agentKind || ALL })}
-        />
-        <Select
-          aria-label={t`Folder`}
-          className="w-56"
-          value={filters.folder}
-          options={[
-            { id: ALL, label: t`All folders` },
-            ...facets.folders.map((folder) => ({
-              id: folder,
-              label: folderName(folder),
-              detail: folder,
-            })),
-          ]}
-          onChange={(folder) => update({ folder: folder || ALL })}
-        />
-        <Input
-          aria-label={t`Search sessions`}
-          placeholder={t`Search titles, messages and folders`}
-          className="min-w-40 flex-1"
-          value={filters.query}
-          onChange={(event) => update({ query: event.target.value })}
-        />
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <Select
+            aria-label={t`Agent`}
+            className="w-full sm:w-44 sm:shrink-0"
+            value={filters.agentKind}
+            options={[
+              { id: ALL, label: t`All agents` },
+              ...activeFacets.agentKinds.map((kind) => ({
+                id: kind,
+                label: agentLabel(kind),
+                icon: (
+                  <ProviderIcon
+                    kind={kind}
+                    tone="inactive"
+                    className="size-3.5 shrink-0 text-muted"
+                  />
+                ),
+              })),
+            ]}
+            onChange={(agentKind) => updateFilters({ agentKind: agentKind || ALL })}
+          />
+          <Select
+            aria-label={t`Folder`}
+            className="w-full sm:min-w-0 sm:flex-1"
+            value={filters.folder}
+            options={[
+              { id: ALL, label: t`All folders` },
+              ...activeFacets.folders.map((folder) => ({
+                id: folder,
+                label: folderBasename(folder),
+                detail: folder,
+              })),
+            ]}
+            onChange={(folder) => updateFilters({ folder: folder || ALL })}
+          />
+          {importedCount > 0 || hideImported ? (
+            <Button
+              size="md"
+              variant={hideImported ? "secondary" : "tertiary"}
+              className="shrink-0"
+              aria-pressed={hideImported}
+              onPress={() => setHideImported((current) => !current)}
+            >
+              <EyeOff className="size-3.5" aria-hidden />
+              <Trans>Hide imported</Trans>
+            </Button>
+          ) : null}
+        </div>
       </div>
 
-      {projects.length > 0 ? (
-        <div className="flex items-center gap-2 text-xs text-muted">
-          <span>
-            <Trans>If the folder no longer exists, import into</Trans>
-          </span>
-          <Select
-            aria-label={t`Fallback project`}
-            className="w-56"
-            value={projectId}
-            options={projects.map((project) => ({
-              id: project.id,
-              label: project.name,
-              detail:
-                project.location.kind === "wsl"
-                  ? project.location.linuxPath
-                  : project.location.path,
-            }))}
-            onChange={setProjectId}
-          />
+      {loadError ? (
+        <InlineAlert
+          tone="danger"
+          action={
+            <Button size="sm" variant="tertiary" onPress={triggerRefresh}>
+              <Trans>Retry</Trans>
+            </Button>
+          }
+        >
+          <p>{loadError}</p>
+        </InlineAlert>
+      ) : null}
+
+      {hasMissingFolder ? (
+        projects.length > 0 ? (
+          <ContentSurface
+            variant="row"
+            className="flex flex-col gap-2.5 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <FolderInput className="size-4 shrink-0 text-warning" aria-hidden />
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-foreground">
+                  <Trans>Missing folder destination</Trans>
+                </p>
+                <p className="text-xs text-muted">
+                  <Trans>Sessions whose original folder no longer exists will import here.</Trans>
+                </p>
+              </div>
+            </div>
+            <Select
+              aria-label={t`Fallback project`}
+              className="w-full sm:w-52 sm:shrink-0"
+              value={effectiveProjectId}
+              options={projects.map((project) => ({
+                id: project.id,
+                label: project.name,
+                detail:
+                  project.location.kind === "wsl"
+                    ? project.location.linuxPath
+                    : project.location.path,
+              }))}
+              onChange={setProjectId}
+            />
+          </ContentSurface>
+        ) : (
+          <InlineAlert tone="warning">
+            <Trans>
+              Add a project first to import sessions whose original folder no longer exists.
+            </Trans>
+          </InlineAlert>
+        )
+      ) : null}
+
+      {baseSessions.length > 0 || activeFilters ? (
+        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 bg-[var(--content-background)] py-2 pl-3.5 [[data-compact-layout]_&]:top-[var(--m-page-header-safe-zone)]">
+          <div className="flex items-center gap-3">
+            <Checkbox
+              aria-label={t`Select all sessions`}
+              isSelected={allSelected}
+              isIndeterminate={someSelected}
+              isDisabled={importable.length === 0 || busy}
+              onChange={(isSelected) =>
+                setSelected(isSelected ? new Set(importable.map(({ id }) => id)) : new Set())
+              }
+            >
+              <Checkbox.Content className="items-center gap-2 text-xs text-foreground">
+                <Checkbox.Control className="border border-[var(--hairline-strong)] bg-surface-secondary shadow-none">
+                  <Checkbox.Indicator />
+                </Checkbox.Control>
+                <Trans>Select all</Trans>
+              </Checkbox.Content>
+            </Checkbox>
+
+            <span className="text-xs tabular-nums text-muted" aria-live="polite">
+              {selectedCount > 0 ? (
+                <Plural value={selectedImportable.length} one="# selected" other="# selected" />
+              ) : (
+                <Plural value={visible.length} one="# session" other="# sessions" />
+              )}
+            </span>
+
+            {selectedCount > 0 ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 min-w-0 px-2 text-xs"
+                isDisabled={busy}
+                onPress={() => setSelected(new Set())}
+              >
+                <Trans>Clear</Trans>
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {showRefreshIndicator ? <PixelLoader size="xs" aria-hidden /> : null}
+            <Button
+              size="sm"
+              variant={selectedCount > 0 ? "primary" : "tertiary"}
+              isPending={busy}
+              isDisabled={selectedCount === 0 || busy || rescanning}
+              onPress={() => void runImport()}
+            >
+              {!busy ? <Download className="size-3.5" aria-hidden /> : null}
+              {selectedCount > 0 ? (
+                <Plural
+                  value={selectedImportable.length}
+                  one="Import # session"
+                  other="Import # sessions"
+                />
+              ) : (
+                <Trans>Import</Trans>
+              )}
+            </Button>
+          </div>
         </div>
       ) : null}
 
-      <div className="flex items-center justify-between gap-2">
-        <Checkbox
-          aria-label={t`Select all sessions`}
-          isSelected={allSelected}
-          isIndeterminate={!allSelected && importable.some(({ id }) => selected.has(id))}
-          isDisabled={importable.length === 0 || busy}
-          onChange={(isSelected) =>
-            setSelected(isSelected ? new Set(importable.map(({ id }) => id)) : new Set())
-          }
-        >
-          <Checkbox.Content className="text-xs">
-            <Checkbox.Control className="border border-[var(--hairline-strong)] bg-surface-secondary shadow-none">
-              <Checkbox.Indicator />
-            </Checkbox.Control>
-            <Trans>Select all</Trans>
-          </Checkbox.Content>
-        </Checkbox>
-        {truncated ? (
-          <span className="text-[10px] text-muted">
-            <Trans>Showing the most recent sessions — narrow the filters to see more.</Trans>
-          </span>
-        ) : null}
-      </div>
+      {visible.length === 0 ? (
+        loadError ? null : isUnfilteredImport(filters) &&
+          !hideImported &&
+          baseSessions.length === 0 ? (
+          <EmptyState
+            framed
+            icon={<History className="size-6" />}
+            title={<Trans>No importable sessions found on this computer.</Trans>}
+            description={
+              <Trans>
+                Conversations you start in supported agent CLIs will appear here automatically.
+              </Trans>
+            }
+          />
+        ) : (
+          <EmptyState
+            framed
+            icon={<SearchX className="size-6" />}
+            title={<Trans>No sessions match the current filters.</Trans>}
+            {...(activeFilters
+              ? {
+                  action: (
+                    <Button size="sm" variant="tertiary" onPress={clearFilters}>
+                      <Trans>Clear filters</Trans>
+                    </Button>
+                  ),
+                }
+              : {})}
+          />
+        )
+      ) : (
+        <ul aria-busy={rescanning} className="content-surface-group overflow-hidden">
+          {visible.map((session) => (
+            <SessionImportRow
+              key={session.id}
+              session={session}
+              agentLabel={agentLabel(session.agentKind)}
+              importedThreadId={importedThreadBySessionId.get(session.id)}
+              isSelected={selected.has(session.id)}
+              busy={busy}
+              onToggle={toggle}
+              onOpenThread={handleOpenThread}
+            />
+          ))}
+        </ul>
+      )}
 
-      <ul
-        aria-busy={rescanning}
-        className={`flex max-h-96 flex-col gap-1 overflow-y-auto ${rescanning ? "opacity-60" : ""}`}
-      >
-        {visible.length === 0 ? (
-          <li className="py-4 text-center text-xs text-muted">
-            {sessions.length === 0 && filters === EMPTY_FILTERS ? (
-              <Trans>No importable sessions found on this computer.</Trans>
-            ) : (
-              <Trans>No sessions match the current filters.</Trans>
-            )}
-          </li>
-        ) : null}
-        {visible.map((session) => {
-          const alreadyImported = findImportedThreadId(session, threads) !== undefined;
-          const heading = session.title ?? (session.preview || session.providerSessionId);
-          return (
-            <li key={session.id} className="content-surface-row px-2 py-1.5">
-              <Checkbox
-                aria-label={heading}
-                className="w-full"
-                isSelected={!alreadyImported && selected.has(session.id)}
-                isDisabled={alreadyImported || busy}
-                onChange={(isSelected) => toggle(session.id, isSelected)}
-              >
-                <Checkbox.Content className="w-full min-w-0 items-start">
-                  <Checkbox.Control className="mt-0.5 border border-[var(--hairline-strong)] bg-surface-secondary shadow-none">
-                    <Checkbox.Indicator />
-                  </Checkbox.Control>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-xs text-foreground">{heading}</span>
-                    {session.title && session.preview ? (
-                      <span className="block truncate text-[10px] text-muted">
-                        {session.preview}
-                      </span>
-                    ) : null}
-                    <span className="block truncate font-mono text-[10px] text-muted">
-                      {agentLabel(session.agentKind)} · {session.cwd ?? t`Unknown folder`}
-                    </span>
-                    {session.cwd && !session.cwdExists ? (
-                      <span className="block text-[10px] text-warning">
-                        <Trans>
-                          Folder no longer exists — imports into the project chosen above.
-                        </Trans>
-                      </span>
-                    ) : null}
-                  </span>
-                  {alreadyImported ? (
-                    <span className="text-[10px] text-muted">
-                      <Trans>Imported</Trans>
-                    </span>
-                  ) : null}
-                </Checkbox.Content>
-              </Checkbox>
-            </li>
-          );
-        })}
-      </ul>
-
-      <div className="flex justify-end">
-        <Button
-          size="sm"
-          variant="primary"
-          isDisabled={selected.size === 0 || busy || rescanning}
-          onPress={() => void runImport()}
-        >
-          <Plural value={selected.size} one="Import # session" other="Import # sessions" />
-        </Button>
-      </div>
+      {listing.truncated && visible.length > 0 ? (
+        <p className="px-1 text-xs text-muted">
+          <Trans>
+            Showing the most recent sessions. Narrow the search or filters to find older ones.
+          </Trans>
+        </p>
+      ) : null}
     </div>
   );
 }
