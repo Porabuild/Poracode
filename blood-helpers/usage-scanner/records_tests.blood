@@ -1,0 +1,65 @@
+namespace usage_scanner
+
+priv fn example_fields() -> Fields {
+    Fields {
+        time: .Some("timestamp"), model: "message.model", usage: .Some("message.usage"),
+        token_paths: ["message.usage.i", "message.usage.o", "message.usage.r", "message.usage.w"],
+        dedup: ["message.id", "request"], filter: .Some(Filter { field: "kind", value: .Str { value: "response" } })
+    }
+}
+
+test "timestamp variants retain the native date rules" {
+    assert timestamp("1970-01-01T00:00:00Z") == .Some(0)
+    assert timestamp("1969-12-31t23:59:59.999999z") == .Some(-1)
+    assert timestamp("1970-01-01T01:00:00+01:00") == .Some(0)
+    assert timestamp(" 1970-01-01 00:01:60,7-00:01 ") == .Some(180700)
+    assert timestamp("2000-02-29T00:00:00Z") == .Some(951782400000)
+    assert timestamp("2000-00-29T00:00:00Z").is_none()
+    assert timestamp("2000-12-29T24:00:00Z").is_none()
+    assert timestamp("2000-12-29T12:00:00.Z").is_none()
+    assert timestamp("2000-12-29T12:00:00+24:00").is_none()
+}
+
+test "key lengths are bytes and cannot split a code point" (seed: u64) {
+    let keys: Vec<str> = ["🐈:$seed", "", "abc:0:", "漢字"]
+    let raw = packed_keys(keys)
+    assert unpack_keys(raw) == .Some(keys)
+    for invalid in ["1:猫", "9:x", "x:y", "999999999999999999999999:a", "123", "3:👋"] {
+        assert unpack_keys(invalid).is_none()
+    }
+}
+
+test "cache counters saturate on addition and subtraction" (seed: u64) {
+    let t = Tokens { input: std.u64.MAX, read: seed }
+    t.add(Tokens { input: seed, output: 100 })
+    t.subtract(Tokens { output: 500, read: seed })
+    assert t == Tokens { input: std.u64.MAX }
+}
+
+test "extract selected fields only and reject malformed input" {
+    let projection = Projection.new(example_fields())
+    let doc = std.json.Doc.new()
+    let raw = r#"{"message":{"id":42,"usage":{"i":5.95,"o":"8","r":-2},"model":"🦊"},"kind":"response","request":true,"timestamp":-5}"#
+    let row = parse_line(mut doc, raw, projection)
+    assert row.is_some()
+    if row is .Some(record) {
+        assert record.key == "42:true"
+        assert record.value.model == "🦊"
+        assert record.value.tokens == Tokens { input: 5 }
+        assert record.time == .Some(-5)
+    }
+    for bad in ["", "{", "no", "[]", "true", r#"{"kind":"response","message":{"usage":1}}"#] {
+        assert parse_line(mut doc, bad, projection).is_none()
+    }
+}
+
+test "empty Rust inventory digest and hex padding" {
+    assert digest("") == "d1fba762150c532c"
+    assert hex64(1) == "0000000000000001"
+}
+
+test "filename sorting uses path components" {
+    assert path_order(std.path.join("foo", "a"), "foo.bar") is .Less
+    assert path_order(native_join("foo", "a"), "foo.bar") is .Less
+    assert path_order("x", "x") is .Equal
+}

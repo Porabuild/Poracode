@@ -1,0 +1,151 @@
+namespace usage_scanner
+
+pub struct Response {
+    signature: str,
+    unchanged: bool = false,
+    per_model: Map<str, Tokens>,
+    scanned: u64 = 0,
+    cached: u64 = 0,
+    ignored: u64,
+    bytes: u64 = 0
+}
+
+pub fn Response.encode(r: Response) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("signature", r.signature)
+    w.field_bool("unchanged", r.unchanged)
+    w.key("perModel")
+    write_models(mut w, r.per_model)
+    w.field_u64("filesScanned", r.scanned)
+    w.field_u64("filesCached", r.cached)
+    w.field_u64("filesIgnored", r.ignored)
+    w.field_u64("bytesRead", r.bytes)
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv struct Job { info: FileInfo, prior: Option<Cached> }
+priv enum Decision { Cached, Expired, Scanned(Scanned), Failed(std.sys.IoError) }
+
+priv fn decide(job: Job, req: Request) -> Decision needs { std.sys.Fs, std.sys.Random } {
+    if job.prior is .Some(c) && c.info.size == job.info.size &&
+        (c.info.mtime_ms - job.info.mtime_ms).abs() < 0.001 {
+        match state(c, req) {
+            .Expired => return .Expired,
+            .Valid => {
+                if req.cache is .Some(path) {
+                    let file = std.path.OsPath.from_str(side_path(path, c.sidecar_id))
+                    if (try std.sys.Fs.stat_follow_os(file)) is .Ok(meta) && meta.kind is .File { return .Cached }
+                }
+            },
+            .Partial => {}
+        }
+    }
+    let scan = scan_file(job.info, job.prior, req) catch { e => return .Failed(e) }
+    .Scanned(scan)
+}
+
+priv fn merge_models(mut out: Response, models: Map<str, Tokens>) {
+    for name in models.keys_view() {
+        if models.get_view(name) is .Some(t) { add_model(mut out.per_model, name, t) }
+    }
+}
+
+priv fn remove_duplicate(mut out: Response, record: Contribution) {
+    if out.per_model.lookup(record.model) is .Some(current) {
+        let total = current
+        total.subtract(record.tokens)
+        out.per_model.insert_str_view(record.model, total)
+    }
+}
+
+priv fn merge_new(mut out: Response, mut seen: std.SecureMap<str, bool>, result: Scanned) {
+    out.scanned += 1
+    out.bytes += result.bytes_read
+    merge_models(mut out, result.visible.models)
+    let keyed = result.visible.keyed
+    for key in keyed.keys_view() {
+        if seen.contains_str(key) {
+            if keyed.get_view(key) is .Some(record) { remove_duplicate(mut out, record) }
+        } else { seen.insert(key.clone(), true) }
+    }
+}
+
+// Load contributions lazily only for cross-file collisions. Establish that
+// the entire sidecar is trustworthy before adding anything to seen or out.
+priv fn merge_cached(mut out: Response, mut seen: std.SecureMap<str, bool>, c: Cached, path: str) -> bool
+    needs { std.sys.Fs } {
+    let duplicates: Vec<u64> = []
+    for i in 0..c.keys.len() {
+        if seen.contains_str(c.keys[i]) { duplicates.push(i) }
+    }
+    if !duplicates.is_empty() {
+        let .Some(rows) = load_sidecar(path, c) else { return false }
+        merge_models(mut out, c.per_model)
+        for i in duplicates { remove_duplicate(mut out, rows[i]) }
+    } else { merge_models(mut out, c.per_model) }
+    for key in c.keys { seen.insert(key.clone(), true) }
+    true
+}
+
+priv fn covered(path: str, roots: Vec<str>) -> bool {
+    for root in roots {
+        let rel = std.path.relative_in(flavor(), root, path)
+        if rel != ".." && !rel.starts_with("../") && !rel.starts_with("..\\") &&
+            !std.path.OsPath.from_str(rel).is_absolute() { return true }
+    }
+    false
+}
+
+priv fn scan(req: Request) -> Response needs { std.sys.Fs, std.sys.Random, std.sys.Process, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let files = inventory(req)
+    let sig = signature(req, files.files)
+    let same = req.previous is .Some(previous) && previous == sig
+    let out = Response { signature: sig, unchanged: same, ignored: files.ignored, per_model: Map.new() }
+    if same || req.since_ms > req.now_ms { return out }
+    let previous = load_cache(req) ?? Map.new()
+    let jobs: Vec<Job> = []
+    for info in files.files {
+        let prior = previous.remove(info.path)
+        jobs.push(Job { info: info.clone(), prior })
+    }
+    // Workers never modify shared state. Merge in path order, independent of
+    // completion order, so the first copy of a record always wins.
+    let results = std.tasks.for_n_bounded(jobs.len(), 8) { i => decide(jobs[i], req) }
+    let seen = std.SecureMap.new<str, bool>()?
+    let next: Vec<Entry> = []
+    for i in 0..jobs.len() {
+        let result = results.replace(i, .Expired) ?? .Expired
+        match result {
+            .Failed(e) => fail e.clone(),
+            .Scanned(value) => {
+                merge_new(mut out, mut seen, value)
+                if req.cache.is_some() { next.push(value.entry.clone()) }
+            },
+            .Expired | .Cached => {
+                let .Some(c) = jobs[i].prior else { fail std.sys.IoError { kind: .Invalid, path: "" } }
+                if result is .Cached && !merge_cached(mut out, mut seen, c, req.cache ?? "") {
+                    let retry = scan_file(jobs[i].info, .None, req)?
+                    merge_new(mut out, mut seen, retry)
+                    next.push(retry.entry)
+                } else {
+                    out.cached += 1
+                    next.push(Entry { file: c.clone() })
+                }
+            }
+        }
+    }
+    if req.cache is .Some(path) {
+        let retained = previous.keys()
+        retained.sort_by { a, b => path_order(a, b) }
+        for name in retained {
+            if !covered(name, req.roots) && previous.remove(name) is .Some(file) {
+                next.push(Entry { file })
+            }
+        }
+        let _ = save_cache(path, req.spec, next)
+    }
+    out
+}

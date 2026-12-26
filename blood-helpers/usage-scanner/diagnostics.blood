@@ -1,0 +1,145 @@
+namespace usage_scanner
+
+// Only used when the pull reader rejects input. Rust reports the first
+// offending byte (or the final byte consumed at EOF), while Blood can report
+// the beginning of the token. Preserve the reference's byte columns.
+priv fn problem(text: str, i: u64) -> Problem { Problem { message: text.clone(), offset: i } }
+
+priv fn escape_code(bytes: [u8], mut i: u64) -> u64 fails { Problem } {
+    let code: u64 = 0
+    for j in 0..4 {
+        if i >= bytes.len() { fail problem("EOF while parsing a string", i) }
+        let .Some(n) = std.enc.hex_nibble(bytes[i]) else { fail problem("invalid escape", i + 1) }
+        code = code * 16 + n.to_u64()
+        i += 1
+    }
+    code
+}
+
+priv fn check_string(bytes: [u8], mut i: u64) fails { Problem } {
+    i += 1
+    while i < bytes.len() {
+        let c = bytes[i]
+        i += 1
+        if c == 34 { return }
+        if c < 32 { fail problem(r"control character (\u0000-\u001F) found while parsing a string", i) }
+        if c >= 128 {
+            let count: u64 = if c >= 240 { 4 } else if c >= 224 { 3 } else { 2 }
+            let start = i - 1
+            if count > bytes.len() - start { fail problem("invalid unicode code point", i) }
+            std.bytes.validate_utf8(bytes[start..start + count]) catch {
+                std.Malformed { .. } => fail problem("invalid unicode code point", i)
+            }
+            i = start + count
+        } else if c == 92 {
+            if i == bytes.len() { break }
+            let escaped = bytes[i]
+            i += 1
+            if escaped == 117 {
+                let n = escape_code(bytes, mut i)?
+                if n >= 0xdc00 && n < 0xe000 { fail problem("lone leading surrogate in hex escape", i) }
+                if n >= 0xd800 && n < 0xdc00 {
+                    if i >= bytes.len() || bytes[i] != 92 { fail problem("unexpected end of hex escape", i + 1) }
+                    i += 1
+                    if i >= bytes.len() || bytes[i] != 117 { fail problem("unexpected end of hex escape", i + 1) }
+                    i += 1
+                    let second = escape_code(bytes, mut i)?
+                    if second < 0xdc00 || second >= 0xe000 { fail problem("lone leading surrogate in hex escape", i) }
+                }
+            } else if escaped != 92 && escaped != 34 && escaped != 47 && escaped != 98 && escaped != 102 &&
+                escaped != 110 && escaped != 114 && escaped != 116 { fail problem("invalid escape", i) }
+        }
+    }
+    fail problem("EOF while parsing a string", i)
+}
+
+priv fn eat_digits(bytes: [u8], mut i: u64) fails { Problem } {
+    let start = i
+    while i < bytes.len() && bytes[i] >= 48 && bytes[i] <= 57 { i += 1 }
+    if i == start {
+        if i == bytes.len() { fail problem("EOF while parsing a value", i) }
+        fail problem("invalid number", i + 1)
+    }
+}
+
+priv fn range_end(raw: [u8], end: u64) -> u64 {
+    let pos = std.bytes.find_byte2(raw, 0, raw.len(), 69, 101)
+    if pos == raw.len() { return end }
+    let power: u64 = 0
+    for j in pos + 1..raw.len() {
+        if raw[j] == 43 || raw[j] == 45 { continue }
+        power = power * 10 + (raw[j] - 48).to_u64()
+        if power > 2147483647 { return end - raw.len() + j + 1 }
+    }
+    end
+}
+
+priv fn check_number(bytes: [u8], mut i: u64) fails { Problem } {
+    let start = i
+    if bytes[i] == 45 { i += 1 }
+    if i < bytes.len() && bytes[i] == 48 {
+        i += 1
+        if i < bytes.len() && bytes[i] >= 48 && bytes[i] <= 57 { fail problem("invalid number", i + 1) }
+    } else { eat_digits(bytes, mut i)? }
+    if i < bytes.len() && bytes[i] == 46 { i += 1; eat_digits(bytes, mut i)? }
+    if i < bytes.len() && (bytes[i] == 69 || bytes[i] == 101) {
+        i += 1
+        if i < bytes.len() && (bytes[i] == 43 || bytes[i] == 45) { i += 1 }
+        eat_digits(bytes, mut i)?
+    }
+    if !(std.num.parse_f64_bytes(bytes[start..i]) ?? std.f64.INFINITY).is_finite() {
+        fail problem("number out of range", range_end(bytes[start..i], i))
+    }
+}
+
+priv fn check_json(bytes: [u8], mut i: u64, depth: u64) fails { Problem } {
+    i = token_at(bytes, i)
+    if i == bytes.len() { fail problem("EOF while parsing a value", i) }
+    let b = bytes[i]
+    if b == 34 { check_string(bytes, mut i)?; return }
+    if b == 45 || (b >= 48 && b <= 57) { check_number(bytes, mut i)?; return }
+    if b == 110 || b == 116 || b == 102 {
+        let ident = if b == 110 { "null" } else if b == 116 { "true" } else { "false" }
+        for j in 0..ident.len() {
+            if i == bytes.len() { fail problem("EOF while parsing a value", i) }
+            if bytes[i] != ident.byte(j) { fail problem("expected ident", i + 1) }
+            i += 1
+        }
+        return
+    }
+    if b != 91 && b != 123 { fail problem("expected value", i + 1) }
+    if depth >= 127 { fail problem("recursion limit exceeded", i + 1) }
+    let object = b == 123
+    let close: u8 = if object { 125 } else { 93 }
+    let eof = if object { "EOF while parsing an object" } else { "EOF while parsing a list" }
+    i = token_at(bytes, i + 1)
+    if i == bytes.len() { fail problem(eof, i) }
+    if bytes[i] == close { i += 1; return }
+    loop {
+        if object {
+            if bytes[i] != 34 { fail problem("key must be a string", i + 1) }
+            check_string(bytes, mut i)?
+            i = token_at(bytes, i)
+            if i == bytes.len() { fail problem(eof, i) }
+            if bytes[i] != 58 { fail problem("expected ${quoted(":")}", i + 1) }
+            i += 1
+        }
+        check_json(bytes, mut i, depth + 1)?
+        i = token_at(bytes, i)
+        if i == bytes.len() { fail problem(eof, i) }
+        if bytes[i] == close { i += 1; return }
+        if bytes[i] != 44 {
+            let end = if object { "}" } else { "]" }
+            fail problem("expected ${quoted(",")} or ${quoted(end)}", i + 1)
+        }
+        i = token_at(bytes, i + 1)
+        if i == bytes.len() { fail problem("EOF while parsing a value", i) }
+        if bytes[i] == close { fail problem("trailing comma", i + 1) }
+    }
+}
+
+priv fn syntax(bytes: [u8], bad: std.json.Bad) -> Problem {
+    let pos: u64 = 0
+    check_json(bytes, mut pos, 0) catch { e => return e }
+    problem("expected value", bad.at + 1)
+}

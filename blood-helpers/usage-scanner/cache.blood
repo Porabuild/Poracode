@@ -1,0 +1,280 @@
+namespace usage_scanner
+
+priv const CACHE_VERSION: u64 = 3
+priv const SIDECAR_VERSION: u64 = 1
+
+priv struct Cached {
+    info: FileInfo,
+    offset: u64,
+    per_model: Map<str, Tokens>,
+    keys: Vec<str>,
+    sidecar_id: u64,
+    has_untimed: bool,
+    min_ts: Option<i64>,
+    max_ts: Option<i64>,
+    prefix: str
+}
+
+priv struct Entry {
+    file: Cached,
+    sidecar: Option<str> = .None
+}
+
+priv fn side_name(id: u64) -> str { "${hex64(id)}.json" }
+
+priv fn side_path(path: str, id: u64) -> str {
+    native_join("${path}.keyed", side_name(id))
+}
+
+priv fn packed_keys(keys: Vec<str>) -> str {
+    let result = ""
+    for key in keys {
+        std.text.push_u64(mut result, key.len())
+        result.push(":")
+        result.push(key)
+    }
+    result
+}
+
+priv fn unpack_keys(raw: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let end = std.bytes.find_byte(raw, i, raw.len(), 58)
+        if end == raw.len() || end == i { return .None }
+        let count = std.num.parse_u64(raw[i..end]) catch {
+            std.Overflow { .. } | std.Malformed { .. } => return .None
+        }
+        let start = end + 1
+        if count > raw.len() - start || !raw.is_char_boundary(start + count) { return .None }
+        out.push(raw[start..start + count].clone())
+        i = start + count
+    }
+    .Some(out)
+}
+
+priv fn parse_counts(obj: std.json.DocNode) -> Option<Tokens> {
+    .Some(Tokens {
+        input: obj.get("input")?.as_u64()?,
+        output: obj.get("output")?.as_u64()?,
+        read: obj.get("cacheRead")?.as_u64()?,
+        write: obj.get("cacheWrite")?.as_u64()?
+    })
+}
+
+priv fn parse_optional_time(obj: std.json.DocNode, key: str) -> Option<Option<i64>> {
+    let .Some(value) = obj.get(key) else { return .Some(.None) }
+    if value.is_null() { return .Some(.None) }
+    .Some(.Some(value.as_i64()?))
+}
+
+// serde_json without float_roundtrip first casts the decimal significand
+// to f64 and then divides. Warm reads can consequently shift by one ULP.
+priv fn cache_time(value: std.json.DocNode) -> Option<f64> {
+    let n = value.as_f64()?
+    let raw = value.raw_bytes()
+    let digits: u64 = 0
+    let scale: f64 = 1.0
+    let fractional = false
+    for ch in raw {
+        if ch == 46 { fractional = true; continue }
+        if ch < 48 || ch > 57 { return .Some(n) }
+        let digit = (ch - 48).to_u64()
+        if digits > (std.u64.MAX - digit) / 10 { return .Some(n) }
+        digits = digits * 10 + digit
+        if fractional { scale *= 10.0 }
+    }
+    .Some(digits.to_f64() / scale)
+}
+
+priv fn parse_cached(obj: std.json.DocNode) -> Option<Cached> {
+    let info = FileInfo {
+        path: obj.get("path")?.as_str()?,
+        mtime_ms: cache_time(obj.get("mtimeMs")?)?,
+        size: obj.get("size")?.as_u64()?
+    }
+    let models = obj.get("perModelTokens")?
+    if !models.is_object() { return .None }
+    let per_model: Map<str, Tokens> = Map.new()
+    let it = models.fields()
+    while it.next(models) is .Some(field) {
+        per_model.insert(field.key_str(), parse_counts(field.value)?)
+    }
+    let has_untimed = if obj.get("hasUntimed") is .Some(v) { v.as_bool()? } else { false }
+    let prefix = if obj.get("prefixHash") is .Some(v) { v.as_str()? } else { "" }
+    .Some(Cached {
+        info, per_model, has_untimed, prefix, offset: obj.get("offset")?.as_u64()?,
+        keys: unpack_keys(obj.get("seenKeys")?.as_str()?)?,
+        sidecar_id: obj.get("sidecarId")?.as_u64()?,
+        min_ts: parse_optional_time(obj, "minTsMs")?,
+        max_ts: parse_optional_time(obj, "maxTsMs")?
+    })
+}
+
+priv fn read_doc(bytes: [u8]) -> Option<std.json.Doc> from { bytes } {
+    let doc = std.json.Doc.parse_bytes_with(bytes, .{ max_depth: 127, surrogates: .Reject }) catch {
+        std.json.Bad { .. } => return .None
+    }
+    .Some(doc)
+}
+
+priv fn load_cache(req: Request) -> Option<Map<str, Cached>> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(req.cache?) catch { std.sys.IoError { .. } => return .None }
+    let doc = read_doc(bytes)?
+    let root = doc.root()
+    if root.get("version")?.as_u64()? != CACHE_VERSION { return .None }
+    let spec = parse_fields(root.get("fieldSpec")?) catch { Invalid { .. } => return .None }
+    if spec.encode() != req.spec.encode() { return .None }
+    let files = root.get("files")?
+    if !files.is_array() { return .None }
+    let result: Map<str, Cached> = Map.new()
+    let it = files.elems()
+    while it.next(files) is .Some(item) {
+        let cached = parse_cached(item)?
+        let path = cached.info.path.clone()
+        result.insert(path, move cached)
+    }
+    .Some(result)
+}
+
+priv fn load_sidecar(cache: str, file: Cached) -> Option<Vec<Contribution>> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(side_path(cache, file.sidecar_id)) catch { std.sys.IoError { .. } => return .None }
+    let doc = read_doc(bytes)?
+    let root = doc.root()
+    if root.get("version")?.as_u64()? != SIDECAR_VERSION { return .None }
+    let keyed = root.get("keyed")?
+    let models = root.get("models")?
+    if !models.is_array() || !keyed.is_array() || keyed.len() != file.keys.len() { return .None }
+    let rows = keyed.elems()
+    let out = Vec.with_capacity<Contribution>(keyed.len())
+    while rows.next(keyed) is .Some(row) {
+        if row.len() != 5 { return .None }
+        let model = models.at(row.at(0)?.as_u64()?)?.as_str()?
+        let tokens = Tokens {
+            input: row.at(1)?.as_u64()?, output: row.at(2)?.as_u64()?,
+            read: row.at(3)?.as_u64()?, write: row.at(4)?.as_u64()?
+        }
+        out.push(Contribution { model, tokens })
+    }
+    .Some(out)
+}
+
+priv fn encode_sidecar(keys: Vec<str>, values: std.SecureMap<str, Contribution>) -> str {
+    let indices: Map<str, u64> = Map.new()
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("version", SIDECAR_VERSION)
+    w.key("keyed")
+    w.begin_array()
+    for key in keys {
+        let .Some(row) = values.get_view(key) else { continue }
+        let index = indices.lookup(row.model) ?? indices.len()
+        if index == indices.len() { indices.insert_str_view(row.model, index) }
+        let t = row.tokens
+        w.begin_array()
+        w.u64(index)
+        w.u64(t.input)
+        w.u64(t.output)
+        w.u64(t.read)
+        w.u64(t.write)
+        w.end_array()
+    }
+    w.end_array()
+    w.field("models", indices.keys())
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn write_models(mut w: std.json.Writer, models: Map<str, Tokens>) {
+    let keys = models.keys()
+    keys.sort()
+    w.begin_object()
+    for name in keys {
+        let .Some(t) = models.get_view(name) else { continue }
+        w.key(name)
+        w.begin_object()
+        w.field_u64("input", t.input)
+        w.field_u64("output", t.output)
+        w.field_u64("cacheRead", t.read)
+        w.field_u64("cacheWrite", t.write)
+        w.end_object()
+    }
+    w.end_object()
+}
+
+priv fn Cached.write(c: Cached, mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("path", c.info.path)
+    w.field_f64("mtimeMs", c.info.mtime_ms)
+    w.field_u64("size", c.info.size)
+    w.field_u64("offset", c.offset)
+    w.key("perModelTokens")
+    write_models(mut w, c.per_model)
+    w.field_str("seenKeys", packed_keys(c.keys))
+    w.field_u64("sidecarId", c.sidecar_id)
+    w.field_bool("hasUntimed", c.has_untimed)
+    w.field("minTsMs", c.min_ts)
+    w.field("maxTsMs", c.max_ts)
+    w.field_str("prefixHash", c.prefix)
+    w.end_object()
+}
+
+priv fn write_new(path: str, text: str, mut created: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    created.push(path.clone())
+    std.sys.Fs.write_all(fd, text)?
+}
+
+priv fn remove_orphan(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn prune(dir: str, keep: Set<str>) needs { std.sys.Fs } {
+    let files = std.sys.Fs.list(dir) ?? []
+    for item in files {
+        if item.name.len() != 21 || !item.name.ends_with(".json") || keep.contains(item.name) { continue }
+        let hex = for i in 0..16 {
+            if std.enc.hex_nibble(item.name.byte(i)).is_none() { break false }
+        } else { true }
+        if hex { let _ = remove_orphan(native_join(dir, item.name)) }
+    }
+}
+
+// Create each sidecar exclusively. Roll back only paths this attempt created.
+// The main cache rename publishes the entire generation before any pruning.
+priv fn save_cache(path: str, spec: Fields, entries: Vec<Entry>) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if path.is_empty() || std.path.file_name_view(path).is_none() { return false }
+    let dir = "${path}.keyed"
+    let created: Vec<str> = []
+    let keep: Set<str> = Set.new()
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        if !(std.sys.Fs.stat(dir)?.kind is .Dir) { return false }
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_u64("version", CACHE_VERSION)
+        w.key("files")
+        w.begin_array()
+        for entry in entries {
+            let name = side_name(entry.file.sidecar_id)
+            if entry.sidecar is .Some(contents) {
+                write_new(native_join(dir, name), contents, mut created)?
+            }
+            let _ = keep.insert(name)
+            entry.file.write(mut w)
+        }
+        w.end_array()
+        w.key("fieldSpec")
+        spec.write(mut w)
+        w.end_object()
+        let tmp = "${path}.tmp-${std.sys.Process.pid()}"
+        write_new(tmp, std.json.Writer.finish(move w), mut created)?
+        std.sys.Fs.rename(tmp, path)?
+        prune(dir, keep)
+        true
+    } catch { std.sys.IoError { .. } => {
+        for p in created { let _ = remove_orphan(p) }
+        false
+    } }
+}

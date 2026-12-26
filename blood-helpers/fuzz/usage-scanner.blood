@@ -1,0 +1,22 @@
+namespace usage_scanner
+
+test "packed dedup keys preserve byte boundaries" (seed: u64, mut t: std.Tape) {
+    let count = t.pick(24)
+    let pieces = ["a", "📍", ":", "0", "é", "9", "汉", "", "\n"]
+    let raw = ""
+    for i in 0..count { raw.push(pieces[t.pick(pieces.len())]) }
+    let keys: Vec<str> = [raw.clone(), "${seed}:tail"]
+    assert unpack_keys(packed_keys(keys)) == .Some(keys)
+    if unpack_keys(raw) is .Some(decoded) {
+        assert unpack_keys(packed_keys(decoded)) == .Some(decoded)
+    }
+}
+
+test "scanner never accepts a truncated object" (seed: u64, mut t: std.Tape) {
+    let count = t.pick(24)
+    let pieces = ["a", "📍", ":", "0", "é", "9", "汉", "", "\n"]
+    let raw = ""
+    for i in 0..count { raw.push(pieces[t.pick(pieces.len())]) }
+    let text = "{\"roots\":[${std.json.encode(raw)}],\"sinceMs\":$seed"
+    assert (try decode_request(text)).is_err()
+}

@@ -59,52 +59,136 @@
     },
     "usage-scanner": {
       "modes": {
-        "--hello": [],
-        "--scan": []
+        "--hello": ["hello", "precedence"],
+        "--scan": ["cold", "hostd.refresh"]
       },
-      "commands": {},
-      "errors": {},
-      "edges": {},
-      "platforms": {},
+      "commands": {
+        "scan": ["nested", "projection", "defaults"],
+        "previousSignature": ["inventory-memo"],
+        "cachePath": ["cache-exchange", "append"],
+        "fieldSpec": ["field-invalidation", "no-usage-field"]
+      },
+      "errors": {
+        "usage": ["usage"],
+        "invalid scan request": ["malformed", "request-corpus"],
+        "request exceeds 8388608 bytes": ["request-cap"],
+        "could not read complete usage logs": ["unreadable"]
+      },
+      "edges": {
+        "expired and shifted windows": [
+          "window-empty",
+          "window-partial",
+          "window-wide",
+          "window-expired",
+          "untimed",
+          "expired-append"
+        ],
+        "malformed cache or lost sidecar": [
+          "missing-sidecar",
+          "corrupt-main",
+          "bad-key-length",
+          "sidecar-rollback",
+          "version"
+        ],
+        "generation commit and rollback": [
+          "initial-generation",
+          "interrupted-spec",
+          "reserved-temp"
+        ],
+        "metadata and partial tails": [
+          "invalid-window",
+          "root-retention",
+          "replacement",
+          "shrink",
+          "partial",
+          "delete"
+        ],
+        "file ordering and collisions": ["earlier-key-removed", "earlier-key-added", "cross-file"],
+        "scan on isolated host": ["hostd.refresh"],
+        "saturating counts": ["saturation"]
+      },
+      "platforms": {
+        "symlinks": ["darwin", "linux"]
+      },
       "internalFlags": {},
       "rustTests": {
-        "src/fields.rs::streaming_projection_matches_full_record_and_propagates_read_errors": [],
-        "src/fields.rs::line_parser_matches_a_full_parse": [],
-        "src/fields.rs::odd_values_in_skipped_fields_do_not_discard_the_record": [],
-        "src/fields.rs::parses_rfc3339_variants": [],
-        "src/fields.rs::normalizes_tokens_and_ignores_negative_or_non_numeric_values": [],
-        "src/fields.rs::rejects_other_record_types_and_missing_usage": [],
-        "src/fields.rs::counts_an_empty_usage_object_as_a_zero_record": [],
-        "tests/scanner.rs::streams_multiple_files_and_aggregates_per_model": [],
-        "tests/scanner.rs::discovers_nested_recent_and_future_mtime_logs_once_and_ignores_old_and_cache_files": [],
-        "tests/scanner.rs::does_not_follow_symlinked_log_files_or_nested_directories": [],
-        "tests/scanner.rs::accepts_a_symlink_as_the_requested_root": [],
-        "tests/scanner.rs::reports_a_stable_inventory_signature_and_detects_new_nested_logs": [],
-        "tests/scanner.rs::invalidates_memo_and_cache_when_the_request_changes": [],
-        "tests/scanner.rs::deduplicates_first_wins_on_the_configured_key": [],
-        "tests/scanner.rs::skips_records_outside_the_window_and_wrong_record_types": [],
-        "tests/scanner.rs::incremental_append_reads_only_new_bytes": [],
-        "tests/scanner.rs::replacement_with_shared_header_rescans_before_appending": [],
-        "tests/scanner.rs::retries_a_partial_trailing_line_on_the_next_scan": [],
-        "tests/scanner.rs::shrinking_and_rewriting_a_file_invalidates_the_offset": [],
-        "tests/scanner.rs::drops_totals_for_deleted_files": [],
-        "tests/scanner.rs::deduplicates_across_files_and_cache_keeps_corrected_totals": [],
-        "tests/scanner.rs::re_evaluates_cached_cross_file_duplicates_when_an_earlier_file_changes": [],
-        "tests/scanner.rs::suppresses_a_cached_later_duplicate_when_an_earlier_file_gains_its_key": [],
-        "tests/scanner.rs::widening_a_cached_empty_window_recounts_newly_visible_records": [],
-        "tests/scanner.rs::counts_a_record_when_a_widened_window_fully_contains_a_cached_empty_file": [],
-        "tests/scanner.rs::appended_expired_key_does_not_hide_later_in_window_duplicate": [],
-        "tests/scanner.rs::oversized_append_streams_selected_fields_and_retries_incomplete_tail": [],
-        "tests/scanner.rs::counts_every_line_across_read_buffer_boundaries": [],
-        "tests/scanner.rs::cache_publication_preserves_unrelated_files_and_existing_temporaries": [],
-        "tests/scanner.rs::interrupted_field_change_preserves_previous_dedup_contributions": [],
-        "tests/scanner.rs::corrupt_sidecar_rolls_back_new_keys_before_rescan": [],
-        "tests/scanner.rs::malformed_key_lengths_discard_cache": [],
-        "tests/scanner.rs::scans_more_than_the_former_64_mib_cap": [],
-        "tests/scanner.rs::cli_handshake_and_scan_round_trip": [],
-        "tests/scanner.rs::rejects_a_malformed_request_without_panicking": [],
-        "tests/scanner.rs::cache_file_version_mismatch_is_discarded": []
-      }
+        "src/fields.rs::streaming_projection_matches_full_record_and_propagates_read_errors": [
+          "oversized",
+          "unreadable"
+        ],
+        "src/fields.rs::line_parser_matches_a_full_parse": ["projection", "no-usage-field"],
+        "src/fields.rs::odd_values_in_skipped_fields_do_not_discard_the_record": ["skipped-fields"],
+        "src/fields.rs::parses_rfc3339_variants": ["timestamps"],
+        "src/fields.rs::normalizes_tokens_and_ignores_negative_or_non_numeric_values": [
+          "projection",
+          "saturation"
+        ],
+        "src/fields.rs::rejects_other_record_types_and_missing_usage": ["projection"],
+        "src/fields.rs::counts_an_empty_usage_object_as_a_zero_record": ["projection"],
+        "tests/scanner.rs::streams_multiple_files_and_aggregates_per_model": ["nested"],
+        "tests/scanner.rs::discovers_nested_recent_and_future_mtime_logs_once_and_ignores_old_and_cache_files": [
+          "nested"
+        ],
+        "tests/scanner.rs::does_not_follow_symlinked_log_files_or_nested_directories": ["symlinks"],
+        "tests/scanner.rs::accepts_a_symlink_as_the_requested_root": ["symlinks"],
+        "tests/scanner.rs::reports_a_stable_inventory_signature_and_detects_new_nested_logs": [
+          "inventory-memo"
+        ],
+        "tests/scanner.rs::invalidates_memo_and_cache_when_the_request_changes": [
+          "inventory-memo",
+          "field-invalidation"
+        ],
+        "tests/scanner.rs::deduplicates_first_wins_on_the_configured_key": ["nested"],
+        "tests/scanner.rs::skips_records_outside_the_window_and_wrong_record_types": [
+          "window-partial",
+          "projection"
+        ],
+        "tests/scanner.rs::incremental_append_reads_only_new_bytes": ["append"],
+        "tests/scanner.rs::replacement_with_shared_header_rescans_before_appending": [
+          "replacement"
+        ],
+        "tests/scanner.rs::retries_a_partial_trailing_line_on_the_next_scan": ["partial"],
+        "tests/scanner.rs::shrinking_and_rewriting_a_file_invalidates_the_offset": ["shrink"],
+        "tests/scanner.rs::drops_totals_for_deleted_files": ["delete"],
+        "tests/scanner.rs::deduplicates_across_files_and_cache_keeps_corrected_totals": [
+          "cross-file"
+        ],
+        "tests/scanner.rs::re_evaluates_cached_cross_file_duplicates_when_an_earlier_file_changes": [
+          "earlier-key-removed"
+        ],
+        "tests/scanner.rs::suppresses_a_cached_later_duplicate_when_an_earlier_file_gains_its_key": [
+          "earlier-key-added"
+        ],
+        "tests/scanner.rs::widening_a_cached_empty_window_recounts_newly_visible_records": [
+          "window-empty",
+          "window-partial"
+        ],
+        "tests/scanner.rs::counts_a_record_when_a_widened_window_fully_contains_a_cached_empty_file": [
+          "window-wide"
+        ],
+        "tests/scanner.rs::appended_expired_key_does_not_hide_later_in_window_duplicate": [
+          "expired-append"
+        ],
+        "tests/scanner.rs::oversized_append_streams_selected_fields_and_retries_incomplete_tail": [
+          "oversized"
+        ],
+        "tests/scanner.rs::counts_every_line_across_read_buffer_boundaries": ["boundaries"],
+        "tests/scanner.rs::cache_publication_preserves_unrelated_files_and_existing_temporaries": [
+          "reserved-temp"
+        ],
+        "tests/scanner.rs::interrupted_field_change_preserves_previous_dedup_contributions": [
+          "interrupted-spec"
+        ],
+        "tests/scanner.rs::corrupt_sidecar_rolls_back_new_keys_before_rescan": ["sidecar-rollback"],
+        "tests/scanner.rs::malformed_key_lengths_discard_cache": ["bad-key-length"],
+        "tests/scanner.rs::scans_more_than_the_former_64_mib_cap": ["large-log"],
+        "tests/scanner.rs::cli_handshake_and_scan_round_trip": ["hello", "cold", "hostd.refresh"],
+        "tests/scanner.rs::rejects_a_malformed_request_without_panicking": ["malformed"],
+        "tests/scanner.rs::cache_file_version_mismatch_is_discarded": ["version"]
+      },
+      "protocol": 2,
+      "cache": 3,
+      "sidecar": 1
     },
     "relay-server": {
       "modes": {

@@ -1,0 +1,92 @@
+namespace usage_scanner
+
+// Compatibility with the Rust 1.101 DefaultHasher representation. The
+// signature is only a local inventory memo key. No authentication uses it.
+@derive(Copy)
+priv struct InventoryState {
+    a: u64 = 0x736f6d6570736575,
+    b: u64 = 0x646f72616e646f6d,
+    c: u64 = 0x6c7967656e657261,
+    d: u64 = 0x7465646279746573
+}
+
+@budget(max_heap_allocs: 0)
+priv fn InventoryState.round(mut s: InventoryState) {
+    s.a = s.a.wrapping_add(s.b)
+    s.b = s.b.rotate_left(13) ^ s.a
+    s.a = s.a.rotate_left(32)
+    s.c = s.c.wrapping_add(s.d)
+    s.d = s.d.rotate_left(16) ^ s.c
+    s.a = s.a.wrapping_add(s.d)
+    s.d = s.d.rotate_left(21) ^ s.a
+    s.c = s.c.wrapping_add(s.b)
+    s.b = s.b.rotate_left(17) ^ s.c
+    s.c = s.c.rotate_left(32)
+}
+
+priv fn InventoryState.word(mut s: InventoryState, x: u64) {
+    s.d = s.d ^ x
+    s.round()
+    s.a = s.a ^ x
+}
+
+priv fn hex64(n: u64) -> str {
+    let out = ""
+    std.text.push_hex_u64(mut out, n, 16)
+    out
+}
+
+priv fn digest(bytes: [u8]) -> str {
+    let state = InventoryState {}
+    let i: u64 = 0
+    while i + 8 <= bytes.len() {
+        state.word(std.bytes.load_u64_le(bytes, i))
+        i += 8
+    }
+    let tail = (bytes.len() & 255) << 56
+    for j in i..bytes.len() { tail = tail | (bytes[j].to_u64() << ((j - i) * 8)) }
+    state.word(tail)
+    state.c = state.c ^ 255
+    for j in 0..3 { state.round() }
+    hex64(state.a ^ state.b ^ state.c ^ state.d)
+}
+
+priv fn push_string(mut b: std.bytes.Bytes, s: str) {
+    b.push_str(s)
+    b.push_byte(255)
+}
+
+priv fn signature_part(label: str, req: Request, files: Vec<FileInfo>, spec: str) -> str {
+    let b = std.bytes.Bytes.new()
+    push_string(mut b, "poracode-usage-inventory-v2:$label")
+    b.push_u64_le(req.roots.len())
+    for root in req.roots { push_string(mut b, root) }
+    b.push_u64_le(req.since_ms.cast_unsigned())
+    b.push_u64_le(req.now_ms.cast_unsigned())
+    b.push_u64_le(spec.len())
+    b.push_str(spec)
+    for info in files {
+        push_string(mut b, info.path)
+        b.push_u64_le(info.mtime_ms.to_bits())
+        b.push_u64_le(info.size)
+    }
+    digest(b)
+}
+
+priv fn signature(req: Request, files: Vec<FileInfo>) -> str {
+    let spec = req.spec.encode()
+    let first = signature_part("first", req, files, spec)
+    let second = signature_part("second", req, files, spec)
+    "$first$second"
+}
+
+priv fn prefix_hash(path: str, size: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let n = std.num.min(size, 256)
+    let bytes = std.sys.Fs.read_exact_at(fd, 0, n)?
+    if size > n { bytes.append_move(std.sys.Fs.read_exact_at(fd, size - n, n)?) }
+    let hash: u64 = 0xcbf29ce484222325
+    for b in bytes.view_of() { hash = (hash ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+    hex64(hash)
+}
