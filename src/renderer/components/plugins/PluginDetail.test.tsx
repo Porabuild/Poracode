@@ -5,7 +5,7 @@ import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import type { ComposerSeedOptions } from "@/renderer/state/slices/draftSlice";
 import { pluginFixture, seedBuiltInPlugins } from "@/renderer/testUtils/plugins";
-import { PluginDetail } from "./PluginDetail";
+import { formatDisplayPluginPath, PluginDetail } from "./PluginDetail";
 import { useLocalizedPluginCatalog } from "./pluginCopy";
 
 const actionMocks = vi.hoisted(() => ({
@@ -405,5 +405,89 @@ describe("PluginDetail", () => {
 
     expect(actionMocks.newThreadFromText).not.toHaveBeenCalled();
     expect(usePanelStore.getState().settingsOpen).toBe(true);
+  });
+
+  it("strips Windows verbatim path prefixes in plugin location and opens https homepage links", () => {
+    expect(formatDisplayPluginPath("\\\\?\\C:\\Users\\demo\\plugins\\terminal")).toBe(
+      "C:\\Users\\demo\\plugins\\terminal",
+    );
+    expect(formatDisplayPluginPath("\\\\?\\UNC\\server\\share\\plugins")).toBe(
+      "\\\\server\\share\\plugins",
+    );
+    expect(formatDisplayPluginPath("/opt/poracode/plugins/terminal")).toBe(
+      "/opt/poracode/plugins/terminal",
+    );
+
+    function VerbatimDetail() {
+      const base = useLocalizedPluginCatalog().find(
+        (candidate) => candidate.plugin.name === "terminal",
+      )!;
+      return (
+        <PluginDetail
+          plugin={{
+            ...base,
+            plugin: {
+              ...base.plugin,
+              root: "\\\\?\\C:\\Users\\demo\\plugins\\terminal",
+              manifest: {
+                ...base.plugin.manifest,
+                homepage: "https://poracode.com",
+              },
+            },
+          }}
+          hostPlatform="win32"
+          onBack={() => undefined}
+        />
+      );
+    }
+    render(<VerbatimDetail />);
+    expect(screen.getByText("C:\\Users\\demo\\plugins\\terminal")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "https://poracode.com" }));
+    expect(actionMocks.openExternalNative).toHaveBeenCalledWith("https://poracode.com");
+  });
+
+  it("renders non-https homepage and repository metadata as plain text and copies cleaned location", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    function UnsafeUrlDetail() {
+      const base = useLocalizedPluginCatalog().find(
+        (candidate) => candidate.plugin.name === "terminal",
+      )!;
+      return (
+        <PluginDetail
+          plugin={{
+            ...base,
+            plugin: {
+              ...base.plugin,
+              root: "\\\\?\\C:\\Users\\demo\\plugins\\terminal",
+              manifest: {
+                ...base.plugin.manifest,
+                homepage: "javascript:alert(1)",
+                repository: "http://insecure.example/repo",
+              },
+            },
+          }}
+          hostPlatform="win32"
+          onBack={() => undefined}
+        />
+      );
+    }
+
+    render(<UnsafeUrlDetail />);
+    expect(screen.getByText("javascript:alert(1)")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "javascript:alert(1)" })).not.toBeInTheDocument();
+    expect(screen.getByText("http://insecure.example/repo")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "http://insecure.example/repo" }),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy location" }));
+    });
+    expect(writeText).toHaveBeenCalledWith("C:\\Users\\demo\\plugins\\terminal");
   });
 });

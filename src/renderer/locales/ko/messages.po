@@ -2111,6 +2111,7 @@ msgstr "스레드에 응답이 필요할 때 알림"
 
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/commands/shortcutCatalog.ts
+#: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/views/AutomationsView/results/ResultsFilterMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -3149,6 +3150,7 @@ msgstr "{name}의 브랜치: {branch}"
 msgid "Branch or tag"
 msgstr "브랜치 또는 태그"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Branch protection rules blocked this merge."
 msgstr "브랜치 보호 규칙이 이 병합을 차단했습니다."
@@ -3566,6 +3568,10 @@ msgstr "턴이 끝나면 새 메모를 기록합니다."
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "carousel"
 msgstr "캐러셀"
+
+#: src/renderer/components/plugins/PluginMarketplace.tsx
+msgid "Categories"
+msgstr "카테고리"
 
 #. placeholder {0}: totals.categorizedTokens.toLocaleString(locale)
 #. placeholder {1}: totals.tokens.toLocaleString(locale)
@@ -4472,6 +4478,7 @@ msgstr "PR 닫기"
 msgid "Close preview"
 msgstr "미리보기 닫기"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Close pull request"
 msgstr "풀 리퀘스트 닫기"
@@ -4811,12 +4818,14 @@ msgid "Comments on lines that are not shown in this diff"
 msgstr "이 diff에 표시되지 않는 줄에 대한 댓글"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "커밋"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Create PR"
 msgstr "커밋 및 PR 작성"
@@ -4826,6 +4835,7 @@ msgstr "커밋 및 PR 작성"
 msgid "Commit & PR language"
 msgstr "커밋 및 PR 언어"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Push"
 msgstr "커밋 및 푸시"
@@ -5355,6 +5365,7 @@ msgstr "대화"
 msgid "Conversations from all paired desktops will appear here."
 msgstr "페어링된 모든 데스크톱의 대화가 여기에 표시됩니다."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Convert to draft"
 msgstr "초안으로 전환"
@@ -5455,6 +5466,10 @@ msgstr "이미지 복사"
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "Copy link"
 msgstr "링크 복사"
+
+#: src/renderer/components/plugins/PluginDetail.tsx
+msgid "Copy location"
+msgstr "위치 복사"
 
 #: src/renderer/components/thread/ChatPane/parts/items/AssistantMessage.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
@@ -5568,6 +5583,10 @@ msgstr "병합을 완료할 수 없습니다."
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Could not confirm that the Auto Fix thread \"{id}\" was stopped. Poracode keeps it recorded and will retry stopping it."
 msgstr "자동 수정 스레드 \"{id}\"의 중지를 확인하지 못했습니다. Poracode는 이를 기록해 두고 중지를 다시 시도합니다."
+
+#: src/renderer/components/plugins/PluginDetail.tsx
+msgid "Could not copy location to clipboard."
+msgstr "위치를 클립보드에 복사할 수 없습니다."
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
@@ -5875,6 +5894,7 @@ msgstr "자동화 만들기"
 msgid "Create custom theme"
 msgstr "사용자 지정 테마 만들기"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "Create Draft PR"
 msgstr "PR 초안 생성"
@@ -5904,6 +5924,7 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "템플릿으로 생성한 다음 모델 선택기의 Poracode에서 선택하세요."
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -10981,7 +11002,7 @@ msgstr "링크를 복사했습니다"
 msgid "Link on GitHub"
 msgstr "GitHub에서 연결"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
@@ -11911,6 +11932,7 @@ msgstr "이 연결에서는 메모리 카탈로그를 관리할 수 없습니다
 msgid "Memory settings"
 msgstr "메모리 설정"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 msgid "Merge"
@@ -11938,10 +11960,12 @@ msgstr "병합 및 제거"
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "메모를 합치고 오래된 것을 뺍니다. 새로 기록된 것이 없으면 건너뜁니다."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
 msgstr "병합 커밋"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Merge conflicts must be resolved."
 msgstr "병합 충돌을 해결해야 합니다."
@@ -11995,6 +12019,7 @@ msgstr "PR 병합: 스쿼시"
 msgid "Merge readiness"
 msgstr "병합 준비 상태"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Merge requested. Refresh to check its progress."
 msgstr "병합을 요청했습니다. 새로 고쳐 진행 상황을 확인하세요."
@@ -12309,6 +12334,8 @@ msgctxt "threadDockOverflow"
 msgid "More"
 msgstr "더 보기"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "More actions"
@@ -12357,7 +12384,6 @@ msgstr "더 많은 PR 옵션"
 msgid "More providers"
 msgstr "추가 공급자"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "추가 풀 요청 옵션"
@@ -14127,7 +14153,7 @@ msgid "Open fullscreen"
 msgstr "전체 화면 열기"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 msgid "Open Git"
 msgstr "Git 열기"
 
@@ -15863,6 +15889,7 @@ msgstr "공개 URL이 업데이트되었습니다."
 msgid "Publish the current worktree with a proper PR description and before/after UI screenshots."
 msgstr "적절한 PR 설명과 UI 변경 전후 스크린샷을 포함해 현재 워크트리를 게시합니다."
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull"
 msgstr "풀"
@@ -15940,7 +15967,6 @@ msgstr "풀 리퀘스트 상세 정보"
 msgid "Pull request lookup failed"
 msgstr "풀 리퀘스트 조회 실패"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
@@ -15967,6 +15993,7 @@ msgstr "풀 리퀘스트"
 msgid "Pulling…"
 msgstr "풀 중…"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -15974,12 +16001,14 @@ msgstr "풀 중…"
 msgid "Push"
 msgstr "푸시"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "푸시({ahead})"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "푸시 및 PR 작성"
@@ -16017,6 +16046,7 @@ msgstr "QR 코드"
 msgid "Questions"
 msgstr "질문"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Queue"
 msgstr "대기열에 추가"
@@ -16209,6 +16239,7 @@ msgstr "준비 완료 · {0}"
 msgid "Ready for dictation."
 msgstr "받아쓰기 준비 완료."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Ready for review"
 msgstr "리뷰 준비 완료"
@@ -16243,6 +16274,7 @@ msgstr "{memberLabel} 추론"
 msgid "Reattach this file on this device before sending it to another environment."
 msgstr "다른 환경으로 보내기 전에 이 기기에서 파일을 다시 첨부하세요."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Rebase and merge"
 msgstr "리베이스 후 병합"
@@ -16803,14 +16835,12 @@ msgstr "이 플러그인와 서비스 계정을 Poracode에서 제거할까요?"
 msgid "Remove worktree?"
 msgstr "작업 트리를 삭제하시겠습니까?"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue"
 msgstr "병합 대기열에서 제거됨"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16821,7 +16851,6 @@ msgstr "병합 대기열에서 제거됨: 검사 실패"
 msgid "Removed from merge queue: checks failed."
 msgstr "병합 대기열에서 제거됨: 검사 실패."
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16937,6 +16966,7 @@ msgstr "렌더러에서 잡히지 않는 오류가 발생했습니다."
 msgid "Renderer hit an unhandled promise rejection"
 msgstr "렌더러에서 처리되지 않은 프로미스 거부가 발생했습니다."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Reopen pull request"
 msgstr "풀 리퀘스트 다시 열기"
@@ -17437,6 +17467,7 @@ msgstr "전사 재시도"
 msgid "Retry when a run fails before it completes."
 msgstr "완료되기 전에 실행이 실패하면 다시 시도합니다."
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Retry with admin"
 msgstr "관리자 권한으로 다시 시도"
@@ -19071,6 +19102,7 @@ msgstr "폴더에서 보기"
 msgid "Show keyboard"
 msgstr "키보드 표시"
 
+#: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/components/thread/ThreadChangesDock.tsx
@@ -19103,6 +19135,7 @@ msgstr "모델 제안 표시"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Show more"
 msgstr "더 보기"
 
@@ -19700,6 +19733,7 @@ msgstr "터미널 분할"
 msgid "Split view"
 msgstr "분할 보기"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Squash and merge"
 msgstr "스쿼시 후 병합"
@@ -20385,6 +20419,7 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "채팅은 두 채팅 제공업체 사이에서만 그 자리에서 이어갈 수 있으므로, 전환하면 같은 제목의 새 스레드가 시작됩니다."
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -23250,6 +23285,7 @@ msgstr "GUI 채팅을 사용하려면 Antigravity를 {minVersion} 이상으로 �
 msgid "Update available"
 msgstr "업데이트 가능"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"

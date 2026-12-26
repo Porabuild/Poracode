@@ -298,6 +298,7 @@ function ConnectedRemotePluginsSettings(props: {
     installedPlugins,
     disabledBuiltInMcpServers,
     isRemote: true,
+    hostKey: connectionKey,
     canManageLocalHelpers: false,
     canStartOauth: false,
     ...(projectFsPath ? { projectFsPath } : {}),
@@ -364,6 +365,7 @@ function PluginsBody(props: {
     setSelection(undefined);
   });
   const returnFocusPluginId = useRef<string | undefined>(undefined);
+  const marketplaceRef = useRef<HTMLDivElement>(null);
   const plugins = props.plugins;
   const selectedPlugin =
     selection?.type === "plugin"
@@ -390,13 +392,23 @@ function PluginsBody(props: {
   useEffect(() => {
     const pluginId = returnFocusPluginId.current;
     if (selection !== undefined || pluginId === undefined) return;
-    const marketplace = document.querySelector<HTMLElement>(
-      '[data-settings-anchor="plugins.marketplace"]',
-    );
+    const marketplace = marketplaceRef.current;
     const target = [
       ...(marketplace?.querySelectorAll<HTMLElement>("[data-marketplace-id]") ?? []),
     ].find((element) => element.dataset.marketplaceId === pluginId);
-    (target ?? marketplace?.querySelector<HTMLElement>('input[type="search"], input'))?.focus();
+    const shortcutId = pluginId.startsWith("plugin:")
+      ? pluginId.slice("plugin:".length)
+      : undefined;
+    const shortcut = shortcutId
+      ? [...(marketplace?.querySelectorAll<HTMLElement>("[data-plugin-shortcut-id]") ?? [])].find(
+          (element) => element.dataset.pluginShortcutId === shortcutId,
+        )
+      : undefined;
+    (
+      target ??
+      shortcut ??
+      marketplace?.querySelector<HTMLElement>('input[type="search"], input')
+    )?.focus();
     returnFocusPluginId.current = undefined;
   }, [selection]);
 
@@ -412,19 +424,25 @@ function PluginsBody(props: {
     );
   }
 
+  const scrollToTop = () => {
+    marketplaceRef.current?.closest<HTMLElement>(".overflow-y-auto")?.scrollTo({ top: 0 });
+  };
+
   const openPlugin = (pluginId: string) => {
     returnFocusPluginId.current = `plugin:${pluginId}`;
     props.catalog.clearReview();
     setSelection({ type: "plugin", id: pluginId });
+    scrollToTop();
   };
   const openCatalog = (target: PluginCatalogTarget) => {
     returnFocusPluginId.current = catalogEntryKey(target);
     props.catalog.clearReview();
     setSelection({ type: "catalog", target });
+    scrollToTop();
   };
 
   return (
-    <div data-settings-anchor="plugins.marketplace">
+    <div ref={marketplaceRef} data-settings-anchor="plugins.marketplace">
       {props.loadError ? (
         <InlineAlert
           tone="danger"

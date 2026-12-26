@@ -2111,6 +2111,7 @@ msgstr "线程需要你时提醒"
 
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/commands/shortcutCatalog.ts
+#: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/views/AutomationsView/results/ResultsFilterMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -3149,6 +3150,7 @@ msgstr "{name} 的分支：{branch}"
 msgid "Branch or tag"
 msgstr "分支或标签"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Branch protection rules blocked this merge."
 msgstr "分支保护规则阻止了这次合并。"
@@ -3566,6 +3568,10 @@ msgstr "回合结束后记录新笔记。"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "carousel"
 msgstr "轮播"
+
+#: src/renderer/components/plugins/PluginMarketplace.tsx
+msgid "Categories"
+msgstr "分类"
 
 #. placeholder {0}: totals.categorizedTokens.toLocaleString(locale)
 #. placeholder {1}: totals.tokens.toLocaleString(locale)
@@ -4472,6 +4478,7 @@ msgstr "关闭 PR"
 msgid "Close preview"
 msgstr "关闭预览"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Close pull request"
 msgstr "关闭拉取请求"
@@ -4811,12 +4818,14 @@ msgid "Comments on lines that are not shown in this diff"
 msgstr "针对此差异中未显示的行的评论"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "提交"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Create PR"
 msgstr "提交并创建 PR"
@@ -4826,6 +4835,7 @@ msgstr "提交并创建 PR"
 msgid "Commit & PR language"
 msgstr "提交与 PR 语言"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Push"
 msgstr "提交&推送"
@@ -5355,6 +5365,7 @@ msgstr "对话"
 msgid "Conversations from all paired desktops will appear here."
 msgstr "来自所有已配对桌面设备的对话都会显示在这里。"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Convert to draft"
 msgstr "转为草稿"
@@ -5455,6 +5466,10 @@ msgstr "复制图片"
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "Copy link"
 msgstr "复制链接"
+
+#: src/renderer/components/plugins/PluginDetail.tsx
+msgid "Copy location"
+msgstr "复制位置"
 
 #: src/renderer/components/thread/ChatPane/parts/items/AssistantMessage.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
@@ -5568,6 +5583,10 @@ msgstr "无法完成合并"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Could not confirm that the Auto Fix thread \"{id}\" was stopped. Poracode keeps it recorded and will retry stopping it."
 msgstr "无法确认自动修复线程“{id}”已停止。Poracode 会保留其记录并重试停止。"
+
+#: src/renderer/components/plugins/PluginDetail.tsx
+msgid "Could not copy location to clipboard."
+msgstr "无法将位置复制到剪贴板。"
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
@@ -5875,6 +5894,7 @@ msgstr "创建自动化"
 msgid "Create custom theme"
 msgstr "创建自定义主题"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "Create Draft PR"
 msgstr "创建 PR 草稿"
@@ -5904,6 +5924,7 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "从模板创建一个团队，然后在模型选择器的 Poracode 下选择它。"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -10981,7 +11002,7 @@ msgstr "链接已复制"
 msgid "Link on GitHub"
 msgstr "在 GitHub 上关联"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
@@ -11911,6 +11932,7 @@ msgstr "此连接无法管理记忆目录。"
 msgid "Memory settings"
 msgstr "记忆设置"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 msgid "Merge"
@@ -11938,10 +11960,12 @@ msgstr "合并和删除"
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "合并并淘汰笔记。没有新记录时会跳过。"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
 msgstr "合并提交"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Merge conflicts must be resolved."
 msgstr "必须解决合并冲突。"
@@ -11994,6 +12018,7 @@ msgstr "合并 PR：Squash"
 msgid "Merge readiness"
 msgstr "合并就绪状态"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Merge requested. Refresh to check its progress."
 msgstr "已请求合并。请刷新以查看进度。"
@@ -12308,6 +12333,8 @@ msgctxt "threadDockOverflow"
 msgid "More"
 msgstr "更多"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "More actions"
@@ -12356,7 +12383,6 @@ msgstr "更多 PR 选项"
 msgid "More providers"
 msgstr "更多提供商"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "更多拉取请求选项"
@@ -14126,7 +14152,7 @@ msgid "Open fullscreen"
 msgstr "全屏打开"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 msgid "Open Git"
 msgstr "打开 Git"
 
@@ -15862,6 +15888,7 @@ msgstr "公共 URL 已更新。"
 msgid "Publish the current worktree with a proper PR description and before/after UI screenshots."
 msgstr "发布当前工作树，附上恰当的 PR 描述以及界面更改前后的截图。"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull"
 msgstr "拉取"
@@ -15939,7 +15966,6 @@ msgstr "拉取请求详情"
 msgid "Pull request lookup failed"
 msgstr "拉取请求查询失败"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
@@ -15966,6 +15992,7 @@ msgstr "拉取请求"
 msgid "Pulling…"
 msgstr "拉取中…"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -15973,12 +16000,14 @@ msgstr "拉取中…"
 msgid "Push"
 msgstr "推送"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "推 ({ahead})"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "推送并创建 PR"
@@ -16016,6 +16045,7 @@ msgstr "二维码"
 msgid "Questions"
 msgstr "问题"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Queue"
 msgstr "排队"
@@ -16208,6 +16238,7 @@ msgstr "就绪 · {0}"
 msgid "Ready for dictation."
 msgstr "已准备好听写。"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Ready for review"
 msgstr "可供审查"
@@ -16242,6 +16273,7 @@ msgstr "{memberLabel} 的推理"
 msgid "Reattach this file on this device before sending it to another environment."
 msgstr "发送到其他环境前，请在此设备上重新附加此文件。"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Rebase and merge"
 msgstr "变基并合并"
@@ -16802,14 +16834,12 @@ msgstr "从 Poracode 中移除此插件及其服务账户？"
 msgid "Remove worktree?"
 msgstr "删除工作树？"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue"
 msgstr "已移出合并队列"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16820,7 +16850,6 @@ msgstr "已移出合并队列：检查失败"
 msgid "Removed from merge queue: checks failed."
 msgstr "已移出合并队列：检查失败。"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16936,6 +16965,7 @@ msgstr "渲染器遇到未捕获的错误"
 msgid "Renderer hit an unhandled promise rejection"
 msgstr "渲染器遇到未处理的 Promise 拒绝"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Reopen pull request"
 msgstr "重新打开拉取请求"
@@ -17436,6 +17466,7 @@ msgstr "重试转录"
 msgid "Retry when a run fails before it completes."
 msgstr "如果运行在完成前失败，则进行重试。"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Retry with admin"
 msgstr "使用管理员重试"
@@ -19070,6 +19101,7 @@ msgstr "在文件夹中显示"
 msgid "Show keyboard"
 msgstr "显示键盘"
 
+#: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/components/thread/ThreadChangesDock.tsx
@@ -19102,6 +19134,7 @@ msgstr "显示模型建议"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Show more"
 msgstr "显示更多"
 
@@ -19699,6 +19732,7 @@ msgstr "拆分终端"
 msgid "Split view"
 msgstr "分割视图"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Squash and merge"
 msgstr "压缩并合并"
@@ -20384,6 +20418,7 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "聊天只能在两个聊天提供商之间原地继续，因此切换会以相同标题开始一个新线程。"
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -23249,6 +23284,7 @@ msgstr "将 Antigravity 更新到 {minVersion} 或更高版本以使用 GUI 聊�
 msgid "Update available"
 msgstr "可用更新"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"

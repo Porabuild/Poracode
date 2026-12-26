@@ -2111,6 +2111,7 @@ msgstr "Alertas quando threads precisam de você"
 
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/commands/shortcutCatalog.ts
+#: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/views/AutomationsView/results/ResultsFilterMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -3149,6 +3150,7 @@ msgstr "Branch de {name}: {branch}"
 msgid "Branch or tag"
 msgstr "Branch ou tag"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Branch protection rules blocked this merge."
 msgstr "As regras de proteção de branch bloquearam essa mesclagem."
@@ -3566,6 +3568,10 @@ msgstr "Capturar notas novas quando um turno termina."
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "carousel"
 msgstr "carrossel"
+
+#: src/renderer/components/plugins/PluginMarketplace.tsx
+msgid "Categories"
+msgstr "Categorias"
 
 #. placeholder {0}: totals.categorizedTokens.toLocaleString(locale)
 #. placeholder {1}: totals.tokens.toLocaleString(locale)
@@ -4472,6 +4478,7 @@ msgstr "Fechar PR"
 msgid "Close preview"
 msgstr "Fechar visualização"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Close pull request"
 msgstr "Fechar pull request"
@@ -4811,12 +4818,14 @@ msgid "Comments on lines that are not shown in this diff"
 msgstr "Comentários em linhas que não aparecem neste diff"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "Commit"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Create PR"
 msgstr "Fazer commit e criar PR"
@@ -4826,6 +4835,7 @@ msgstr "Fazer commit e criar PR"
 msgid "Commit & PR language"
 msgstr "Idioma de commit e PR"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Push"
 msgstr "Fazer commit e push"
@@ -5355,6 +5365,7 @@ msgstr "Conversa"
 msgid "Conversations from all paired desktops will appear here."
 msgstr "As conversas de todos os computadores emparelhados aparecerão aqui."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Convert to draft"
 msgstr "Converter em rascunho"
@@ -5455,6 +5466,10 @@ msgstr "Copiar imagem"
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "Copy link"
 msgstr "Copiar link"
+
+#: src/renderer/components/plugins/PluginDetail.tsx
+msgid "Copy location"
+msgstr "Copiar local"
 
 #: src/renderer/components/thread/ChatPane/parts/items/AssistantMessage.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
@@ -5568,6 +5583,10 @@ msgstr "Não foi possível concluir a mesclagem"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Could not confirm that the Auto Fix thread \"{id}\" was stopped. Poracode keeps it recorded and will retry stopping it."
 msgstr "Não foi possível confirmar que o thread de Correção automática \"{id}\" foi interrompido. O Poracode o mantém registrado e tentará interrompê-lo novamente."
+
+#: src/renderer/components/plugins/PluginDetail.tsx
+msgid "Could not copy location to clipboard."
+msgstr "Não foi possível copiar o local para a área de transferência."
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
@@ -5875,6 +5894,7 @@ msgstr "Criar automação"
 msgid "Create custom theme"
 msgstr "Criar tema personalizado"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "Create Draft PR"
 msgstr "Criar PR rascunho"
@@ -5904,6 +5924,7 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "Crie uma a partir de um modelo e escolha-a em Poracode no seletor de modelos."
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -10981,7 +11002,7 @@ msgstr "Link copiado"
 msgid "Link on GitHub"
 msgstr "Vincular no GitHub"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
@@ -11911,6 +11932,7 @@ msgstr "O gerenciamento do catálogo de memórias está indisponível nesta cone
 msgid "Memory settings"
 msgstr "Ajustes de memória"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 msgid "Merge"
@@ -11938,10 +11960,12 @@ msgstr "Mesclar e remover"
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "Une e aposenta notas. É ignorado quando nada novo foi capturado."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
 msgstr "Commit de merge"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Merge conflicts must be resolved."
 msgstr "Os conflitos de mesclagem devem ser resolvidos."
@@ -11995,6 +12019,7 @@ msgstr "Mesclar PR: Squash"
 msgid "Merge readiness"
 msgstr "Prontidão para mesclagem"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Merge requested. Refresh to check its progress."
 msgstr "Merge solicitado. Atualize para verificar o progresso."
@@ -12309,6 +12334,8 @@ msgctxt "threadDockOverflow"
 msgid "More"
 msgstr "Mais"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "More actions"
@@ -12357,7 +12384,6 @@ msgstr "Mais opções de PR"
 msgid "More providers"
 msgstr "Mais provedores"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "Mais opções de solicitação pull"
@@ -14127,7 +14153,7 @@ msgid "Open fullscreen"
 msgstr "Abrir tela inteira"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 msgid "Open Git"
 msgstr "Abrir o Git"
 
@@ -15863,6 +15889,7 @@ msgstr "URL pública atualizada."
 msgid "Publish the current worktree with a proper PR description and before/after UI screenshots."
 msgstr "Publique o worktree atual com uma descrição adequada do PR e capturas da interface antes e depois."
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull"
 msgstr "Pull"
@@ -15940,7 +15967,6 @@ msgstr "Detalhes do pull request"
 msgid "Pull request lookup failed"
 msgstr "Falha ao buscar o pull request"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
@@ -15967,6 +15993,7 @@ msgstr "Pull requests"
 msgid "Pulling…"
 msgstr "Fazendo pull…"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -15974,12 +16001,14 @@ msgstr "Fazendo pull…"
 msgid "Push"
 msgstr "Push"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "Push ({ahead})"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "Push e criar PR"
@@ -16017,6 +16046,7 @@ msgstr "QR code"
 msgid "Questions"
 msgstr "Perguntas"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Queue"
 msgstr "Enfileirar"
@@ -16209,6 +16239,7 @@ msgstr "Pronto · {0}"
 msgid "Ready for dictation."
 msgstr "Pronto para ditado."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Ready for review"
 msgstr "Pronto para revisão"
@@ -16243,6 +16274,7 @@ msgstr "Raciocínio para {memberLabel}"
 msgid "Reattach this file on this device before sending it to another environment."
 msgstr "Anexe este arquivo novamente neste dispositivo antes de enviá-lo para outro ambiente."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Rebase and merge"
 msgstr "Rebase e mesclar"
@@ -16803,14 +16835,12 @@ msgstr "Remover este plugin e suas contas de serviço do Poracode?"
 msgid "Remove worktree?"
 msgstr "Remover árvore de trabalho?"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue"
 msgstr "Removido da fila de merge"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16821,7 +16851,6 @@ msgstr "Removido da fila de merge: verificações falharam"
 msgid "Removed from merge queue: checks failed."
 msgstr "Removido da fila de merge: verificações falharam."
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16937,6 +16966,7 @@ msgstr "O renderizador encontrou um erro não capturado"
 msgid "Renderer hit an unhandled promise rejection"
 msgstr "O renderizador atingiu uma rejeição de promessa não tratada"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Reopen pull request"
 msgstr "Reabrir pull request"
@@ -17437,6 +17467,7 @@ msgstr "Tentar novamente a transcrição"
 msgid "Retry when a run fails before it completes."
 msgstr "Tente novamente quando uma execução falhar antes de ser concluída."
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Retry with admin"
 msgstr "Tentar novamente como administrador"
@@ -19071,6 +19102,7 @@ msgstr "Mostrar na pasta"
 msgid "Show keyboard"
 msgstr "Mostrar teclado"
 
+#: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/components/thread/ThreadChangesDock.tsx
@@ -19103,6 +19135,7 @@ msgstr "Mostrar sugestões de modelos"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Show more"
 msgstr "Mostrar mais"
 
@@ -19700,6 +19733,7 @@ msgstr "Terminal dividido"
 msgid "Split view"
 msgstr "Visualização dividida"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Squash and merge"
 msgstr "Squash e mesclar"
@@ -20385,6 +20419,7 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "Alternar inicia um novo tópico com o mesmo título, porque o chat só pode continuar no mesmo lugar entre dois provedores de chat."
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -23250,6 +23285,7 @@ msgstr "Atualize o Antigravity para {minVersion} ou mais recente para usar os ch
 msgid "Update available"
 msgstr "Atualização disponível"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"

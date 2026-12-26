@@ -18,21 +18,23 @@ export function PluginServiceAccounts({
   const services = plugin.mcpServers.filter((server) => server.entry.type !== "stdio");
   if (services.length === 0) return null;
   return (
-    <section className="space-y-2.5 border-t border-[var(--hairline)] py-4">
-      <h2 className="text-xs font-semibold text-foreground">
-        <Trans>Service accounts</Trans>
-      </h2>
-      <p className="text-xs text-muted">
-        <Trans>
-          Accounts belong to this plugin and service. Account labels are yours; the service may not
-          report a verified identity. Provider logins are separate.
-        </Trans>
-      </p>
-      <p className="text-xs text-muted">
-        <Trans>Account changes apply to new threads.</Trans>
-      </p>
+    <section className="space-y-2.5">
+      <div>
+        <h2 className="text-xs font-semibold text-foreground">
+          <Trans>Service accounts</Trans>
+        </h2>
+        <p className="mt-0.5 text-xs text-muted">
+          <Trans>
+            Accounts belong to this plugin and service. Account labels are yours; the service may
+            not report a verified identity. Provider logins are separate.
+          </Trans>
+        </p>
+        <p className="mt-0.5 text-xs text-muted">
+          <Trans>Account changes apply to new threads.</Trans>
+        </p>
+      </div>
       {services.map((service) => (
-        <ContentSurface key={service.name} className="space-y-2.5 p-2.5">
+        <ContentSurface key={service.name} className="space-y-2.5 px-4 py-3.5">
           <h3 className="text-[13px] font-medium text-foreground">{service.name}</h3>
           {!oauth.isRemoteServer(service.name) ? (
             <p className="text-xs text-muted">
