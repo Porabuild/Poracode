@@ -25,6 +25,7 @@ pub struct Connection {
     pub socket: u64 = 0
     pub nonce: str = ""
     pub supports_input: bool = false
+    pub mirror: Mirror = Mirror {}
     pub terminals: Vec<Tape> = []
     pub active_terminal: str = ""
     priv frames: Vec<protocol.Request> = []
@@ -222,6 +223,11 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
     }
     let .Some(spec) = protocol.route(op) else { fail .Invalid }
     if code != spec.status {
+        if op == "browser-state" || op == "browser-command" {
+            s.mirror.pending = false
+            s.mirror.failed = true
+            return
+        }
         if op == "thread-send" || op == "thread-command" {
             s.sending = false
             s.send_failed = true
@@ -300,6 +306,7 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             s.phase = .Synchronizing
             s.enqueue("websocket-ticket", Command {})?
         }
+        "browser-state" | "browser-command" => s.browser_result(op, data)?
         "thread-list" => s.accept_threads(data)?
         "project-list" => s.accept_projects(data)?
         "websocket-ticket" => open_socket(mut s, data)?
@@ -360,6 +367,7 @@ pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rej
     }
     s.frames.clear()
     s.frame_bytes = 0
+    s.mirror.suspend()
     if s.active.is_some() || !s.queue.is_empty() {
         s.deferred_recovery = .Some(fresh || (s.deferred_recovery ?? false))
         s.socket = 0
@@ -416,6 +424,7 @@ pub fn Connection.message(mut s: Connection, epoch: u64, serial: u64, data: str)
             s.caught_up()?
         }
         "terminal-output" | "terminal-watch-result" | "terminal-watch-baseline-chunk" => s.terminal_message(data)?
+        "browser-state" | "browser-frame" | "browser-mirror-status" => s.browser_message(data)?
         "pong" => { let _ = protocol.pong(row)? }
         _ => ()
     }

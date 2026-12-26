@@ -1,0 +1,71 @@
+namespace protocol
+
+test "advanced-operations: all seventeen registered request and response roots preserve exact selection fields" {
+    let source = provide { std.sys.Host } { fixture("advanced-operations")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let items = std.json.Cursor.new(source).field("cases")?
+    let operations = [
+        "createFileCheckpoint", "finalizeFileCheckpoint", "subagentSubscribe", "subagentUnsubscribe",
+        "stageThreadInput", "workflowGetRun", "workflowAgentChat", "readAbsoluteFile", "readExternalFile",
+        "writeExternalFile", "createProjectEntry", "renameProjectEntry", "moveProjectEntry", "deleteProjectEntry",
+        "generateCommitMessage", "generateTitle", "generatePrSummary"
+    ]
+    assert operations.len() == 17
+    let utilities = 0u64
+    for name in operations {
+        let .Some(item) = items.next_elem()? else { assert false; return }
+        assert required(item, "procedure")? == name
+        let request = field_json(item, "request")?
+        let body = schema.procedure_body(call_body(name, request)?)?
+        assert call_name(body)? == name
+        let input = std.json.Cursor.new(body).field("payload")?
+        assert same_json(input, item.field("request")?)?
+        let envelope = field_json(item, "response")?
+        let result = schema.procedure_result(name, envelope)?
+        let .Some(spec) = procedure(name) else { assert false; return }
+        if spec.omitted {
+            assert result.is_empty() && std.json.Value.parse(envelope)?.encode() == "{}"
+            let invalid: Option<str> = try schema.procedure_result(name, "{\"result\":null}")
+            assert invalid.is_none()
+        } else {
+            assert same_json(std.json.Cursor.new(result), item.field("response")?.field("result")?)?
+        }
+        if name.starts_with("generate") {
+            utilities += 1
+            let config = input.field("selection")?
+            assert required(config, "model")? == "model-1" && required(config, "effort")? == "medium"
+            if name == "generatePrSummary" { assert config.get_field("fast")?.is_none() }
+            else { assert config.field("fast")?.as_bool()? == (name == "generateCommitMessage") }
+            for key in ["model", "effort", "fast"] { assert input.get_field(key)?.is_none() }
+        }
+    }
+    assert utilities == 3 && items.next_elem()?.is_none()
+}
+
+test "advanced-operations: selection bindings, explicit false, omitted fast and rejection before a procedure is queued" {
+    let source = provide { std.sys.Host } { fixture("advanced-operations")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let items = std.json.Cursor.new(source).field("cases")?
+    let data = ""
+    while items.next_elem()? is .Some(entry) {
+        if required(entry, "procedure")? == "generateTitle" { data = field_json(entry,"request")?; break }
+    }
+    assert !data.is_empty()
+    let input = std.json.Cursor.new(data)
+    let agent = field_json(input, "agentKind")?
+    let prefix = "{\"projectLocation\":{\"kind\":\"posix\",\"path\":\"/srv/advanced\"},\"agentKind\":$agent"
+    let owner = "{\"agentKind\":$agent,\"presentationMode\":\"gui\"}"
+    let stamp = "{\"version\":1,\"kind\":\"family-member\",\"owner\":$owner,\"model\":\"model-1\",\"inertValues\":{\"effort\":\"high\"}}"
+    let select = "{\"model\":\"model-1\",\"effort\":\"\",\"fast\":false,\"thinking\":false,\"contextSize\":\"default\",\"selectionBinding\":$stamp}"
+    let request = "$prefix,\"prompt\":\"Prompt\",\"selection\":$select}"
+    let _ = check_projection(schema, "procedure.generateTitle.request", std.json.Cursor.new(request))?
+    let forged = "$prefix,\"selection\":{\"model\":\"model-1\",\"selectionBinding\":{\"version\":1,\"kind\":\"forged\"}}}"
+    let bad: Option<str> = try schema.project("procedure.generateCommitMessage.request", forged)
+    assert bad.is_none()
+    let invalid: Option<str> = try schema.project("procedure.subagentSubscribe.request", "{\"threadId\":\"\",\"parentItemId\":\"parent\"}")
+    assert invalid.is_none()
+    let malformed: Option<str> = try schema.procedure_result("readAbsoluteFile", "{\"result\":{\"status\":\"future\"}}")
+    assert malformed.is_none()
+}

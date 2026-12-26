@@ -539,8 +539,8 @@
     {
       "id": "fixture:advanced-operations",
       "digest": "e4a44657732d2ec927bb1ce56788539e3984f1463ecb7398ff5603c9581f59a0",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["advanced"]
     },
     {
       "id": "fixture:attachment-boundaries",
@@ -557,8 +557,8 @@
     {
       "id": "fixture:browser-mirror",
       "digest": "6b35cf96535856496c5f489f632445311bac5ce2ee1d1516b9b3cd026c0a0244",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["browser-projection"]
     },
     {
       "id": "fixture:checkpoint-turn-sequences",
@@ -1065,15 +1065,15 @@
       "id": "http:browser-command",
       "method": "POST",
       "path": "/api/browser/command",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["browser-projection"]
     },
     {
       "id": "http:browser-state",
       "method": "GET",
       "path": "/api/browser/state",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["browser-projection"]
     },
     {
       "id": "http:catalog-membership",
@@ -5506,18 +5506,18 @@
     },
     {
       "id": "ws-client:browser-input",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["browser-projection"]
     },
     {
       "id": "ws-client:browser-unwatch",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["browser-projection"]
     },
     {
       "id": "ws-client:browser-watch",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["browser-projection"]
     },
     {
       "id": "ws-client:cross-host-read-result",
@@ -5566,18 +5566,18 @@
     },
     {
       "id": "ws-server:browser-frame",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["browser-projection"]
     },
     {
       "id": "ws-server:browser-mirror-status",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["browser-projection"]
     },
     {
       "id": "ws-server:browser-state",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["browser-projection"]
     },
     {
       "id": "ws-server:cross-host-read-cancel",

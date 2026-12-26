@@ -1,0 +1,113 @@
+namespace state
+
+test "mirror is socket-scoped, refuses unsafe input and drops frames after focus changes or disconnect" {
+    let source = provide { std.sys.Host } { read_case("browser-mirror")? }
+    let rules = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let s = Connection.new()
+    assert s.install_contract(rules)
+    s.phase = .Live
+    s.socket = 9
+    s.grant.access = "local-test"
+    assert (try s.watch_browser(true)).is_err()
+    s.scopes = protocol.scope_bit("session:read")
+    s.watch_browser(true)?
+    s.watch_browser(true)?
+    let .Some(subscription) = s.take() else { assert false; return }
+    assert subscription.body == "{\"type\":\"browser-watch\"}" && s.take().is_none()
+    assert !s.browser_request("{\"kind\":\"create-tab\"}")
+    assert s.browser_request("")
+    let .Some(request) = s.take() else { assert false; return }
+    assert request.method == "GET" && request.path == "/api/browser/state"
+    let root = std.json.Cursor.new(source)
+    let messages = root.field("webSocket")?.field("server")?
+    let wire: Vec<str> = []
+    while messages.next_elem()? is .Some(entry) { wire.push(protocol.field_json(entry, "message")?) }
+    let tap = "{\"kind\":\"tap\",\"x\":1,\"y\":2}"
+    s.message(s.epoch, s.socket, wire[0])?
+    assert s.mirror.page.tabs.len() == 1
+    assert s.accept(request, 200, protocol.field_json(root.field("http")?, "stateResponse")?, "")
+    assert !s.mirror.pending && s.mirror.page.tabs.len() == 1
+    s.message(s.epoch, s.socket, wire[2])?
+    s.message(s.epoch, s.socket, wire[3])?
+    assert !s.browser_input("tab-main", tap)
+    s.message(s.epoch, s.socket, wire[1])?
+    assert s.mirror.frame.is_some() && s.mirror.status == "active"
+    assert !s.browser_input("tab-main", tap)
+    s.scopes = s.scopes | protocol.scope_bit("session:operate")
+    assert !s.browser_input("stale", tap)
+    assert !s.browser_input("tab-main", "{\"kind\":\"key\",\"key\":\"delete\"}")
+    assert s.browser_input("tab-main", tap)
+    let .Some(input) = s.take() else { assert false; return }
+    assert input.body == "{\"type\":\"browser-input\",\"input\":$tap}" && input.method == "SEND"
+    assert s.browser_request("{\"kind\":\"reload\",\"tabId\":\"tab-main\"}")
+    let .Some(change) = s.take() else { assert false; return }
+    assert !s.browser_input("tab-main", tap)
+    assert change.method == "POST" && change.path == "/api/browser/command"
+    assert s.accept(change, 200, protocol.field_json(root.field("http")?, "stateResponse")?, "")
+    assert s.mirror.page.tabs.len() == 2 && !s.mirror.pending
+    let other = wire[0].replace("tab-main", "other")
+    s.message(s.epoch, s.socket, other)?
+    s.message(s.epoch, s.socket, wire[1])?
+    assert s.mirror.frame.is_none() && !s.browser_input("other", tap)
+    s.message(s.epoch, s.socket, wire[4])?
+    assert s.mirror.status == "unavailable" && s.mirror.reason == "No active browser tab"
+    assert s.cursor == 0
+    s.reconnect(false)?
+    assert s.mirror.frame.is_none() && s.mirror.page.tabs.is_empty() && s.socket == 0
+    let delayed: Option<()> = try s.message(s.epoch, 9, wire[0])
+    assert delayed.is_none() && s.mirror.page.tabs.is_empty()
+    let .Some(ticket) = s.take() else { assert false; return }
+    assert s.accept(ticket, 200, "{\"ticket\":\"fresh\",\"expiresAt\":\"soon\"}", "")
+    let .Some(socket) = s.take() else { assert false; return }
+    assert socket.method == "WS" && socket.serial != 9
+    assert s.accept(socket, 101, "{\"type\":\"ready\",\"seq\":0}", "")
+    let .Some(again) = s.take() else { assert false; return }
+    assert again.body == "{\"type\":\"browser-watch\"}" && !s.browser_input("tab-main", tap)
+    s.watch_browser(false)?
+    let .Some(stop) = s.take() else { assert false; return }
+    assert stop.body == "{\"type\":\"browser-unwatch\"}"
+    s.message(s.epoch, s.socket, wire[0])?
+    assert !s.mirror.requested && s.mirror.page.tabs.is_empty()
+}
+
+test "background browser remains paused on reconnect and resumes once on the current socket" {
+    let rules = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let s = Connection.new()
+    assert s.install_contract(rules)
+    s.phase = .Live
+    s.socket = 8
+    s.grant.access = "local-test"
+    s.scopes = protocol.scope_bit("session:read")
+    s.watch_browser(true)?
+    let .Some(watch) = s.take() else { assert false; return }
+    assert watch.body == "{\"type\":\"browser-watch\"}"
+    assert s.browser_visibility(false) && s.mirror.requested && s.mirror.paused
+    let .Some(unwatch) = s.take() else { assert false; return }
+    assert unwatch.body == "{\"type\":\"browser-unwatch\"}"
+    assert !s.browser_visibility(false) && s.take().is_none()
+    s.reconnect(false)?
+    let .Some(ticket) = s.take() else { assert false; return }
+    assert s.accept(ticket, 200, "{\"ticket\":\"fresh\",\"expiresAt\":\"soon\"}", "")
+    let .Some(socket) = s.take() else { assert false; return }
+    assert socket.method == "WS" && socket.serial != 8
+    assert s.accept(socket, 101, "{\"type\":\"ready\",\"seq\":0}", "")
+    assert s.mirror.paused && s.mirror.requested && s.take().is_none()
+    assert s.browser_visibility(true)
+    let .Some(rewatch) = s.take() else { assert false; return }
+    assert rewatch.serial == socket.serial && rewatch.body == watch.body && !s.mirror.paused
+    assert !s.browser_visibility(true) && s.take().is_none()
+}
+
+test "tab list updates invalidate only removed active frames" {
+    let source = provide { std.sys.Host } { read_case("browser-mirror")? }
+    let messages = std.json.Cursor.new(source).field("webSocket")?.field("server")?
+    let .Some(state) = messages.next_elem()? else { assert false; return }
+    let data = state.field("message")?.field("state")?.decode<protocol.BrowserState>()?
+    let .Some(frame) = messages.next_elem()? else { assert false; return }
+    let raw = frame.field("message")?.decode<protocol.BrowserFrame>()?
+    let m = Mirror { frame: .Some(move raw) }
+    publish_browser(mut m, move data)
+    assert m.content == 0 && m.frame.is_some()
+    publish_browser(mut m, protocol.BrowserState {})
+    assert m.content == 1 && m.frame.is_none()
+}

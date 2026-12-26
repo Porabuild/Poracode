@@ -1264,5 +1264,60 @@
         "cases": [1, 2, 3, 4]
       }
     }
+  },
+  "advanced": {
+    "complete": true,
+    "features": ["fixture:advanced-operations"],
+    "implementation": [
+      "packages/protocol/dispatch.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/calls.blood"
+    ],
+    "checks": [
+      "packages/protocol/advanced_tests.blood#advanced-operations: all seventeen",
+      "packages/protocol/advanced_tests.blood#advanced-operations: selection bindings"
+    ],
+    "inputHash": "e4a44657732d2ec927bb1ce56788539e3984f1463ecb7398ff5603c9581f59a0"
+  },
+  "browser-projection": {
+    "complete": true,
+    "features": [
+      "fixture:browser-mirror",
+      "http:browser-state",
+      "http:browser-command",
+      "ws-client:browser-input",
+      "ws-client:browser-watch",
+      "ws-client:browser-unwatch",
+      "ws-server:browser-state",
+      "ws-server:browser-frame",
+      "ws-server:browser-mirror-status"
+    ],
+    "implementation": [
+      "packages/protocol/browser.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/mirror.blood",
+      "packages/state/connection.blood",
+      "packages/app_web/browser/transport.js"
+    ],
+    "checks": [
+      "packages/protocol/browser_tests.blood#browser-mirror: HTTP state",
+      "packages/protocol/browser_tests.blood#browser-mirror: client input",
+      "packages/protocol/browser_tests.blood#browser-mirror: tab state",
+      "packages/protocol/browser_tests.blood#browser-mirror: reject unsafe",
+      "packages/state/mirror_tests.blood#mirror is socket-scoped",
+      "packages/state/mirror_tests.blood#background browser remains paused",
+      "packages/state/mirror_tests.blood#tab list updates invalidate"
+    ],
+    "inputHash": "6b35cf96535856496c5f489f632445311bac5ce2ee1d1516b9b3cd026c0a0244",
+    "suites": {
+      "protocol/remote/v3/browser-fixtures.test.ts": {
+        "digest": "a98a1af336f287ebdb382ed5e90b95dd4c39fe97306afbcd0d02085afdab82ad",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/browser/browserMirror.test.ts": {
+        "digest": "c51487392b7b8969f611c861d0b10133125716ba03636e1b44baf03e43bf8da1",
+        "cases": [1, 2, 3, 4]
+      }
+    }
   }
 }

@@ -189,6 +189,7 @@ pub fn Connection.caught_up(mut s: Connection) fails { protocol.Rejection } {
         s.demand.dirty = true
         if !s.recovering { s.hydrate()? } else {
             s.restore_terminals()?
+            if s.mirror.requested && !s.mirror.paused && s.permits("browser-state") { s.watch_browser(true)? }
             if !s.timeline.thread.is_empty() {
                 let id = s.timeline.thread.clone()
                 s.select_thread(id)?

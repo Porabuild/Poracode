@@ -45,6 +45,9 @@ export function bridge(exports, handle, guard, reserve) {
         return decoder.decode(new Uint8Array(exports.memory.buffer, ptr + 4096, length));
       });
     },
+    visible(visible) {
+      return guard(() => exports.poracode_visibility(handle, visible));
+    },
     contract(bytes) {
       return transfer(bytes, (ptr, n) => exports.poracode_contract(handle, ptr, n));
     },
@@ -284,6 +287,10 @@ export async function transport(port, redraw, options) {
     port.pair(options.link);
     options.link = "";
   }
+  function visibility() {
+    if (!closed && port.visible(document.visibilityState === "visible")) redraw();
+  }
+  document.addEventListener("visibilitychange", visibility);
   window.addEventListener("keydown", keydown, true);
   window.addEventListener("paste", paste);
   return {
@@ -300,6 +307,7 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("keydown", keydown, true);
       window.removeEventListener("paste", paste);
       stopSocket();

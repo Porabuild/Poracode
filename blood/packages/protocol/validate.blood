@@ -1,7 +1,26 @@
 namespace protocol
 
 @derive(Copy)
+pub enum ValidationReason {
+    Invalid
+    Minimum { count: u64 }
+    Maximum { count: u64 }
+    Choice
+}
+
+/// Developer diagnostics do not copy source values or host-provided strings.
+pub fn ValidationReason.explain(reason: ValidationReason) -> str {
+    match reason {
+        .Minimum(n) => "expected string to have >=$n characters"
+        .Maximum(n) => "expected string to have <=$n characters"
+        .Choice => "expected one of the registered values"
+        .Invalid => "invalid value"
+    }
+}
+
+@derive(Copy)
 priv struct Visit {
+    reason: ValidationReason = .Invalid
     depth: u64 = 0
     remaining: u64 = 2000000
     clean: bool = true
@@ -21,11 +40,15 @@ priv fn check_number(spec: Rule, value: f64) -> bool {
     true
 }
 
-priv fn check_string(s: Schema, row: std.json.Cursor, id: u64, spec: Rule) -> str
+priv fn check_string(s: Schema, row: std.json.Cursor, id: u64, spec: Rule, mut visit: Visit) -> str
     fails { std.json.Bad, Rejection } {
     let raw = row.as_str()?
     let text = if spec.transforms.contains("string.trim") { trim_js(raw) } else { move raw }
-    if !bounded_length(text, spec.shortest, spec.longest) || !s.pattern(id, text) { fail .Invalid }
+    if !bounded_length(text, spec.shortest, spec.longest) {
+        visit.reason = if bounded_length(text, 0, spec.longest) { .Minimum(spec.shortest) } else { .Maximum(spec.longest) }
+        fail .Invalid
+    }
+    if !s.pattern(id, text) { fail .Invalid }
     if spec.pattern.is_empty() {
         match spec.format {
             "uri" => { if !schema_url(text) { fail .Invalid } }
@@ -127,6 +150,7 @@ priv fn check_union(s: Schema, spec: Rule, row: std.json.Cursor, mut visit: Visi
         for i in 0..spec.tags.len() {
             if spec.tags[i].contains(tag) { return validate_value(s, spec.variants[i], row, mut visit)? }
         }
+        visit.reason = .Choice
         fail .Invalid
     }
     let result = ""
@@ -147,6 +171,7 @@ priv fn validate_value(s: Schema, id: u64, row: std.json.Cursor, mut visit: Visi
     -> str fails { std.json.Bad, Rejection } {
     if id == 0 || id > s.document.rules.len() { fail .Version }
     if visit.depth >= 128 || visit.remaining == 0 { fail .Limit }
+    visit.reason = .Invalid
     visit.remaining -= 1
     visit.depth += 1
     defer { visit.depth -= 1 }
@@ -154,7 +179,7 @@ priv fn validate_value(s: Schema, id: u64, row: std.json.Cursor, mut visit: Visi
     let value = if !spec.variants.is_empty() { check_union(s, spec, row, mut visit)? }
     else {
         match spec.kind {
-            "string" => check_string(s, row, id, spec)?
+            "string" => check_string(s, row, id, spec, mut visit)?
             "number" | "integer" => {
                 if !check_number(spec, row.as_f64()?) { fail .Invalid }
                 wire_value(row)?
@@ -171,6 +196,7 @@ priv fn validate_value(s: Schema, id: u64, row: std.json.Cursor, mut visit: Visi
         }
     }
     if !spec.literals.is_empty() && !spec.literals.contains(value) {
+        visit.reason = .Choice
         if !(row.kind()? is .Number) { fail .Invalid }
         let actual = row.as_f64()?
         let equal = for allowed in spec.literals {
@@ -198,4 +224,16 @@ priv fn validate_document(s: Schema, name: str, source: str, clean: bool) -> str
     let value = validate_value(s, id.to_owned(), row, mut visit)?
     if doc.next_doc()?.is_some() { fail .Invalid }
     move value
+}
+
+pub fn Schema.explain_rejection(s: Schema, name: str, source: str) -> Option<ValidationReason> {
+    let .Some(id) = s.entries.get_view(name) else { return .Some(.Invalid) }
+    if source.len() > 67108864 { return .Some(.Invalid) }
+    let doc = std.json.Cursor.new(source)
+    let .Some(row) = doc.next_doc() ?? .None else { return .Some(.Invalid) }
+    let visit = Visit {}
+    let value: Option<str> = try validate_value(s, id.to_owned(), row, mut visit)
+    if value.is_none() { return .Some(visit.reason) }
+    if (doc.next_doc() ?? .Some(std.json.Cursor.new(""))).is_some() { return .Some(.Invalid) }
+    .None
 }

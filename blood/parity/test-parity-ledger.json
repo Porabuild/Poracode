@@ -49,9 +49,14 @@
         "covers browser state, frame metadata, and every mirror status",
         "rejects unsafe or malformed browser payloads"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["browser-projection"],
+        "2": ["browser-projection"],
+        "3": ["browser-projection"],
+        "4": ["browser-projection"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/conformance.test.ts",
@@ -4211,9 +4216,14 @@
         "drops a stale frame when the authoritative state removes its tab",
         "does not notify mirror subscribers when the active frame is unchanged"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["browser-projection"],
+        "2": ["browser-projection"],
+        "3": ["browser-projection"],
+        "4": ["browser-projection"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/browser/offlineReviewCache.test.ts",

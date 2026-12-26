@@ -17,6 +17,13 @@ pub fn configure(handle: u64, flags: u32, bytes: [u8]) -> bool {
     true
 }
 
+@export("poracode_visibility")
+pub fn visibility(handle: u64, visible: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.connection.browser_visibility(visible)
+}
+
 @export("poracode_contract")
 pub fn load_contract(handle: u64, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }

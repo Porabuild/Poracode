@@ -1,0 +1,128 @@
+namespace state
+
+/// The mirror belongs to the socket, never to the local page cache. Bound
+/// retained image memory to one current frame, and drop superseded tab data.
+pub struct Mirror {
+    pub page: protocol.BrowserState = protocol.BrowserState {}
+    pub frame: Option<protocol.BrowserFrame> = .None
+    pub status: str = ""
+    pub reason: str = ""
+    pub revision: u64 = 0
+    pub content: u64 = 0
+    pub requested: bool = false
+    pub paused: bool = false
+    pub pending: bool = false
+    pub failed: bool = false
+    priv started: u64 = 0
+    priv socket: u64 = 0
+}
+
+pub fn Mirror.suspend(mut m: Mirror) {
+    m.page = protocol.BrowserState {}
+    m.socket = 0
+    m.frame = .None
+    m.revision += 1
+    m.content += 1
+    m.status = ""
+    m.reason = ""
+}
+
+priv fn publish_browser(mut m: Mirror, move data: protocol.BrowserState) {
+    let keep = if m.frame is .Some(frame) {
+        data.active is .Some(id) && id == frame.tab && data.tabs.any { item => item.id == id }
+    } else { m.page.active == data.active }
+    if !keep {
+        m.frame = .None
+        m.status = ""
+        m.reason = ""
+        m.content += 1
+    }
+    m.page = move data
+    m.revision += 1
+    m.failed = false
+}
+
+pub fn Connection.watch_browser(mut s: Connection, value: bool) fails { protocol.Rejection } {
+    if !value {
+        if s.mirror.socket != 0 && s.mirror.socket == s.socket {
+            s.send_frame("{\"type\":\"browser-unwatch\"}")?
+        }
+        s.mirror.suspend()
+        s.mirror.requested = false
+        s.mirror.paused = false
+        return
+    }
+    if s.phase != .Live || !s.permits("browser-state") || s.contract.is_none() { fail .Scopes }
+    if s.mirror.socket == s.socket && s.socket != 0 { return }
+    s.send_frame("{\"type\":\"browser-watch\"}")?
+    s.mirror.requested = true
+    s.mirror.paused = false
+    s.mirror.socket = s.socket
+    s.mirror.status = "starting"
+    s.mirror.reason = ""
+    s.mirror.failed = false
+}
+
+pub fn Connection.browser_visibility(mut s: Connection, visible: bool) -> bool {
+    if !s.mirror.requested || s.mirror.paused != visible { return false }
+    if visible {
+        s.mirror.paused = false
+        return s.phase == .Live && (try s.watch_browser(true)).is_ok()
+    }
+    s.mirror.paused = true
+    if s.mirror.socket == 0 { return false }
+    s.mirror.socket = 0
+    (try s.send_frame("{\"type\":\"browser-unwatch\"}")).is_ok()
+}
+
+pub fn Connection.browser_request(mut s: Connection, body: str) -> bool {
+    if s.phase != .Live || s.mirror.pending || s.contract.is_none() { return false }
+    let id = if body.is_empty() { "browser-state" } else { "browser-command" }
+    if !s.permits(id) || (try s.enqueue(id, Command { body: body.clone() })).is_err() { return false }
+    s.mirror.started = s.mirror.revision
+    s.mirror.pending = true
+    s.mirror.failed = false
+    true
+}
+
+pub fn Connection.browser_result(mut s: Connection, op: str, data: str) fails { std.json.Bad, protocol.Rejection } {
+    if !s.mirror.pending { return }
+    s.mirror.pending = false
+    if s.mirror.started != s.mirror.revision { return }
+    let .Some(graph) = s.contract else { fail .Version }
+    let result = graph.project("route.$op.response", data)?
+    let page = std.json.Cursor.new(result).field("state")?.decode<protocol.BrowserState>()?
+    publish_browser(mut s.mirror, move page)
+}
+
+pub fn Connection.browser_message(mut s: Connection, data: str) fails { std.json.Bad, protocol.Rejection } {
+    if !s.mirror.requested || s.mirror.socket == 0 || s.mirror.socket != s.socket || !s.permits("browser-state") { return }
+    let .Some(graph) = s.contract else { fail .Version }
+    let message = graph.browser_update(data)?
+    match move message {
+        .State(page) => publish_browser(mut s.mirror, move page)
+        .Frame(image) => {
+            if s.mirror.page.active is .Some(tab) && tab == image.tab && s.mirror.status != "unavailable" {
+                s.mirror.frame = .Some(move image)
+                s.mirror.content += 1
+            }
+        }
+        .Status(status) => {
+            if status.tab.is_some() && status.tab != s.mirror.page.active { return }
+            if status.status != "active" { s.mirror.frame = .None; s.mirror.content += 1 }
+            s.mirror.status = status.status.clone()
+            s.mirror.reason = status.reason.clone()
+        }
+    }
+}
+
+pub fn Connection.browser_input(mut s: Connection, tab: str, data: str) -> bool {
+    if s.phase != .Live || !s.mirror.requested || s.mirror.socket != s.socket || s.mirror.status != "active" ||
+        s.mirror.frame.is_none() || !s.permits("browser-command") || s.mirror.pending { return false }
+    let .Some(active) = s.mirror.page.active else { return false }
+    if active != tab { return false }
+    let .Some(graph) = s.contract else { return false }
+    let valid: Option<str> = try graph.browser_control("{\"type\":\"browser-input\",\"input\":$data}")
+    let .Some(message) = valid else { return false }
+    (try s.send_frame(move message)).is_ok()
+}
