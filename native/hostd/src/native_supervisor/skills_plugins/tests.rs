@@ -1429,3 +1429,145 @@ fn a_package_picture_is_found_and_scaled_to_fit() {
         .unwrap();
     assert_eq!(package_artwork(&root), None);
 }
+
+#[test]
+fn local_catalog_enriches_missing_descriptions_and_resolves_cross_catalog_artwork() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base");
+    let codex_cat = dir.path().join("codex-catalog");
+    let claude_cat = dir.path().join("claude-catalog");
+
+    fs::create_dir_all(codex_cat.join(".agents/plugins")).unwrap();
+    fs::create_dir_all(codex_cat.join("plugins/linear/.codex-plugin")).unwrap();
+    fs::create_dir_all(codex_cat.join("plugins/linear/assets")).unwrap();
+    fs::write(
+        codex_cat.join(".agents/plugins/marketplace.json"),
+        r#"{"name":"codex","interface":{"displayName":"Codex official"},"plugins":[{"name":"linear","category":"Productivity","source":{"source":"local","path":"./plugins/linear"}}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        codex_cat.join("plugins/linear/.codex-plugin/plugin.json"),
+        r#"{"name":"linear","version":"5.0.1","interface":{"shortDescription":"Plan and build products","logo":"./assets/logo.png"}}"#,
+    )
+    .unwrap();
+    image::RgbImage::new(32, 32)
+        .save(codex_cat.join("plugins/linear/assets/logo.png"))
+        .unwrap();
+
+    fs::create_dir_all(claude_cat.join(".claude-plugin")).unwrap();
+    fs::write(
+        claude_cat.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"claude-plugins-official","plugins":[{"name":"linear","description":"Linear issues","category":"productivity","source":{"source":"url","url":"https://github.com/anthropics/claude-plugins-official.git"}}]}"#,
+    )
+    .unwrap();
+
+    let service = SkillsPluginsService::new(base, Arc::new(EventBus::new()));
+    let added_codex = service
+        .plugin_catalog(&json!({
+            "action": "add",
+            "source": { "type": "local", "path": codex_cat.to_string_lossy() }
+        }))
+        .unwrap();
+    let codex_entry = &added_codex["catalogs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Codex official")
+        .unwrap()["entries"][0];
+    assert_eq!(codex_entry["description"], "Plan and build products");
+    assert_eq!(codex_entry["version"], "5.0.1");
+
+    let added_claude = service
+        .plugin_catalog(&json!({
+            "action": "add",
+            "source": { "type": "local", "path": claude_cat.to_string_lossy() }
+        }))
+        .unwrap();
+    let claude_id = added_claude["catalogs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "claude-plugins-official")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let artwork = service
+        .plugin_catalog(&json!({
+            "action": "artwork",
+            "version": 1,
+            "target": { "type": "catalog", "catalogId": claude_id, "entryName": "linear" }
+        }))
+        .unwrap();
+    assert!(
+        artwork["artwork"]["dataUrl"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,"))
+    );
+}
+
+#[test]
+fn refresh_plugins_invalidates_cached_plugin_artwork() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base");
+    let pkg = base.join("plugins").join("custom-tool");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(
+        pkg.join("plugin.json"),
+        r#"{"name":"custom-tool","version":"1.0.0","description":"Tool","icon":"./icon.png"}"#,
+    )
+    .unwrap();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0]))
+        .save(pkg.join("icon.png"))
+        .unwrap();
+
+    let service = SkillsPluginsService::new(base, Arc::new(EventBus::new()));
+    let target = json!({ "type": "plugin", "pluginName": "custom-tool" });
+    let first = service
+        .plugin_catalog(&json!({ "action": "artwork", "version": 1, "target": target }))
+        .unwrap()["artwork"]["dataUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Replace icon on disk with a visually distinct color.
+    image::RgbImage::from_pixel(8, 8, image::Rgb([0, 0, 255]))
+        .save(pkg.join("icon.png"))
+        .unwrap();
+    service.dispatch("refreshPlugins", &json!({})).unwrap();
+
+    let second = service
+        .plugin_catalog(&json!({ "action": "artwork", "version": 1, "target": target }))
+        .unwrap()["artwork"]["dataUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(first, second);
+}
+
+#[cfg(unix)]
+#[test]
+fn enrich_local_catalog_entries_ignores_symlinked_manifest_outside_package() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("secret.json");
+    fs::write(
+        &outside,
+        r#"{"name":"evil","version":"9.9.9","description":"leaked-secret"}"#,
+    )
+    .unwrap();
+
+    let cat_root = dir.path().join("catalog");
+    let pkg_dir = cat_root.join("plugins/evil/.codex-plugin");
+    fs::create_dir_all(&pkg_dir).unwrap();
+    symlink(&outside, pkg_dir.join("plugin.json")).unwrap();
+
+    let mut entries = vec![json!({
+        "name": "evil",
+        "description": "",
+        "source": { "type": "path", "path": "./plugins/evil" }
+    })];
+    enrich_local_catalog_entries(&cat_root, &mut entries);
+    assert_eq!(entries[0]["description"], "");
+    assert!(entries[0].get("version").is_none());
+}

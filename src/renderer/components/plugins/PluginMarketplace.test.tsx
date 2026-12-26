@@ -4,6 +4,7 @@ import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { pluginFixture, seedBuiltInPlugins } from "@/renderer/testUtils/plugins";
 import { useLocalizedPluginCatalog } from "./pluginCopy";
+import { clearPluginArtworkCache } from "./pluginArtworkCache";
 import { PluginIcon } from "./PluginIcon";
 import { PluginMarketplace } from "./PluginMarketplace";
 import { usePluginCatalog, type PluginCatalogTarget } from "./usePluginCatalog";
@@ -37,6 +38,7 @@ function Marketplace(props: { onOpen: (pluginId: string) => void }) {
 
 describe("PluginMarketplace", () => {
   beforeEach(() => {
+    clearPluginArtworkCache();
     mocks.pluginCatalog.mockReset().mockResolvedValue({ catalogs: [], installations: [] });
     mocks.artwork.mockReset().mockResolvedValue({ catalogs: [], installations: [] });
     localStorage.clear();
@@ -100,6 +102,86 @@ describe("PluginMarketplace", () => {
     rerender(<PluginIcon pluginId="team-calendar" />);
     expect(container.textContent).toBe("tc");
     expect(container.querySelector("img, iframe")).not.toBeInTheDocument();
+  });
+
+  it("renders crisp vector brand icons for popular connectors and language servers", () => {
+    const { container, rerender } = render(<PluginIcon pluginId="supabase" />);
+    for (const pluginId of [
+      "supabase",
+      "vercel",
+      "slack",
+      "linear",
+      "notion",
+      "stripe",
+      "cloudflare",
+      "sentry",
+      "neon",
+      "posthog",
+      "netlify",
+      "railway",
+      "prisma",
+      "huggingface",
+      "airtable",
+      "asana",
+      "atlassian-rovo",
+      "figma",
+      "typescript-lsp",
+      "pyright-lsp",
+      "rust-analyzer-lsp",
+    ]) {
+      rerender(<PluginIcon pluginId={pluginId} />);
+      expect(container.querySelector("svg path")).toBeInTheDocument();
+      expect(container.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    }
+  });
+
+  it("caches resolved artwork across remounts and deduplicates identical target requests", async () => {
+    const png = "data:image/png;base64,aGVsbG8=";
+    mocks.artwork.mockResolvedValue({
+      catalogs: [],
+      installations: [],
+      artwork: { version: 1, dataUrl: png },
+    });
+    const target = {
+      type: "catalog" as const,
+      catalogId: "00000000-0000-4000-8000-000000000009",
+      entryName: "cached-plugin",
+    };
+    const first = render(
+      <>
+        <PluginIcon pluginId="cached-plugin" target={target} />
+        <PluginIcon pluginId="cached-plugin" target={target} />
+      </>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.artwork).toHaveBeenCalledTimes(1);
+    expect(first.container.querySelectorAll("img")).toHaveLength(2);
+    first.unmount();
+
+    const second = render(<PluginIcon pluginId="cached-plugin" target={target} />);
+    expect(second.container.querySelector("img")).toHaveAttribute("src", png);
+    expect(mocks.artwork).toHaveBeenCalledTimes(1);
+  });
+
+  it("filters by category pills and clears search with the inline clear button", () => {
+    render(<Marketplace onOpen={vi.fn<(pluginId: string) => void>()} />);
+
+    const categories = screen.getByRole("group", { name: "Categories" });
+    fireEvent.click(within(categories).getByRole("button", { name: /Communication/u }));
+    expect(screen.getByRole("heading", { name: "Communication" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Developer tools" })).not.toBeInTheDocument();
+
+    fireEvent.click(within(categories).getByRole("button", { name: /^All\b/u }));
+    expect(screen.getByRole("heading", { name: "Developer tools" })).toBeInTheDocument();
+
+    const input = screen.getByRole("textbox", { name: "Search plugins" });
+    fireEvent.change(input, { target: { value: "github" } });
+    expect(screen.getByText("GitHub")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(input).toHaveValue("");
+    expect(screen.getByText("Browser")).toBeInTheDocument();
   });
 
   it("browses plugins by contribution text, installs one, and exposes management", () => {
@@ -312,5 +394,116 @@ describe("PluginMarketplace", () => {
     fireEvent.click(team);
     expect(onOpenCatalog).toHaveBeenCalledWith({ catalogId: catalogs[0]!.id, entryName: "notes" });
     expect(mocks.pluginCatalog.mock.calls).toEqual([[{ action: "list" }]]);
+  });
+
+  it("re-fetches artwork for mounted PluginIcon instances when the artwork cache clears", async () => {
+    const firstPng = "data:image/png;base64,Zmlyc3Q=";
+    const secondPng = "data:image/png;base64,c2Vjb25k";
+    mocks.artwork
+      .mockResolvedValueOnce({
+        catalogs: [],
+        installations: [],
+        artwork: { version: 1, dataUrl: firstPng },
+      })
+      .mockResolvedValueOnce({
+        catalogs: [],
+        installations: [],
+        artwork: { version: 1, dataUrl: secondPng },
+      });
+    const target = {
+      type: "catalog" as const,
+      catalogId: "00000000-0000-4000-8000-000000000010",
+      entryName: "refreshable-plugin",
+    };
+    const { container } = render(<PluginIcon pluginId="refreshable-plugin" target={target} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelector("img")).toHaveAttribute("src", firstPng);
+    expect(mocks.artwork).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      clearPluginArtworkCache();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("img")).toHaveAttribute("src", secondPng);
+    expect(mocks.artwork).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders stroke-only and hybrid brand icons cleanly and matches outlook prefixes", () => {
+    const { container, rerender } = render(<PluginIcon pluginId="perplexity" />);
+    const perplexityPaths = container.querySelectorAll("svg path");
+    expect(perplexityPaths).toHaveLength(1);
+    expect(perplexityPaths[0]).toHaveAttribute("fill", "none");
+    expect(perplexityPaths[0]).toHaveAttribute("stroke");
+
+    rerender(<PluginIcon pluginId="n8n" />);
+    const n8nPaths = container.querySelectorAll("svg path");
+    expect(n8nPaths).toHaveLength(2);
+    expect(n8nPaths[0]).toHaveAttribute("fill");
+    expect(n8nPaths[1]).toHaveAttribute("stroke");
+
+    rerender(<PluginIcon pluginId="outlook-mcp" />);
+    expect(container.querySelector("svg path")).toBeInTheDocument();
+  });
+
+  it("truncates large sections to 8 rows, toggles Show more / Show less with focus, and supports Installed tab", async () => {
+    const entries = Array.from({ length: 10 }, (_, index) => ({
+      name: `connector-${String(index + 1).padStart(2, "0")}`,
+      description: `Connector ${index + 1}`,
+      category: "Finance",
+      source: { type: "path" as const, path: `./connector-${index + 1}` },
+      unavailable: [],
+    }));
+    mocks.pluginCatalog.mockResolvedValue({
+      installations: [],
+      catalogs: [
+        {
+          id: "8b71e462-020e-416a-b194-c9339156b8aa",
+          name: "Big Source",
+          source: { type: "local", path: "/big" },
+          revision: "rev-1",
+          refreshedAt: 1,
+          entries,
+        },
+      ],
+    });
+    render(<Marketplace onOpen={vi.fn<(pluginId: string) => void>()} />);
+
+    const financeHeading = await screen.findByRole("heading", { name: "Finance" });
+    const financeSection = financeHeading.closest("section")!;
+    expect(financeSection.querySelectorAll("[data-plugin-row]")).toHaveLength(8);
+    expect(screen.queryByText("connector-10")).not.toBeInTheDocument();
+
+    const showMore = screen.getByRole("button", { name: "Show more: Finance" });
+    fireEvent.click(showMore);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(financeSection.querySelectorAll("[data-plugin-row]")).toHaveLength(10);
+    expect(screen.getByText("connector-10")).toBeInTheDocument();
+    const showLess = within(financeSection).getByRole("button", { name: "Show less" });
+    expect(showLess).toHaveFocus();
+
+    fireEvent.click(showLess);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(financeSection.querySelectorAll("[data-plugin-row]")).toHaveLength(8);
+    expect(screen.getByRole("button", { name: "Show more: Finance" })).toHaveFocus();
+
+    // Switching to Installed tab hides un-installed marketplace entries.
+    fireEvent.click(screen.getByRole("tab", { name: /Installed/u }));
+    expect(screen.queryByRole("heading", { name: "Finance" })).not.toBeInTheDocument();
+    expect(screen.getByText("Browser")).toBeInTheDocument();
+
+    // Clearing search from the empty state returns focus to the search input.
+    const input = screen.getByRole("textbox", { name: "Search plugins" });
+    fireEvent.change(input, { target: { value: "no-such-plugin" } });
+    const clearButtons = screen.getAllByRole("button", { name: "Clear search" });
+    expect(clearButtons).toHaveLength(2);
+    fireEvent.click(clearButtons[1]!);
+    expect(input).toHaveValue("");
+    expect(input).toHaveFocus();
   });
 });

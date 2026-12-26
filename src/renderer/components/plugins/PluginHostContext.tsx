@@ -26,6 +26,8 @@ const EMPTY_DISABLED_BUILT_IN_MCP_SERVERS: BuiltInMcpServerDisabled = {};
 export interface PluginHostTransport {
   /** True when the packages are on another machine. */
   isRemote: boolean;
+  /** Stable identifier for the remote host so artwork caches never collide across machines. */
+  hostKey?: string;
   /** False when OS helper installers belong to a machine this client cannot manage. */
   canManageLocalHelpers: boolean;
   /** True when interactive OAuth loopback callbacks can reach this host from here. */

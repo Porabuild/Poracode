@@ -1,9 +1,14 @@
-import { ArrowLeft, ArrowRight, Box, Download, Plug, Sparkles, TriangleAlert } from "lucide-react";
+import { ArrowLeft, ArrowRight, Box, Copy, Download, Plug, Sparkles } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button, ToggleSwitch } from "@/renderer/components/common";
 import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
+import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { CountBadge } from "@/renderer/components/common/CountBadge";
+import { IconButton } from "@/renderer/components/common/IconButton";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { openSystemBrowserUrl } from "@/renderer/utils/openSystemBrowserUrl";
+import { useCopyValue } from "@/renderer/views/SettingsOverlay/parts/useCopyValue";
 import type { PluginInstallation } from "@/shared/contracts/pluginCatalog";
 import { ensureHomeScopeProject } from "@/renderer/actions/projectActions";
 import { newThreadFromText } from "@/renderer/actions/notesActions";
@@ -25,6 +30,7 @@ import {
   getPluginCoreSkill,
   resolveInstalledPluginState,
 } from "@/shared/plugins/catalog";
+import { PluginExternalLink } from "./PluginExternalLink";
 import { PluginIcon } from "./PluginIcon";
 import { PluginTag } from "./PluginTag";
 import {
@@ -36,6 +42,17 @@ import { usePluginOauth } from "./usePluginOauth";
 import { PluginServiceAccounts } from "./PluginServiceAccounts";
 import { ComputerUsePluginSettings } from "./ComputerUsePluginSettings";
 import { useLocalizedPluginDiagnostic, type LocalizedPlugin } from "./pluginCopy";
+
+/** Removes Windows verbatim `\\?\` / `\\?\UNC\` prefixes for clean display. */
+export function formatDisplayPluginPath(rawPath: string): string {
+  if (rawPath.startsWith("\\\\?\\UNC\\")) {
+    return `\\\\${rawPath.slice("\\\\?\\UNC\\".length)}`;
+  }
+  if (rawPath.startsWith("\\\\?\\")) {
+    return rawPath.slice("\\\\?\\".length);
+  }
+  return rawPath;
+}
 
 function canTryPluginNow(input: {
   plugin: LoadedPlugin;
@@ -74,8 +91,10 @@ export function PluginDetail(props: {
   };
 }) {
   const { t } = useLingui();
+  const copyValue = useCopyValue();
   const plugin = props.plugin.plugin;
   const displayCategory = props.catalogPackage?.entryCategory ?? props.plugin.category;
+  const displayLocation = formatDisplayPluginPath(plugin.root);
   const host = usePluginHostTransport();
   const installedPlugins = usePluginHostInstalledPlugins();
   const disabledBuiltInMcpServers = usePluginHostDisabledBuiltInMcpServers();
@@ -144,197 +163,213 @@ export function PluginDetail(props: {
   }, []);
 
   return (
-    <div className="mx-auto min-h-full max-w-[880px] pb-8">
-      {/* Focused on mount, so it keeps its own padding: with `px-0` the hover
-          and focus surface hugged the glyph and the row read as a stray box. The
-          negative inline-start margin keeps the label optically aligned with the
-          heading below. */}
-      <Button
-        ref={backButtonRef}
-        size="sm"
-        variant="ghost"
-        className="-ms-2 mb-4 gap-2 px-2 text-muted"
-        onPress={props.onBack}
-        isDisabled={catalogPackage?.busy ?? false}
-      >
-        <ArrowLeft className="size-4" />
-        <Trans>Back to plugins</Trans>
-      </Button>
+    <div className="mx-auto min-h-full max-w-[880px] space-y-5 pb-10">
+      <div>
+        <Button
+          ref={backButtonRef}
+          size="sm"
+          variant="ghost"
+          className="-ms-2 mb-4 gap-2 px-2 text-muted"
+          onPress={props.onBack}
+          isDisabled={catalogPackage?.busy ?? false}
+        >
+          <ArrowLeft className="size-4" />
+          <Trans>Back to plugins</Trans>
+        </Button>
 
-      <div className="pb-4">
-        <div className="mb-3 flex size-14 items-center justify-center rounded-xl bg-surface-secondary text-foreground">
-          <PluginIcon pluginId={plugin.name} pluginRoot={plugin.root} className="size-9" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h1 id={titleId} className="break-words text-lg font-semibold text-foreground">
-                {props.plugin.name}
-              </h1>
-            </div>
-            <div className="flex max-w-full flex-wrap items-center gap-1.5">
-              {plugin.source === "bundled" && plugin.name === "chrome-tools" ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onPress={() => {
-                    const url =
-                      "https://chromewebstore.google.com/detail/poracode/idhpcefbiobbcccipohielcldnhobcgm";
-                    void openSystemBrowserUrl(url);
-                  }}
-                >
-                  <Download className="size-4" />
-                  <Trans>Install Chrome extension</Trans>
-                </Button>
-              ) : null}
-              {/* "Try now" opens a home-scope thread on this client. It
-                  cannot see a project package, and a remote host's package is
-                  not available to a local thread at all. */}
-              {examplePrompt && coreSkill && plugin.source !== "project" && !host.isRemote ? (
-                <Button
-                  size="sm"
-                  variant="tertiary"
-                  isDisabled={!canTryNow || trying}
-                  isPending={trying}
-                  onPress={() => void runRendererAction(tryActionKey, tryNow)}
-                >
-                  <Sparkles className="size-4" />
-                  <Trans>Try now</Trans>
-                </Button>
-              ) : null}
-              {catalogPackage ? (
-                <>
-                  {!state && supported ? (
+        {/* Horizontal hero header: icon beside identity and actions. */}
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+          <div className="flex size-14 shrink-0 items-center justify-center rounded-4xl border border-[var(--hairline-soft)] bg-surface-secondary/80 text-foreground">
+            <PluginIcon
+              pluginId={plugin.name}
+              pluginRoot={plugin.root}
+              pluginSource={plugin.source}
+              className="size-8"
+            />
+          </div>
+          <div className="min-w-[10rem] flex-1">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-[10rem] flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 id={titleId} className="break-words text-lg font-semibold text-foreground">
+                    {props.plugin.name}
+                  </h1>
+                  {!catalogPackage && supported && state && !canUninstallPlugin(plugin) ? (
+                    <PluginTag>
+                      <Trans>Built-in</Trans>
+                    </PluginTag>
+                  ) : null}
+                  {plugin.poracode.communityMaintained ? (
+                    <PluginTag>
+                      <Trans>Community</Trans>
+                    </PluginTag>
+                  ) : null}
+                  {plugin.source === "project" ? (
+                    <PluginTag>
+                      <Trans>Project</Trans>
+                    </PluginTag>
+                  ) : null}
+                </div>
+                <p className="mt-1 text-[13px] leading-relaxed text-muted">
+                  {props.plugin.description}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted/80">
+                  <span>{author ?? plugin.name}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{displayCategory}</span>
+                  {plugin.manifest.version ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">v{plugin.manifest.version}</span>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+              <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
+                {plugin.source === "bundled" && plugin.name === "chrome-tools" ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => {
+                      const url =
+                        "https://chromewebstore.google.com/detail/poracode/idhpcefbiobbcccipohielcldnhobcgm";
+                      void openSystemBrowserUrl(url);
+                    }}
+                  >
+                    <Download className="size-4" />
+                    <Trans>Install Chrome extension</Trans>
+                  </Button>
+                ) : null}
+                {/* "Try now" opens a home-scope thread on this client. It
+                    cannot see a project package, and a remote host's package is
+                    not available to a local thread at all. */}
+                {examplePrompt && coreSkill && plugin.source !== "project" && !host.isRemote ? (
+                  <Button
+                    size="sm"
+                    variant="tertiary"
+                    isDisabled={!canTryNow || trying}
+                    isPending={trying}
+                    onPress={() => void runRendererAction(tryActionKey, tryNow)}
+                  >
+                    <Sparkles className="size-4" />
+                    <Trans>Try now</Trans>
+                  </Button>
+                ) : null}
+                {catalogPackage ? (
+                  <>
+                    {!state && supported ? (
+                      <Button
+                        size="sm"
+                        variant="tertiary"
+                        isDisabled={catalogPackage.busy}
+                        onPress={() => void enablePlugin(plugin)}
+                      >
+                        <Trans>Enable plugin</Trans>
+                      </Button>
+                    ) : null}
                     <Button
                       size="sm"
                       variant="tertiary"
                       isDisabled={catalogPackage.busy}
-                      onPress={() => void enablePlugin(plugin)}
+                      onPress={catalogPackage.onReview}
                     >
-                      <Trans>Enable plugin</Trans>
+                      <Trans>Review update</Trans>
                     </Button>
-                  ) : null}
+                  </>
+                ) : !supported ? (
+                  // Host support is independent of install state: a built-in
+                  // tool plugin still ships installed where it cannot run.
+                  <Button size="sm" isDisabled>
+                    <Trans>Unavailable on this device</Trans>
+                  </Button>
+                ) : !state ? (
+                  <Button size="sm" variant="tertiary" onPress={() => void installPlugin(plugin)}>
+                    <Trans>Install</Trans>
+                  </Button>
+                ) : canUninstallPlugin(plugin) ? (
                   <Button
                     size="sm"
-                    variant="tertiary"
-                    isDisabled={catalogPackage.busy}
-                    onPress={catalogPackage.onReview}
+                    variant="danger-soft"
+                    onPress={() => void uninstallPlugin(plugin)}
                   >
-                    <Trans>Review update</Trans>
+                    <Trans>Uninstall</Trans>
                   </Button>
-                </>
-              ) : !supported ? (
-                // Host support is independent of install state: a built-in
-                // tool plugin still ships installed where it cannot run.
-                <Button size="sm" isDisabled>
-                  <Trans>Unavailable on this device</Trans>
-                </Button>
-              ) : !state ? (
-                <Button size="sm" onPress={() => void installPlugin(plugin)}>
-                  <Trans>Install</Trans>
-                </Button>
-              ) : canUninstallPlugin(plugin) ? (
-                <Button
-                  size="sm"
-                  variant="danger-soft"
-                  onPress={() => void uninstallPlugin(plugin)}
-                >
-                  <Trans>Uninstall</Trans>
-                </Button>
-              ) : (
-                // Built-in tool plugins ship inside the app: they can be
-                // switched off, but there is nothing to remove from disk.
-                <PluginTag>
-                  <Trans>Built-in</Trans>
-                </PluginTag>
-              )}
+                ) : null}
+              </div>
             </div>
           </div>
-          <p className="mt-2 text-[13px] leading-relaxed text-muted">{props.plugin.description}</p>
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
-            <span>{author ?? plugin.name}</span>
-            {plugin.poracode.communityMaintained ? (
-              <PluginTag>
-                <Trans>Community</Trans>
-              </PluginTag>
-            ) : null}
-            {plugin.source === "project" ? (
-              <PluginTag>
-                <Trans>Project</Trans>
-              </PluginTag>
-            ) : null}
-            <span aria-hidden="true">·</span>
-            <span>{displayCategory}</span>
-            {plugin.manifest.version ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>v{plugin.manifest.version}</span>
-              </>
-            ) : null}
-          </div>
-          {!supported ? (
-            <p className="mt-2 text-xs text-warning">
-              <Trans>Unavailable on this device</Trans>
-            </p>
-          ) : null}
         </div>
       </div>
+
+      {!supported ? (
+        <InlineAlert tone="warning" className="text-xs">
+          <p>
+            <Trans>Unavailable on this device</Trans>
+          </p>
+        </InlineAlert>
+      ) : null}
 
       {examplePrompt && coreSkill && plugin.source !== "project" && !host.isRemote ? (
         <Button
           variant="tertiary"
           isDisabled={!canTryNow || trying}
           isPending={trying}
-          className="mt-4 flex w-full min-w-0 max-w-full items-center gap-3 overflow-hidden content-surface-row !px-3.5 !py-2.5 text-left hover:border-[var(--hairline-strong)] focus-visible:border-[var(--hairline-strong)]"
+          className="group flex !h-auto min-h-10 w-full min-w-0 max-w-full items-center gap-3 overflow-hidden content-surface-row !px-3.5 !py-2.5 text-left hover:border-[var(--hairline-strong)] focus-visible:border-[var(--hairline-strong)]"
           onPress={() => void runRendererAction(tryActionKey, tryNow)}
         >
           <span className="shrink-0 text-muted">
-            <PluginIcon pluginId={plugin.name} pluginRoot={plugin.root} className="size-4" />
+            <PluginIcon
+              pluginId={plugin.name}
+              pluginRoot={plugin.root}
+              pluginSource={plugin.source}
+              className="size-4"
+            />
           </span>
           <span
-            className="min-w-0 flex-1 truncate text-[13px] text-foreground"
+            className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground"
             title={examplePrompt}
           >
             {examplePrompt}
           </span>
-          <ArrowRight className="size-4 shrink-0 text-muted" />
+          <ArrowRight className="size-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5" />
         </Button>
       ) : null}
 
       {problems.length > 0 ? (
-        <section className="border-b border-[var(--hairline)] py-4">
-          <div className="mb-1.5 flex items-center gap-2 text-warning">
-            <TriangleAlert className="size-3.5" />
-            <h2 className="text-xs font-semibold">
+        <InlineAlert tone="warning" className="text-xs">
+          <div className="space-y-1">
+            <h2 className="font-semibold">
               <Trans>Some contributions could not be loaded</Trans>
             </h2>
+            <ul className="space-y-0.5 text-muted">
+              {problems.map((diagnostic, index) => (
+                <li key={`${diagnostic.code}-${diagnostic.target ?? index}`}>
+                  {describeDiagnostic(diagnostic)}
+                </li>
+              ))}
+            </ul>
           </div>
-          <ul className="space-y-0.5 text-xs text-muted">
-            {problems.map((diagnostic, index) => (
-              <li key={`${diagnostic.code}-${diagnostic.target ?? index}`}>
-                {describeDiagnostic(diagnostic)}
-              </li>
-            ))}
-          </ul>
-        </section>
+        </InlineAlert>
       ) : null}
 
       {plugin.poracode.communityMaintained ? (
-        <p className="mt-4 content-surface-row px-3 py-2 text-xs text-muted">
-          <Trans>
-            The server this plugin launches is maintained by a third party, not by the service it
-            connects to. Review the source before enabling it.
-          </Trans>
-        </p>
+        <InlineAlert tone="info" className="text-xs">
+          <p>
+            <Trans>
+              The server this plugin launches is maintained by a third party, not by the service it
+              connects to. Review the source before enabling it.
+            </Trans>
+          </p>
+        </InlineAlert>
       ) : null}
 
       {state && canDisablePlugin(plugin) ? (
-        <section className="flex items-center justify-between gap-4 border-b border-[var(--hairline)] py-4">
+        <ContentSurface className="flex items-center justify-between gap-4 px-4 py-3">
           <div>
-            <h2 id={pluginToggleLabelId} className="text-xs font-semibold text-foreground">
+            <h2 id={pluginToggleLabelId} className="text-[13px] font-medium text-foreground">
               <Trans>Enable plugin</Trans>
             </h2>
-            <p className="text-[11px] text-muted">
+            <p className="mt-0.5 text-xs text-muted">
               <Trans>Enable this plugin's skills and servers for new threads.</Trans>
             </p>
           </div>
@@ -344,7 +379,7 @@ export function PluginDetail(props: {
             isDisabled={!supported}
             onChange={(enabled) => void setPluginEnabled(plugin, enabled)}
           />
-        </section>
+        </ContentSurface>
       ) : null}
 
       {plugin.source === "bundled" &&
@@ -364,7 +399,7 @@ export function PluginDetail(props: {
               }
             : {})}
         >
-          {props.plugin.mcpServers.map((server, index) => {
+          {props.plugin.mcpServers.map((server) => {
             const declared = plugin.mcpServers.some((candidate) => candidate.name === server.id);
             const enabled =
               state && declared ? isPluginMcpServerEnabled(plugin, state, server.id) : true;
@@ -379,7 +414,6 @@ export function PluginDetail(props: {
                 icon={<Plug className="size-3.5" />}
                 {...(server.description ? { description: server.description } : {})}
                 badge={t`MCP`}
-                last={index === props.plugin.mcpServers.length - 1}
                 control={
                   state && declared ? (
                     <div className="flex items-center gap-2">
@@ -410,9 +444,9 @@ export function PluginDetail(props: {
       ) : null}
 
       {oauth.error ? (
-        <p className="text-xs text-warning" role="alert">
-          {oauth.error}
-        </p>
+        <InlineAlert tone="warning" role="alert" className="text-xs">
+          <p>{oauth.error}</p>
+        </InlineAlert>
       ) : null}
 
       {state ? <PluginServiceAccounts plugin={plugin} oauth={oauth} /> : null}
@@ -424,7 +458,7 @@ export function PluginDetail(props: {
           count={props.plugin.skills.length}
           description={t`Reusable guidance delivered across supported agents.`}
         >
-          {props.plugin.skills.map((skill, index) => {
+          {props.plugin.skills.map((skill) => {
             const enabled = state ? isPluginSkillEnabled(plugin, state, skill.id) : true;
             const labelId = `${titleId}-skill-${skill.id}`;
             const badgeId = `${labelId}-kind`;
@@ -437,7 +471,6 @@ export function PluginDetail(props: {
                 icon={<Box className="size-3.5" />}
                 {...(skill.description ? { description: skill.description } : {})}
                 badge={t`Skill`}
-                last={index === props.plugin.skills.length - 1}
                 control={
                   state && canDisablePlugin(plugin) ? (
                     <ToggleSwitch
@@ -455,139 +488,171 @@ export function PluginDetail(props: {
       ) : null}
 
       {catalogPackage ? (
-        <section className="space-y-2.5 border-t border-[var(--hairline)] py-4 text-[11px]">
+        <section className="space-y-2.5">
           <h2 className="text-xs font-semibold text-foreground">
             <Trans>Plugin source</Trans>
           </h2>
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1">
+          <ContentSurface className="space-y-3 px-4 py-3.5 text-xs">
+            <dl className="grid grid-cols-[minmax(0,120px)_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2">
+              <dt className="text-muted">
+                <Trans>Marketplace</Trans>
+              </dt>
+              <dd className="break-words text-foreground">{catalogPackage.receipt.catalogName}</dd>
+              <dt className="text-muted">
+                <Trans>Marketplace source</Trans>
+              </dt>
+              <dd className="break-all text-foreground">
+                {catalogPackage.receipt.catalogSource.type === "git"
+                  ? catalogPackage.receipt.catalogSource.url
+                  : catalogPackage.receipt.catalogSource.path}
+                {catalogPackage.receipt.catalogSource.type === "git" &&
+                catalogPackage.receipt.catalogSource.ref
+                  ? ` (${catalogPackage.receipt.catalogSource.ref})`
+                  : ""}
+              </dd>
+              {catalogPackage.receipt.packageSource.type === "git" ? (
+                <>
+                  <dt className="text-muted">
+                    <Trans>Repository</Trans>
+                  </dt>
+                  <dd className="break-all text-foreground">
+                    {catalogPackage.receipt.packageSource.url}
+                  </dd>
+                  <dt className="text-muted">
+                    <Trans>Reference</Trans>
+                  </dt>
+                  <dd className="break-all text-foreground">
+                    {catalogPackage.receipt.packageSource.ref ?? "HEAD"}
+                  </dd>
+                  <dt className="text-muted">
+                    <Trans>Path</Trans>
+                  </dt>
+                  <dd className="break-all text-foreground">
+                    {catalogPackage.receipt.packageSource.path}
+                  </dd>
+                </>
+              ) : catalogPackage.receipt.packageSource.type === "path" ? (
+                <>
+                  <dt className="text-muted">
+                    <Trans>Path</Trans>
+                  </dt>
+                  <dd className="break-all text-foreground">
+                    {catalogPackage.receipt.packageSource.path}
+                  </dd>
+                </>
+              ) : null}
+            </dl>
+            <p className="break-all font-mono text-[11px] text-muted">
+              {t`Installed`}: {catalogPackage.receipt.revision} · {catalogPackage.receipt.digest}
+            </p>
+            {catalogPackage.error ? (
+              <InlineAlert tone="warning" role="alert" className="text-xs">
+                <p>
+                  <Trans>
+                    Could not manage this plugin or marketplace. Check the source, compatibility,
+                    and local file changes, then try again.
+                  </Trans>
+                </p>
+              </InlineAlert>
+            ) : null}
+            <div>
+              <Button
+                size="sm"
+                variant="danger-soft"
+                isDisabled={catalogPackage.busy}
+                onPress={() => setRemoving(true)}
+              >
+                <Trans>Remove plugin</Trans>
+              </Button>
+            </div>
+          </ContentSurface>
+        </section>
+      ) : null}
+
+      <section className="space-y-2.5">
+        <h2 className="text-xs font-semibold text-foreground">
+          <Trans>Information</Trans>
+        </h2>
+        <ContentSurface className="px-4 py-3.5">
+          <dl className="grid grid-cols-[minmax(0,120px)_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2.5 text-xs">
             <dt className="text-muted">
-              <Trans>Marketplace</Trans>
+              <Trans>Identifier</Trans>
             </dt>
-            <dd className="break-words text-foreground">{catalogPackage.receipt.catalogName}</dd>
+            <dd className="break-all font-mono text-[11px] text-foreground">{plugin.name}</dd>
+            {author ? (
+              <>
+                <dt className="text-muted">
+                  <Trans>Author</Trans>
+                </dt>
+                <dd className="text-foreground">{author}</dd>
+              </>
+            ) : null}
             <dt className="text-muted">
-              <Trans>Marketplace source</Trans>
+              <Trans>Category</Trans>
             </dt>
-            <dd className="break-all text-foreground">
-              {catalogPackage.receipt.catalogSource.type === "git"
-                ? catalogPackage.receipt.catalogSource.url
-                : catalogPackage.receipt.catalogSource.path}
-              {catalogPackage.receipt.catalogSource.type === "git" &&
-              catalogPackage.receipt.catalogSource.ref
-                ? ` (${catalogPackage.receipt.catalogSource.ref})`
-                : ""}
-            </dd>
-            {catalogPackage.receipt.packageSource.type === "git" ? (
+            <dd className="text-foreground">{displayCategory}</dd>
+            {plugin.manifest.version ? (
+              <>
+                <dt className="text-muted">
+                  <Trans>Version</Trans>
+                </dt>
+                <dd className="tabular-nums text-foreground">{plugin.manifest.version}</dd>
+              </>
+            ) : null}
+            {plugin.manifest.license ? (
+              <>
+                <dt className="text-muted">
+                  <Trans>License</Trans>
+                </dt>
+                <dd className="text-foreground">{plugin.manifest.license}</dd>
+              </>
+            ) : null}
+            {plugin.manifest.homepage ? (
+              <>
+                <dt className="text-muted">
+                  <Trans>Homepage</Trans>
+                </dt>
+                <dd className="break-all text-foreground">
+                  <PluginExternalLink url={plugin.manifest.homepage} />
+                </dd>
+              </>
+            ) : null}
+            {plugin.manifest.repository ? (
               <>
                 <dt className="text-muted">
                   <Trans>Repository</Trans>
                 </dt>
                 <dd className="break-all text-foreground">
-                  {catalogPackage.receipt.packageSource.url}
-                </dd>
-                <dt className="text-muted">
-                  <Trans>Reference</Trans>
-                </dt>
-                <dd className="break-all text-foreground">
-                  {catalogPackage.receipt.packageSource.ref ?? "HEAD"}
-                </dd>
-                <dt className="text-muted">
-                  <Trans>Path</Trans>
-                </dt>
-                <dd className="break-all text-foreground">
-                  {catalogPackage.receipt.packageSource.path}
-                </dd>
-              </>
-            ) : catalogPackage.receipt.packageSource.type === "path" ? (
-              <>
-                <dt className="text-muted">
-                  <Trans>Path</Trans>
-                </dt>
-                <dd className="break-all text-foreground">
-                  {catalogPackage.receipt.packageSource.path}
+                  <PluginExternalLink url={plugin.manifest.repository} />
                 </dd>
               </>
             ) : null}
+            <dt className="text-muted">
+              <Trans>Location</Trans>
+            </dt>
+            <dd className="flex min-w-0 items-center gap-1.5">
+              <span className="min-w-0 flex-1 break-all font-mono text-[11px] text-foreground">
+                {displayLocation}
+              </span>
+              <IconButton
+                iconSize="xs"
+                tone="muted"
+                aria-label={t`Copy location`}
+                onPress={() =>
+                  void copyValue(
+                    displayLocation,
+                    t`Location`,
+                    t`Could not copy location to clipboard.`,
+                  )
+                }
+              >
+                <Copy className="size-3" />
+              </IconButton>
+            </dd>
           </dl>
-          <p className="break-all font-mono text-[10px] text-muted">
-            {t`Installed`}: {catalogPackage.receipt.revision} · {catalogPackage.receipt.digest}
-          </p>
-          {catalogPackage.error ? (
-            <p role="alert" className="text-warning">
-              <Trans>
-                Could not manage this plugin or marketplace. Check the source, compatibility, and
-                local file changes, then try again.
-              </Trans>
-            </p>
-          ) : null}
-          <Button
-            size="sm"
-            variant="danger"
-            isDisabled={catalogPackage.busy}
-            onPress={() => setRemoving(true)}
-          >
-            <Trans>Remove plugin</Trans>
-          </Button>
-        </section>
-      ) : null}
-      <section className="py-5">
-        <h2 className="mb-3 border-b border-[var(--hairline)] pb-2 text-xs font-semibold text-foreground">
-          <Trans>Information</Trans>
-        </h2>
-        <dl className="grid grid-cols-[minmax(0,110px)_minmax(0,1fr)] gap-x-4 gap-y-2 text-[11px]">
-          <dt className="text-muted">
-            <Trans>Identifier</Trans>
-          </dt>
-          <dd className="break-all text-foreground">{plugin.name}</dd>
-          {author ? (
-            <>
-              <dt className="text-muted">
-                <Trans>Author</Trans>
-              </dt>
-              <dd className="text-foreground">{author}</dd>
-            </>
-          ) : null}
-          <dt className="text-muted">
-            <Trans>Category</Trans>
-          </dt>
-          <dd className="text-foreground">{displayCategory}</dd>
-          {plugin.manifest.version ? (
-            <>
-              <dt className="text-muted">
-                <Trans>Version</Trans>
-              </dt>
-              <dd className="text-foreground">{plugin.manifest.version}</dd>
-            </>
-          ) : null}
-          {plugin.manifest.license ? (
-            <>
-              <dt className="text-muted">
-                <Trans>License</Trans>
-              </dt>
-              <dd className="text-foreground">{plugin.manifest.license}</dd>
-            </>
-          ) : null}
-          {plugin.manifest.homepage ? (
-            <>
-              <dt className="text-muted">
-                <Trans>Homepage</Trans>
-              </dt>
-              <dd className="break-all text-foreground">{plugin.manifest.homepage}</dd>
-            </>
-          ) : null}
-          {plugin.manifest.repository ? (
-            <>
-              <dt className="text-muted">
-                <Trans>Repository</Trans>
-              </dt>
-              <dd className="break-all text-foreground">{plugin.manifest.repository}</dd>
-            </>
-          ) : null}
-          <dt className="text-muted">
-            <Trans>Location</Trans>
-          </dt>
-          <dd className="break-all text-foreground">{plugin.root}</dd>
-        </dl>
+        </ContentSurface>
       </section>
+
       <ConfirmDialog
         isOpen={removing}
         title={t`Remove plugin`}
@@ -642,18 +707,22 @@ function ContributionSection(props: {
   children: ReactNode;
 }) {
   return (
-    <section className="py-4">
-      <div className="mb-1.5 flex items-start gap-2 border-b border-[var(--hairline)] pb-2">
+    <section className="space-y-2.5">
+      <div className="flex items-start gap-2">
         <span className="mt-0.5 text-muted">{props.icon}</span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
+        <div className="min-w-[10rem] flex-1">
+          <div className="flex items-center gap-2">
             <h2 className="text-xs font-semibold text-foreground">{props.title}</h2>
-            <span className="text-[11px] tabular-nums text-muted">{props.count}</span>
+            <CountBadge>{props.count}</CountBadge>
           </div>
-          {props.description ? <p className="text-[11px] text-muted">{props.description}</p> : null}
+          {props.description ? (
+            <p className="mt-0.5 text-xs text-muted">{props.description}</p>
+          ) : null}
         </div>
       </div>
-      <div>{props.children}</div>
+      <ContentSurface variant="group" className="divide-y divide-[var(--hairline-soft)]">
+        {props.children}
+      </ContentSurface>
     </section>
   );
 }
@@ -666,19 +735,16 @@ function ContributionRow(props: {
   description?: string;
   badge: string;
   control?: ReactNode;
-  last: boolean;
 }) {
   return (
-    <div
-      className={`flex min-h-12 flex-wrap items-center gap-x-2.5 gap-y-1.5 py-2 ${props.last ? "" : "border-b border-[var(--hairline)]"}`}
-    >
+    <div className="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5">
       <span
-        className="flex size-7 shrink-0 items-center justify-center rounded-md bg-surface-secondary text-muted"
+        className="flex size-8 shrink-0 items-center justify-center rounded-3xl border border-[var(--hairline-soft)] bg-surface-secondary/70 text-muted"
         aria-hidden="true"
       >
         {props.icon}
       </span>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-[10rem] flex-1">
         <div className="flex items-center gap-1.5">
           <span id={props.labelId} className="truncate text-[13px] font-medium text-foreground">
             {props.name}
@@ -688,7 +754,7 @@ function ContributionRow(props: {
           </span>
         </div>
         {props.description ? (
-          <p className="truncate text-[11px] text-muted" title={props.description}>
+          <p className="mt-0.5 truncate text-xs text-muted" title={props.description}>
             {props.description}
           </p>
         ) : null}

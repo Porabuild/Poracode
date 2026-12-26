@@ -2125,6 +2125,7 @@ msgstr "Cảnh báo khi luồng cần bạn"
 
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/commands/shortcutCatalog.ts
+#: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/views/AutomationsView/results/ResultsFilterMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -3581,6 +3582,10 @@ msgstr "Ghi chú mới sau khi lượt kết thúc."
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "carousel"
 msgstr "băng chuyền"
+
+#: src/renderer/components/plugins/PluginMarketplace.tsx
+msgid "Categories"
+msgstr "Danh mục"
 
 #. placeholder {0}: totals.categorizedTokens.toLocaleString(locale)
 #. placeholder {1}: totals.tokens.toLocaleString(locale)
@@ -5483,6 +5488,10 @@ msgstr "Sao chép hình ảnh"
 msgid "Copy link"
 msgstr "Sao chép liên kết"
 
+#: src/renderer/components/plugins/PluginDetail.tsx
+msgid "Copy location"
+msgstr "Sao chép vị trí"
+
 #: src/renderer/components/thread/ChatPane/parts/items/AssistantMessage.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
@@ -5595,6 +5604,10 @@ msgstr "Không thể hoàn tất việc hợp nhất"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Could not confirm that the Auto Fix thread \"{id}\" was stopped. Poracode keeps it recorded and will retry stopping it."
 msgstr "Không thể xác nhận luồng Tự động sửa \"{id}\" đã dừng. Poracode vẫn giữ bản ghi và sẽ thử dừng lại lần nữa."
+
+#: src/renderer/components/plugins/PluginDetail.tsx
+msgid "Could not copy location to clipboard."
+msgstr "Không thể sao chép vị trí vào bảng nhớ tạm."
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
@@ -19137,6 +19150,7 @@ msgstr "Hiển thị trong thư mục"
 msgid "Show keyboard"
 msgstr "Hiện bàn phím"
 
+#: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/components/thread/ThreadChangesDock.tsx

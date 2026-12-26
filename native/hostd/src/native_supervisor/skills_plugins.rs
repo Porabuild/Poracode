@@ -8,6 +8,7 @@ use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -38,12 +39,57 @@ mod prompt;
 mod roots;
 mod toggle;
 
+#[cfg(test)]
 use artwork::package_artwork;
+use artwork::{
+    ARTWORK_CACHE_VERSION, clear_disk_cache_misses, marketplace_entry_artwork,
+    package_artwork_cached, vendor_fallback_artwork,
+};
 use roots::Environment;
 
 pub(crate) const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
 const PLUGIN_CATALOG_STORE_VERSION: u32 = 3;
 const RECEIPT_FILE: &str = ".poracode-install.json";
+const MAX_ARTWORK_MEMORY_CACHE_ENTRIES: usize = 512;
+const MAX_MARKETPLACE_META_CACHE_CATALOGS: usize = 16;
+const MAX_CATALOG_OP_LOCKS: usize = 64;
+
+const MARKETPLACE_MANIFEST_PATHS: [&str; 5] = [
+    "marketplace.json",
+    ".agents/plugins/marketplace.json",
+    ".claude-plugin/marketplace.json",
+    ".cursor-plugin/marketplace.json",
+    ".zcode-plugin/marketplace.json",
+];
+
+type StoreCacheEntry = (Option<[u8; 32]>, Arc<PluginCatalogStore>);
+
+#[derive(Default)]
+struct BoundedArtworkCache {
+    entries: HashMap<String, Option<String>>,
+}
+
+impl BoundedArtworkCache {
+    fn get(&self, key: &str) -> Option<Option<String>> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: String, value: Option<String>) {
+        if self.entries.len() >= MAX_ARTWORK_MEMORY_CACHE_ENTRIES
+            && !self.entries.contains_key(&key)
+        {
+            // Keep memory bounded; artwork is cheap to re-read from disk cache.
+            self.entries.clear();
+        }
+        self.entries.insert(key, value);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+type MarketplaceEntryIndex = HashMap<String, Value>;
 
 const HANDLED_METHODS: &[&str] = &[
     "scanSkills",
@@ -114,8 +160,16 @@ pub struct SkillsPluginsService {
     http: Arc<dyn marketplace::Fetch>,
     marketplace: marketplace::Marketplace,
     projection_lock: Mutex<()>,
+    /// Per-catalog serialization lock for operations touching a catalog's
+    /// snapshot/checkout directories. Always acquired before `catalog_lock`.
+    catalog_op_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     catalog_lock: Mutex<()>,
     accounts_lock: Mutex<()>,
+    store_cache_epoch: AtomicU64,
+    catalog_store_cache: Mutex<Option<StoreCacheEntry>>,
+    artwork_cache_epoch: AtomicU64,
+    artwork_cache: Mutex<BoundedArtworkCache>,
+    marketplace_meta_cache: Mutex<HashMap<(String, String), Arc<MarketplaceEntryIndex>>>,
     mcp: Option<Arc<McpService>>,
 }
 
@@ -150,8 +204,14 @@ impl SkillsPluginsService {
             http: Arc::new(http_agent),
             marketplace: marketplace::Marketplace::default(),
             projection_lock: Mutex::new(()),
+            catalog_op_locks: Mutex::new(HashMap::new()),
             catalog_lock: Mutex::new(()),
             accounts_lock: Mutex::new(()),
+            store_cache_epoch: AtomicU64::new(0),
+            catalog_store_cache: Mutex::new(None),
+            artwork_cache_epoch: AtomicU64::new(0),
+            artwork_cache: Mutex::new(BoundedArtworkCache::default()),
+            marketplace_meta_cache: Mutex::new(HashMap::new()),
             mcp: None,
         };
         let _ = service.recover_plugin_replacement();
@@ -227,7 +287,11 @@ impl SkillsPluginsService {
             "installMarketplaceSkill" => {
                 self.synced(params, self.install_marketplace_skill(params))
             }
-            "listPlugins" | "refreshPlugins" => self.list_plugins(params),
+            "listPlugins" => self.list_plugins(params),
+            "refreshPlugins" => {
+                self.invalidate_artwork_caches();
+                self.list_plugins(params)
+            }
             "pluginCatalog" => self.plugin_catalog(params),
             "pluginAccounts" => self.plugin_accounts(params),
             _ => Err(format!("Unsupported skills/plugins method: {method}")),
@@ -432,19 +496,37 @@ impl SkillsPluginsService {
         )
     }
 
+    fn plugin_roots(&self, project_path: Option<&Path>) -> Vec<(PathBuf, &'static str)> {
+        let mut roots = Vec::with_capacity(3);
+        if let Some(bundled) = self.resolve_bundled_plugins_dir() {
+            roots.push((bundled, "bundled"));
+        }
+        let user_dir = self.user_plugins_dir();
+        if matches!(
+            fs::symlink_metadata(self.plugin_replacement_path()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ) {
+            roots.push((user_dir, "user"));
+        }
+        if let Some(proj) = project_path {
+            roots.push((proj.join(".poracode").join("plugins"), "project"));
+        }
+        roots
+    }
+
     fn collect_loaded_plugins(&self, project_path: Option<&Path>) -> Vec<Value> {
         let mut plugins = Vec::new();
         let mut seen_roots: Vec<PathBuf> = Vec::new();
         let mut seen_names: BTreeSet<String> = BTreeSet::new();
 
-        let mut scan_root_once = |dir: &Path, source: &str| {
-            let key = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        for (dir, source) in self.plugin_roots(project_path) {
+            let key = dir.canonicalize().unwrap_or_else(|_| dir.clone());
             if seen_roots.iter().any(|existing| existing == &key) {
-                return;
+                continue;
             }
             seen_roots.push(key);
             let mut found = Vec::new();
-            scan_plugins_root(dir, source, &mut found);
+            scan_plugins_root(&dir, source, &mut found);
             for plugin in found {
                 if let Some(name) = plugin["name"].as_str()
                     && seen_names.insert(name.to_owned())
@@ -452,19 +534,6 @@ impl SkillsPluginsService {
                     plugins.push(plugin);
                 }
             }
-        };
-
-        if let Some(bundled) = self.resolve_bundled_plugins_dir() {
-            scan_root_once(&bundled, "bundled");
-        }
-        let user_dir = self.user_plugins_dir();
-        if matches!(fs::symlink_metadata(self.plugin_replacement_path()), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        {
-            scan_root_once(&user_dir, "user");
-        }
-        if let Some(proj) = project_path {
-            let proj_plugins = proj.join(".poracode").join("plugins");
-            scan_root_once(&proj_plugins, "project");
         }
         plugins.sort_by(|a, b| {
             a["name"]
@@ -490,40 +559,63 @@ impl SkillsPluginsService {
 
     // --- Plugin Catalog ---
 
+    fn catalog_op_lock(&self, catalog_id: &str) -> Arc<Mutex<()>> {
+        let mut guard = self
+            .catalog_op_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if guard.len() >= MAX_CATALOG_OP_LOCKS && !guard.contains_key(catalog_id) {
+            guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
+        Arc::clone(
+            guard
+                .entry(catalog_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
     fn plugin_catalog(&self, params: &Value) -> Result<Value, String> {
         let action = params["action"]
             .as_str()
             .ok_or_else(|| "action is required".to_owned())?;
-        let _lock = self.catalog_lock.lock().unwrap_or_else(|p| p.into_inner());
-        self.recover_plugin_replacement()?;
-        let mut store = self.read_catalog_store()?;
 
-        match action {
-            "list" => Ok(self.catalog_result(&store.catalogs)),
-            "artwork" => {
-                let target = params
-                    .get("target")
-                    .ok_or_else(|| "target is required".to_owned())?;
-                let data_url = self.resolve_artwork(target, &store.catalogs);
-                let mut artwork = Map::new();
-                artwork.insert("version".into(), json!(1));
-                if let Some(du) = data_url {
-                    artwork.insert("dataUrl".into(), json!(du));
-                }
-                Ok(json!({
-                    "catalogs": [],
-                    "installations": [],
-                    "artwork": Value::Object(artwork),
-                }))
+        // Fast lock-free path for read-only artwork queries so concurrent icon
+        // requests never queue behind catalog refreshes or re-parse the store.
+        if action == "artwork" {
+            let target = params
+                .get("target")
+                .ok_or_else(|| "target is required".to_owned())?;
+            let data_url = self.resolve_artwork_cached(target);
+            let mut artwork = Map::new();
+            artwork.insert("version".into(), json!(1));
+            if let Some(du) = data_url {
+                artwork.insert("dataUrl".into(), json!(du));
             }
-            "add" => {
-                let source = params
-                    .get("source")
-                    .ok_or_else(|| "source is required".to_owned())?
-                    .clone();
-                let id = Uuid::new_v4().to_string();
-                let snapshot_dir = self.managed_catalog_root(&id, "")?;
-                let (name, revision, entries) = load_catalog_source(&source, &snapshot_dir)?;
+            return Ok(json!({
+                "catalogs": [],
+                "installations": [],
+                "artwork": Value::Object(artwork),
+            }));
+        }
+
+        // Run network/disk catalog fetches outside `catalog_lock` so `list` and
+        // other catalogs stay responsive while a repository clones or fetches.
+        if action == "add" {
+            let source = params
+                .get("source")
+                .ok_or_else(|| "source is required".to_owned())?
+                .clone();
+            let id = Uuid::new_v4().to_string();
+            let snapshot_dir = {
+                let _lock = self.catalog_lock.lock().unwrap_or_else(|p| p.into_inner());
+                self.recover_plugin_replacement()?;
+                let _ = self.read_catalog_store()?;
+                self.managed_catalog_root(&id, "")?
+            };
+            let (name, revision, entries) = load_catalog_source(&source, &snapshot_dir)?;
+            let commit = (|| -> Result<Value, String> {
+                let _lock = self.catalog_lock.lock().unwrap_or_else(|p| p.into_inner());
+                let mut store = (*self.read_catalog_store()?).clone();
                 store.catalogs.push(StoredCatalogSnapshot {
                     id,
                     name,
@@ -534,29 +626,73 @@ impl SkillsPluginsService {
                     entries,
                 });
                 self.write_catalog_store(&store)?;
+                self.invalidate_artwork_caches();
                 Ok(self.catalog_result(&store.catalogs))
+            })();
+            if commit.is_err() {
+                let _ = fs::remove_dir_all(&snapshot_dir);
             }
-            "refresh" => {
-                let catalog_id = params["catalogId"]
-                    .as_str()
-                    .ok_or_else(|| "catalogId is required".to_owned())?;
+            return commit;
+        }
+
+        if action == "refresh" {
+            let catalog_id = params["catalogId"]
+                .as_str()
+                .ok_or_else(|| "catalogId is required".to_owned())?;
+            let op_lock = self.catalog_op_lock(catalog_id);
+            let _op_guard = op_lock.lock().unwrap_or_else(|p| p.into_inner());
+            let (source, snapshot_dir) = {
+                let _lock = self.catalog_lock.lock().unwrap_or_else(|p| p.into_inner());
+                self.recover_plugin_replacement()?;
+                let store = self.read_catalog_store()?;
                 let cat = store
                     .catalogs
-                    .iter_mut()
+                    .iter()
                     .find(|c| c.id == catalog_id)
                     .ok_or_else(|| "Catalog not found".to_owned())?;
                 let snapshot_dir = self.managed_catalog_root(&cat.id, &cat.root)?;
-                let (name, revision, entries) = load_catalog_source(&cat.source, &snapshot_dir)?;
-                cat.name = name;
-                cat.revision = revision;
-                cat.entries = entries;
-                cat.refreshed_at = now_secs();
-                let checkouts = self.catalog_checkouts(&cat.id)?;
-                self.write_catalog_store(&store)?;
-                // Entries are fetched again at the new reading.
-                let _ = fs::remove_dir_all(checkouts);
-                Ok(self.catalog_result(&store.catalogs))
-            }
+                (cat.source.clone(), snapshot_dir)
+            };
+            let (name, revision, entries) = load_catalog_source(&source, &snapshot_dir)?;
+            let _lock = self.catalog_lock.lock().unwrap_or_else(|p| p.into_inner());
+            let mut store = (*self.read_catalog_store()?).clone();
+            let cat = store
+                .catalogs
+                .iter_mut()
+                .find(|c| c.id == catalog_id)
+                .ok_or_else(|| "Catalog not found".to_owned())?;
+            cat.name = name;
+            cat.revision = revision;
+            cat.entries = entries;
+            cat.refreshed_at = now_secs();
+            let checkouts = self.catalog_checkouts(&cat.id)?;
+            self.write_catalog_store(&store)?;
+            self.invalidate_artwork_caches();
+            clear_disk_cache_misses(&self.artwork_disk_cache_dir());
+            // Entries are fetched again at the new reading.
+            let _ = fs::remove_dir_all(checkouts);
+            return Ok(self.catalog_result(&store.catalogs));
+        }
+
+        // Actions that touch a catalog's snapshot or checkouts serialize with
+        // concurrent `refresh` on that catalog before taking `catalog_lock`.
+        let op_lock = if matches!(action, "remove-source" | "inspect" | "install" | "update") {
+            params["catalogId"]
+                .as_str()
+                .map(|catalog_id| self.catalog_op_lock(catalog_id))
+        } else {
+            None
+        };
+        let _op_guard = op_lock
+            .as_ref()
+            .map(|lock| lock.lock().unwrap_or_else(|p| p.into_inner()));
+
+        let _lock = self.catalog_lock.lock().unwrap_or_else(|p| p.into_inner());
+        self.recover_plugin_replacement()?;
+        let mut store = (*self.read_catalog_store()?).clone();
+
+        match action {
+            "list" => Ok(self.catalog_result(&store.catalogs)),
             "remove-source" => {
                 let catalog_id = params["catalogId"]
                     .as_str()
@@ -566,6 +702,7 @@ impl SkillsPluginsService {
                     let root = self.managed_catalog_root(&removed.id, &removed.root)?;
                     let checkouts = self.catalog_checkouts(&removed.id)?;
                     self.write_catalog_store(&store)?;
+                    self.invalidate_artwork_caches();
                     let _ = fs::remove_dir_all(checkouts);
                     if root.exists() {
                         fs::remove_dir_all(&root).map_err(|e| {
@@ -672,6 +809,7 @@ impl SkillsPluginsService {
                     &receipt,
                     action == "update",
                 )?;
+                self.invalidate_artwork_caches();
                 Ok(self.catalog_result(&store.catalogs))
             }
             "remove-package" => {
@@ -683,6 +821,7 @@ impl SkillsPluginsService {
                 self.remove_plugin_accounts(plugin_name)?;
                 fs::remove_dir_all(&target)
                     .map_err(|e| format!("Failed removing plugin package: {e}"))?;
+                self.invalidate_artwork_caches();
                 Ok(self.catalog_result(&store.catalogs))
             }
             other => Err(format!("Unsupported pluginCatalog action: {other}")),
@@ -1005,13 +1144,32 @@ impl SkillsPluginsService {
         }
     }
 
-    fn read_catalog_store(&self) -> Result<PluginCatalogStore, String> {
+    fn read_catalog_store(&self) -> Result<Arc<PluginCatalogStore>, String> {
         let path = self.base_dir.join("plugin-catalogs.json");
-        let raw: Value = match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text)
-                .map_err(|e| format!("Plugin catalog store is invalid: {e}"))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({ "version": 1 }),
+        let epoch = self.store_cache_epoch.load(Ordering::Acquire);
+        let raw_bytes = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return Err("Cannot read the plugin catalog store.".to_owned()),
+        };
+        let digest: Option<[u8; 32]> = raw_bytes
+            .as_deref()
+            .map(|bytes| Sha256::digest(bytes).into());
+        {
+            let guard = self
+                .catalog_store_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some((cached_digest, cached_store)) = guard.as_ref()
+                && *cached_digest == digest
+            {
+                return Ok(Arc::clone(cached_store));
+            }
+        }
+        let raw: Value = match raw_bytes {
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| format!("Plugin catalog store is invalid: {e}"))?,
+            None => json!({ "version": 1 }),
         };
         let ver = raw["version"].as_u64().unwrap_or(0);
         if ver != 1 && ver != 2 && ver != u64::from(PLUGIN_CATALOG_STORE_VERSION) {
@@ -1035,11 +1193,22 @@ impl SkillsPluginsService {
             for entry in &mut catalog.entries {
                 catalog_sources::normalize_stored(entry);
             }
+            if let Some(root) = catalog_snapshot_root(catalog) {
+                enrich_local_catalog_entries(&root, &mut catalog.entries);
+            }
         }
-        Ok(PluginCatalogStore {
+        let store = Arc::new(PluginCatalogStore {
             version: PLUGIN_CATALOG_STORE_VERSION,
             catalogs,
-        })
+        });
+        let mut guard = self
+            .catalog_store_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if self.store_cache_epoch.load(Ordering::Acquire) == epoch {
+            *guard = Some((digest, Arc::clone(&store)));
+        }
+        Ok(store)
     }
 
     fn write_catalog_store(&self, store: &PluginCatalogStore) -> Result<(), String> {
@@ -1048,8 +1217,34 @@ impl SkillsPluginsService {
             let _ = fs::create_dir_all(parent);
         }
         let encoded = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+        self.store_cache_epoch.fetch_add(1, Ordering::AcqRel);
         crate::private_file::replace(&path, &encoded)
-            .map_err(|e| format!("Failed writing plugin-catalogs.json: {e}"))
+            .map_err(|e| format!("Failed writing plugin-catalogs.json: {e}"))?;
+        let digest: [u8; 32] = Sha256::digest(encoded.as_bytes()).into();
+        *self
+            .catalog_store_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((Some(digest), Arc::new(store.clone())));
+        Ok(())
+    }
+
+    fn invalidate_artwork_caches(&self) {
+        self.artwork_cache_epoch.fetch_add(1, Ordering::AcqRel);
+        self.artwork_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.marketplace_meta_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+
+    fn artwork_disk_cache_dir(&self) -> PathBuf {
+        self.base_dir
+            .join("plugin-catalogs")
+            .join("artwork-cache")
+            .join(ARTWORK_CACHE_VERSION)
     }
 
     fn catalog_result(&self, catalogs: &[StoredCatalogSnapshot]) -> Value {
@@ -1088,33 +1283,177 @@ impl SkillsPluginsService {
         })
     }
 
-    fn resolve_artwork(
-        &self,
-        target: &Value,
-        catalogs: &[StoredCatalogSnapshot],
-    ) -> Option<String> {
+    fn resolve_artwork_cached(&self, target: &Value) -> Option<String> {
+        let cache_key = target.to_string();
+        let epoch = self.artwork_cache_epoch.load(Ordering::Acquire);
+        if let Some(cached) = self
+            .artwork_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&cache_key)
+        {
+            return cached;
+        }
+        let resolved = self.resolve_artwork_uncached(target);
+        let mut guard = self.artwork_cache.lock().unwrap_or_else(|p| p.into_inner());
+        if self.artwork_cache_epoch.load(Ordering::Acquire) == epoch {
+            guard.insert(cache_key, resolved.clone());
+        }
+        resolved
+    }
+
+    fn resolve_artwork_uncached(&self, target: &Value) -> Option<String> {
         let target_type = target["type"].as_str()?;
-        let root = if target_type == "plugin" {
+        let disk_cache = self.artwork_disk_cache_dir();
+        if target_type == "plugin" {
             let name = target["pluginName"].as_str()?;
+            if !is_valid_plugin_name(name) {
+                return None;
+            }
             let proj = target["projectFsPath"].as_str().map(Path::new);
-            let plugins = self.collect_loaded_plugins(proj);
-            let found = plugins
-                .into_iter()
-                .find(|p| p["name"].as_str() == Some(name))?;
-            PathBuf::from(found["root"].as_str()?)
-        } else if target_type == "catalog" {
+            let root = self.find_plugin_root_fast(name, proj)?;
+            return package_artwork_cached(&root, Some(&disk_cache), true);
+        }
+        if target_type == "catalog" {
             let cat_id = target["catalogId"].as_str()?;
             let entry_name = target["entryName"].as_str()?;
-            let cat = catalogs.iter().find(|c| c.id == cat_id)?;
+            let store = self.read_catalog_store().ok()?;
+            let cat = store.catalogs.iter().find(|c| c.id == cat_id)?;
             let entry = cat
                 .entries
                 .iter()
                 .find(|e| e["name"].as_str() == Some(entry_name))?;
-            resolve_catalog_package_dir(cat, entry).ok()?
-        } else {
-            return None;
+            // 1. Local package manifest artwork (e.g. Codex `./assets/logo.png`).
+            if let Ok(pkg_dir) = resolve_catalog_package_dir(cat, entry)
+                && let Some(data_url) = package_artwork_cached(&pkg_dir, Some(&disk_cache), true)
+            {
+                return Some(data_url);
+            }
+            // 2. Entry-level icon in `marketplace.json` (e.g. ZCode CDN icons).
+            let raw_entry = self.cached_marketplace_entry(cat, entry_name);
+            let cat_root = catalog_snapshot_root(cat);
+            if let Some(raw) = raw_entry.as_ref()
+                && let Some(data_url) =
+                    marketplace_entry_artwork(cat_root.as_deref(), raw, Some(&disk_cache))
+            {
+                return Some(data_url);
+            }
+            // 3. Cross-catalog local artwork for the same connector name
+            //    (e.g. reuse Codex's local PNG for Claude's `linear`/`slack`/`figma`).
+            if let Some(data_url) =
+                self.cross_catalog_local_artwork(&store.catalogs, cat_id, entry_name, &disk_cache)
+            {
+                return Some(data_url);
+            }
+            // 4. Safe vendor fallback from homepage or vendor GitHub org avatar.
+            let homepage = raw_entry
+                .as_ref()
+                .and_then(|raw| raw["homepage"].as_str())
+                .or_else(|| {
+                    raw_entry
+                        .as_ref()
+                        .and_then(|raw| raw["repository"].as_str())
+                });
+            let git_url = entry["source"]["url"].as_str();
+            let catalog_git_url = cat.source["url"].as_str();
+            return vendor_fallback_artwork(homepage, git_url, catalog_git_url, Some(&disk_cache));
+        }
+        None
+    }
+
+    /// Locates one plugin's directory without scanning every plugin and skill.
+    fn find_plugin_root_fast(&self, name: &str, project_path: Option<&Path>) -> Option<PathBuf> {
+        for (root, _) in self.plugin_roots(project_path) {
+            let direct = root.join(name);
+            if direct.is_dir()
+                && let Ok(canonical) = direct.canonicalize()
+                && let Some(manifest) = read_package_manifest(&canonical)
+                && manifest["name"].as_str() == Some(name)
+            {
+                return Some(canonical);
+            }
+        }
+        // Fall back to full scan only if folder name differs from manifest name.
+        let plugins = self.collect_loaded_plugins(project_path);
+        plugins
+            .into_iter()
+            .find(|p| p["name"].as_str() == Some(name))
+            .and_then(|p| p["root"].as_str().map(PathBuf::from))
+    }
+
+    fn cached_marketplace_entry(
+        &self,
+        catalog: &StoredCatalogSnapshot,
+        entry_name: &str,
+    ) -> Option<Value> {
+        let key = (catalog.id.clone(), catalog.revision.clone());
+        let epoch = self.artwork_cache_epoch.load(Ordering::Acquire);
+        let cached = {
+            self.marketplace_meta_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&key)
+                .cloned()
         };
-        package_artwork(&root)
+        let index = match cached {
+            Some(index) => index,
+            None => {
+                let built = Arc::new(read_raw_marketplace_entries(catalog));
+                let mut guard = self
+                    .marketplace_meta_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if self.artwork_cache_epoch.load(Ordering::Acquire) == epoch {
+                    if guard.len() >= MAX_MARKETPLACE_META_CACHE_CATALOGS {
+                        guard.clear();
+                    }
+                    guard.insert(key, Arc::clone(&built));
+                }
+                built
+            }
+        };
+        index.get(entry_name).cloned()
+    }
+
+    fn cross_catalog_local_artwork(
+        &self,
+        catalogs: &[StoredCatalogSnapshot],
+        skip_catalog_id: &str,
+        entry_name: &str,
+        disk_cache: &Path,
+    ) -> Option<String> {
+        let prefix = (entry_name.len() >= 4).then(|| format!("{entry_name}-"));
+        let try_entry = |catalog: &StoredCatalogSnapshot, candidate: &Value| {
+            let pkg_dir = resolve_catalog_package_dir(catalog, candidate).ok()?;
+            package_artwork_cached(&pkg_dir, Some(disk_cache), false)
+        };
+        for other in catalogs {
+            if other.id == skip_catalog_id {
+                continue;
+            }
+            if let Some(data_url) = other
+                .entries
+                .iter()
+                .filter(|candidate| candidate["name"].as_str() == Some(entry_name))
+                .find_map(|candidate| try_entry(other, candidate))
+            {
+                return Some(data_url);
+            }
+            if let Some(prefix) = prefix.as_deref()
+                && let Some(data_url) = other
+                    .entries
+                    .iter()
+                    .filter(|candidate| {
+                        candidate["name"]
+                            .as_str()
+                            .is_some_and(|name| name.starts_with(prefix))
+                    })
+                    .find_map(|candidate| try_entry(other, candidate))
+            {
+                return Some(data_url);
+            }
+        }
+        None
     }
 
     // --- Plugin Accounts ---
@@ -1267,6 +1606,13 @@ fn read_plugin_json(root: &Path, relative: &str) -> Option<Value> {
         return None;
     }
     serde_json::from_slice(&read_bounded(&path).ok()??).ok()
+}
+
+/// Reads the first recognized package manifest contained within `canonical_root`.
+pub(super) fn read_package_manifest(canonical_root: &Path) -> Option<Value> {
+    compat::MANIFEST_PATHS
+        .iter()
+        .find_map(|rel| read_plugin_json(canonical_root, rel))
 }
 
 fn collect_trusted_plugin_mcp(
@@ -1601,10 +1947,11 @@ pub fn load_plugin_from_directory(
         poracode_ext.insert("builtInMcpServerIds".into(), json!([]));
     }
 
+    let display_root = super::git_workspace::strip_windows_verbatim(&root);
     Some(json!({
         "name": name,
         "source": source,
-        "root": root.to_string_lossy(),
+        "root": display_root.to_string_lossy(),
         "manifest": manifest,
         "poracode": Value::Object(poracode_ext),
         "skills": skills,
@@ -1691,51 +2038,132 @@ fn load_catalog_source(
         other => return Err(format!("Unsupported catalog source type: {other}")),
     };
 
-    let manifest_paths = [
-        "marketplace.json",
-        ".agents/plugins/marketplace.json",
-        ".claude-plugin/marketplace.json",
-        ".cursor-plugin/marketplace.json",
-        ".zcode-plugin/marketplace.json",
-    ];
-    let manifest_file = manifest_paths
-        .iter()
-        .map(|rel| root.join(rel))
-        .find(|p| p.is_file())
-        .ok_or_else(|| "No marketplace.json found in catalog".to_owned())?;
     let canonical_root = root
         .canonicalize()
         .map_err(|_| "Cannot resolve catalog root.".to_owned())?;
+    let parsed = read_marketplace_manifest(&canonical_root)?;
+    let mut marketplace = catalog_sources::parse(&parsed);
+    enrich_local_catalog_entries(&canonical_root, &mut marketplace.entries);
+    let name = marketplace.name.unwrap_or(default_name);
+
+    Ok((name, revision, marketplace.entries))
+}
+
+fn read_marketplace_manifest(canonical_root: &Path) -> Result<Value, String> {
+    let manifest_file = MARKETPLACE_MANIFEST_PATHS
+        .iter()
+        .map(|rel| canonical_root.join(rel))
+        .find(|p| p.is_file())
+        .ok_or_else(|| "No marketplace.json found in catalog".to_owned())?;
     let manifest_file = manifest_file
         .canonicalize()
         .map_err(|_| "Cannot resolve marketplace.json.".to_owned())?;
-    if !manifest_file.starts_with(&canonical_root) {
+    if !manifest_file.starts_with(canonical_root) {
         return Err("Catalog manifest escapes its source.".to_owned());
     }
     let bytes = read_bounded(&manifest_file)
         .map_err(|e| format!("Failed reading marketplace.json: {e}"))?
         .ok_or("Catalog manifest exceeds the size limit.")?;
-    let parsed: Value =
-        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid marketplace.json: {e}"))?;
-    let marketplace = catalog_sources::parse(&parsed);
-    let name = marketplace.name.unwrap_or(default_name);
+    serde_json::from_slice(&bytes).map_err(|e| format!("Invalid marketplace.json: {e}"))
+}
 
-    Ok((name, revision, marketplace.entries))
+fn catalog_base_dir(catalog: &StoredCatalogSnapshot) -> Option<PathBuf> {
+    if catalog.source["type"].as_str() == Some("local") {
+        catalog.source["path"].as_str().map(PathBuf::from)
+    } else if !catalog.root.is_empty() {
+        Some(PathBuf::from(&catalog.root))
+    } else {
+        None
+    }
+}
+
+fn catalog_snapshot_root(catalog: &StoredCatalogSnapshot) -> Option<PathBuf> {
+    let base = catalog_base_dir(catalog)?;
+    base.is_dir().then_some(base)
+}
+
+fn read_raw_marketplace_entries(catalog: &StoredCatalogSnapshot) -> MarketplaceEntryIndex {
+    let Some(root) = catalog_snapshot_root(catalog) else {
+        return HashMap::new();
+    };
+    let Some(canonical_root) = root.canonicalize().ok() else {
+        return HashMap::new();
+    };
+    let Ok(parsed) = read_marketplace_manifest(&canonical_root) else {
+        return HashMap::new();
+    };
+    let listed = parsed["plugins"]
+        .as_array()
+        .or_else(|| parsed["entries"].as_array());
+    listed
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let name = item["name"].as_str()?.to_owned();
+            Some((name, item.clone()))
+        })
+        .collect()
+}
+
+/// Fills missing descriptions and versions on `path`-sourced catalog entries
+/// from each package's local manifest (for example Codex catalogs whose
+/// `marketplace.json` leaves metadata inside `.codex-plugin/plugin.json`).
+fn enrich_local_catalog_entries(catalog_root: &Path, entries: &mut [Value]) {
+    let Ok(canonical_root) = catalog_root.canonicalize() else {
+        return;
+    };
+    for entry in entries {
+        if entry["source"]["type"].as_str() != Some("path") {
+            continue;
+        }
+        let needs_desc = entry["description"]
+            .as_str()
+            .is_none_or(|value| value.trim().is_empty());
+        let needs_ver = entry.get("version").is_none();
+        if !needs_desc && !needs_ver {
+            continue;
+        }
+        let Some(rel) = entry["source"]["path"].as_str() else {
+            continue;
+        };
+        let Ok(pkg_dir) = contained_package_dir(&canonical_root, rel) else {
+            continue;
+        };
+        let Some(manifest) = read_package_manifest(&pkg_dir) else {
+            continue;
+        };
+        if needs_desc {
+            let desc = [
+                &manifest["interface"]["shortDescription"],
+                &manifest["description"],
+                &manifest["interface"]["longDescription"],
+            ]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .find(|s| !s.is_empty());
+            if let Some(desc) = desc {
+                let bounded: String = desc.chars().take(1000).collect();
+                entry["description"] = json!(bounded);
+            }
+        }
+        if needs_ver
+            && let Some(ver) = manifest["version"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 64)
+        {
+            entry["version"] = json!(ver);
+        }
+    }
 }
 
 fn resolve_catalog_package_dir(
     catalog: &StoredCatalogSnapshot,
     entry: &Value,
 ) -> Result<PathBuf, String> {
-    let base = if catalog.source["type"].as_str() == Some("local") {
-        PathBuf::from(
-            catalog.source["path"]
-                .as_str()
-                .ok_or_else(|| "Missing local catalog path".to_owned())?,
-        )
-    } else {
-        PathBuf::from(&catalog.root)
-    };
+    let base = catalog_base_dir(catalog)
+        .ok_or_else(|| "Catalog source directory is unavailable".to_owned())?;
     let rel = entry["source"]["path"]
         .as_str()
         .filter(|_| entry["source"]["type"] == "path")

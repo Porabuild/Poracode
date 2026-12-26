@@ -1,15 +1,20 @@
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ArrowLeft, Box, Plug } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@/renderer/components/common";
+import { Button, PixelLoader } from "@/renderer/components/common";
 import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
+import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { CountBadge } from "@/renderer/components/common/CountBadge";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { isPluginSupportedOnHost } from "@/shared/plugins/catalog";
 import { canonicalPluginCategory } from "@/shared/plugins/categories";
+import { PluginExternalLink } from "./PluginExternalLink";
 import { PluginIcon } from "./PluginIcon";
 import { usePluginCategoryLabel } from "./pluginCategories";
 import { useLocalizedPluginDiagnostic, type LocalizedPlugin } from "./pluginCopy";
 import {
   catalogEntryKey,
+  useDelayedLoading,
   type PluginCatalogController,
   type PluginCatalogTarget,
 } from "./usePluginCatalog";
@@ -24,6 +29,7 @@ export function PluginCatalogDetail(props: {
 }) {
   const { t } = useLingui();
   const { result, review, run, busy, error } = props.controller;
+  const showBusy = useDelayedLoading(busy);
   const [removing, setRemoving] = useState(false);
   const backRef = useRef<HTMLButtonElement>(null);
   const describeDiagnostic = useLocalizedPluginDiagnostic();
@@ -74,233 +80,266 @@ export function PluginCatalogDetail(props: {
   }, []);
 
   return (
-    <div className="mx-auto min-h-full max-w-[880px] pb-8">
-      <Button
-        ref={backRef}
-        size="sm"
-        variant="ghost"
-        className="-ms-2 mb-4 gap-2 px-2 text-muted"
-        isDisabled={busy}
-        onPress={props.onBack}
-      >
-        <ArrowLeft className="size-4" />
-        <Trans>Back to plugins</Trans>
-      </Button>
-      <div className="mb-4">
-        <div className="mb-3 flex size-14 items-center justify-center rounded-xl bg-surface-secondary">
-          <PluginIcon
-            pluginId={name}
-            className="size-9"
-            target={{ type: "catalog", ...props.target }}
-          />
-        </div>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <h1 className="min-w-0 break-words text-lg font-semibold text-foreground">{name}</h1>
-          {installed ? (
-            <Button
-              size="sm"
-              variant="tertiary"
-              isDisabled={busy}
-              onPress={() => props.onOpen(installed.plugin.name)}
-            >
-              <Trans>Manage</Trans>
-            </Button>
-          ) : null}
-        </div>
-        <div className="min-w-0">
-          <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
-            {entry?.description ?? installed?.description}
-          </p>
+    <div className="mx-auto min-h-full max-w-[880px] space-y-5 pb-10">
+      <div>
+        <Button
+          ref={backRef}
+          size="sm"
+          variant="ghost"
+          className="-ms-2 mb-4 gap-2 px-2 text-muted"
+          isDisabled={busy}
+          onPress={props.onBack}
+        >
+          <ArrowLeft className="size-4" />
+          <Trans>Back to plugins</Trans>
+        </Button>
+
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+          <div className="flex size-14 shrink-0 items-center justify-center rounded-4xl border border-[var(--hairline-soft)] bg-surface-secondary/80 text-foreground">
+            <PluginIcon
+              pluginId={name}
+              className="size-8"
+              target={{ type: "catalog", ...props.target }}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <h1 className="break-words text-lg font-semibold text-foreground">{name}</h1>
+                {entry?.description || installed?.description ? (
+                  <p className="mt-1 text-[13px] leading-relaxed text-muted">
+                    {entry?.description ?? installed?.description}
+                  </p>
+                ) : null}
+              </div>
+              {installed ? (
+                <Button
+                  size="sm"
+                  variant="tertiary"
+                  isDisabled={busy}
+                  onPress={() => props.onOpen(installed.plugin.name)}
+                >
+                  <Trans>Manage</Trans>
+                </Button>
+              ) : null}
+            </div>
+          </div>
         </div>
       </div>
 
-      <section aria-label={t`Plugin source`} className="content-surface p-3.5 text-xs">
+      <section aria-label={t`Plugin source`} className="space-y-2.5">
         <h2 className="text-xs font-semibold text-foreground">
           <Trans>Plugin source</Trans>
         </h2>
-        <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1">
-          {catalogName ? (
-            <>
-              <dt className="text-muted">
-                <Trans>Marketplace</Trans>
-              </dt>
-              <dd className="break-words text-foreground">{catalogName}</dd>
-            </>
-          ) : null}
-          {catalogLocation ? (
-            <>
-              <dt className="text-muted">
-                <Trans>Marketplace source</Trans>
-              </dt>
-              <dd className="break-all text-foreground">
-                {catalogLocation}
-                {catalogReference ? ` (${catalogReference})` : ""}
-              </dd>
-            </>
-          ) : null}
-          {entry?.version ? (
-            <>
-              <dt className="text-muted">
-                <Trans>Version</Trans>
-              </dt>
-              <dd className="text-foreground">{entry.version}</dd>
-            </>
-          ) : null}
-          {categoryText ? (
-            <>
-              <dt className="text-muted">
-                <Trans>Category</Trans>
-              </dt>
-              <dd className="break-words text-foreground">{categoryText}</dd>
-            </>
-          ) : null}
-          {source?.type === "git" ? (
-            <>
-              <dt className="text-muted">
-                <Trans>Repository</Trans>
-              </dt>
-              <dd className="break-all text-foreground">{source.url}</dd>
-              <dt className="text-muted">
-                <Trans>Reference</Trans>
-              </dt>
-              <dd className="break-all text-foreground">
-                {source.ref ?? "HEAD"}
-                {source.sha ? ` (${source.sha})` : ""}
-              </dd>
-              <dt className="text-muted">
-                <Trans>Path</Trans>
-              </dt>
-              <dd className="break-all text-foreground">{source.path}</dd>
-            </>
-          ) : source?.type === "path" ? (
-            <>
-              <dt className="text-muted">
-                <Trans>Path</Trans>
-              </dt>
-              <dd className="break-all text-foreground">{source.path}</dd>
-            </>
-          ) : null}
-        </dl>
-        <p className="mt-2 text-muted">
-          <Trans>
-            Review downloads this plugin for inspection. Installation is a separate step.
-          </Trans>
-        </p>
-        {entry?.unavailable.length ? (
-          <p className="mt-1.5 text-warning">
-            <Trans>Unsupported marketplace requirements</Trans>
+        <ContentSurface className="space-y-3 px-4 py-3.5 text-xs">
+          <dl className="grid grid-cols-[minmax(0,130px)_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2">
+            {catalogName ? (
+              <>
+                <dt className="text-muted">
+                  <Trans>Marketplace</Trans>
+                </dt>
+                <dd className="break-words text-foreground">{catalogName}</dd>
+              </>
+            ) : null}
+            {catalogLocation ? (
+              <>
+                <dt className="text-muted">
+                  <Trans>Marketplace source</Trans>
+                </dt>
+                <dd className="break-all text-foreground">
+                  <PluginExternalLink
+                    url={catalogLocation}
+                    label={`${catalogLocation}${catalogReference ? ` (${catalogReference})` : ""}`}
+                  />
+                </dd>
+              </>
+            ) : null}
+            {entry?.version ? (
+              <>
+                <dt className="text-muted">
+                  <Trans>Version</Trans>
+                </dt>
+                <dd className="tabular-nums text-foreground">{entry.version}</dd>
+              </>
+            ) : null}
+            {categoryText ? (
+              <>
+                <dt className="text-muted">
+                  <Trans>Category</Trans>
+                </dt>
+                <dd className="break-words text-foreground">{categoryText}</dd>
+              </>
+            ) : null}
+            {source?.type === "git" ? (
+              <>
+                <dt className="text-muted">
+                  <Trans>Repository</Trans>
+                </dt>
+                <dd className="break-all text-foreground">
+                  <PluginExternalLink url={source.url} />
+                </dd>
+                <dt className="text-muted">
+                  <Trans>Reference</Trans>
+                </dt>
+                <dd className="break-all font-mono text-[11px] text-foreground">
+                  {source.ref ?? "HEAD"}
+                  {source.sha ? ` (${source.sha})` : ""}
+                </dd>
+                <dt className="text-muted">
+                  <Trans>Path</Trans>
+                </dt>
+                <dd className="break-all font-mono text-[11px] text-foreground">{source.path}</dd>
+              </>
+            ) : source?.type === "path" ? (
+              <>
+                <dt className="text-muted">
+                  <Trans>Path</Trans>
+                </dt>
+                <dd className="break-all font-mono text-[11px] text-foreground">{source.path}</dd>
+              </>
+            ) : null}
+          </dl>
+
+          <p className="text-muted">
+            <Trans>
+              Review downloads this plugin for inspection. Installation is a separate step.
+            </Trans>
           </p>
-        ) : null}
-        {!entry ? (
-          <p className="mt-1.5 text-muted">
-            <Trans>This plugin is no longer listed in a registered source.</Trans>
-          </p>
-        ) : null}
-        <Button
-          className="mt-2.5"
-          size="sm"
-          variant="tertiary"
-          aria-label={t`Review ${props.target.entryName}`}
-          isDisabled={busy || !entry || entry.unavailable.length > 0}
-          onPress={() => void run({ action: "inspect", ...props.target })}
-        >
-          {receipt ? <Trans>Review update</Trans> : <Trans>Review</Trans>}
-        </Button>
+
+          {entry?.unavailable.length ? (
+            <InlineAlert tone="warning" className="text-xs">
+              <p>
+                <Trans>Unsupported marketplace requirements</Trans>
+              </p>
+            </InlineAlert>
+          ) : null}
+
+          {!entry ? (
+            <p className="text-muted">
+              <Trans>This plugin is no longer listed in a registered source.</Trans>
+            </p>
+          ) : null}
+
+          <div>
+            <Button
+              size="sm"
+              variant="tertiary"
+              aria-label={t`Review ${props.target.entryName}`}
+              isDisabled={busy || !entry || entry.unavailable.length > 0}
+              onPress={() => void run({ action: "inspect", ...props.target })}
+            >
+              {receipt ? <Trans>Review update</Trans> : <Trans>Review</Trans>}
+            </Button>
+          </div>
+        </ContentSurface>
       </section>
 
       {inspection ? (
-        <section className="space-y-4 py-5" aria-label={t`Plugin review`}>
-          <h2 className="text-xs font-semibold text-foreground">
-            <Trans>Plugin review</Trans>
-          </h2>
-          <p className="text-xs text-muted">
-            <Trans>
-              Installing makes this plugin available in Plugins. Enable it after reviewing its
-              skills, servers, and required access.
-            </Trans>
-          </p>
-          {inspection.plugin.skills.length ? (
-            <div>
-              <div className="flex items-baseline gap-1.5 border-b border-[var(--hairline)] pb-1.5">
-                <h3 className="text-xs font-semibold text-foreground">{t`Skills`}</h3>
-                <span className="text-[11px] tabular-nums text-muted">
-                  {inspection.plugin.skills.length}
-                </span>
-              </div>
-              {inspection.plugin.skills.map((skill) => (
-                <div
-                  key={skill.folder}
-                  className="flex items-center gap-2.5 border-b border-[var(--hairline)] py-2 last:border-0"
-                >
-                  <span
-                    className="flex size-7 shrink-0 items-center justify-center rounded-md bg-surface-secondary text-muted"
-                    aria-hidden="true"
-                  >
-                    <Box className="size-3" />
-                  </span>
-                  <span className="min-w-0 break-words text-[13px] text-foreground">
-                    {skill.folder}
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : null}
-          {inspection.plugin.mcpServers.length ? (
-            <div>
-              <div className="flex items-baseline gap-1.5 border-b border-[var(--hairline)] pb-1.5">
-                <h3 className="text-xs font-semibold text-foreground">{t`MCP servers`}</h3>
-                <span className="text-[11px] tabular-nums text-muted">
-                  {inspection.plugin.mcpServers.length}
-                </span>
-              </div>
-              {inspection.plugin.mcpServers.map((server) => {
-                const endpoint =
-                  server.entry.type === "stdio"
-                    ? [server.entry.command, ...server.entry.args].join(" ")
-                    : server.entry.url;
-                return (
-                  <div
-                    key={server.name}
-                    className="flex items-center gap-2.5 border-b border-[var(--hairline)] py-2 last:border-0"
-                  >
-                    <span
-                      className="flex size-7 shrink-0 items-center justify-center rounded-md bg-surface-secondary text-muted"
-                      aria-hidden="true"
-                    >
-                      <Plug className="size-3" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[13px] text-foreground">{server.name}</p>
-                      <p className="truncate text-[11px] text-muted" title={endpoint}>
-                        {endpoint}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-          <p className="break-all font-mono text-[10px] text-muted">
-            {inspection.revision} · {inspection.digest}
-          </p>
-          {inspection.plugin.diagnostics.map((diagnostic, index) => (
-            <p key={index} className="text-xs text-warning">
-              {describeDiagnostic(diagnostic)}
-            </p>
-          ))}
-          {collision ? (
-            <p className="text-xs text-warning">
+        <section className="space-y-4" aria-label={t`Plugin review`}>
+          <div>
+            <h2 className="text-xs font-semibold text-foreground">
+              <Trans>Plugin review</Trans>
+            </h2>
+            <p className="mt-1 text-xs text-muted">
               <Trans>
-                A different plugin already uses this identifier. It will not be replaced.
+                Installing makes this plugin available in Plugins. Enable it after reviewing its
+                skills, servers, and required access.
               </Trans>
             </p>
+          </div>
+
+          {inspection.plugin.skills.length ? (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs font-semibold text-foreground">{t`Skills`}</h3>
+                <CountBadge>{inspection.plugin.skills.length}</CountBadge>
+              </div>
+              <ContentSurface variant="group" className="divide-y divide-[var(--hairline-soft)]">
+                {inspection.plugin.skills.map((skill) => (
+                  <div key={skill.folder} className="flex items-center gap-3 px-3.5 py-2.5">
+                    <span
+                      className="flex size-8 shrink-0 items-center justify-center rounded-3xl border border-[var(--hairline-soft)] bg-surface-secondary/70 text-muted"
+                      aria-hidden="true"
+                    >
+                      <Box className="size-3.5" />
+                    </span>
+                    <span className="min-w-0 break-words text-[13px] font-medium text-foreground">
+                      {skill.folder}
+                    </span>
+                  </div>
+                ))}
+              </ContentSurface>
+            </div>
           ) : null}
+
+          {inspection.plugin.mcpServers.length ? (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs font-semibold text-foreground">{t`MCP servers`}</h3>
+                <CountBadge>{inspection.plugin.mcpServers.length}</CountBadge>
+              </div>
+              <ContentSurface variant="group" className="divide-y divide-[var(--hairline-soft)]">
+                {inspection.plugin.mcpServers.map((server) => {
+                  const endpoint =
+                    server.entry.type === "stdio"
+                      ? [server.entry.command, ...server.entry.args].join(" ")
+                      : server.entry.url;
+                  return (
+                    <div key={server.name} className="flex items-center gap-3 px-3.5 py-2.5">
+                      <span
+                        className="flex size-8 shrink-0 items-center justify-center rounded-3xl border border-[var(--hairline-soft)] bg-surface-secondary/70 text-muted"
+                        aria-hidden="true"
+                      >
+                        <Plug className="size-3.5" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13px] font-medium text-foreground">
+                          {server.name}
+                        </p>
+                        <p className="mt-0.5 truncate text-xs text-muted" title={endpoint}>
+                          {endpoint}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </ContentSurface>
+            </div>
+          ) : null}
+
+          <p className="break-all font-mono text-[11px] text-muted">
+            {inspection.revision} · {inspection.digest}
+          </p>
+
+          {inspection.plugin.diagnostics.length > 0 ? (
+            <InlineAlert tone="warning" className="text-xs">
+              <div className="space-y-1">
+                {inspection.plugin.diagnostics.map((diagnostic, index) => (
+                  <p key={index}>{describeDiagnostic(diagnostic)}</p>
+                ))}
+              </div>
+            </InlineAlert>
+          ) : null}
+
+          {collision ? (
+            <InlineAlert tone="warning" className="text-xs">
+              <p>
+                <Trans>
+                  A different plugin already uses this identifier. It will not be replaced.
+                </Trans>
+              </p>
+            </InlineAlert>
+          ) : null}
+
           {!supported ? (
-            <p className="text-xs text-warning">
-              <Trans>Unavailable on this device</Trans>
-            </p>
+            <InlineAlert tone="warning" className="text-xs">
+              <p>
+                <Trans>Unavailable on this device</Trans>
+              </p>
+            </InlineAlert>
           ) : null}
-          <div className="flex gap-2">
+
+          <div className="flex items-center gap-2">
             <Button
               size="sm"
               variant="tertiary"
@@ -331,29 +370,43 @@ export function PluginCatalogDetail(props: {
           </div>
         </section>
       ) : null}
+
       {receipt ? (
-        <section className="space-y-2.5 border-t border-[var(--hairline)] py-4">
-          <p className="break-all text-[11px] text-muted">
+        <ContentSurface className="space-y-3 px-4 py-3.5">
+          <p className="break-all font-mono text-[11px] text-muted">
             {t`Installed`}: {receipt.revision} · {receipt.digest}
           </p>
-          <Button size="sm" variant="danger" isDisabled={busy} onPress={() => setRemoving(true)}>
-            <Trans>Remove plugin</Trans>
-          </Button>
-        </section>
+          <div>
+            <Button
+              size="sm"
+              variant="danger-soft"
+              isDisabled={busy}
+              onPress={() => setRemoving(true)}
+            >
+              <Trans>Remove plugin</Trans>
+            </Button>
+          </div>
+        </ContentSurface>
       ) : null}
-      {busy ? (
-        <p className="py-3 text-xs text-muted" role="status">
+
+      {showBusy ? (
+        <div className="flex items-center gap-2 text-xs text-muted" role="status">
+          <PixelLoader size="xs" aria-hidden />
           <Trans>Loading plugins and marketplaces…</Trans>
-        </p>
+        </div>
       ) : null}
+
       {error ? (
-        <p className="py-3 text-xs text-warning" role="alert">
-          <Trans>
-            Could not manage this plugin or marketplace. Check the source, compatibility, and local
-            file changes, then try again.
-          </Trans>
-        </p>
+        <InlineAlert tone="warning" role="alert" className="text-xs">
+          <p>
+            <Trans>
+              Could not manage this plugin or marketplace. Check the source, compatibility, and
+              local file changes, then try again.
+            </Trans>
+          </p>
+        </InlineAlert>
       ) : null}
+
       <ConfirmDialog
         isOpen={removing}
         title={t`Remove plugin`}

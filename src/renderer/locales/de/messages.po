@@ -2125,6 +2125,7 @@ msgstr "Benachrichtigungen, wenn Threads dich brauchen"
 
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/commands/shortcutCatalog.ts
+#: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/views/AutomationsView/results/ResultsFilterMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -3581,6 +3582,10 @@ msgstr "Neue Notizen aufnehmen, nachdem ein Zug fertig ist."
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "carousel"
 msgstr "Karussell"
+
+#: src/renderer/components/plugins/PluginMarketplace.tsx
+msgid "Categories"
+msgstr "Kategorien"
 
 #. placeholder {0}: totals.categorizedTokens.toLocaleString(locale)
 #. placeholder {1}: totals.tokens.toLocaleString(locale)
@@ -5483,6 +5488,10 @@ msgstr "Bild kopieren"
 msgid "Copy link"
 msgstr "Link kopieren"
 
+#: src/renderer/components/plugins/PluginDetail.tsx
+msgid "Copy location"
+msgstr "Speicherort kopieren"
+
 #: src/renderer/components/thread/ChatPane/parts/items/AssistantMessage.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
@@ -5595,6 +5604,10 @@ msgstr "Die Zusammenführung konnte nicht abgeschlossen werden"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Could not confirm that the Auto Fix thread \"{id}\" was stopped. Poracode keeps it recorded and will retry stopping it."
 msgstr "Konnte nicht bestätigen, dass der Auto-Fix-Thread „{id}“ gestoppt wurde. Poracode behält ihn bei und versucht erneut, ihn zu stoppen."
+
+#: src/renderer/components/plugins/PluginDetail.tsx
+msgid "Could not copy location to clipboard."
+msgstr "Speicherort konnte nicht in die Zwischenablage kopiert werden."
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
@@ -19137,6 +19150,7 @@ msgstr "Im Ordner anzeigen"
 msgid "Show keyboard"
 msgstr "Tastatur anzeigen"
 
+#: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/components/thread/ThreadChangesDock.tsx

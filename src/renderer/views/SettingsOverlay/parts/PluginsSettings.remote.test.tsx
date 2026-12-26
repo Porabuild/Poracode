@@ -9,6 +9,7 @@ import {
   usePluginCatalog,
   type PluginCatalogHost,
 } from "@/renderer/components/plugins/usePluginCatalog";
+import { clearPluginArtworkCache } from "@/renderer/components/plugins/pluginArtworkCache";
 import type { InstalledPlugins, LoadedPlugin } from "@/shared/contracts";
 import type { PluginCatalogResult } from "@/shared/contracts/pluginCatalog";
 import { PluginsSettings } from "./PluginsSettings";
@@ -63,6 +64,7 @@ function defaultPaired() {
 describe("PluginsSettings remote host", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    clearPluginArtworkCache();
     seedBuiltInPlugins();
     useAppStore.setState({
       projects: [],
@@ -382,5 +384,67 @@ describe("PluginsSettings remote host", () => {
       resolveListB({ catalogs: [], installations: [] });
     });
     expect(result.current.busy).toBe(false);
+  });
+
+  it("isolates cached plugin artwork across different remote hosts", async () => {
+    const pngHostOne = "data:image/png;base64,aG9zdG9uZQ==";
+    const pngHostTwo = "data:image/png;base64,aG9zdHR3bw==";
+    const userPlugin: LoadedPlugin = {
+      ...pluginFixture("github"),
+      source: "user",
+      root: "/remote/plugins/github",
+    };
+    type RemoteCaller = (procedure: string, payload: unknown) => Promise<unknown>;
+    const hostCalls: Record<string, ReturnType<typeof vi.fn<RemoteCaller>>> = {
+      "remote-one": vi.fn<RemoteCaller>(async (procedure, payload) => {
+        if (procedure === "refreshPlugins") {
+          return { plugins: [userPlugin], userPluginsDir: "/remote/plugins" };
+        }
+        if (
+          procedure === "pluginCatalog" &&
+          (payload as { action?: string }).action === "artwork"
+        ) {
+          return { catalogs: [], installations: [], artwork: { version: 1, dataUrl: pngHostOne } };
+        }
+        return { catalogs: [], installations: [] };
+      }),
+      "remote-two": vi.fn<RemoteCaller>(async (procedure, payload) => {
+        if (procedure === "refreshPlugins") {
+          return { plugins: [userPlugin], userPluginsDir: "/remote/plugins" };
+        }
+        if (
+          procedure === "pluginCatalog" &&
+          (payload as { action?: string }).action === "artwork"
+        ) {
+          return { catalogs: [], installations: [], artwork: { version: 1, dataUrl: pngHostTwo } };
+        }
+        return { catalogs: [], installations: [] };
+      }),
+    };
+    useRemoteServersStore.setState({
+      runtime: {
+        "remote-one": { status: "online", projects: [], threads: [] },
+        "remote-two": { status: "online", projects: [], threads: [] },
+      },
+    });
+    vi.spyOn(useRemoteServersStore.getState(), "withClient").mockImplementation(
+      async (desktopId, invoke) =>
+        invoke({
+          callRemoteProcedure: hostCalls[desktopId]!,
+        } as never),
+    );
+
+    const { container, rerender } = render(
+      <PluginsSettings connectionKey="remote-one" hostPlatform="linux" />,
+    );
+    await waitFor(() => {
+      expect(container.querySelector(`img[src="${pngHostOne}"]`)).toBeInTheDocument();
+    });
+
+    rerender(<PluginsSettings connectionKey="remote-two" hostPlatform="linux" />);
+    await waitFor(() => {
+      expect(container.querySelector(`img[src="${pngHostTwo}"]`)).toBeInTheDocument();
+    });
+    expect(container.querySelector(`img[src="${pngHostOne}"]`)).not.toBeInTheDocument();
   });
 });
