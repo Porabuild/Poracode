@@ -4,11 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use super::session_import::{
-    ImportFile, ImportRole, ImportSummary, ImportedTranscript, SessionImportSupport, json_record,
-    read_lines, strip_injected_context, text_field,
+    ImportFile, ImportRole, ImportSummary, ImportedTranscript, SessionImportSupport,
+    bytes_contains, complete_head_lines, complete_tail_lines, read_lines, strip_injected_context,
 };
 
 pub(super) const SUPPORT: SessionImportSupport = SessionImportSupport {
@@ -19,6 +20,7 @@ pub(super) const SUPPORT: SessionImportSupport = SessionImportSupport {
     accepts,
     summarize,
     titles: None,
+    titles_file: None,
     transcript,
 };
 
@@ -46,29 +48,90 @@ fn accepts(name: &str) -> bool {
     name.ends_with(".jsonl") && !name.starts_with("agent-")
 }
 
-fn text_from_content(content: &Value) -> String {
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter(|block| block["type"] == "text")
-            .filter_map(|block| block["text"].as_str())
-            .collect(),
-        _ => String::new(),
-    }
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned())
+}
+
+#[derive(Deserialize)]
+struct TranscriptRecord {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    cwd: Option<String>,
+    timestamp: Option<String>,
+    #[serde(rename = "isSidechain")]
+    is_sidechain: Option<bool>,
+    #[serde(rename = "isMeta")]
+    is_meta: Option<bool>,
+    #[serde(rename = "customTitle")]
+    custom_title: Option<String>,
+    summary: Option<String>,
+    message: Option<RecordMessage>,
+}
+
+#[derive(Deserialize)]
+struct RecordMessage {
+    model: Option<String>,
+    content: Option<RecordContent>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RecordContent {
+    Text(String),
+    Blocks(Vec<RecordBlock>),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+struct RecordBlock {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TitleRecord {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(rename = "customTitle")]
+    custom_title: Option<String>,
+}
+
+fn non_empty_owned(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.is_empty())
+}
+
+fn record_title(record: &TranscriptRecord) -> Option<String> {
+    let raw = match record.kind.as_deref()? {
+        "custom-title" => record.custom_title.as_deref()?,
+        "summary" => record.summary.as_deref()?,
+        _ => return None,
+    };
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// A turn the user saw in their own pane, or `None` for machinery.
-fn message_from(record: &Value) -> Option<(ImportRole, String)> {
-    let role = match record["type"].as_str()? {
+fn message_from(record: &TranscriptRecord) -> Option<(ImportRole, String)> {
+    let role = match record.kind.as_deref()? {
         "user" => ImportRole::User,
         "assistant" => ImportRole::Assistant,
         _ => return None,
     };
-    if record["isSidechain"] == true || record["isMeta"] == true {
+    if record.is_sidechain == Some(true) || record.is_meta == Some(true) {
         return None;
     }
-    let raw = text_from_content(&record["message"]["content"]);
+    let content = record.message.as_ref()?.content.as_ref()?;
+    let raw = match content {
+        RecordContent::Text(text) => text.clone(),
+        RecordContent::Blocks(blocks) => blocks
+            .iter()
+            .filter(|block| block.kind.as_deref() == Some("text"))
+            .filter_map(|block| block.text.as_deref())
+            .collect(),
+        RecordContent::Other(_) => String::new(),
+    };
     let text = match role {
         ImportRole::User => strip_injected_context(&raw, INJECTED_TAGS),
         ImportRole::Assistant => raw.trim().to_owned(),
@@ -81,46 +144,69 @@ fn message_from(record: &Value) -> Option<(ImportRole, String)> {
     Some((role, text))
 }
 
-fn custom_title(record: &Value) -> Option<String> {
-    let key = match record["type"].as_str()? {
-        "custom-title" => "customTitle",
-        "summary" => "summary",
-        _ => return None,
-    };
-    let title = record[key].as_str()?.trim();
-    (!title.is_empty()).then(|| title.to_owned())
+fn line_has_turn(line: &[u8]) -> bool {
+    bytes_contains(line, b"\"user\"") || bytes_contains(line, b"\"assistant\"")
 }
 
-fn stem(path: &Path) -> String {
-    path.file_stem()
-        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned())
+fn line_relevant_for_summary(line: &[u8]) -> bool {
+    line_has_turn(line)
+        || bytes_contains(line, b"\"custom-title\"")
+        || bytes_contains(line, b"\"summary\"")
+}
+
+fn renamed_title_in_tail(tail: &[u8], skip_first: bool) -> Option<String> {
+    if !bytes_contains(tail, b"custom-title") {
+        return None;
+    }
+    complete_tail_lines(tail, skip_first)
+        .rev()
+        .filter(|line| bytes_contains(line, b"custom-title"))
+        .find_map(|line| {
+            let record = serde_json::from_slice::<TitleRecord>(line).ok()?;
+            if record.kind.as_deref() != Some("custom-title") {
+                return None;
+            }
+            let title = record.custom_title?.trim().to_owned();
+            (!title.is_empty()).then_some(title)
+        })
 }
 
 fn summarize(file: &ImportFile<'_>) -> Option<ImportSummary> {
+    let data = file.read_head_and_tail(Some(b"custom-title"))?;
     let mut summary = ImportSummary::default();
     let mut saw_turn = false;
-    for record in file.head_lines().filter_map(|line| json_record(&line)) {
-        summary.title = custom_title(&record).or(summary.title);
-        let kind = record["type"].as_str().unwrap_or_default();
+    for line in complete_head_lines(&data.head, data.head_truncated) {
+        if !line_relevant_for_summary(line) {
+            continue;
+        }
+        let Ok(mut record) = serde_json::from_slice::<TranscriptRecord>(line) else {
+            continue;
+        };
+        summary.title = record_title(&record).or(summary.title);
+        let kind = record.kind.as_deref().unwrap_or_default();
         if kind != "user" && kind != "assistant" {
             continue;
         }
-        if !saw_turn && record["isSidechain"] == true {
+        if !saw_turn && record.is_sidechain == Some(true) {
             return None;
         }
         saw_turn = true;
         if summary.cwd.is_none() {
-            summary.cwd = text_field(&record, "cwd").map(str::to_owned);
+            summary.cwd = non_empty_owned(record.cwd.take());
         }
         if summary.started_at.is_none() {
-            summary.started_at = text_field(&record, "timestamp").map(str::to_owned);
+            summary.started_at = non_empty_owned(record.timestamp.take());
         }
         if summary.model.is_none() && kind == "assistant" {
-            summary.model = text_field(&record["message"], "model")
-                .filter(|model| *model != "<synthetic>")
+            summary.model = record
+                .message
+                .as_ref()
+                .and_then(|msg| msg.model.as_deref())
+                .filter(|model| !model.is_empty() && *model != "<synthetic>")
                 .map(str::to_owned);
         }
         if summary.preview.is_none()
+            && kind == "user"
             && let Some((ImportRole::User, text)) = message_from(&record)
         {
             summary.preview = Some(text);
@@ -133,12 +219,17 @@ fn summarize(file: &ImportFile<'_>) -> Option<ImportSummary> {
         return None;
     }
     // `/rename` appends its title, so the newest one sits near the end.
-    let renamed = file
-        .tail_lines()
-        .iter()
-        .rev()
-        .filter(|line| line.contains("custom-title"))
-        .find_map(|line| json_record(line).and_then(|record| custom_title(&record)));
+    // When the entire file fit into `head`, reuse its trailing slice without
+    // opening the file a second time.
+    let renamed = if let Some(tail) = data.tail.as_deref() {
+        renamed_title_in_tail(tail, data.tail_skip_first)
+    } else if !data.head_truncated {
+        let tail_len = usize::try_from(file.tail_bytes).unwrap_or(usize::MAX);
+        let start = data.head.len().saturating_sub(tail_len);
+        renamed_title_in_tail(&data.head[start..], start > 0)
+    } else {
+        None
+    };
     summary.title = renamed.or(summary.title);
     summary.provider_session_id = stem(file.path);
     Some(summary)
@@ -148,7 +239,8 @@ fn transcript(path: &Path) -> ImportedTranscript {
     ImportedTranscript {
         provider_session_id: Some(stem(path)),
         messages: read_lines(path, u64::MAX)
-            .filter_map(|line| json_record(&line))
+            .filter(|line| line_has_turn(line.as_bytes()))
+            .filter_map(|line| serde_json::from_str::<TranscriptRecord>(line.trim()).ok())
             .filter_map(|record| message_from(&record))
             .collect(),
     }

@@ -142,6 +142,16 @@ msgstr "{0, plural, one {# Projekt} other {# Projekte}}"
 msgid "{0, plural, one {# running} other {# running}}"
 msgstr "{0, plural, one {# läuft} other {# laufen}}"
 
+#. placeholder {0}: selectedImportable.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# selected} other {# selected}}"
+msgstr "{0, plural, one {# ausgewählt} other {# ausgewählt}}"
+
+#. placeholder {0}: visible.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# session} other {# sessions}}"
+msgstr "{0, plural, one {# Sitzung} other {# Sitzungen}}"
+
 #. placeholder {0}: entry.skills.length
 #. placeholder {0}: props.skills.length
 #. placeholder {0}: skills.length
@@ -174,7 +184,7 @@ msgstr "{0, plural, one {# Whitespace-Zeile ausgeblendet} other {# Whitespace-Ze
 msgid "{0, plural, one {edit} other {edits}}"
 msgstr "{0, plural, one {Bearbeitung} other {Bearbeitungen}}"
 
-#. placeholder {0}: selected.size
+#. placeholder {0}: selectedImportable.length
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "{0, plural, one {Import # session} other {Import # sessions}}"
 msgstr "{0, plural, one {# Sitzung importieren} other {# Sitzungen importieren}}"
@@ -1616,6 +1626,10 @@ msgstr "Fügen Sie ein Projekt hinzu, bevor Sie sich anmelden."
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 msgid "Add a project before updating an agent."
 msgstr "Füge ein Projekt hinzu, bevor du einen Agenten aktualisierst."
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Add a project first to import sessions whose original folder no longer exists."
+msgstr "Fügen Sie zuerst ein Projekt hinzu, um Sitzungen zu importieren, deren ursprünglicher Ordner nicht mehr existiert."
 
 #: src/renderer/components/providers/settings/ProviderCredentialAccounts.tsx
 msgid "Add a project in this environment before signing in."
@@ -3168,8 +3182,8 @@ msgid "Bring back to panel"
 msgstr "Zurück ins Panel holen"
 
 #: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations you started in an agent CLI into Poracode. Transcript files are read, never modified."
-msgstr "Übernimm Unterhaltungen, die du in einer Agenten-CLI begonnen hast, in Poracode. Transkriptdateien werden nur gelesen, nie verändert."
+msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
+msgstr "Übernehmen Sie in einer Agent-CLI gestartete Unterhaltungen in Poracode. Transkripte werden nur gelesen, und jeder importierte Thread setzt seine ursprüngliche Anbieter-Sitzung fort."
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -4187,6 +4201,7 @@ msgid "Cleanup script"
 msgstr "Bereinigungsskript"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Clear"
 msgstr "Leeren"
 
@@ -4226,6 +4241,7 @@ msgstr "Tag leeren"
 msgid "Clear filter"
 msgstr "Filter löschen"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
@@ -4237,6 +4253,7 @@ msgid "Clear goal"
 msgstr "Ziel löschen"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
@@ -5364,6 +5381,10 @@ msgstr "Gespräch"
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "Conversations from all paired desktops will appear here."
 msgstr "Unterhaltungen von allen gekoppelten Desktops werden hier angezeigt."
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Conversations you start in supported agent CLIs will appear here automatically."
+msgstr "Unterhaltungen, die Sie in unterstützten Agent-CLIs starten, erscheinen hier automatisch."
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
@@ -8846,13 +8867,13 @@ msgstr "Faltbar"
 msgid "Folder"
 msgstr "Ordner"
 
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Folder missing"
+msgstr "Ordner fehlt"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Folder name"
 msgstr "Ordnername"
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Folder no longer exists — imports into the project chosen above."
-msgstr "Ordner existiert nicht mehr — wird in das oben gewählte Projekt importiert."
 
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
@@ -9656,6 +9677,10 @@ msgstr "Dateibaum ausblenden"
 msgid "Hide from Git"
 msgstr "In Git ausblenden"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Hide imported"
+msgstr "Importierte ausblenden"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.tsx
 msgid "Hide keyboard"
 msgstr "Tastatur ausblenden"
@@ -9804,6 +9829,10 @@ msgstr "Host offline. Die zuletzt bekannten Nutzungsdaten werden angezeigt."
 msgid "Host update failed."
 msgstr "Host-Update fehlgeschlagen."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Host update required"
+msgstr "Host-Update erforderlich"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -9935,10 +9964,6 @@ msgstr "Leerlauf"
 msgid "If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent."
 msgstr "Wenn der Agent einer Rolle nicht verfügbar ist, werden Fallbacks ausgeführt. Crew zuerst kann auch den nächsten eingestuften Agenten verwenden."
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "If the folder no longer exists, import into"
-msgstr "Wenn der Ordner nicht mehr existiert, importieren in"
-
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "If this agent is unavailable, try:"
 msgstr "Wenn dieser Agent nicht verfügbar ist, versuche:"
@@ -9979,6 +10004,7 @@ msgstr "Setzt die Aufgabe des Leitmodells vollständig um und prüft sie mit eng
 
 #. Settings section: import existing CLI sessions as threads
 #: src/renderer/components/newsLine/featureCatalog.ts
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Import"
@@ -10059,7 +10085,7 @@ msgstr "In {destinationProjectName} importieren"
 msgid "Import to Global"
 msgstr "Global importieren"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Imported"
 msgstr "Importiert"
 
@@ -12209,6 +12235,10 @@ msgstr "Minuten"
 msgid "Missed runs"
 msgstr "Verpasste Ausführungen"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Missing folder destination"
+msgstr "Ziel für fehlende Ordner"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Mobile push notifications"
 msgstr "Mobile Push-Benachrichtigungen"
@@ -13988,6 +14018,7 @@ msgstr "Du kannst nur deine eigenen Kommentare zu diesem Pull Request bearbeiten
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/utils/prStatus.ts
@@ -14001,6 +14032,10 @@ msgstr "Offen"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Open {0}"
 msgstr "{0} öffnen"
+
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Open {heading}"
+msgstr "{heading} öffnen"
 
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
@@ -16463,6 +16498,10 @@ msgstr "Registry aktualisieren"
 msgid "Refresh run"
 msgstr "Ausführung aktualisieren"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Refresh sessions"
+msgstr "Sitzungen aktualisieren"
+
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Refresh skills"
 msgstr "Skills aktualisieren"
@@ -17375,6 +17414,7 @@ msgstr "Nur gespeicherte Nutzung auf diesem Host."
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
@@ -18178,6 +18218,10 @@ msgstr "Scannen erfordert eine sichere Verbindung"
 msgid "Scanning provider configurations…"
 msgstr "Anbieterkonfigurationen werden durchsucht…"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Scanning sessions…"
+msgstr "Sitzungen werden gesucht…"
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Scanning Windows and WSL for installed CLIs. This usually takes a couple of seconds."
 msgstr "Durchsuchen von Windows und WSL nach installierten CLIs. Dies dauert normalerweise ein paar Sekunden."
@@ -18470,8 +18514,8 @@ msgid "Search threads, commands, settings, and files…"
 msgstr "Threads, Befehle, Einstellungen und Dateien suchen…"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Search titles, messages and folders"
-msgstr "Titel, Nachrichten und Ordner durchsuchen"
+msgid "Search titles, messages, and folders…"
+msgstr "Titel, Nachrichten und Ordner durchsuchen…"
 
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 msgid "Search: \"{query}\" in {scope}"
@@ -18809,6 +18853,10 @@ msgstr "Sitzungsverlauf-Suche"
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
 msgid "Session ID"
 msgstr "Sitzungs-ID"
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Sessions whose original folder no longer exists will import here."
+msgstr "Sitzungen, deren ursprünglicher Ordner nicht mehr existiert, werden hierhin importiert."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "Set group color"
@@ -19243,8 +19291,8 @@ msgid "Showing the last loaded version. Read-only until it refreshes."
 msgstr "Die zuletzt geladene Version wird angezeigt. Schreibgeschützt, bis sie aktualisiert wird."
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Showing the most recent sessions — narrow the filters to see more."
-msgstr "Es werden die neuesten Sitzungen angezeigt — grenze die Filter ein, um mehr zu sehen."
+msgid "Showing the most recent sessions. Narrow the search or filters to find older ones."
+msgstr "Die neuesten Sitzungen werden angezeigt. Grenzen Sie Suche oder Filter ein, um ältere zu finden."
 
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Showing tokens (model is unpriced)"
@@ -21474,10 +21522,6 @@ msgstr "Die Aufgabe hat noch nicht bestätigt, dass sie gestoppt wurde. Versuche
 msgid "The thread could not be started. Your draft is still saved on this device."
 msgstr "Der Thread konnte nicht gestartet werden. Dein Entwurf ist weiterhin auf diesem Gerät gespeichert."
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "The thread keeps its provider session, so your next message continues where you left off."
-msgstr "Der Thread behält seine Anbietersitzung, sodass deine nächste Nachricht dort weitermacht, wo du aufgehört hast."
-
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The thread moved, but your message was not sent. Send it from the moved thread."
 msgstr "Der Thread wurde verschoben, aber deine Nachricht wurde nicht gesendet. Sende sie aus dem verschobenen Thread."
@@ -23080,7 +23124,7 @@ msgstr "{name} deinstallieren"
 msgid "Unknown"
 msgstr "Unbekannt"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Unknown folder"
 msgstr "Unbekannter Ordner"
 

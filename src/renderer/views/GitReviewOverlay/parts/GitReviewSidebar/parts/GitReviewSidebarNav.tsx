@@ -3,6 +3,7 @@ import { useLingui } from "@lingui/react/macro";
 import { SidebarButton } from "@/renderer/components/common";
 import {
   sidebarFooterNavClass,
+  sidebarIconRailClass,
   sidebarIconRailFooterClass,
 } from "@/renderer/components/layout/sidebarChrome";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
@@ -12,7 +13,7 @@ export function GitReviewIconRail(props: { showNav: boolean; onClose: () => void
   const { t } = useLingui();
   const { expand } = useSidebar();
   return (
-    <div className="absolute inset-0 z-10 flex h-full min-h-0 flex-col items-start gap-3 pl-2 pb-1 pt-0">
+    <div className={sidebarIconRailClass()}>
       <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
         <SidebarButton
           iconOnly

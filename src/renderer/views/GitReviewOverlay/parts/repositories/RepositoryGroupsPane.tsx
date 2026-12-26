@@ -16,6 +16,7 @@ import {
   repositoryScopeOf,
 } from "@/renderer/state/projectRepositories/repositoryScope";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
+import { SIDEBAR_MIN_WIDTH } from "@/renderer/views/MainView/parts/AppShell/parts/useResizablePanels";
 import { useDiffTheme } from "../diffBuildClient";
 import { GitReviewTouchMenus } from "../GitReviewTouchMenus";
 import {
@@ -196,11 +197,12 @@ export function RepositoryGroupsPane(props: {
         {isCollapsed && <GitReviewIconRail showNav={mode !== "panel"} onClose={props.onClose} />}
         <div
           className={`${gitReviewColumnClass(mode)} m-git-review-column transition-opacity duration-150 ${isCollapsed ? "invisible opacity-0" : "opacity-100 delay-100"}`}
+          {...(mode === "overlay" ? { style: { minWidth: SIDEBAR_MIN_WIDTH } } : {})}
         >
           {props.toolbar}
           <div
             ref={setScrollContainer}
-            className={gitReviewSidebarListScrollClass()}
+            className={gitReviewSidebarListScrollClass(mode)}
             style={scrollFadeStyle}
           >
             <div ref={setScrollContent} className="relative min-h-full space-y-2">

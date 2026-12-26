@@ -2,11 +2,14 @@ import { ArrowLeft, GitPullRequest, PanelLeft, PanelLeftClose } from "lucide-rea
 import { useLingui } from "@lingui/react/macro";
 import { SidebarButton } from "@/renderer/components/common";
 import {
-  gitReviewColumnClass,
+  overlaySidebarColumnClass,
+  overlaySidebarSurfaceClass,
   sidebarFooterNavClass,
+  sidebarIconRailClass,
   sidebarIconRailFooterClass,
 } from "@/renderer/components/layout/sidebarChrome";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
+import { SIDEBAR_MIN_WIDTH } from "@/renderer/views/MainView/parts/AppShell/parts/useResizablePanels";
 import { openPullRequestEntry } from "./list/openPullRequestEntry";
 import { PrListPanel } from "./list/PrListPanel";
 import { PrStateIcon } from "./list/PrListRow";
@@ -38,9 +41,9 @@ export function PrOverlaySidebar(props: {
       )
     : [];
   return (
-    <div className="relative h-full">
+    <div className={`relative h-full ${overlaySidebarSurfaceClass}`}>
       {isCollapsed ? (
-        <div className="absolute inset-0 z-10 flex h-full min-h-0 flex-col items-start gap-3 pb-1 pl-2 pt-0">
+        <div className={sidebarIconRailClass()}>
           <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
             {railSections.length === 0 ? (
               <SidebarButton
@@ -91,14 +94,16 @@ export function PrOverlaySidebar(props: {
         </div>
       ) : null}
       <div
-        className={`${gitReviewColumnClass("overlay")} transition-opacity duration-150 ${
+        className={`${overlaySidebarColumnClass} transition-opacity duration-150 ${
           isCollapsed ? "invisible opacity-0" : "opacity-100 delay-100"
         }`}
+        style={{ minWidth: SIDEBAR_MIN_WIDTH }}
       >
-        <div className="min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <PrListPanel
             controller={props.controller}
             hideTitle
+            inSidebar
             selectedKey={props.selectedKey}
             onOpen={openPullRequestEntry}
           />

@@ -20,7 +20,7 @@ import {
   PORACODE_REMOTE_PROTOCOL_VERSION,
 } from "./protocol";
 import type { RemoteProjectCommand } from "./protocol/resources";
-import { LONG_REMOTE_REQUEST_TIMEOUT_MS } from "./clientTypes";
+import { CLONE_REMOTE_REQUEST_TIMEOUT_MS, LONG_REMOTE_REQUEST_TIMEOUT_MS } from "./clientTypes";
 
 describe("remote error classification", () => {
   it("separates transport failures from reachable application errors", () => {
@@ -2003,32 +2003,37 @@ describe("RemoteDesktopClient", () => {
     expect(timeoutFor(7)).toBe(LONG_REMOTE_REQUEST_TIMEOUT_MS);
   });
 
-  it("gives repository clones the long-running request timeout", async () => {
-    vi.useFakeTimers();
-    const client = new RemoteDesktopClient(
-      "http://127.0.0.1:38987/",
-      "lc_access_test",
-      () => new Promise<Response>(() => {}),
-      { requestTimeoutMs: 10 },
-    );
+  it.each(["cloneRepo", "projectCommand"])(
+    "lets %s finish the clone and its submodules",
+    async (operation) => {
+      vi.useFakeTimers();
+      const client = new RemoteDesktopClient(
+        "http://127.0.0.1:38987/",
+        "lc_access_test",
+        () => new Promise<Response>(() => {}),
+        { requestTimeoutMs: 10 },
+      );
 
-    const clone = client
-      .projectCommand({
-        kind: "clone",
-        parentPath: "/tmp",
-        name: "repo",
-        source: { kind: "url", url: "https://example.test/repo.git" },
-      })
-      .then(
+      const clone = (
+        operation === "cloneRepo"
+          ? client.callRemoteProcedure("cloneRepo", {})
+          : client.projectCommand({
+              kind: "clone",
+              parentPath: "/tmp",
+              name: "repo",
+              source: { kind: "url", url: "https://example.test/repo.git" },
+            })
+      ).then(
         () => "resolved",
         (error: unknown) => error,
       );
-    await vi.advanceTimersByTimeAsync(60_000);
-    await expect(Promise.race([clone, Promise.resolve("pending")])).resolves.toBe("pending");
+      await vi.advanceTimersByTimeAsync(CLONE_REMOTE_REQUEST_TIMEOUT_MS - 1);
+      await expect(Promise.race([clone, Promise.resolve("pending")])).resolves.toBe("pending");
 
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    await expect(clone).resolves.toMatchObject({ code: "timeout" });
-  });
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(clone).resolves.toMatchObject({ code: "timeout" });
+    },
+  );
 
   it("builds ticketed local image URLs against the endpoint (no bearer in any URL)", async () => {
     const mintRequests: Array<{ url: string; authorization: string | undefined }> = [];

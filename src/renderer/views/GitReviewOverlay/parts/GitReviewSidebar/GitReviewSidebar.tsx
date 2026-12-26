@@ -54,6 +54,7 @@ import { useLinkablePullRequests } from "@/renderer/hooks/useLinkablePullRequest
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { isPrActive } from "@/renderer/utils/prStatus";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
+import { SIDEBAR_MIN_WIDTH } from "@/renderer/views/MainView/parts/AppShell/parts/useResizablePanels";
 import {
   gitReviewColumnClass,
   gitReviewSidebarListScrollClass,
@@ -701,6 +702,7 @@ export function GitReviewSidebar(props: {
         {/* Expanded: shared git-review column + list scroll (see sidebarChrome) */}
         <div
           className={`${gitReviewColumnClass(mode)} m-git-review-column transition-opacity duration-150 ${isCollapsed ? "invisible opacity-0" : "opacity-100 delay-100"}`}
+          {...(mode === "overlay" ? { style: { minWidth: SIDEBAR_MIN_WIDTH } } : {})}
         >
           {renderBranchRow ? (
             renderBranchRow(branchRowControls)
@@ -817,7 +819,7 @@ export function GitReviewSidebar(props: {
 
           <div
             ref={setScrollContainer}
-            className={`${gitReviewSidebarListScrollClass()}`}
+            className={gitReviewSidebarListScrollClass(mode)}
             style={scrollFadeStyle}
           >
             <div ref={setScrollContent} className="relative min-h-full space-y-2">

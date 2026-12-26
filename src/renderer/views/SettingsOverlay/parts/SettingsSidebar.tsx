@@ -14,13 +14,17 @@ import {
   overlaySidebarColumnClass,
   overlaySidebarSurfaceClass,
   sidebarBodyScrollClass,
+  sidebarControlStackClass,
   sidebarFooterNavClass,
+  sidebarIconRailClass,
   sidebarIconRailFooterClass,
 } from "@/renderer/components/layout/sidebarChrome";
+import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { SidebarButton } from "@/renderer/components/common";
 import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
+import { SIDEBAR_MIN_WIDTH } from "@/renderer/views/MainView/parts/AppShell/parts/useResizablePanels";
 import { isDevApp, isRemoteSession, isWindows } from "@/renderer/bridge";
 import { useSettingsNavigation } from "./settingsNavigation";
 import { searchSettings } from "./settingsSearchIndex";
@@ -84,6 +88,11 @@ export function SettingsSidebar(props: {
   const { activeSection, onSectionChange, onClose } = props;
   const { t } = useLingui();
   const { isCollapsed, collapse, expand } = useSidebar();
+  const scrollContentRef = useRef<HTMLDivElement>(null);
+  const { setScrollContainer, scrollFadeStyle } = useScrollFade<HTMLDivElement>({
+    contentRef: scrollContentRef,
+    maxFadePx: 10,
+  });
   const isAgentsActive = isAgentsSection(activeSection);
   const selectedMachine = useSelectedMachine();
   const agentsConnectionKey = agentManagementHostForMachine(selectedMachine).connectionKey;
@@ -209,7 +218,7 @@ export function SettingsSidebar(props: {
         </span>
       ) : null}
       {isCollapsed && (
-        <div className="absolute inset-0 z-10 flex h-full min-h-0 flex-col items-start gap-3 pl-2 pb-1 pt-0">
+        <div className={sidebarIconRailClass()}>
           <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
             {visibleGroups.map((group, groupIndex) => (
               <div key={group.id} className={groupIndex > 0 ? "space-y-0.5 pt-2" : "space-y-0.5"}>
@@ -266,99 +275,110 @@ export function SettingsSidebar(props: {
 
       <div
         className={`${overlaySidebarColumnClass} transition-opacity duration-150 ${isCollapsed ? "invisible opacity-0" : "opacity-100 delay-100"}`}
+        style={{ minWidth: SIDEBAR_MIN_WIDTH }}
       >
-        <div className={sidebarBodyScrollClass()}>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {/* Transparent, sidebar-item-shaped filter: no opaque fill/border so the
               translucent sidebar glass shows through; hover/focus use the same
               translucent row overlays as SidebarButton. A <label> lets a click
               anywhere (incl. icon/padding) focus the input natively. */}
-          <label
-            data-poracode-find-scope="settings"
-            className="mb-1 flex cursor-text items-center gap-2 rounded-3xl px-2 py-1.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground focus-within:bg-[var(--row-active)] focus-within:text-foreground focus-within:focus-ring"
+          <div className={sidebarControlStackClass}>
+            <label
+              data-poracode-find-scope="settings"
+              className="flex cursor-text items-center gap-2 rounded-3xl px-2 py-1.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground focus-within:bg-[var(--row-active)] focus-within:text-foreground focus-within:focus-ring"
+            >
+              <Search className="size-4 shrink-0" />
+              <input
+                ref={sectionFilterRef}
+                className="poracode-borderless-field min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted"
+                placeholder={t`Search settings`}
+                value={sectionFilter}
+                onChange={(event) => setSectionFilter(event.target.value)}
+                {...(sectionFilter ? { "data-overlay-escape-owner": "" } : {})}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && sectionFilter) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSectionFilter("");
+                  }
+                }}
+              />
+            </label>
+          </div>
+          <div
+            ref={setScrollContainer}
+            className={sidebarBodyScrollClass()}
+            style={scrollFadeStyle}
           >
-            <Search className="size-4 shrink-0" />
-            <input
-              ref={sectionFilterRef}
-              className="poracode-borderless-field min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted"
-              placeholder={t`Search settings`}
-              value={sectionFilter}
-              onChange={(event) => setSectionFilter(event.target.value)}
-              {...(sectionFilter ? { "data-overlay-escape-owner": "" } : {})}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && sectionFilter) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setSectionFilter("");
-                }
-              }}
-            />
-          </label>
-          {query !== "" ? (
-            <div className="space-y-0.5">
-              {searchRows.length === 0 ? (
-                <EmptyState density="compact">{t`No results`}</EmptyState>
-              ) : (
-                searchRows.map((row) =>
-                  row.kind === "section" ? (
-                    <SettingsNavButton
-                      key={row.key}
-                      icon={row.icon}
-                      label={row.label}
-                      isActive={activeSection === row.section}
-                      onPress={() => onSectionChange(row.section)}
-                    />
+            <div ref={scrollContentRef}>
+              {query !== "" ? (
+                <div className="space-y-0.5">
+                  {searchRows.length === 0 ? (
+                    <EmptyState density="compact">{t`No results`}</EmptyState>
                   ) : (
-                    <SettingsSearchResultRow
-                      key={row.key}
-                      icon={row.icon}
-                      sectionLabel={row.sectionLabel}
-                      primary={row.primary}
-                      onPress={() => onSectionChange(row.section, row.anchor)}
-                    />
-                  ),
-                )
-              )}
-            </div>
-          ) : (
-            <div className="space-y-0.5">
-              {visibleGroups.map((group, groupIndex) => (
-                <div
-                  key={group.id}
-                  className={groupIndex > 0 ? "space-y-0.5 pt-2.5" : "space-y-0.5"}
-                >
-                  <p className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted/70">
-                    {group.label}
-                  </p>
-                  {group.hasAgentsLink && (
-                    <SettingsNavButton
-                      icon={<Bot className="size-4" />}
-                      label={t`Agents`}
-                      ariaDescribedBy={hasAttention ? attentionDescriptionId : undefined}
-                      suffix={
-                        hasAttention ? (
-                          <span
-                            aria-hidden="true"
-                            className="size-2 shrink-0 rounded-full bg-warning"
-                          />
-                        ) : null
-                      }
-                      isActive={isAgentsActive}
-                      onPress={openAgents}
-                    />
+                    searchRows.map((row) =>
+                      row.kind === "section" ? (
+                        <SettingsNavButton
+                          key={row.key}
+                          icon={row.icon}
+                          label={row.label}
+                          isActive={activeSection === row.section}
+                          onPress={() => onSectionChange(row.section)}
+                        />
+                      ) : (
+                        <SettingsSearchResultRow
+                          key={row.key}
+                          icon={row.icon}
+                          sectionLabel={row.sectionLabel}
+                          primary={row.primary}
+                          onPress={() => onSectionChange(row.section, row.anchor)}
+                        />
+                      ),
+                    )
                   )}
-                  {group.sections.map((section) => (
-                    <SettingsNavButton
-                      key={section.id}
-                      icon={section.icon}
-                      label={section.label}
-                      isActive={activeSection === section.id}
-                      onPress={() => onSectionChange(section.id)}
-                    />
+                </div>
+              ) : (
+                <div className="space-y-0.5">
+                  {visibleGroups.map((group, groupIndex) => (
+                    <div
+                      key={group.id}
+                      className={groupIndex > 0 ? "space-y-0.5 pt-2.5" : "space-y-0.5"}
+                    >
+                      <p className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted/70">
+                        {group.label}
+                      </p>
+                      {group.hasAgentsLink && (
+                        <SettingsNavButton
+                          icon={<Bot className="size-4" />}
+                          label={t`Agents`}
+                          ariaDescribedBy={hasAttention ? attentionDescriptionId : undefined}
+                          suffix={
+                            hasAttention ? (
+                              <span
+                                aria-hidden="true"
+                                className="size-2 shrink-0 rounded-full bg-warning"
+                              />
+                            ) : null
+                          }
+                          isActive={isAgentsActive}
+                          onPress={openAgents}
+                        />
+                      )}
+                      {group.sections.map((section) => (
+                        <SettingsNavButton
+                          key={section.id}
+                          icon={section.icon}
+                          label={section.label}
+                          isActive={activeSection === section.id}
+                          onPress={() => onSectionChange(section.id)}
+                        />
+                      ))}
+                    </div>
                   ))}
                 </div>
-              ))}
+              )}
             </div>
-          )}
+          </div>
         </div>
 
         {/* Footer rows keep the default density (not the compact one the section

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
@@ -120,10 +120,20 @@ struct CacheKey {
     size: u64,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct CachedTitles {
+    modified_ms: u128,
+    size: u64,
+    titles: Arc<HashMap<String, String>>,
+}
+
+const MAX_CACHED_TITLE_FILES: usize = 32;
+
 #[derive(Default)]
 struct SummaryCache {
     entries: HashMap<CacheKey, Option<ImportSummary>>,
     order: VecDeque<CacheKey>,
+    titles: HashMap<PathBuf, CachedTitles>,
 }
 
 struct Found {
@@ -208,7 +218,8 @@ impl SessionImportScanner {
 
         // Newest first, one row per provider session (a store can hold copies).
         let mut seen = HashSet::new();
-        let mut titles: BTreeMap<usize, HashMap<String, String>> = BTreeMap::new();
+        let mut titles: BTreeMap<usize, Arc<HashMap<String, String>>> = BTreeMap::new();
+        let empty_titles: Arc<HashMap<String, String>> = Arc::default();
         let mut sessions = Vec::new();
         for (index, file) in files.iter().enumerate() {
             let Some(summary) = summaries.remove(&index) else {
@@ -221,13 +232,9 @@ impl SessionImportScanner {
             )) {
                 continue;
             }
-            let stored = titles.entry(file.store).or_insert_with(|| {
-                store
-                    .support
-                    .titles
-                    .map(|read| read(&store.account_dir))
-                    .unwrap_or_default()
-            });
+            let stored = titles
+                .entry(file.store)
+                .or_insert_with(|| self.load_titles(store, &empty_titles));
             sessions.push(listed(store, file, summary, stored));
         }
         if !current() {
@@ -304,6 +311,9 @@ impl SessionImportScanner {
         order: &[usize],
         current: &(dyn Fn() -> bool + Sync),
     ) -> Result<(Vec<Found>, bool), Superseded> {
+        #[cfg(windows)]
+        let mut found = Vec::new();
+        #[cfg(not(windows))]
         let mut paths = Vec::new();
         let mut capped = false;
         for &store in order {
@@ -329,9 +339,28 @@ impl SessionImportScanner {
                             .to_str()
                             .is_some_and(stores[store].support.accepts)
                     {
-                        if paths.len() >= self.limits.max_files {
+                        #[cfg(windows)]
+                        let count = found.len();
+                        #[cfg(not(windows))]
+                        let count = paths.len();
+                        if count >= self.limits.max_files {
                             capped = true;
                         } else {
+                            // On Windows `DirEntry::metadata` reads size and mtime
+                            // directly from the `FindNextFile` entry without a second
+                            // kernel handle open.
+                            #[cfg(windows)]
+                            if let Ok(meta) = entry.metadata() {
+                                found.push(Found {
+                                    store,
+                                    key: CacheKey {
+                                        path: entry.path(),
+                                        modified_ms: modified_ms(meta.modified().ok()),
+                                        size: meta.len(),
+                                    },
+                                });
+                            }
+                            #[cfg(not(windows))]
                             paths.push((store, entry.path()));
                         }
                     }
@@ -341,18 +370,25 @@ impl SessionImportScanner {
                 }
             }
         }
-        let files = self.for_each_concurrent(&paths, current, |(store, path)| {
-            let meta = fs::metadata(path).ok()?;
-            Some(Found {
-                store: *store,
-                key: CacheKey {
-                    path: path.clone(),
-                    modified_ms: modified_ms(meta.modified().ok()),
-                    size: meta.len(),
-                },
-            })
-        })?;
-        Ok((files.into_iter().flatten().collect(), capped))
+        #[cfg(windows)]
+        {
+            Ok((found, capped))
+        }
+        #[cfg(not(windows))]
+        {
+            let files = self.for_each_concurrent(&paths, current, |(store, path)| {
+                let meta = fs::metadata(path).ok()?;
+                Some(Found {
+                    store: *store,
+                    key: CacheKey {
+                        path: path.clone(),
+                        modified_ms: modified_ms(meta.modified().ok()),
+                        size: meta.len(),
+                    },
+                })
+            })?;
+            Ok((files.into_iter().flatten().collect(), capped))
+        }
     }
 
     fn summarize_all(
@@ -362,54 +398,146 @@ impl SessionImportScanner {
         read_order: &[usize],
         current: &(dyn Fn() -> bool + Sync),
     ) -> Result<(HashMap<usize, ImportSummary>, bool), Superseded> {
+        // Partition cached vs uncached under a single lock so warm scans spawn
+        // zero worker threads and cold scans never contend on the cache mutex.
+        let mut results: HashMap<usize, ImportSummary> = HashMap::new();
+        let mut uncached: Vec<usize> = Vec::new();
+        {
+            let cache = self.lock_cache();
+            for &index in read_order {
+                let file = &files[index];
+                match cache.entries.get(&file.key) {
+                    Some(Some(summary)) => {
+                        results.insert(index, summary.clone());
+                    }
+                    Some(None) => {}
+                    None => uncached.push(index),
+                }
+            }
+        }
+        if !current() {
+            return Err(Superseded);
+        }
+        if uncached.is_empty() {
+            return Ok((results, false));
+        }
+
         let bytes_read = AtomicU64::new(0);
         let exhausted = AtomicBool::new(false);
+        let next = AtomicUsize::new(0);
         let limits = self.limits;
-        let summaries = self.for_each_concurrent(read_order, current, |&index| {
-            let file = &files[index];
-            let cached = self.lock_cache().entries.get(&file.key).cloned();
-            let summary = if let Some(summary) = cached {
-                summary
-            } else {
-                if bytes_read.load(Ordering::SeqCst) >= limits.scan_bytes {
-                    exhausted.store(true, Ordering::SeqCst);
-                    return None;
+        let worker_count = limits.concurrency.min(uncached.len()).max(1);
+        let per_worker = Mutex::new(
+            Vec::<Vec<(usize, CacheKey, Option<ImportSummary>)>>::with_capacity(worker_count),
+        );
+        std::thread::scope(|scope| {
+            let work = || {
+                let mut local = Vec::new();
+                while current() {
+                    let pos = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(&index) = uncached.get(pos) else {
+                        break;
+                    };
+                    if bytes_read.load(Ordering::SeqCst) >= limits.scan_bytes {
+                        exhausted.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    let file = &files[index];
+                    let cost = file.key.size.min(limits.head_bytes + limits.tail_bytes);
+                    bytes_read.fetch_add(cost, Ordering::SeqCst);
+                    let summary = (stores[file.store].support.summarize)(&ImportFile {
+                        path: &file.key.path,
+                        size: file.key.size,
+                        head_bytes: limits.head_bytes,
+                        tail_bytes: limits.tail_bytes,
+                    });
+                    local.push((index, file.key.clone(), summary));
                 }
-                let cost = file.key.size.min(limits.head_bytes + limits.tail_bytes);
-                bytes_read.fetch_add(cost, Ordering::SeqCst);
-                let summary = (stores[file.store].support.summarize)(&ImportFile {
-                    path: &file.key.path,
-                    head_bytes: limits.head_bytes,
-                    tail_bytes: limits.tail_bytes,
-                });
-                self.remember(file.key.clone(), summary.clone());
-                summary
+                if !local.is_empty() {
+                    per_worker
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(local);
+                }
             };
-            summary.map(|summary| (index, summary))
-        })?;
-        Ok((
-            summaries.into_iter().flatten().collect(),
-            exhausted.load(Ordering::SeqCst),
-        ))
+            for _ in 1..worker_count {
+                scope.spawn(work);
+            }
+            work();
+        });
+
+        let batches = per_worker
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        {
+            let mut cache = self.lock_cache();
+            for batch in batches {
+                for (index, key, summary) in batch {
+                    if let Some(ref found) = summary {
+                        results.insert(index, found.clone());
+                    }
+                    if cache.entries.insert(key.clone(), summary).is_none() {
+                        cache.order.push_back(key);
+                    }
+                }
+            }
+            while cache.entries.len() > limits.cache_entries {
+                let Some(oldest) = cache.order.pop_front() else {
+                    break;
+                };
+                cache.entries.remove(&oldest);
+            }
+        }
+        if !current() {
+            return Err(Superseded);
+        }
+        Ok((results, exhausted.load(Ordering::SeqCst)))
+    }
+
+    fn load_titles(
+        &self,
+        store: &ImportStore,
+        empty: &Arc<HashMap<String, String>>,
+    ) -> Arc<HashMap<String, String>> {
+        let Some(read) = store.support.titles else {
+            return Arc::clone(empty);
+        };
+        let Some(file_name) = store.support.titles_file else {
+            return Arc::new(read(&store.account_dir));
+        };
+        let path = store.account_dir.join(file_name);
+        let Ok(meta) = fs::metadata(&path) else {
+            return Arc::clone(empty);
+        };
+        let modified_ms = modified_ms(meta.modified().ok());
+        let size = meta.len();
+        if let Some(cached) = self.lock_cache().titles.get(&path)
+            && cached.modified_ms == modified_ms
+            && cached.size == size
+        {
+            return Arc::clone(&cached.titles);
+        }
+        let parsed = Arc::new(read(&store.account_dir));
+        let mut cache = self.lock_cache();
+        if cache.titles.len() >= MAX_CACHED_TITLE_FILES && !cache.titles.contains_key(&path) {
+            cache.titles.clear();
+        }
+        cache.titles.insert(
+            path,
+            CachedTitles {
+                modified_ms,
+                size,
+                titles: Arc::clone(&parsed),
+            },
+        );
+        parsed
     }
 
     fn lock_cache(&self) -> std::sync::MutexGuard<'_, SummaryCache> {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn remember(&self, key: CacheKey, summary: Option<ImportSummary>) {
-        let mut cache = self.lock_cache();
-        if cache.entries.insert(key.clone(), summary).is_none() {
-            cache.order.push_back(key);
-        }
-        while cache.entries.len() > self.limits.cache_entries {
-            let Some(oldest) = cache.order.pop_front() else {
-                break;
-            };
-            cache.entries.remove(&oldest);
-        }
-    }
-
+    #[cfg(not(windows))]
     /// Runs `run` over `items` on a few threads, keeping the item order.
     fn for_each_concurrent<T: Sync, R: Send>(
         &self,

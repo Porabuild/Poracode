@@ -2338,6 +2338,78 @@ fn watcher_ignores_noisy_paths_and_emits_nothing_when_idle() {
 }
 
 #[test]
+fn wsl_clone_keeps_the_linux_checkout_separate_from_the_windows_result() {
+    let parent = ProjectLocation::Wsl {
+        distro: "Ubuntu".to_owned(),
+        linux_path: "/home/me/work/".to_owned(),
+        unc_path: r"\\wsl.localhost\Ubuntu\home\me\work\".to_owned(),
+        remote_server_id: None,
+    };
+    let checkout = cloned_location(&parent, "my repo");
+    assert_eq!(checkout.posix_path(), "/home/me/work/my repo");
+    assert_eq!(
+        checkout.fs_path(),
+        r"\\wsl.localhost\Ubuntu\home\me\work\my repo"
+    );
+    assert_eq!(
+        resolve_cloned_project_path(&parent, "my repo"),
+        checkout.fs_path()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a WSL distro named by PORACODE_TEST_WSL_DISTRO"]
+fn wsl_clone_checks_the_saved_parent_and_never_redirects_an_explicit_clone() {
+    let distro = std::env::var("PORACODE_TEST_WSL_DISTRO").unwrap();
+    let tmp = TempDir::new().unwrap();
+    let (svc, _) = make_service(tmp.path());
+    let default_parent = svc
+        .dispatch("resolveWslProjectParent", &json!({"distro": distro}))
+        .unwrap();
+    let fixture = TempDir::new_in(default_parent.as_str().unwrap()).unwrap();
+    let parent = fixture.path().join("work $x ' ü");
+    fs::create_dir(&parent).unwrap();
+    let unc = parent.to_str().unwrap();
+    let (_, linux) = super::super::wsl::parse_wsl_unc_path(unc).unwrap();
+    let location = ProjectLocation::Wsl {
+        distro: distro.clone(),
+        linux_path: linux.clone(),
+        unc_path: unc.to_owned(),
+        remote_server_id: None,
+    };
+    let home = exec_shell_script(&location, "printf %s \"$HOME\"\n", &[]).unwrap();
+    assert_eq!(default_parent, location_unc_path(&distro, &home));
+    let resolve = |saved: &str| {
+        svc.dispatch(
+            "resolveWslProjectParent",
+            &json!({"distro": distro, "saved": saved}),
+        )
+        .unwrap()
+    };
+    assert_eq!(resolve(unc), unc);
+    assert_eq!(
+        resolve(r"\\wsl.localhost\Other\tmp"),
+        location_unc_path(&distro, &home)
+    );
+    exec_git(&location, &["init", "--bare", "source"]).unwrap();
+    let payload = json!({
+        "parentLocation": location, "name": "my copy",
+        "source": { "kind": "url", "url": format!("{linux}/source") },
+    });
+    let result = svc.dispatch("cloneRepo", &payload).unwrap();
+    assert_eq!(result["path"], parent.join("my copy").to_str().unwrap());
+    assert!(parent.join("my copy/.git/HEAD").is_file());
+    fs::rename(&parent, fixture.path().join("moved")).unwrap();
+    assert_eq!(resolve(unc), location_unc_path(&distro, &home));
+    assert_eq!(
+        svc.dispatch("cloneRepo", &payload).unwrap_err(),
+        "The selected WSL project folder is unavailable."
+    );
+    assert!(!parent.exists());
+}
+
+#[test]
 fn clone_sources_are_never_read_as_options() {
     let tmp = TempDir::new().unwrap();
     let (svc, _) = make_service(tmp.path());

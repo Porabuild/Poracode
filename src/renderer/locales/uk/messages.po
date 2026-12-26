@@ -142,6 +142,16 @@ msgstr "{0, plural, one {# проєкт} few {# проєкти} many {# проє
 msgid "{0, plural, one {# running} other {# running}}"
 msgstr "{0, plural, one {# виконується} few {# виконуються} many {# виконується} other {# виконується}}"
 
+#. placeholder {0}: selectedImportable.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# selected} other {# selected}}"
+msgstr "{0, plural, one {Вибрано #} few {Вибрано #} many {Вибрано #} other {Вибрано #}}"
+
+#. placeholder {0}: visible.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# session} other {# sessions}}"
+msgstr "{0, plural, one {# сесія} few {# сесії} many {# сесій} other {# сесій}}"
+
 #. placeholder {0}: entry.skills.length
 #. placeholder {0}: props.skills.length
 #. placeholder {0}: skills.length
@@ -174,7 +184,7 @@ msgstr "{0, plural, one {# рядок із пробілами приховано
 msgid "{0, plural, one {edit} other {edits}}"
 msgstr "{0, plural, one {правка} few {правки} many {правок} other {правки}}"
 
-#. placeholder {0}: selected.size
+#. placeholder {0}: selectedImportable.length
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "{0, plural, one {Import # session} other {Import # sessions}}"
 msgstr "{0, plural, one {Імпортувати # сесію} few {Імпортувати # сесії} many {Імпортувати # сесій} other {Імпортувати # сесії}}"
@@ -1616,6 +1626,10 @@ msgstr "Додайте проєкт перед входом."
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 msgid "Add a project before updating an agent."
 msgstr "Додайте проєкт перед оновленням агента."
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Add a project first to import sessions whose original folder no longer exists."
+msgstr "Спочатку додайте проєкт, щоб імпортувати сесії, початкової папки яких більше не існує."
 
 #: src/renderer/components/providers/settings/ProviderCredentialAccounts.tsx
 msgid "Add a project in this environment before signing in."
@@ -3168,8 +3182,8 @@ msgid "Bring back to panel"
 msgstr "Повернути на панель"
 
 #: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations you started in an agent CLI into Poracode. Transcript files are read, never modified."
-msgstr "Перенесіть у Poracode розмови, розпочаті в CLI агента. Файли транскриптів лише читаються й ніколи не змінюються."
+msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
+msgstr "Перенесіть розмови, розпочаті в CLI агента, до Poracode. Транскрипти відкриваються лише для читання, а кожен імпортований тред продовжує свою початкову сесію провайдера."
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -4187,6 +4201,7 @@ msgid "Cleanup script"
 msgstr "Скрипт очищення"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Clear"
 msgstr "Очистити"
 
@@ -4226,6 +4241,7 @@ msgstr "Очистити день"
 msgid "Clear filter"
 msgstr "Очистити фільтр"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
@@ -4237,6 +4253,7 @@ msgid "Clear goal"
 msgstr "Очистити мету"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
@@ -5364,6 +5381,10 @@ msgstr "Розмова"
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "Conversations from all paired desktops will appear here."
 msgstr "Тут з’являться розмови з усіх спарених комп’ютерів."
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Conversations you start in supported agent CLIs will appear here automatically."
+msgstr "Розмови, які ви починаєте в підтримуваних CLI агентів, з’являться тут автоматично."
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
@@ -8846,13 +8867,13 @@ msgstr "Складний"
 msgid "Folder"
 msgstr "Папка"
 
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Folder missing"
+msgstr "Папку не знайдено"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Folder name"
 msgstr "Ім'я папки"
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Folder no longer exists — imports into the project chosen above."
-msgstr "Папка більше не існує — імпорт у проєкт, вибраний вище."
 
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
@@ -9656,6 +9677,10 @@ msgstr "Сховати дерево файлів"
 msgid "Hide from Git"
 msgstr "Приховати в Git"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Hide imported"
+msgstr "Сховати імпортовані"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.tsx
 msgid "Hide keyboard"
 msgstr "Сховати клавіатуру"
@@ -9804,6 +9829,10 @@ msgstr "Хост не в мережі. Показано останні відо�
 msgid "Host update failed."
 msgstr "Не вдалося оновити хост."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Host update required"
+msgstr "Потрібне оновлення хоста"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -9935,10 +9964,6 @@ msgstr "Очікування"
 msgid "If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent."
 msgstr "Якщо агент ролі недоступний, запускаються резервні варіанти. Режим «Спочатку Crew» може використати наступного агента в рейтингу."
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "If the folder no longer exists, import into"
-msgstr "Якщо папка більше не існує, імпортувати в"
-
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "If this agent is unavailable, try:"
 msgstr "Якщо цей агент недоступний, спробуйте:"
@@ -9979,6 +10004,7 @@ msgstr "Виконує задачу основної моделі повніст
 
 #. Settings section: import existing CLI sessions as threads
 #: src/renderer/components/newsLine/featureCatalog.ts
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Import"
@@ -10059,7 +10085,7 @@ msgstr "Імпортувати до {destinationProjectName}"
 msgid "Import to Global"
 msgstr "Імпортувати глобально"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Imported"
 msgstr "Імпортовано"
 
@@ -12209,6 +12235,10 @@ msgstr "Хвилини"
 msgid "Missed runs"
 msgstr "Пропущені запуски"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Missing folder destination"
+msgstr "Проєкт для відсутніх папок"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Mobile push notifications"
 msgstr "Мобільні push-сповіщення"
@@ -13988,6 +14018,7 @@ msgstr "У цьому запиті на злиття можна редагува
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/utils/prStatus.ts
@@ -14001,6 +14032,10 @@ msgstr "Відкрити"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Open {0}"
 msgstr "Відкрити {0}"
+
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Open {heading}"
+msgstr "Відкрити {heading}"
 
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
@@ -16463,6 +16498,10 @@ msgstr "Оновити реєстр"
 msgid "Refresh run"
 msgstr "Оновити запуск"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Refresh sessions"
+msgstr "Оновити сесії"
+
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Refresh skills"
 msgstr "Оновити навички"
@@ -17375,6 +17414,7 @@ msgstr "Лише використання, збережене на цьому х
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
@@ -18178,6 +18218,10 @@ msgstr "Для сканування потрібне захищене з'єдн�
 msgid "Scanning provider configurations…"
 msgstr "Сканування конфігурацій провайдерів…"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Scanning sessions…"
+msgstr "Пошук сесій…"
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Scanning Windows and WSL for installed CLIs. This usually takes a couple of seconds."
 msgstr "Сканування Windows та WSL на наявність встановлених CLI. Зазвичай це триває кілька секунд."
@@ -18470,8 +18514,8 @@ msgid "Search threads, commands, settings, and files…"
 msgstr "Пошук тредів, команд, налаштувань і файлів…"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Search titles, messages and folders"
-msgstr "Шукати в заголовках, повідомленнях і папках"
+msgid "Search titles, messages, and folders…"
+msgstr "Пошук за заголовками, повідомленнями та папками…"
 
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 msgid "Search: \"{query}\" in {scope}"
@@ -18809,6 +18853,10 @@ msgstr "Пошук в історії сесій"
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
 msgid "Session ID"
 msgstr "ID сеансу"
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Sessions whose original folder no longer exists will import here."
+msgstr "Сесії, початкової папки яких більше не існує, буде імпортовано сюди."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "Set group color"
@@ -19243,8 +19291,8 @@ msgid "Showing the last loaded version. Read-only until it refreshes."
 msgstr "Показано останню завантажену версію. Лише для читання до оновлення."
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Showing the most recent sessions — narrow the filters to see more."
-msgstr "Показано найновіші сесії — уточніть фільтри, щоб побачити більше."
+msgid "Showing the most recent sessions. Narrow the search or filters to find older ones."
+msgstr "Показано найновіші сесії. Уточніть пошук або фільтри, щоб знайти старіші."
 
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Showing tokens (model is unpriced)"
@@ -21474,10 +21522,6 @@ msgstr "Завдання ще не підтвердило зупинення. С
 msgid "The thread could not be started. Your draft is still saved on this device."
 msgstr "Не вдалося запустити тред. Чернетку досі збережено на цьому пристрої."
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "The thread keeps its provider session, so your next message continues where you left off."
-msgstr "Тред зберігає сесію провайдера, тож ваше наступне повідомлення продовжить розмову з того місця, де ви зупинилися."
-
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The thread moved, but your message was not sent. Send it from the moved thread."
 msgstr "Тред перенесено, але ваше повідомлення не надіслано. Надішліть його з перенесеного треду."
@@ -23080,7 +23124,7 @@ msgstr "Видалити {name}"
 msgid "Unknown"
 msgstr "Невідомо"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Unknown folder"
 msgstr "Невідома папка"
 
