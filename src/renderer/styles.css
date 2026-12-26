@@ -1711,10 +1711,14 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
    line-height from the surrounding text and adds descender space below
    block-level children (e.g. svg). That makes triggers wrapping an icon render
    taller than the icon and pushes adjacent text off the Y center. Switch to
-   inline-flex so the trigger tracks its child's box exactly. */
-.tooltip__trigger {
-  display: inline-flex;
-  align-items: center;
+   inline-flex so the trigger tracks its child's box exactly. Keep it in
+   `@layer components` so per-instance utility classes (e.g. `flex flex-col` on
+   full-width sidebar rows) still win. */
+@layer components {
+  .tooltip__trigger {
+    display: inline-flex;
+    align-items: center;
+  }
 }
 
 /* HeroUI also sets `.popover__trigger { display: inline-block }`, which adds

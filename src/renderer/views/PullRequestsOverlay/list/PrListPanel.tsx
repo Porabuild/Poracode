@@ -21,9 +21,12 @@ import { sidebarRowClass } from "@/renderer/components/common/SidebarButton";
 import { MobilePageHeaderActions } from "@/renderer/components/layout/MobilePageHeaderActions";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import {
+  sidebarBodyScrollClass,
+  sidebarControlStackClass,
   sidebarGroupHeaderButtonClass,
   sidebarGroupHeaderRowClass,
 } from "@/renderer/components/layout/sidebarChrome";
+import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { useBrowserReviewOnline } from "@/renderer/browser/offlineReviewCache";
 import { resolvePrStacks, isolatePrStack } from "@/shared/prStacks";
 import { PrListRow } from "./PrListRow";
@@ -50,6 +53,8 @@ type PrListPanelProps = {
   selectedKey: string | null;
   onOpen: (entry: PullRequestEntry) => void;
   hideTitle?: boolean;
+  /** True when mounted inside a `px-2` overlay sidebar column (no duplicate outer inset). */
+  inSidebar?: boolean;
   controller?: PrListController;
 };
 
@@ -83,6 +88,12 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<GroupId>>(() => new Set());
   const [referenceMiss, setReferenceMiss] = useState(false);
+  const scrollContentRef = useRef<HTMLDivElement>(null);
+  const { setScrollContainer, scrollFadeStyle } = useScrollFade<HTMLDivElement>({
+    contentRef: scrollContentRef,
+    maxFadePx: 10,
+  });
+  const desktopInset = props.inSidebar ? "" : "px-2";
 
   const compactSearchVisible = !compact || searchOpen || query.length > 0 || referenceMiss;
 
@@ -194,6 +205,63 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
           : t`All pull requests`;
   const filterCountLabel = filterCount === 1 ? t`1 filter` : t`${filterCount} filters`;
 
+  const searchField = (
+    <>
+      <div className="relative">
+        <Search
+          aria-hidden
+          className={`pointer-events-none absolute top-1/2 z-10 size-3.5 -translate-y-1/2 text-muted ${
+            compact ? "left-3" : "left-2.5"
+          }`}
+        />
+        <TextField
+          aria-label={t`Search or paste a pull request link`}
+          value={query}
+          onChange={(value) => {
+            setQuery(value);
+            setReferenceMiss(false);
+          }}
+        >
+          <Input
+            ref={searchInputRef}
+            className={compact ? "h-10 pl-9 pr-9 text-sm" : "h-8 pl-8 text-xs"}
+            placeholder={t`Search or paste a PR link`}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") submitSearch();
+              if (event.key === "Escape") {
+                if (query) {
+                  event.stopPropagation();
+                  setQuery("");
+                } else if (compact) {
+                  event.stopPropagation();
+                  closeCompactSearch();
+                }
+              }
+            }}
+          />
+        </TextField>
+        {compact ? (
+          <button
+            type="button"
+            aria-label={t`Close search`}
+            onClick={closeCompactSearch}
+            className="absolute right-2.5 top-1/2 z-10 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-muted hover:text-foreground"
+          >
+            <X className="size-3.5" aria-hidden />
+          </button>
+        ) : null}
+      </div>
+      {referenceMiss ? (
+        <p
+          role="status"
+          className={`text-[11px] text-muted ${compact ? "px-1 pt-1" : "px-2 pt-0.5"}`}
+        >
+          <Trans>That pull request is not in this list. Try another state filter.</Trans>
+        </p>
+      ) : null}
+    </>
+  );
+
   return (
     <div className={`relative flex h-full min-h-0 flex-col${compact ? " m-pr-list-page" : ""}`}>
       {compact ? (
@@ -209,14 +277,20 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
         </MobilePageHeaderActions>
       ) : null}
       {compact || props.hideTitle ? null : (
-        <div className="flex shrink-0 items-center gap-1 px-2 pb-2 pt-1">
+        <div className={`flex shrink-0 items-center gap-1 pb-2 pt-1 ${desktopInset}`}>
           <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground">
             <Trans>Pull requests</Trans>
           </h2>
         </div>
       )}
-      {compact ? null : (
-        <div className="shrink-0 px-2 pb-1">
+      {compact ? (
+        compactSearchVisible ? (
+          <div className="m-pr-list-search relative shrink-0 px-[var(--m-page-inline)] pb-2">
+            {searchField}
+          </div>
+        ) : null
+      ) : (
+        <div className={`${sidebarControlStackClass} ${desktopInset}`.trim()}>
           <PrFilterMenu
             {...filterControls}
             onClearFilters={clearFilters}
@@ -240,175 +314,127 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
               </>
             }
           />
+          {searchField}
         </div>
       )}
-      {compactSearchVisible ? (
-        <div
-          className={`relative shrink-0 pb-2 ${
-            compact ? "m-pr-list-search px-[var(--m-page-inline)]" : "px-2"
-          }`}
-        >
-          <div className="relative">
-            <Search
-              aria-hidden
-              className={`pointer-events-none absolute top-1/2 z-10 size-3.5 -translate-y-1/2 text-muted ${
-                compact ? "left-3" : "left-2.5"
-              }`}
-            />
-            <TextField
-              aria-label={t`Search or paste a pull request link`}
-              value={query}
-              onChange={(value) => {
-                setQuery(value);
-                setReferenceMiss(false);
-              }}
-            >
-              <Input
-                ref={searchInputRef}
-                className={compact ? "h-10 pl-9 pr-9 text-sm" : "h-8 pl-8 text-xs"}
-                placeholder={t`Search or paste a PR link`}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") submitSearch();
-                  if (event.key === "Escape") {
-                    if (query) {
-                      event.stopPropagation();
-                      setQuery("");
-                    } else if (compact) {
-                      event.stopPropagation();
-                      closeCompactSearch();
-                    }
-                  }
-                }}
-              />
-            </TextField>
-            {compact ? (
-              <button
-                type="button"
-                aria-label={t`Close search`}
-                onClick={closeCompactSearch}
-                className="absolute right-2.5 top-1/2 z-10 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-muted hover:text-foreground"
-              >
-                <X className="size-3.5" aria-hidden />
-              </button>
-            ) : null}
-          </div>
-          {referenceMiss ? (
-            <p role="status" className="px-1 pt-1 text-[11px] text-muted">
-              <Trans>That pull request is not in this list. Try another state filter.</Trans>
-            </p>
-          ) : null}
-        </div>
-      ) : null}
       {!browserOnline ? (
-        <p role="status" className="shrink-0 px-3 pb-2 text-[11px] text-muted">
+        <p
+          role="status"
+          className={`shrink-0 pb-1.5 text-[11px] text-muted ${compact ? "px-[var(--m-page-inline)]" : props.inSidebar ? "px-2" : "px-3"}`}
+        >
           <Trans>Offline</Trans>
         </p>
       ) : null}
       <div
+        {...(compact ? {} : { ref: setScrollContainer, style: scrollFadeStyle })}
         className={
           compact
             ? `m-pr-list-scroll min-h-0 flex-1 overflow-y-auto px-[var(--m-page-inline)] pb-[calc(var(--m-floating-control-height)+2rem+env(safe-area-inset-bottom))]${
                 compactSearchVisible ? " m-pr-list-scroll--with-search" : ""
               }`
-            : "min-h-0 flex-1 overflow-y-auto px-2 pb-3"
+            : props.inSidebar
+              ? `${sidebarBodyScrollClass()} pb-2`
+              : "min-h-0 flex-1 overflow-y-auto px-2 pb-3"
         }
       >
-        {data.failures.map((failure) => (
-          <InlineAlert
-            key={failure.project.id}
-            tone="danger"
-            density="compact"
-            className="mb-2 text-[11px]"
-            title={<Trans>Could not load pull requests for {failure.project.name}.</Trans>}
-          >
-            <p className="mt-0.5 text-muted">{failure.message}</p>
-          </InlineAlert>
-        ))}
-        {visible.length > 0 ? (
-          sections.map((section) =>
-            section.entries.length === 0 ? null : (
-              <section key={section.id} className="mb-2">
-                <div className={`${sidebarGroupHeaderRowClass} ${compact ? "" : "py-1"}`}>
-                  <button
-                    type="button"
-                    aria-expanded={!collapsed.has(section.id)}
-                    className={`${sidebarGroupHeaderButtonClass} ${
-                      compact
-                        ? "poracode-sidebar-touch-row min-h-9"
-                        : "transition-colors hover:text-foreground"
-                    }`}
-                    onClick={() => toggleGroup(section.id)}
-                  >
-                    {collapsed.has(section.id) ? (
-                      <ChevronRight className="size-3.5 shrink-0" aria-hidden />
-                    ) : (
-                      <ChevronDown className="size-3.5 shrink-0" aria-hidden />
-                    )}
-                    {section.title}
-                    <span className="font-normal tabular-nums text-muted/70">
-                      {section.entries.length}
-                    </span>
-                  </button>
-                </div>
-                {collapsed.has(section.id) ? null : (
-                  <div className={compact ? "space-y-1.5" : "space-y-0.5"}>
-                    {section.entries.map((entry) => {
-                      const key = pullRequestEntryKey(entry);
-                      return (
-                        <PrListRow
-                          key={key}
-                          entry={entry}
-                          selected={props.selectedKey === key}
-                          showRepository={repositories.size > 1}
-                          stackPosition={stackPositions.get(key)}
-                          onOpen={() => props.onOpen(entry)}
-                        />
-                      );
-                    })}
+        <div {...(compact ? {} : { ref: scrollContentRef })}>
+          {data.failures.map((failure) => (
+            <InlineAlert
+              key={failure.project.id}
+              tone="danger"
+              density="compact"
+              className="mb-2 text-[11px]"
+              title={<Trans>Could not load pull requests for {failure.project.name}.</Trans>}
+            >
+              <p className="mt-0.5 text-muted">{failure.message}</p>
+            </InlineAlert>
+          ))}
+          {visible.length > 0 ? (
+            sections.map((section) =>
+              section.entries.length === 0 ? null : (
+                <section key={section.id} className="mb-2">
+                  <div className={`${sidebarGroupHeaderRowClass} ${compact ? "" : "py-1"}`}>
+                    <button
+                      type="button"
+                      aria-expanded={!collapsed.has(section.id)}
+                      className={`${sidebarGroupHeaderButtonClass} ${
+                        compact
+                          ? "poracode-sidebar-touch-row min-h-9"
+                          : "transition-colors hover:text-foreground"
+                      }`}
+                      onClick={() => toggleGroup(section.id)}
+                    >
+                      {collapsed.has(section.id) ? (
+                        <ChevronRight className="size-3.5 shrink-0" aria-hidden />
+                      ) : (
+                        <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+                      )}
+                      {section.title}
+                      <span className="font-normal tabular-nums text-muted/70">
+                        {section.entries.length}
+                      </span>
+                    </button>
                   </div>
-                )}
-              </section>
-            ),
-          )
-        ) : data.loadingRows ? (
-          <div
-            role="status"
-            aria-label={t`Loading pull requests`}
-            className="flex justify-center py-10"
-          >
-            <PixelLoader size="md" />
-          </div>
-        ) : (
-          <EmptyState
-            icon={<GitPullRequest className="size-6" />}
-            title={
-              <span className="text-xs">
-                {data.projects.length === 0 ? (
-                  data.hasProjects ? (
-                    <Trans>No reachable projects in this workspace.</Trans>
+                  {collapsed.has(section.id) ? null : (
+                    <div className={compact ? "space-y-1.5" : "space-y-0.5"}>
+                      {section.entries.map((entry) => {
+                        const key = pullRequestEntryKey(entry);
+                        return (
+                          <PrListRow
+                            key={key}
+                            entry={entry}
+                            selected={props.selectedKey === key}
+                            showRepository={repositories.size > 1}
+                            stackPosition={stackPositions.get(key)}
+                            onOpen={() => props.onOpen(entry)}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              ),
+            )
+          ) : data.loadingRows ? (
+            <div
+              role="status"
+              aria-label={t`Loading pull requests`}
+              className="flex justify-center py-10"
+            >
+              <PixelLoader size="md" />
+            </div>
+          ) : (
+            <EmptyState
+              icon={<GitPullRequest className="size-6" />}
+              title={
+                <span className="text-xs">
+                  {data.projects.length === 0 ? (
+                    data.hasProjects ? (
+                      <Trans>No reachable projects in this workspace.</Trans>
+                    ) : (
+                      <Trans>Add a project to see pull requests.</Trans>
+                    )
+                  ) : data.entries.length === 0 && data.failures.length > 0 ? (
+                    <Trans>Could not load pull requests.</Trans>
+                  ) : data.entries.length === 0 && data.failures.length === 0 ? (
+                    <Trans>No pull requests found.</Trans>
                   ) : (
-                    <Trans>Add a project to see pull requests.</Trans>
-                  )
-                ) : data.entries.length === 0 && data.failures.length > 0 ? (
-                  <Trans>Could not load pull requests.</Trans>
-                ) : data.entries.length === 0 && data.failures.length === 0 ? (
-                  <Trans>No pull requests found.</Trans>
-                ) : (
-                  <Trans>No matching pull requests.</Trans>
-                )}
-              </span>
-            }
-          />
-        )}
-        {data.loadingRows && visible.length > 0 ? (
-          <div
-            role="status"
-            aria-label={t`Loading pull requests`}
-            className="flex justify-center py-2"
-          >
-            <PixelLoader size="xs" />
-          </div>
-        ) : null}
+                    <Trans>No matching pull requests.</Trans>
+                  )}
+                </span>
+              }
+            />
+          )}
+          {data.loadingRows && visible.length > 0 ? (
+            <div
+              role="status"
+              aria-label={t`Loading pull requests`}
+              className="flex justify-center py-2"
+            >
+              <PixelLoader size="xs" />
+            </div>
+          ) : null}
+        </div>
       </div>
       {compact ? (
         <PrCompactListBar

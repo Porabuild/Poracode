@@ -68,7 +68,7 @@ export function FileEditorOverlay(props: { onClose: () => void }) {
   const tree = (
     <div className={overlaySidebarColumnClass}>
       {showTree ? (
-        <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <ProjectTreeView rootContext={rootContext} onSelectFile={selectFile} onPinFile={pinTab} />
         </div>
       ) : null}

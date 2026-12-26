@@ -27,7 +27,7 @@ describe("base control styles", () => {
 
   it("tracks child height tightly on tooltip and popover triggers", () => {
     expect(styles).toMatch(
-      /^\.tooltip__trigger\s*\{\s*display:\s*inline-flex;\s*align-items:\s*center;\s*\}/m,
+      /@layer components\s*\{\s*\.tooltip__trigger\s*\{\s*display:\s*inline-flex;\s*align-items:\s*center;\s*\}\s*\}/,
     );
     expect(styles).toMatch(
       /@layer components\s*\{\s*\.popover__trigger\s*\{\s*display:\s*inline-flex;\s*align-items:\s*center;\s*\}\s*\}/,
