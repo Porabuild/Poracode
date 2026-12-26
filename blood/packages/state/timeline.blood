@@ -42,6 +42,8 @@ pub struct Timeline {
     pub warning: str = ""
     pub pending_steer: Option<protocol.Staged> = .None
     pub followups: Option<protocol.QueueState> = .None
+    pub groups: Vec<ToolGroup> = []
+    pub groups_dirty: bool = false
     pub needs_advice: bool = false
     priv changed_items: Vec<str> = []
     pub loading: bool = false
@@ -64,6 +66,7 @@ pub fn Timeline.index(t: Timeline, id: str) -> Option<u64> {
 pub fn Timeline.append(mut t: Timeline, move item: Item) fails { protocol.Rejection } {
     if t.items.len() >= 100000 { fail .Limit }
     if t.positions.contains(item.id) { return }
+    if item.kind == "reasoning" { t.groups_dirty = true }
     if tool_candidate(item.kind) { t.changed_items.push(item.id.clone()) }
     t.positions.insert(item.id.clone(), t.items.len())
     t.items.push(move item)
@@ -71,6 +74,7 @@ pub fn Timeline.append(mut t: Timeline, move item: Item) fails { protocol.Reject
 }
 
 priv fn drop_item(mut t: Timeline, position: u64) {
+    t.groups_dirty = true
     let _ = t.positions.remove(t.items[position].id)
     let _ = t.items.try_remove(position)
     for i in position..t.items.len() { t.positions.insert(t.items[i].id.clone(), i) }
@@ -208,6 +212,7 @@ priv fn apply_item(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.json.B
         }
         t.items[index].status = "completed"
     } else if t.items[index].status != "completed" { t.items[index].status = "updated" }
+    if t.items[index].kind == "reasoning" { t.groups_dirty = true }
     if tool_candidate(t.items[index].kind) { t.changed_items.push(e.item.clone()) }
     t.items[index].revision += 1
     t.revision += 1
@@ -239,6 +244,7 @@ pub fn Timeline.apply(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.jso
             if t.index(e.item) is .Some(i) {
                 for j in i..t.items.len() { let _ = t.positions.remove(t.items[j].id) }
                 t.items.truncate(i)
+                t.groups_dirty = true
             }
             let removed = std.json.decode<Vec<str>>(e.payload)?
             t.turns.retain { turn => !removed.contains(turn.anchor) }

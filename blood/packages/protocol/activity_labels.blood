@@ -1,0 +1,87 @@
+namespace protocol
+
+pub fn Activity.priority(tag: Activity) -> u64 {
+    match tag { .View => 0, .Search => 1, .Edit => 2, .Command => 3, .Mcp => 4, .Plan => 5, .Tool => 6, .Thought => 7 }
+}
+
+pub fn Activity.noun(tag: Activity, count: u64) -> str {
+    let one = count == 1
+    match tag {
+        .Mcp => if one { "MCP" } else { "MCPs" }
+        .Search => if one { "search" } else { "searches" }
+        _ => if one { tag.name() } else { "${tag.name()}s" }
+    }
+}
+
+pub fn summary_category(label: str) -> Option<Activity> {
+    match std.text.lower(label) {
+        "view" | "views" => .Some(.View), "search" | "searches" => .Some(.Search)
+        "edit" | "edits" => .Some(.Edit), "command" | "commands" => .Some(.Command)
+        "mcp" | "mcps" => .Some(.Mcp), "plan" | "plans" => .Some(.Plan)
+        "thought" | "thoughts" => .Some(.Thought), "tool" | "tools" => .Some(.Tool)
+        _ => .None
+    }
+}
+
+pub fn persisted_category(name: str) -> Option<Activity> {
+    let totals = [0u64; 8]
+    let best: Option<Activity> = .None
+    for part in name.split(",") {
+        let text = trim_js(part)
+        if text.is_empty() { continue }
+        let end = 0u64
+        while end < text.len() && std.text.is_ascii_digit(text.byte(end)) { end += 1 }
+        if end == 0 || end == text.len() || !js_space(std.text.decode_char(text,end).c) { return .None }
+        let n = std.num.parse_u64(text[0..end]) ?? 0u64
+        let .Some(tag) = summary_category(trim_js(text[end..text.len()])) else { return .None }
+        let index = tag.priority()
+        totals[index] = totals[index].saturating_add(n)
+        if best is .Some(previous) {
+            let at = previous.priority()
+            if totals[index] < totals[at] || (totals[index] == totals[at] && index >= at) { continue }
+        }
+        best = .Some(tag)
+    }
+    best
+}
+
+/// Fallback for older canonical tool rows that carry only a label.
+pub fn tool_label_category(name: str) -> Activity {
+    if plan_name(name) { return .Plan }
+    match name {
+        "Read" | "NotebookRead" => return .View
+        "Grep" | "Glob" | "LS" | "List" | "WebSearch" | "WebFetch" | "ToolSearch" => return .Search
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "Patch" | "ApplyPatch" | "apply_patch" => return .Edit
+        "Bash" | "BashOutput" | "KillBash" | "KillShell" => return .Command
+        _ => ()
+    }
+    if persisted_category(name) is .Some(tag) { return tag }
+    let text = std.text.lower(trim_js(name))
+    for prefix in ["viewing","reading","read "] { if text.starts_with(prefix) { return .View } }
+    for prefix in ["searching","finding","grep","listing","fetch"] { if text.starts_with(prefix) { return .Search } }
+    for prefix in ["editing","writing","patching","creating","deleting","removing"] { if text.starts_with(prefix) { return .Edit } }
+    for prefix in ["running","executing","shell"] { if text.starts_with(prefix) { return .Command } }
+    .Tool
+}
+
+pub fn command_category(payload: std.json.Cursor) -> Activity {
+    let viewed = false
+    if (payload.opt_field("actions") ?? .None) is .Some(list) {
+        let actions = list
+        while (actions.next_elem() ?? .None) is .Some(row) {
+            match tool_string(row,"kind") {
+                "search" => return .Search
+                "list" | "read" => viewed = true
+                _ => ()
+            }
+        }
+    }
+    if viewed { return .View }
+    let command = trim_js(tool_string(payload,"command"))
+    let end = command.find(" ") ?? command.len()
+    match command[0..end] {
+        "rg" | "grep" | "find" | "ag" | "fd" => .Search
+        "head" | "cat" | "tail" | "ls" | "tree" => .View
+        _ => .Command
+    }
+}

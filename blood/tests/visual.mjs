@@ -278,10 +278,18 @@ async function browserCapture(client, dir, scene) {
         null,
         { timeout: 7500 },
       );
+      const summary = page.getByRole("button", { name: /1 view.+1 edit.+1 MCP/ }).first();
+      await summary.waitFor({ timeout: 7500 });
+      await press(page, summary);
       await page
         .getByRole("button", { name: /src\/App\.tsx/ })
         .first()
         .waitFor({ timeout: 7500 });
+      await press(page, summary);
+      await page
+        .getByRole("button", { name: /src\/App\.tsx/ })
+        .first()
+        .waitFor({ state: "hidden", timeout: 7500 });
     }
   }
   client.current = scene;

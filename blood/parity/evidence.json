@@ -1550,5 +1550,35 @@
       "packages/ui_app/tool_rows_tests.blood#native and web timelines"
     ],
     "inputHash": "4497fc7cb8e168ee43329d4889c31297c0c95bfcbe418cccbbf28ba16f50dc8b"
+  },
+  "tool-groups": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/activity_labels.blood",
+      "packages/protocol/activity.blood",
+      "packages/state/activity_groups.blood",
+      "packages/ui_app/tool_groups.blood"
+    ],
+    "checks": [
+      "packages/state/activity_groups_tests.blood#grouped commands honor canonical actions",
+      "packages/state/activity_groups_tests.blood#segment consecutive same-file edits",
+      "packages/state/activity_groups_tests.blood#legacy line counts",
+      "packages/state/activity_groups_tests.blood#label aliases",
+      "packages/state/activity_groups_tests.blood#plan counts",
+      "packages/state/activity_groups_tests.blood#group image indicator",
+      "packages/ui_app/tool_rows_tests.blood#group section glyphs",
+      "packages/ui_app/tool_rows_tests.blood#native and web timelines"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/toolCallCategorization.test.ts": {
+        "digest": "b0ea34947dbd047b69293bc4bf031d2a0ff80b961807fb567b7e4cf3e523c9eb",
+        "cases": [
+          2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+          48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64
+        ]
+      }
+    }
   }
 }

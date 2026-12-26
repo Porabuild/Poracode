@@ -22,6 +22,9 @@ pub enum Msg {
     Interrupt
     OpenComposer
     CloseComposer
+    ExpandGroup { index: u64, revision: u64 }
+    AllSegments { index: u64, revision: u64 }
+    ExpandSegment { index: u64, revision: u64, part: u64 }
     ExpandTool { position: u64, revision: u64 }
     ToolRows { position: u64, revision: u64, row: Option<u64> }
     ExpandError
@@ -180,6 +183,25 @@ impl ui.App<Msg> for Model {
                 if s.page == .Draft { s.page = .Home }
                 s.composer.expanded = false
                 cmds.focus(ui.Id.none())
+            }
+            .ExpandGroup { index, revision } => {
+                if revision == s.connection.timeline.revision && index < s.connection.timeline.groups.len() {
+                    let display = !s.connection.timeline.groups[index].open
+                    s.connection.timeline.groups[index].manual = true
+                    s.connection.timeline.groups[index].open = display
+                }
+            }
+            .AllSegments { index, revision } => {
+                if revision == s.connection.timeline.revision && index < s.connection.timeline.groups.len() {
+                    s.connection.timeline.groups[index].all = !s.connection.timeline.groups[index].all
+                }
+            }
+            .ExpandSegment { index, revision, part } => {
+                if revision == s.connection.timeline.revision && index < s.connection.timeline.groups.len() &&
+                    part < s.connection.timeline.groups[index].segments.len() {
+                    let shown = s.connection.timeline.groups[index].segments[part].expanded
+                    s.connection.timeline.groups[index].segments[part].expanded = !shown
+                }
             }
             .ExpandTool { position, revision } => s.connection.expand_tool(position,revision)
             .ToolRows { position, revision, row } => s.connection.timeline.reveal(position,revision,row)

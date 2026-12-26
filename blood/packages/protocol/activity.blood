@@ -41,7 +41,7 @@ pub fn activity(kind: str, payload: std.json.Cursor) -> Activity {
         "image_view" => return .View
         "file_change" => return .Edit
         "web_search" => return .Search
-        "command_execution" => return .Command
+        "command_execution" => return command_category(payload)
         "mcp_tool_call" => return .Mcp
         "tool_call" | "dynamic_tool_call" => ()
         _ => return .Tool
@@ -59,7 +59,7 @@ pub fn activity(kind: str, payload: std.json.Cursor) -> Activity {
     match tool_string(payload, "kind") {
         "read" => .View, "search" | "fetch" => .Search
         "edit" | "delete" | "move" => .Edit, "execute" => .Command
-        _ => .Tool
+        _ => tool_label_category(name)
     }
 }
 

@@ -1,0 +1,101 @@
+namespace ui_app
+
+priv fn category_glyph(entry: state.ActivityCount) -> hero.theme.IconName {
+    if entry.category == .View { return if entry.image { .Image } else { .Eye } }
+    tool_icon(entry.category)
+}
+
+priv fn activity_symbol(mut v: ui.View<Msg>, entry: state.ActivityCount, color: hero.core.RgbaColor) {
+    if entry.category != .Mcp {
+        hero.hero_icon(mut v, "symbol", category_glyph(entry),12.0,color,"")
+        return
+    }
+    v.canvas_static("plug",ui.Size { w: 12.0,h: 12.0 }) { mut ctx =>
+        let pen = ui.canvas.StrokeStyle { width: 1.0, ink: hero.ink(color), caps: ui.CAP_ROUND }
+        for x in [4.5f32, 7.5] {
+            ctx.line(ui.canvas.Pt.new(x,1.0),ui.canvas.Pt.new(x,4.0),pen)
+        }
+        ctx.line(ui.canvas.Pt.new(2.5,4.0),ui.canvas.Pt.new(9.5,4.0),pen)
+        ctx.line(ui.canvas.Pt.new(3.0,4.0),ui.canvas.Pt.new(3.0,5.5),pen)
+        ctx.line(ui.canvas.Pt.new(9.0,4.0),ui.canvas.Pt.new(9.0,5.5),pen)
+        ctx.arc(ui.canvas.Pt.new(6.0,5.5),3.0,0.0,std.f32.TAU * 0.5,pen)
+        ctx.line(ui.canvas.Pt.new(6.0,8.5),ui.canvas.Pt.new(6.0,11.0),pen)
+    }
+}
+
+pub fn summary_row(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolGroup, width: f32) {
+    let t = s.theme
+    let label = ui.Font { size_pt: 12.0, line_height: 16.0, face: ui.FACE_MONO, explicit_face: true }
+    let natural = 41.0f32
+    for part in group.counts { natural += 32.0 + v.measure_text(part.label, label) }
+    if !group.diff.is_empty() { natural += v.measure_text(group.diff,label) + 4.0 }
+    let narrow = natural > width
+    let gap: f32 = if narrow { 3.0 } else { 6.0 }
+    v.stack_at("group", group.first, ui.Box { h: .Fixed(28.0) }) { mut v =>
+        let clear = ui.Color.clear()
+        let hit = ui.Style { color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(t.surface)), pad: ui.Insets.zero(), radius: 8.0 }
+        v.button_box("trigger", group.label, .Fill, .Fill, v.style(hit),
+            Msg.ExpandGroup { index, revision: s.connection.timeline.revision })
+        v.describe(if group.open { ui.EXPANDED } else { 0u8 }, group.diff)
+        v.row("content", ui.Box {
+            h: .Fill, align: .Center, gap, pad: ui.Insets { left: 24.0, right: 6.0 }
+            style: v.style(ui.Style { clip_children: true })
+        }) { mut v =>
+            v.decorative()
+            for i in 0..group.counts.len() {
+                let part = group.counts[i]
+                if !group.shared.is_empty() && part.category != .Edit { continue }
+                let space = if narrow { part.number.len() } else { part.label.len() }
+                let w = 7.3 * space.to_f32() + 1.0
+                let extra: f32 = if part.category == .Edit && !group.diff.is_empty() && !narrow {
+                    group.diff.len().to_f32() * 7.0 + 5.0
+                } else { 0.0 }
+                let point: f32 = if i == 0 || !group.shared.is_empty() { 0.0 } else if narrow { 7.0 } else { 11.0 }
+                let extent = w + extra + 16.0 + point
+                v.row_at("part", i, ui.Box { h: .Fill, w: .Fixed(extent), align: .Center, gap: 4.0 }) { mut v =>
+                    if point > 0.0 {
+                        hero.text(mut v, "dot", "·", t, hero.Text { muted: true, size: 12.0, width: .Fixed(point - 4.0) })
+                    }
+                    let color = if part.running && !group.open { t.accent } else { t.muted }
+                    activity_symbol(mut v,part,color)
+                    v.text_box("count", if narrow { part.number } else { part.label }, .Fixed(w),.Fixed(16.0),
+                        v.style(ui.Style { font: label, color: .Some(hero.ink(color)) }))
+                    if extra > 0.0 {
+                        hero.text(mut v, "stats",group.diff,t,hero.Text {
+                            width: .Fixed(extra - 4.0), size: 11.0, face: ui.FACE_MEDIUM, color: .Some(t.success)
+                        })
+                    }
+                }
+            }
+            if !group.shared.is_empty() {
+                hero.text(mut v,"file",group.shared,t,hero.Text { width: .Fill, size: 12.0, muted: true })
+            }
+        }
+    }
+}
+
+pub fn group_rows(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolGroup, width: f32) {
+    let items = s.connection.timeline.items
+    let over = group.segments.len() > 8 && group.shared.is_empty()
+    if over {
+        v.row_at("more", group.first, ui.Box { align: .Center }) { mut v =>
+            hero.button(mut v,"toggle",s.catalog.text(if group.all { "Show less" } else { "Show all" }),s.theme,
+                hero.Button { variant: .Ghost, size: .Sm }, Msg.AllSegments { index, revision: s.connection.timeline.revision })
+        }
+    }
+    let start = if over && !group.all { group.segments.len() - 8 } else { 0u64 }
+    for k in start..group.segments.len() {
+        let segment = group.segments[k]
+        if segment.edits > 1 && group.shared.is_empty() {
+            v.col_at("run", segment.first, ui.Box {}) { mut v =>
+                action(mut v, "toggle", segment.label, segment.label, s.theme, ActionStyle {
+                    icon: .Some(.Pencil), muted: true, trailing: .Some(if segment.expanded { .ChevronDown } else { .ChevronRight })
+                }, Msg.ExpandSegment { index, part: k, revision: s.connection.timeline.revision })
+            }
+            if !segment.expanded { continue }
+        }
+        for i in segment.first..segment.end {
+            v.col_at("item", i, ui.Box {}) { mut v => block(s,mut v,i,items[i],width) }
+        }
+    }
+}

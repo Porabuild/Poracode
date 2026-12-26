@@ -9,6 +9,7 @@ pub struct AdviceSlot {
 
 pub struct ToolView {
     pub category: protocol.Activity = .Tool
+    pub info: ActivityInfo = ActivityInfo {}
     pub display: protocol.ToolDisplay = protocol.ToolDisplay {}
     pub plan: Option<protocol.PlanBody> = .None
     pub expanded: bool = false
@@ -59,6 +60,7 @@ priv fn render_tool(item: Item, layout: str, open: bool) -> ToolView fails { std
     let view_data = ToolView {
         revision: item.revision, expanded: open, category: protocol.activity(item.kind, raw)
     }
+    view_data.info = activity_info(item.kind,raw,view_data.category)
     if view_data.category == .Plan { view_data.plan = protocol.plan_body(item.kind, raw)? }
     if layout.is_empty() { return move view_data }
     let doc = protocol.ToolDocument { payload: std.json.Value.parse(payload)? }
@@ -103,7 +105,7 @@ priv fn replace_display(mut item: Item, catalog: protocol.ToolCatalog, open: boo
 }
 
 pub fn Timeline.project_tools(mut t: Timeline, catalog: protocol.ToolCatalog) {
-    if t.changed_items.is_empty() { return }
+    if t.changed_items.is_empty() && !t.groups_dirty { return }
     for id in t.changed_items {
         let .Some(index) = t.index(id) else { continue }
         let open = false
@@ -114,6 +116,7 @@ pub fn Timeline.project_tools(mut t: Timeline, catalog: protocol.ToolCatalog) {
         if replace_display(mut t.items[index], catalog, open) { t.needs_advice = true }
     }
     t.changed_items.clear()
+    t.refresh_groups()
 }
 
 pub fn Connection.expand_tool(mut s: Connection, position: u64, revision: u64) {
@@ -202,6 +205,7 @@ pub fn Connection.finish_advice(mut s: Connection, code: u64, data: str) {
     let checked: Option<Vec<protocol.Advisory>> = try graph.read_advice(data, pending.batch)
     let .Some(entries) = checked else { return }
     for entry in entries { let _ = s.timeline.accept_tool(entry.clone()) }
+    if !entries.is_empty() { s.timeline.refresh_groups() }
 }
 
 /// Transient transcripts carry advisory entries in the operation result.
@@ -217,6 +221,7 @@ pub fn transient_transcript(schema: protocol.Schema, catalog: protocol.ToolCatal
     t.project_tools(catalog)
     t.needs_advice = false
     if !hints.is_empty() && hints.len() <= 2097152 { let _ = try_snapshot(mut t, schema, hints) ?? false }
+    t.refresh_groups()
     move t
 }
 

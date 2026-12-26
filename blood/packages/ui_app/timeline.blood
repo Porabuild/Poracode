@@ -68,8 +68,19 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
             if data.loading && data.items.is_empty() {
                 hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { muted: true })
             }
-            for i in 0..data.items.len() {
-                v.col_at("item", i, ui.Box {}) { mut v => block(s, mut v, i, data.items[i], width) }
+            let i = 0u64
+            let gi = 0u64
+            while i < data.items.len() {
+                if gi < data.groups.len() && data.groups[gi].first == i {
+                    let group = data.groups[gi]
+                    summary_row(s,mut v,gi,group,width)
+                    if group.open { group_rows(s,mut v,gi,group,width) }
+                    i = group.end
+                    gi += 1
+                } else {
+                    v.col_at("item", i, ui.Box {}) { mut v => block(s, mut v, i, data.items[i], width) }
+                    i += 1
+                }
             }
             if s.connection.sending && s.connection.sending_to == data.thread {
                 hero.text(mut v, "pending", s.connection.pending_prompt, t,

@@ -21,6 +21,25 @@ test "native and web timelines expand the same declared command, preserve stream
         h.redraw()
         let where = "surface/workspace/body/timeline/transcript/item/#0/tool"
         let second = "surface/workspace/body/timeline/transcript/item/#1/tool"
+        assert h.find("$where/header/show").is_none()
+        assert h.model.connection.timeline.groups[0].label == "1 view · 1 MCP"
+        // Harness.speak uses an ASCII-only debug transcript. Verify the
+        // actual UTF-8 bytes that the window publishes to accessibility.
+        let nodes: Vec<ui.engine.A11yNode> = []
+        let removed: Vec<u64> = []
+        let bytes: Vec<u8> = []
+        let _ = h.scene.a11y.pack_full(mut nodes,mut removed,mut bytes)
+        let id_bits = hero.scene.id("surface/workspace/body/timeline/transcript/group/#0/trigger").bits
+        let .Some(idx) = nodes.find_index { node => node.id == id_bits } else { assert false; return }
+        let begin = nodes[idx].label_at.to_u64()
+        let end = begin + nodes[idx].label_len.to_u64()
+        assert std.text.from_utf8_slice(bytes[begin..end])? == "1 view · 1 MCP"
+        assert h.find("surface/workspace/body/timeline/transcript/group/#0/content/part/#1/plug").is_some()
+        let closed = std.perf.heap_allocs()
+        redraw_tool(mut h)
+        assert closed == std.perf.heap_allocs()
+        assert h.click("surface/workspace/body/timeline/transcript/group/#0/trigger")
+        h.redraw()
         assert h.speak("$where/header/show").contains("src/App.tsx:5-12")
         assert h.speak("$second/header/show").contains("workspace docs: search")
         assert h.find("$where/body").is_none()
@@ -44,4 +63,11 @@ test "native and web timelines expand the same declared command, preserve stream
         h.redraw()
         assert h.find(output).is_none() && h.model.connection.timeline.items[0].output("command_output") == "new output"
     }
+}
+
+test "group section glyphs distinguish plans, terminal actions and image-only reads" {
+    assert category_glyph(state.ActivityCount { category:.Plan }) == .ListChecks
+    assert category_glyph(state.ActivityCount { category:.Command }) == .Terminal
+    assert category_glyph(state.ActivityCount { category:.View, image:true }) == .Image
+    assert category_glyph(state.ActivityCount { category:.View, image:false }) == .Eye
 }
