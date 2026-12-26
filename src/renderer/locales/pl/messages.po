@@ -10321,8 +10321,8 @@ msgstr "Dołącza dzienniki sesji do oficjalnych żądań DeepSeek API. Domyśln
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "Uwzględnij serie, liczbę promptów i limity użycia."
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "Pokazuj swoje serie, liczbę promptów i limity użycia na pasku wiadomości."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

@@ -106,7 +106,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     section: "general",
     anchor: "general.newsLineActivity",
     title: msg`Activity highlights`,
-    description: msg`Include streaks, prompt counts, and usage limits.`,
+    description: msg`Include your streaks, prompt counts, and usage limits in the news line.`,
     keywords: "news insights stats streak prompts usage limits personal",
     conditional: true,
   },

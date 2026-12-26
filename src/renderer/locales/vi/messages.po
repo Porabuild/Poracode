@@ -10321,8 +10321,8 @@ msgstr "Đính kèm nhật ký phiên trong các yêu cầu DeepSeek API chính 
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "Bao gồm chuỗi ngày hoạt động, số lượng câu lệnh và giới hạn sử dụng."
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "Hiển thị chuỗi ngày, số prompt và giới hạn sử dụng của bạn trong dòng tin tức."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

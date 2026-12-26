@@ -10321,8 +10321,8 @@ msgstr "Прикладывать логи сессии к официальным
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "Включать серии, число запросов и лимиты использования."
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "Показывать ваши серии, число запросов и лимиты использования в строке новостей."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

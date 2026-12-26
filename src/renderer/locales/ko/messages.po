@@ -10321,8 +10321,8 @@ msgstr "공식 DeepSeek API 요청에 세션 로그를 포함합니다. DeepSeek
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "연속 사용 기록, 프롬프트 수, 사용량 제한을 포함합니다."
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "연속 기록, 프롬프트 수, 사용량 한도를 뉴스 라인에 표시합니다."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

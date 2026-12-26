@@ -10321,8 +10321,8 @@ msgstr "Sitzungsprotokolle bei offiziellen DeepSeek-API-Anfragen mitsenden. In D
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "Serien, Prompt-Zahlen und Nutzungslimits einbeziehen."
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "Ihre Serien, Prompt-Anzahlen und Nutzungslimits in der Neuigkeitenzeile anzeigen."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

@@ -10321,8 +10321,8 @@ msgstr "Inclut les journaux de session dans les requêtes officielles de l’API
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "Inclure les séries, le nombre de prompts et les limites d'utilisation."
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "Inclure vos séries, nombres de prompts et limites d'utilisation dans la ligne d'actualités."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

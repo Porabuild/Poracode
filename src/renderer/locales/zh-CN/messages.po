@@ -10321,8 +10321,8 @@ msgstr "在官方 DeepSeek API 请求中附带会话日志。DeepSeek Harness �
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "包含连续使用天数、提示词数量和用量限制。"
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "在新闻栏中显示你的连续记录、提示数量和用量限制。"
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

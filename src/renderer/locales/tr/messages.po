@@ -10321,8 +10321,8 @@ msgstr "Resmi DeepSeek API isteklerine oturum günlüklerini ekler. DeepSeek Har
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "Serileri, istem sayılarını ve kullanım sınırlarını dahil et."
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "Serilerinizi, istem sayılarınızı ve kullanım sınırlarınızı haber satırında gösterin."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

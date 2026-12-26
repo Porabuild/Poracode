@@ -216,7 +216,11 @@ export function GeneralSettings() {
             <SettingRow
               anchorId="general.newsLineActivity"
               title={t`Activity highlights`}
-              description={<Trans>Include streaks, prompt counts, and usage limits.</Trans>}
+              description={
+                <Trans>
+                  Include your streaks, prompt counts, and usage limits in the news line.
+                </Trans>
+              }
             >
               <ToggleSwitch
                 aria-label={t`Activity highlights`}

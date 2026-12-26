@@ -117,14 +117,25 @@ export function applyAppearancePreferences(root: HTMLElement, prefs: AppearanceP
     );
   }
 
-  // Typography
+  // Typography: set Tailwind's `--font-sans`/`--font-mono` only when the user
+  // overrides the default so default diagram/code cell metrics stay untouched.
   const uiFont = resolveUiFontStack(prefs.uiFontFamily);
-  if (uiFont) root.style.setProperty("--poracode-font-sans", uiFont);
-  else root.style.removeProperty("--poracode-font-sans");
+  if (uiFont) {
+    root.style.setProperty("--poracode-font-sans", uiFont);
+    root.style.setProperty("--font-sans", uiFont);
+  } else {
+    root.style.removeProperty("--poracode-font-sans");
+    root.style.removeProperty("--font-sans");
+  }
 
   const codeFont = resolveCodeFontStack(prefs.codeFontFamily);
-  if (codeFont) root.style.setProperty("--poracode-font-mono", codeFont);
-  else root.style.removeProperty("--poracode-font-mono");
+  if (codeFont) {
+    root.style.setProperty("--poracode-font-mono", codeFont);
+    root.style.setProperty("--font-mono", codeFont);
+  } else {
+    root.style.removeProperty("--poracode-font-mono");
+    root.style.removeProperty("--font-mono");
+  }
 
   // Code word wrap
   if (prefs.codeWordWrap) root.dataset.codeWordWrap = "on";

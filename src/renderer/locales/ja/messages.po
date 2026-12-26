@@ -10320,8 +10320,8 @@ msgstr "公式 DeepSeek API リクエストにセッションログを含めま�
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "連続利用日数、プロンプト数、使用制限を含めます。"
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "連続記録、プロンプト数、使用量の上限をニュースラインに表示します。"
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

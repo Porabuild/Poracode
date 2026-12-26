@@ -17,25 +17,6 @@
 :root {
   --poracode-modal-radius: 0.7rem;
   --content-surface-radius: 8px;
-  --font-sans: var(
-    --poracode-font-sans,
-    "Geist",
-    "Inter",
-    "Segoe UI Variable",
-    "Segoe UI",
-    system-ui,
-    sans-serif
-  );
-  --font-mono: var(
-    --poracode-font-mono,
-    "Geist Mono",
-    ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    Monaco,
-    Consolas,
-    monospace
-  );
 }
 
 @layer components {
@@ -2467,7 +2448,15 @@ body,
 }
 
 body {
-  font-family: var(--font-sans);
+  font-family: var(
+    --poracode-font-sans,
+    "Geist",
+    "Inter",
+    "Segoe UI Variable",
+    "Segoe UI",
+    system-ui,
+    sans-serif
+  );
   background: var(--background);
   color: var(--foreground);
   overflow: hidden;
@@ -8260,7 +8249,7 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
 }
 
 .poracode-markdown-preview code {
-  font-family: var(--font-mono, "Geist Mono", "Cascadia Code", "Consolas", monospace);
+  font-family: var(--poracode-font-mono, "Cascadia Code", "Consolas", monospace);
   font-size: 0.85em;
   padding: 0.15em 0.35em;
   border-radius: 0.25rem;

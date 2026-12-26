@@ -10321,8 +10321,8 @@ msgstr "Incluye registros de sesión en las solicitudes oficiales de la API de D
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "Incluir rachas, recuentos de prompts y límites de uso."
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "Incluye tus rachas, cantidad de prompts y límites de uso en la línea de novedades."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

@@ -10321,8 +10321,8 @@ msgstr "Include session logs with official DeepSeek API requests. Enabled by def
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "Include streaks, prompt counts, and usage limits."
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "Include your streaks, prompt counts, and usage limits in the news line."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

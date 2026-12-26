@@ -31,7 +31,9 @@ describe("applyAppearancePreferences", () => {
     expect(root.dataset.uiDensity).toBe("compact");
     expect(root.style.getPropertyValue("--hairline-soft")).toContain("6%");
     expect(root.style.getPropertyValue("--poracode-font-sans")).toContain('"Inter"');
+    expect(root.style.getPropertyValue("--font-sans")).toContain('"Inter"');
     expect(root.style.getPropertyValue("--poracode-font-mono")).toContain('"JetBrains Mono"');
+    expect(root.style.getPropertyValue("--font-mono")).toContain('"JetBrains Mono"');
     expect(root.dataset.codeWordWrap).toBe("on");
 
     applyAppearancePreferences(root, {
@@ -47,7 +49,9 @@ describe("applyAppearancePreferences", () => {
     expect(root.dataset.uiDensity).toBeUndefined();
     expect(root.style.getPropertyValue("--hairline-soft")).toBe("");
     expect(root.style.getPropertyValue("--poracode-font-sans")).toBe("");
+    expect(root.style.getPropertyValue("--font-sans")).toBe("");
     expect(root.style.getPropertyValue("--poracode-font-mono")).toBe("");
+    expect(root.style.getPropertyValue("--font-mono")).toBe("");
     expect(root.dataset.codeWordWrap).toBeUndefined();
   });
 

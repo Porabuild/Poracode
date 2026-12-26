@@ -10321,8 +10321,8 @@ msgstr "Додавати журнали сесії до офіційних за�
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "Включати серії днів, кількість запитів і ліміти використання."
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "Показувати ваші серії, кількість запитів і ліміти використання в рядку новин."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."

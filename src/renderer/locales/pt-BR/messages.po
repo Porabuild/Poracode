@@ -10321,8 +10321,8 @@ msgstr "Inclui logs de sessão nas solicitações oficiais da API DeepSeek. Ativ
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include streaks, prompt counts, and usage limits."
-msgstr "Incluir sequências, contagem de prompts e limites de uso."
+msgid "Include your streaks, prompt counts, and usage limits in the news line."
+msgstr "Inclua suas sequências, contagens de prompts e limites de uso na linha de novidades."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."
