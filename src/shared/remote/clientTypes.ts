@@ -255,6 +255,9 @@ export const THREAD_START_REMOTE_REQUEST_TIMEOUT_MS = 10 * 60_000;
 /** Worktree requests can wait behind another repository mutation before checkout. */
 export const WORKTREE_ADD_REMOTE_REQUEST_TIMEOUT_MS = 11 * 60_000;
 
+/** The host allows ten minutes each for the checkout and its submodules. */
+export const CLONE_REMOTE_REQUEST_TIMEOUT_MS = 21 * 60_000;
+
 /** A first connection downloads and installs the server on the SSH machine. */
 export const ENVIRONMENT_CONNECT_REMOTE_REQUEST_TIMEOUT_MS = 10 * 60_000;
 

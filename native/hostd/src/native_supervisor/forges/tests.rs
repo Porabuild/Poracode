@@ -554,7 +554,7 @@ fn a_clone_uses_the_account_that_listed_the_repository() {
     let (service, runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
     service
         .clone_github(
-            &wsl_project(),
+            &json!({"kind": "posix", "path": "/home/me"}),
             &json!({ "host": "github.com", "login": "work" }),
             "acme/app",
             "app",
@@ -568,7 +568,48 @@ fn a_clone_uses_the_account_that_listed_the_repository() {
             .env
             .contains(&("GH_TOKEN".to_owned(), "work-token".to_owned()))
     );
+    assert!(matches!(place, Place::Host(_)));
+}
+
+#[test]
+fn wsl_clone_uses_the_selected_account_over_https_without_an_ssh_prompt() {
+    let (service, runtime, _dir) = fake(|_, invocation| match invocation.program.as_str() {
+        "git" => ok(""),
+        _ => two_accounts(invocation),
+    });
+    let clone = |repo| service.clone_github(&wsl_project(), &account("work"), repo, "/home/me/app");
+    for invalid in ["acme/../app", "acme/app?x", "https://other.test/acme/app"] {
+        assert!(clone(invalid).is_err());
+    }
+    assert!(runtime.calls.lock().unwrap().is_empty());
+    clone("acme/app").unwrap();
+    let calls = runtime.calls.lock().unwrap();
+    let (place, clone) = calls.last().unwrap();
     assert!(matches!(place, Place::Wsl { .. }));
+    assert_eq!(clone.program, "git");
+    assert_eq!(
+        clone.args,
+        [
+            "-c",
+            "credential.https://github.com.helper=",
+            "-c",
+            "credential.https://github.com.helper=!gh auth git-credential",
+            "clone",
+            "--",
+            "https://github.com/acme/app.git",
+            "/home/me/app",
+        ]
+    );
+    assert!(
+        clone
+            .env
+            .contains(&("GH_TOKEN".to_owned(), "work-token".to_owned()))
+    );
+    assert!(
+        clone
+            .env
+            .contains(&("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()))
+    );
 }
 
 #[test]

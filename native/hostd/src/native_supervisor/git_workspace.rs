@@ -143,6 +143,7 @@ const HANDLED_METHODS: &[&str] = &[
     "threadTransferGitHaves",
     "threadTransferExportGit",
     "threadTransferImportGit",
+    "resolveWslProjectParent",
     "cloneRepo",
     "relocateProject",
     "detectSetupScript",
@@ -704,6 +705,15 @@ impl GitWorkspaceService {
             "threadTransferGitHaves" => self.handle_thread_transfer_git_haves(payload),
             "threadTransferExportGit" => self.handle_thread_transfer_export_git(payload),
             "threadTransferImportGit" => self.handle_thread_transfer_import_git(payload),
+            "resolveWslProjectParent" => {
+                let distro = required_str(payload, "distro")?;
+                let saved = payload["saved"]
+                    .as_str()
+                    .and_then(super::wsl::parse_wsl_unc_path)
+                    .filter(|(name, _)| name.eq_ignore_ascii_case(distro));
+                let path = wsl_project_parent(distro, saved.as_ref().map(|(_, p)| p.as_str()))?;
+                Ok(json!(location_unc_path(distro, &path)))
+            }
             "cloneRepo" => self.clone_repo(payload, None),
             "relocateProject" => self.handle_relocate_project(payload),
             "detectSetupScript" => self.handle_detect_setup_script(payload),
@@ -973,7 +983,39 @@ pub(super) const DOWNLOAD_SUBMODULES: [&str; 6] = [
     "4",
 ];
 
+// A reinstalled distro can have the same name and a different user. Check
+// permissions as that user, without starting wsl.exe in the unverified folder.
+fn wsl_project_parent(distro: &str, preferred: Option<&str>) -> Result<String, String> {
+    super::wsl::validate_distro_name(distro)?;
+    let root = ProjectLocation::Wsl {
+        distro: distro.to_owned(),
+        linux_path: "/".to_owned(),
+        unc_path: location_unc_path(distro, "/"),
+        remote_server_id: None,
+    };
+    exec_shell_script(
+        &root,
+        r#"for dir in "$1" "$HOME"; do
+  case "$dir" in /*) ;; *) continue ;; esac
+  if [ -d "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ]; then
+    printf %s "$dir"
+    exit 0
+  fi
+done
+exit 1
+"#,
+        &[preferred.unwrap_or_default()],
+    )
+}
+
 fn cloned_location(parent: &ProjectLocation, name: &str) -> ProjectLocation {
+    if let ProjectLocation::Wsl { linux_path, .. } = parent {
+        return parent.with_worktree_path(&format!(
+            "{}/{}",
+            linux_path.trim_end_matches('/'),
+            name
+        ));
+    }
     parent.with_worktree_path(&resolve_cloned_project_path(parent, name))
 }
 
@@ -1012,6 +1054,19 @@ impl GitWorkspaceService {
             .and_then(Value::as_str)
             .ok_or_else(|| "source.kind is required".to_owned())?;
 
+        let checkout = cloned_location(&parent, &name);
+        let destination = if let ProjectLocation::Wsl {
+            distro, linux_path, ..
+        } = &parent
+        {
+            // wsl.exe can ignore a failed --cd and still run the command.
+            if wsl_project_parent(distro, Some(linux_path))? != *linux_path {
+                return Err("The selected WSL project folder is unavailable.".to_owned());
+            }
+            checkout.posix_path()
+        } else {
+            &name
+        };
         match kind {
             "url" => {
                 let url = source
@@ -1021,13 +1076,12 @@ impl GitWorkspaceService {
                     .ok_or_else(|| "source.url is required".to_owned())?;
                 exec_git_opts(
                     &parent,
-                    &["clone", "--", url, &name],
+                    &["clone", "--", url, destination],
                     &GitExecOptions {
                         timeout: GIT_CLONE_TIMEOUT,
                         ..GitExecOptions::default()
                     },
                 )?;
-                let checkout = cloned_location(&parent, &name);
                 if has_submodules(&checkout)
                     && let Err(error) = download_submodules(&checkout, &[])
                 {
@@ -1049,9 +1103,8 @@ impl GitWorkspaceService {
                     &payload["parentLocation"],
                     &source["account"],
                     name_with_owner,
-                    &name,
+                    destination,
                 )?;
-                let checkout = cloned_location(&parent, &name);
                 if has_submodules(&checkout)
                     && let Err(error) =
                         forges.download_github_submodules(&json!(checkout), &source["account"])

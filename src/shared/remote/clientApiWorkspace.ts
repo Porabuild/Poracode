@@ -28,7 +28,7 @@ import {
 import { RemoteClientMediaApi } from "./clientApiMedia";
 import { RemoteClientError } from "./clientErrors";
 import { parseResponse } from "./clientParse";
-import { endpointUrl, LONG_REMOTE_REQUEST_TIMEOUT_MS } from "./clientTypes";
+import { CLONE_REMOTE_REQUEST_TIMEOUT_MS, endpointUrl } from "./clientTypes";
 import {
   crossHostReadRelayRegistrationSchema,
   crossHostReadRelayRegistrationResponseSchema,
@@ -131,7 +131,7 @@ export abstract class RemoteClientWorkspaceApi extends RemoteClientMediaApi {
         method: "POST",
         ...(Object.keys(headers).length > 0 ? { mutation: true, headers } : {}),
         body: command,
-        ...(command.kind === "clone" ? { timeoutMs: LONG_REMOTE_REQUEST_TIMEOUT_MS } : {}),
+        ...(command.kind === "clone" ? { timeoutMs: CLONE_REMOTE_REQUEST_TIMEOUT_MS } : {}),
       }),
       "project command",
     );
