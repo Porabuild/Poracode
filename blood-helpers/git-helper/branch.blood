@@ -1,0 +1,118 @@
+namespace git_helper
+
+priv struct Branch { name: str, head: str, tracking: str, ahead: u64, behind: u64 }
+
+priv fn inherited(name: str, upstream: str, source: str) -> bool {
+    if name.is_empty() || upstream.is_empty() || upstream != source { return false }
+    let pos = upstream.find("/") ?? 0
+    pos > 0 && upstream[pos + 1..upstream.len()] != name
+}
+
+priv fn unset_tracking(repo: i64, name: str) -> bool needs { Git } {
+    let .Some(dir) = text(repo, COMMON_DIR, "") else { return false }
+    provide { std.mem.Arena } {
+        let file = std.ffi.CStr.from_str(childio.path(dir, "config")) catch { std.Malformed { .. } => return false }
+        for suffix in ["remote", "merge"] {
+            let key = std.ffi.CStr.from_str("branch.$name.$suffix") catch { std.Malformed { .. } => return false }
+            if Git.unset(file, key) != 0 { return false }
+        }
+        true
+    }
+}
+
+priv fn short_ref(name: str) -> str {
+    if name.starts_with("refs/heads/") { return name[11..name.len()].clone() }
+    if name.starts_with("refs/remotes/") { return name[13..name.len()].clone() }
+    name.clone()
+}
+
+priv fn branch_info(repo: i64) -> Option<Branch> needs { Git } {
+    let raw = text(repo, HEAD_NAME, "")?
+    let name = if raw.starts_with("refs/heads/") { short_ref(raw) } else { "(detached)" }
+    let head = text(repo, HEAD_ID, "") ?? "(initial)"
+    let remote = if name == "(detached)" { "" } else { text(repo, UPSTREAM, raw) ?? "" }
+    let tracking = short_ref(remote)
+    let source = config(repo, "branch.$name.poracodeSource") ?? ""
+    let distance = [0u64; 2]
+    if inherited(name, tracking, source) && unset_tracking(repo, name) {
+        tracking = ""
+    } else if !remote.is_empty() && head != "(initial)" {
+        provide { std.mem.Arena } {
+            let key = std.ffi.CStr.from_str(remote) catch { std.Malformed { .. } => return .None }
+            let rc = Git.distance(repo, key, mut distance)
+            if rc < 0 && rc != -3 { return .None }
+        }
+    }
+    .Some(Branch { name, head, tracking, ahead: distance[0], behind: distance[1] })
+}
+
+priv struct Setting { key: str, value: str, source: str, level: str, depth: str, explicit: bool }
+
+priv fn settings(repo: i64) -> Vec<Setting> needs { Git } fails { Refusal } {
+    if Git.config_start(repo) < 0 { fail .Fallback }
+    let buf = Vec.filled<u8>(65536, 0)
+    let list: Vec<Setting> = []
+    loop {
+        let n = Git.config_next(repo, mut buf.slice_mut(0, 65536))
+        if n == 0 { break }
+        if n < 0 { fail .Fallback }
+        let line = std.text.from_utf8_slice(buf[0..n.to_u64()]) catch { std.Malformed { .. } => fail .Fallback }
+        let parts = line.split("\0")
+        if parts.len() != 4 { fail .Fallback }
+        let info = parts[3].split(":")
+        if info.len() != 3 { fail .Fallback }
+        list.push(Setting { key: parts[0].clone(), value: parts[1].clone(), source: parts[2].clone(),
+            level: info[0].clone(), depth: info[1].clone(), explicit: info[2] == "1" })
+    }
+    list
+}
+
+priv fn urls(entries: Vec<Setting>, name: str, suffix: str) -> Vec<str> fails { Refusal } {
+    let key = "remote.$name.$suffix"
+    let values: Vec<str> = []
+    for item in entries {
+        if item.key == key {
+            if !item.explicit { fail .Fallback }
+            if item.value.is_empty() { values.clear() } else { values.push(item.value.clone()) }
+        }
+    }
+    values
+}
+
+priv fn remote_output(repo: i64, entries: Vec<Setting>) -> str needs { Git } fails { Refusal } {
+    let names: Vec<str> = []
+    for e in entries {
+        if !e.key.starts_with("remote.") || e.key.len() < 10 { continue }
+        let end = e.key.len()
+        while end > 7 && e.key.byte(end - 1) != 46 { end -= 1 }
+        if end <= 8 { continue }
+        let name = e.key[7..end - 1].clone()
+        if !names.contains(name) { names.push(name) }
+    }
+    names.sort()
+    let out = ""
+    for name in names {
+        let fetch: Vec<str> = []
+        let push: Vec<str> = []
+        let explicit = urls(entries, name, "pushurl")?
+        let targets = urls(entries, name, "url")?
+        for url in targets {
+            let .Some(rewritten) = text(repo, FETCH_URL, url) else { fail .Fallback }
+            fetch.push(rewritten)
+            if explicit.is_empty() && text(repo, PUSH_URL, url) is .Some(target) { push.push(target.clone()) }
+        }
+        for url in explicit {
+            let .Some(rewritten) = text(repo, FETCH_URL, url) else { fail .Fallback }
+            push.push(rewritten)
+        }
+        if fetch.is_empty() { out.push("$name\t\n") }
+        else {
+            out.push("$name\t${fetch[0]} (fetch)")
+            if config(repo, "remote.$name.partialclonefilter") is .Some(filter) { out.push(" [$filter]") }
+            out.push("\n")
+        }
+        if push.is_empty() { push = fetch }
+        for url in push { out.push("$name\t$url (push)\n") }
+    }
+    out
+}

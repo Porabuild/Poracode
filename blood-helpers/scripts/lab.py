@@ -43,9 +43,11 @@ def sources(helper, rust=False):
     if not rust and helper in ("relay-server", "execd", "mcp-relay"):
         folders.append("crypto")
     paths = [base / f for f in (["Cargo.lock", "Cargo.toml"] if rust else ["package.lock", "workspace.blood"])]
+    if not rust and helper in ("git-helper", "mcp-relay", "execd"):
+        folders.append("process")
     for folder in folders:
         paths.extend(p for p in (base / folder).rglob("*")
-                     if p.is_file() and p.suffix in {".rs", ".toml", ".c", ".h", ".blood", ".py"})
+                     if "vendor" not in p.parts and p.is_file() and p.suffix in {".rs", ".toml", ".c", ".h", ".blood", ".py"})
     if not rust:
         paths.extend(base / "scripts" / name for name in
                      ("lab.py", "hostd.py", "differential_verify.py", "build.py",
@@ -53,6 +55,8 @@ def sources(helper, rust=False):
         paths.append(base / "fuzz" / (helper + ".blood"))
         if helper != "credstore":
             paths.append(base / "scripts/rpc.py")
+        if helper == "git-helper":
+            paths.append(base / "scripts/git_deps.py")
         if helper == "relay-server":
             paths.extend(base / "scripts" / name for name in
                          ("ws.py", "relay_deadlines.py", "fixtures/relay_deadlines.rs", "fixtures/relay_deadlines.blood"))
@@ -88,9 +92,24 @@ def isolated(root):
                LOCALAPPDATA=str(home / "Local"), APPDATA=str(home / "Roaming"),
                PORACODE_BASE_DIR=str(root / "profile"), PORACODE_MOCK_AGENTS="1",
                PORACODE_TELEMETRY_ENABLED="0", DO_NOT_TRACK="1", GIT_CONFIG_NOSYSTEM="1",
-               GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0", LC_ALL="C", TZ="UTC",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0", GIT_CEILING_DIRECTORIES=str(root), LC_ALL="C", TZ="UTC",
                PORACODE_CREDSTORE_TEST_VAULT_DIR=str(root / "vault"))
     return env
+
+
+@contextlib.contextmanager
+def git_sandbox():
+    # A non-repo nested inside a checkout is part of that checkout for both
+    # Git and libgit2, including checkpoint reference updates. Keep the
+    # entire fixture outside the worktree and refuse any enclosing repo.
+    with tempfile.TemporaryDirectory(prefix="poracode-git-") as directory:
+        root = Path(directory).resolve()
+        require(not root.is_relative_to(ROOT.parent), "temporary repo would be in the checkout")
+        require(not any((p / ".git").exists() for p in (root, *root.parents)), "enclosing worktree")
+        env = isolated(root)
+        probe = sp.run(["git", "rev-parse", "--git-dir"], cwd=root, env=env, capture_output=True, timeout=5)
+        require(probe.returncode != 0, "disposable location resolves to a repository")
+        yield root, env
 
 
 @contextlib.contextmanager

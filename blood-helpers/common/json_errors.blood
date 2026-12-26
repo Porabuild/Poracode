@@ -1,9 +1,39 @@
-namespace usage_scanner
+namespace wire
+
+pub struct Problem { pub message: str, pub offset: u64 }
+
+pub fn quoted(s: str) -> str {
+    let tick = "\u{60}"
+    "$tick$s$tick"
+}
+
+priv fn json_space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
+
+pub fn token_at(bytes: [u8], offset: u64) -> u64 {
+    let pos = offset
+    while pos < bytes.len() && json_space(bytes[pos]) { pos += 1 }
+    pos
+}
+
+pub fn previous_token(bytes: [u8], offset: u64) -> u64 {
+    let pos = std.num.min(bytes.len(), offset)
+    while pos > 0 && json_space(bytes[pos - 1]) { pos -= 1 }
+    pos
+}
+
+pub fn describe(bytes: [u8], p: Problem) -> str {
+    let row: u64 = 1
+    let col: u64 = 0
+    for i in 0..std.num.min(p.offset, bytes.len()) {
+        if bytes[i] == 10 { row += 1; col = 0 } else { col += 1 }
+    }
+    "${p.message} at line $row column $col"
+}
 
 // Only used when the pull reader rejects input. Rust reports the first
 // offending byte (or the final byte consumed at EOF), while Blood can report
 // the beginning of the token. Preserve the reference's byte columns.
-priv fn problem(text: str, i: u64) -> Problem { Problem { message: text.clone(), offset: i } }
+pub fn problem(text: str, i: u64) -> Problem { Problem { message: text.clone(), offset: i } }
 
 priv fn escape_code(bytes: [u8], mut i: u64) -> u64 fails { Problem } {
     let code: u64 = 0
@@ -62,7 +92,7 @@ priv fn eat_digits(bytes: [u8], mut i: u64) fails { Problem } {
     }
 }
 
-priv fn range_end(raw: [u8], end: u64) -> u64 {
+pub fn range_end(raw: [u8], end: u64) -> u64 {
     let pos = std.bytes.find_byte2(raw, 0, raw.len(), 69, 101)
     if pos == raw.len() { return end }
     let power: u64 = 0
@@ -138,7 +168,7 @@ priv fn check_json(bytes: [u8], mut i: u64, depth: u64) fails { Problem } {
     }
 }
 
-priv fn syntax(bytes: [u8], bad: std.json.Bad) -> Problem {
+pub fn syntax(bytes: [u8], bad: std.json.Bad) -> Problem {
     let pos: u64 = 0
     check_json(bytes, mut pos, 0) catch { e => return e }
     problem("expected value", bad.at + 1)

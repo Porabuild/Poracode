@@ -52,6 +52,9 @@ def main():
     parser.add_argument("helpers", nargs="*")
     args = parser.parse_args()
     require(not any(p.is_symlink() for p in ROOT.rglob("*")), "symlink in Blood workspace")
+    if (ROOT / 'git-helper/package.blood').is_file():
+        from git_deps import prepare
+        prepare()
     BIN.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="poracode-compiler-") as directory:
         scratch = Path(directory).resolve()

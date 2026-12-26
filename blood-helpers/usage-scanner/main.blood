@@ -14,7 +14,7 @@ priv fn run() -> u8 needs { std.sys.Fs, std.sys.Random, std.sys.Env, std.sys.Pro
     let raw = std.sys.Stdio.read_all_bytes(8388608) catch {
         std.sys.IoError { .. } => return reject("request exceeds 8388608 bytes or could not be read")
     }
-    let req = decode_request(raw) catch { problem => return reject(message(raw, problem)) }
+    let req = decode_request(raw) catch { problem => return reject("invalid scan request: ${wire.describe(raw, problem)}") }
     let result = scan(req) catch { std.sys.IoError { .. } => return reject("could not read complete usage logs") }
     if wire.emit(result.encode()) == 0 { return 0 }
     reject("could not write response: Broken pipe (os error 32)")

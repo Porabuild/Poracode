@@ -345,116 +345,273 @@
     },
     "git-helper": {
       "modes": {
-        "--cached": [],
-        "--exclude-standard": [],
-        "--exec-v1": [],
-        "--hello": [],
-        "--others": [],
-        "--serve-v3": [],
-        "--stdin": [],
-        "--version": [],
-        "--watch-v3": []
+        "--hello": ["hello"],
+        "--serve-v3": ["batch", "hostd.git"],
+        "--watch-v3": ["watch-events"],
+        "--exec-v1": ["commands", "workflow"]
       },
-      "commands": {},
-      "errors": {},
-      "edges": {},
-      "platforms": {},
-      "internalFlags": {},
+      "commands": {
+        "exec": ["commands"],
+        "cancel": ["cancel"],
+        "ping": ["idle"],
+        "statusBatch": ["changes", "batch"],
+        "listTree": ["contained"],
+        "browseHostDirectory": ["browse", "truncate"],
+        "searchTree": ["search-ranking"],
+        "searchFiles": ["search-ranking"],
+        "invalidateSearch": ["invalidate-root", "invalidate-all", "inflight"],
+        "checkpoint": ["checkpoint-subtree", "checkpoint-update", "checkpoint-unborn"],
+        "watch": ["watch-events", "watch-path"],
+        "unwatch": ["watch-events"],
+        "ready": ["watch-events"],
+        "changed": ["watch-events"],
+        "unwatched": ["watch-events"],
+        "error": ["watch-json"]
+      },
+      "errors": {
+        "usage": ["usage"],
+        "Incompatible protocolVersion": ["serve-version", "watch-version"],
+        "Invalid request JSON": ["serve-json", "watch-json"],
+        "exec oversized line": ["long_lines"],
+        "serve oversized line": ["serve-limit"],
+        "invalid watch id": ["watch-id"],
+        "invalid watch path": ["watch-path"],
+        "unknown watch command or field": ["watch-unknown"],
+        "watch command too large": ["watch-limit"],
+        "invalid checkpoint inputs": ["bad-message", "bad-ref", "index-fallback"],
+        "missing fields": ["missing-fields"],
+        "ENOENT": ["commands"],
+        "ERR_INVALID_ARG_VALUE": ["commands"],
+        "ERR_CHILD_PROCESS_STDIO_MAXBUFFER": ["commands"],
+        "SIGTERM": ["cancel", "commands"],
+        "unsupported config": ["unsupported", "attributes", "intent", "env-fallback"],
+        "transient index corruption": ["corrupt-index"]
+      },
+      "edges": {
+        "git operations, diffs, renames, Unicode, branches and linked worktrees": [
+          "workflow",
+          "changes",
+          "hostd.git"
+        ],
+        "binary detection, untracked counts and eviction": [
+          "changes",
+          "cache-eviction",
+          "untracked-hidden"
+        ],
+        "submodule and unresolved merge": ["submodule", "conflict"],
+        "remote URL rewriting and repair": ["remotes", "inherited-upstream"],
+        "recursive config": ["hasconfig", "forbidden-remote", "recursion"],
+        "owner shutdown": ["hostd.git"],
+        "no outside traversal": ["contained", "links"],
+        "cache expiry and invalidation": ["cache-expiry", "invalidate-all", "inflight"],
+        "debounce, ignored changes, metadata and EOF": ["watch-events"],
+        "idle clock and retirement": ["idle"]
+      },
+      "platforms": {
+        "links": ["darwin", "linux"],
+        "inflight": ["darwin", "linux"]
+      },
+      "internalFlags": {
+        "--cached": "argument to git ls-files",
+        "--others": "argument to git ls-files",
+        "--exclude-standard": "argument to git ls-files",
+        "--stdin": "git hash-object fixture argument",
+        "--version": "git version fixture argument"
+      },
       "rustTests": {
-        "src/allocator.rs::trim_memory_runs_before_and_after_allocations": [],
-        "src/checkpoint.rs::stages_tracked_untracked_deleted_and_ignored_files_like_git_add_all": [],
-        "src/checkpoint.rs::falls_back_when_untracked_paths_have_content_attributes": [],
-        "src/checkpoint.rs::writes_an_unparented_commit_for_an_unborn_repository": [],
-        "src/checkpoint.rs::limits_staging_to_the_project_root_subtree": [],
-        "src/checkpoint.rs::updates_an_existing_checkpoint_ref_and_keeps_head": [],
-        "src/exec_server.rs::git_version_succeeds": [],
-        "src/exec_server.rs::git_stdin_is_plumbed_to_hash_object": [],
-        "src/exec_server.rs::nonzero_exit_captures_code_and_stderr": [],
-        "src/exec_server.rs::stdin_echo_round_trips_through_cat": [],
-        "src/exec_server.rs::nonzero_sh_exit_captures_stderr": [],
-        "src/exec_server.rs::stderr_preview_passes_short_stderr_through": [],
-        "src/exec_server.rs::stderr_preview_truncates_on_a_char_boundary": [],
-        "src/exec_server.rs::large_stderr_is_truncated_in_message_but_kept_in_field": [],
-        "src/exec_server.rs::env_values_are_applied_after_clearing": [],
-        "src/exec_server.rs::timeout_kills_sleeping_child": [],
-        "src/exec_server.rs::max_buffer_kills_chatty_child": [],
-        "src/exec_server.rs::cancel_kills_in_flight_child": [],
-        "src/exec_server.rs::nul_argument_is_rejected_like_node": [],
-        "src/exec_server.rs::streamed_oversized_request_keeps_its_id_and_serves_the_next_line": [],
-        "src/exec_server.rs::oversized_line_is_drained_and_reported_by_id": [],
-        "src/exec_server.rs::finished_exec_handles_are_pruned_while_live_ones_remain": [],
-        "src/git_exec.rs::splits_lines_across_chunk_boundaries_without_buffering_the_stream": [],
-        "src/git_exec.rs::keeps_valid_utf8_in_the_streamed_bytes": [],
-        "src/git_exec.rs::adopts_valid_utf8_without_copying_its_buffer": [],
-        "src/git_exec.rs::replaces_invalid_utf8_lossily": [],
-        "src/main.rs::request_worker_trim_wakes_worker_once_per_epoch_without_blocking_requests_or_close": [],
-        "src/main.rs::daemon_loop_holds_idle_exit_while_in_flight_until_guard_drops": [],
-        "src/parser.rs::inherited_start_point_upstream_matches_ts_rules": [],
-        "src/parser.rs::unquotes_octal_and_simple_escapes": [],
-        "src/parser.rs::parses_porcelain_headers_renames_conflicts_and_quotes": [],
-        "src/parser.rs::parses_diff_numstat_including_renames_and_binaries": [],
-        "src/parser.rs::prunes_phantom_rows_and_expands_untracked": [],
-        "src/search.rs::invalidation_fences_in_flight_builds": [],
-        "src/search.rs::folds_diacritics_and_combining_marks_identically_to_ts": [],
-        "src/search.rs::lowercases_the_whole_string_after_removing_marks": [],
-        "src/search.rs::scores_literal_ahead_of_abbreviation_and_reordered_terms": [],
-        "src/search.rs::glob_matcher_handles_double_star_and_wildcards": [],
-        "src/search.rs::bounded_file_search_matches_full_ranking": [],
-        "src/search.rs::unordered_file_index_preserves_search_and_empty_listing_order": [],
-        "src/search.rs::natural_comparator_sorts_numbers_numerically": [],
-        "src/search.rs::sweeps_expired_slots_without_a_lookup_hit": [],
-        "src/search.rs::periodic_search_cadence_sweeps_expired_slots": [],
-        "src/service/attributes.rs::detects_worktree_index_macro_and_shared_rules_without_scanning_ordinary_files": [],
-        "src/service/browse.rs::includes_hidden_entries_and_classifies_symlink_directories": [],
-        "src/service/browse.rs::rejects_files_and_caps_large_directories": [],
-        "src/service/browse.rs::drive_list_is_empty_on_non_windows": [],
-        "src/service/config.rs::hasconfig_looks_ahead_and_preserves_order_relative_paths_and_sources": [],
-        "src/service/config.rs::hasconfig_files_cannot_define_remote_urls_even_when_unmatched_or_indirect": [],
-        "src/service/config.rs::enforces_gits_ten_include_recursion_limit": [],
-        "src/service/config.rs::resolves_relative_gitdir_and_nested_onbranch_conditions": [],
-        "src/service/status.rs::diff_stats_only_builds_requested_paths": [],
-        "src/service/status.rs::unborn_repository_with_ssh_remote_is_native": [],
-        "src/service/tree.rs::lists_child_directories_and_visible_children": [],
-        "src/service/tree.rs::rejects_traversal_before_accessing_root": [],
-        "src/service.rs::status_worker_count_is_bounded_and_handles_empty_and_single_batches": [],
-        "src/service.rs::persistent_format_limits_require_fallback_but_corruption_remains_transient": [],
-        "src/untracked.rs::binary_detection_matches_ts_threshold": [],
-        "src/untracked.rs::line_counter_matches_ts_semantics": [],
-        "src/untracked.rs::capacity_eviction_resets_and_shrinks_cache": [],
-        "src/watch.rs::sustained_events_cannot_starve_a_scope": [],
-        "src/watch.rs::event_overflow_is_bounded_nonblocking_and_retains_watcher_failures": [],
-        "src/watch.rs::access_rescan_still_invalidates_both_scopes": [],
-        "src/watch.rs::preserves_noise_and_scope_filters": [],
-        "src/watch.rs::lossy_event_paths_keep_status_unknown": [],
-        "tests/allocator_init.rs::configure_process_libgit2_sets_allocator_purge_delay_and_bounds": [],
-        "tests/daemon_integration.rs::hello_handshake_reports_protocol_v5": [],
-        "tests/daemon_integration.rs::unknown_flag_and_protocol_mismatch_fail_closed": [],
-        "tests/daemon_integration.rs::previous_protocol_cannot_accept_list_tree": [],
-        "tests/daemon_integration.rs::lists_directories_without_git_and_refuses_traversal": [],
-        "tests/daemon_integration.rs::concurrent_tree_requests_keep_ids_and_child_presence_isolated": [],
-        "tests/daemon_integration.rs::contained_symlinks_and_root_replacement_are_resolved_on_each_listing": [],
-        "tests/daemon_integration.rs::native_status_succeeds_without_git_in_path": [],
-        "tests/daemon_integration.rs::walk_lists_symlinks_as_files_without_traversing_targets": [],
-        "tests/daemon_integration.rs::serves_parallel_worktree_batches_and_search_indexes": [],
-        "tests/daemon_integration.rs::invalidates_both_search_caches_by_root_and_globally": [],
-        "tests/daemon_integration.rs::checkpoint_writes_the_git_add_all_tree_without_git_subprocesses": [],
-        "tests/daemon_integration.rs::checkpoint_uses_the_fallback_identity_without_configured_git_identity": [],
-        "tests/daemon_integration.rs::idle_serve_v3_exits_when_idle_and_retires_cleanly": [],
-        "tests/daemon_integration.rs::idle_serve_v3_resets_deadline_on_activity_before_retiring": [],
-        "tests/daemon_integration.rs::idle_serve_v3_zero_setting_stays_resident_until_stdin_eof": [],
-        "tests/daemon_integration.rs::idle_serve_v3_completes_status_batch_before_retiring": [],
-        "tests/watch_integration.rs::keeps_file_notifications_for_ignored_writes_and_git_fresh_for_tracked_and_rule_changes": [],
-        "tests/watch_integration.rs::keeps_git_refresh_for_ignored_configuration_sources": [],
-        "tests/watch_integration.rs::reconciles_status_after_external_excludes_change": [],
-        "tests/watch_integration.rs::reconciles_status_after_default_global_ignore_changes": [],
-        "tests/watch_integration.rs::keeps_non_ascii_tracked_filenames_fresh": [],
-        "tests/watch_integration.rs::invalidates_after_windows_discards_os_notification_details": [],
-        "tests/watch_integration.rs::coalesces_real_changes_and_filters_noise_without_crossing_scopes": [],
-        "tests/watch_integration.rs::discovers_late_git_and_linked_worktree_metadata": [],
-        "tests/watch_integration.rs::replacement_and_eof_drop_pending_notifications_and_handles": [],
-        "tests/watch_integration.rs::removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage": [],
-        "tests/watch_integration.rs::rejects_previous_protocol_and_invalid_watch_paths": []
-      }
+        "src/allocator.rs::trim_memory_runs_before_and_after_allocations": ["cache-eviction"],
+        "src/checkpoint.rs::stages_tracked_untracked_deleted_and_ignored_files_like_git_add_all": [
+          "checkpoint-update"
+        ],
+        "src/checkpoint.rs::falls_back_when_untracked_paths_have_content_attributes": [
+          "attributes"
+        ],
+        "src/checkpoint.rs::writes_an_unparented_commit_for_an_unborn_repository": [
+          "checkpoint-unborn"
+        ],
+        "src/checkpoint.rs::limits_staging_to_the_project_root_subtree": ["checkpoint-subtree"],
+        "src/checkpoint.rs::updates_an_existing_checkpoint_ref_and_keeps_head": [
+          "checkpoint-update"
+        ],
+        "src/exec_server.rs::git_version_succeeds": ["commands"],
+        "src/exec_server.rs::git_stdin_is_plumbed_to_hash_object": ["commands"],
+        "src/exec_server.rs::nonzero_exit_captures_code_and_stderr": ["commands"],
+        "src/exec_server.rs::stdin_echo_round_trips_through_cat": ["commands"],
+        "src/exec_server.rs::nonzero_sh_exit_captures_stderr": ["commands"],
+        "src/exec_server.rs::stderr_preview_passes_short_stderr_through": ["commands"],
+        "src/exec_server.rs::stderr_preview_truncates_on_a_char_boundary": ["commands"],
+        "src/exec_server.rs::large_stderr_is_truncated_in_message_but_kept_in_field": ["commands"],
+        "src/exec_server.rs::env_values_are_applied_after_clearing": ["commands"],
+        "src/exec_server.rs::timeout_kills_sleeping_child": ["commands"],
+        "src/exec_server.rs::max_buffer_kills_chatty_child": ["commands"],
+        "src/exec_server.rs::cancel_kills_in_flight_child": ["cancel"],
+        "src/exec_server.rs::nul_argument_is_rejected_like_node": ["commands"],
+        "src/exec_server.rs::streamed_oversized_request_keeps_its_id_and_serves_the_next_line": [
+          "long_lines"
+        ],
+        "src/exec_server.rs::oversized_line_is_drained_and_reported_by_id": ["long_lines"],
+        "src/exec_server.rs::finished_exec_handles_are_pruned_while_live_ones_remain": ["cancel"],
+        "src/git_exec.rs::splits_lines_across_chunk_boundaries_without_buffering_the_stream": [
+          "long_lines"
+        ],
+        "src/git_exec.rs::keeps_valid_utf8_in_the_streamed_bytes": ["commands"],
+        "src/git_exec.rs::adopts_valid_utf8_without_copying_its_buffer": ["commands"],
+        "src/git_exec.rs::replaces_invalid_utf8_lossily": ["commands"],
+        "src/main.rs::request_worker_trim_wakes_worker_once_per_epoch_without_blocking_requests_or_close": [
+          "invalidate-all"
+        ],
+        "src/main.rs::daemon_loop_holds_idle_exit_while_in_flight_until_guard_drops": ["idle"],
+        "src/parser.rs::inherited_start_point_upstream_matches_ts_rules": ["inherited-upstream"],
+        "src/parser.rs::unquotes_octal_and_simple_escapes": ["changes"],
+        "src/parser.rs::parses_porcelain_headers_renames_conflicts_and_quotes": [
+          "changes",
+          "conflict"
+        ],
+        "src/parser.rs::parses_diff_numstat_including_renames_and_binaries": [
+          "changes",
+          "workflow"
+        ],
+        "src/parser.rs::prunes_phantom_rows_and_expands_untracked": ["changes"],
+        "src/search.rs::invalidation_fences_in_flight_builds": ["inflight"],
+        "src/search.rs::folds_diacritics_and_combining_marks_identically_to_ts": ["search-ranking"],
+        "src/search.rs::lowercases_the_whole_string_after_removing_marks": ["search-ranking"],
+        "src/search.rs::scores_literal_ahead_of_abbreviation_and_reordered_terms": [
+          "search-ranking"
+        ],
+        "src/search.rs::glob_matcher_handles_double_star_and_wildcards": ["search-ranking"],
+        "src/search.rs::bounded_file_search_matches_full_ranking": ["search-ranking"],
+        "src/search.rs::unordered_file_index_preserves_search_and_empty_listing_order": [
+          "search-ranking"
+        ],
+        "src/search.rs::natural_comparator_sorts_numbers_numerically": ["search-ranking"],
+        "src/search.rs::sweeps_expired_slots_without_a_lookup_hit": ["cache-expiry"],
+        "src/search.rs::periodic_search_cadence_sweeps_expired_slots": ["cache-expiry"],
+        "src/service/attributes.rs::detects_worktree_index_macro_and_shared_rules_without_scanning_ordinary_files": [
+          "attributes"
+        ],
+        "src/service/browse.rs::includes_hidden_entries_and_classifies_symlink_directories": [
+          "browse",
+          "links"
+        ],
+        "src/service/browse.rs::rejects_files_and_caps_large_directories": ["truncate", "browse"],
+        "src/service/browse.rs::drive_list_is_empty_on_non_windows": ["browse"],
+        "src/service/config.rs::hasconfig_looks_ahead_and_preserves_order_relative_paths_and_sources": [
+          "hasconfig"
+        ],
+        "src/service/config.rs::hasconfig_files_cannot_define_remote_urls_even_when_unmatched_or_indirect": [
+          "forbidden-remote"
+        ],
+        "src/service/config.rs::enforces_gits_ten_include_recursion_limit": ["recursion"],
+        "src/service/config.rs::resolves_relative_gitdir_and_nested_onbranch_conditions": [
+          "hasconfig"
+        ],
+        "src/service/status.rs::diff_stats_only_builds_requested_paths": ["conflict"],
+        "src/service/status.rs::unborn_repository_with_ssh_remote_is_native": ["batch"],
+        "src/service/tree.rs::lists_child_directories_and_visible_children": ["contained"],
+        "src/service/tree.rs::rejects_traversal_before_accessing_root": ["contained"],
+        "src/service.rs::status_worker_count_is_bounded_and_handles_empty_and_single_batches": [
+          "batch"
+        ],
+        "src/service.rs::persistent_format_limits_require_fallback_but_corruption_remains_transient": [
+          "corrupt-index",
+          "unsupported"
+        ],
+        "src/untracked.rs::binary_detection_matches_ts_threshold": ["changes"],
+        "src/untracked.rs::line_counter_matches_ts_semantics": ["changes"],
+        "src/untracked.rs::capacity_eviction_resets_and_shrinks_cache": ["cache-eviction"],
+        "src/watch.rs::sustained_events_cannot_starve_a_scope": ["watch-events"],
+        "src/watch.rs::event_overflow_is_bounded_nonblocking_and_retains_watcher_failures": [
+          "watch-events"
+        ],
+        "src/watch.rs::access_rescan_still_invalidates_both_scopes": ["watch-events"],
+        "src/watch.rs::preserves_noise_and_scope_filters": ["watch-events"],
+        "src/watch.rs::lossy_event_paths_keep_status_unknown": ["watch-events"],
+        "tests/allocator_init.rs::configure_process_libgit2_sets_allocator_purge_delay_and_bounds": [
+          "cache-eviction",
+          "batch"
+        ],
+        "tests/daemon_integration.rs::hello_handshake_reports_protocol_v5": ["hello"],
+        "tests/daemon_integration.rs::unknown_flag_and_protocol_mismatch_fail_closed": [
+          "usage",
+          "serve-version"
+        ],
+        "tests/daemon_integration.rs::previous_protocol_cannot_accept_list_tree": ["serve-version"],
+        "tests/daemon_integration.rs::lists_directories_without_git_and_refuses_traversal": [
+          "contained"
+        ],
+        "tests/daemon_integration.rs::concurrent_tree_requests_keep_ids_and_child_presence_isolated": [
+          "contained"
+        ],
+        "tests/daemon_integration.rs::contained_symlinks_and_root_replacement_are_resolved_on_each_listing": [
+          "links"
+        ],
+        "tests/daemon_integration.rs::native_status_succeeds_without_git_in_path": [
+          "batch",
+          "changes"
+        ],
+        "tests/daemon_integration.rs::walk_lists_symlinks_as_files_without_traversing_targets": [
+          "links",
+          "search-ranking"
+        ],
+        "tests/daemon_integration.rs::serves_parallel_worktree_batches_and_search_indexes": [
+          "batch",
+          "search-ranking"
+        ],
+        "tests/daemon_integration.rs::invalidates_both_search_caches_by_root_and_globally": [
+          "invalidate-root",
+          "invalidate-all"
+        ],
+        "tests/daemon_integration.rs::checkpoint_writes_the_git_add_all_tree_without_git_subprocesses": [
+          "checkpoint-update"
+        ],
+        "tests/daemon_integration.rs::checkpoint_uses_the_fallback_identity_without_configured_git_identity": [
+          "checkpoint-unborn"
+        ],
+        "tests/daemon_integration.rs::idle_serve_v3_exits_when_idle_and_retires_cleanly": ["idle"],
+        "tests/daemon_integration.rs::idle_serve_v3_resets_deadline_on_activity_before_retiring": [
+          "idle"
+        ],
+        "tests/daemon_integration.rs::idle_serve_v3_zero_setting_stays_resident_until_stdin_eof": [
+          "idle"
+        ],
+        "tests/daemon_integration.rs::idle_serve_v3_completes_status_batch_before_retiring": [
+          "idle",
+          "batch"
+        ],
+        "tests/watch_integration.rs::keeps_file_notifications_for_ignored_writes_and_git_fresh_for_tracked_and_rule_changes": [
+          "watch-events"
+        ],
+        "tests/watch_integration.rs::keeps_git_refresh_for_ignored_configuration_sources": [
+          "watch-events"
+        ],
+        "tests/watch_integration.rs::reconciles_status_after_external_excludes_change": [
+          "watch-events"
+        ],
+        "tests/watch_integration.rs::reconciles_status_after_default_global_ignore_changes": [
+          "watch-events"
+        ],
+        "tests/watch_integration.rs::keeps_non_ascii_tracked_filenames_fresh": ["watch-events"],
+        "tests/watch_integration.rs::invalidates_after_windows_discards_os_notification_details": [
+          "watch-events"
+        ],
+        "tests/watch_integration.rs::coalesces_real_changes_and_filters_noise_without_crossing_scopes": [
+          "watch-events"
+        ],
+        "tests/watch_integration.rs::discovers_late_git_and_linked_worktree_metadata": [
+          "watch-events"
+        ],
+        "tests/watch_integration.rs::replacement_and_eof_drop_pending_notifications_and_handles": [
+          "watch-events"
+        ],
+        "tests/watch_integration.rs::removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage": [
+          "watch-events"
+        ],
+        "tests/watch_integration.rs::rejects_previous_protocol_and_invalid_watch_paths": [
+          "watch-version",
+          "watch-path"
+        ]
+      },
+      "protocol": 6
     },
     "mcp-relay": {
       "modes": {

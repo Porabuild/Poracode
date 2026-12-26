@@ -1,0 +1,79 @@
+namespace childio
+
+pub extern service Input {
+    fn read(wait_ms: i32, mut buffer: [u8]) -> i64 = "pc_input"
+    fn end_group(pid: u32, signal_number: i32) -> i32 = "pc_end_group"
+}
+
+pub struct LineReader {
+    priv chunk: Vec<u8>,
+    priv at: u64,
+    priv end: u64,
+    priv raw: std.bytes.Bytes,
+    priv oversized: bool,
+    priv eof: bool
+}
+
+pub enum Read {
+    Line { bytes: std.bytes.Bytes, terminated: bool },
+    Large(std.bytes.Bytes),
+    Idle,
+    Eof,
+    Error
+}
+
+pub fn LineReader.new() -> LineReader {
+    LineReader { chunk: Vec.filled<u8>(65536, 0), at: 0, end: 0,
+        raw: std.bytes.Bytes.new(), oversized: false, eof: false }
+}
+
+// Drain an oversized line without losing the following request. Preserve a
+// bounded prefix for the protocol's request-id recovery path.
+pub fn LineReader.read(mut r: LineReader, max_bytes: u64, wait_ms: i32) -> Read needs { Input } {
+    let delay = wait_ms
+    loop {
+        if r.at >= r.end {
+            if r.eof { return .Eof }
+            let n = Input.read(delay, mut r.chunk.slice_mut(0, 65536))
+            if n == -2 { return .Idle }
+            if n < 0 { return .Error }
+            r.at = 0
+            r.end = n.to_u64()
+            r.eof = n == 0
+            if r.eof && r.raw.is_empty() && !r.oversized { return .Eof }
+            delay = 0
+        }
+        let next = std.bytes.find_byte(r.chunk, r.at, r.end, 10)
+        let count = next - r.at
+        if !r.oversized {
+            let room = max_bytes.saturating_sub(r.raw.len())
+            if count > room {
+                let keep = std.num.min(256, max_bytes)
+                if r.raw.len() > keep { r.raw.truncate(keep) }
+                r.raw.push_bytes(r.chunk[r.at..r.at + keep.saturating_sub(r.raw.len())])
+                r.oversized = true
+            } else { r.raw.push_bytes(r.chunk[r.at..next]) }
+        }
+        r.at = next + 1
+        if r.eof || next < r.end {
+            let bytes = std.mem.replace(mut r.raw, std.bytes.Bytes.new())
+            if r.oversized {
+                r.oversized = false
+                return .Large(bytes)
+            }
+            return .Line { bytes, terminated: !r.eof }
+        }
+    }
+}
+
+pub fn milliseconds() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000
+}
+
+pub fn path_flavor() -> std.path.PathFlavor {
+    if std.os.target() is .Windows { .Windows } else { .Posix }
+}
+
+pub fn path(base: str, child: str) -> str {
+    std.path.join_in(path_flavor(), base, child)
+}

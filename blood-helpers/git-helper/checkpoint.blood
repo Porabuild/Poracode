@@ -1,0 +1,123 @@
+namespace git_helper
+
+priv struct Identity { name: str, email: str }
+
+priv fn identity(role: str) -> Identity needs { std.sys.Env } {
+    let name = std.sys.Env.var_non_empty("GIT_${role}_NAME") ?? ""
+    let email = std.sys.Env.var_non_empty("GIT_${role}_EMAIL") ?? std.sys.Env.var_non_empty("EMAIL") ?? ""
+    Identity { name, email }
+}
+
+priv fn git_error(operation: str, rc: i32) -> Failure needs { Git } {
+    let code = flag(0, ERROR_CLASS, "")
+    let class = match code {
+        1 => "NoMemory", 2 => "Os", 3 => "Invalid", 4 => "Reference", 5 => "Zlib", 6 => "Repository",
+        7 => "Config", 8 => "Regex", 9 => "Odb", 10 => "Index", 11 => "Object", 12 => "Net",
+        13 => "Tag", 14 => "Tree", 15 => "Indexer", 16 => "Ssl", 17 => "Submodule",
+        18 => "Thread", 19 => "Stash", 20 => "Checkout", 21 => "FetchHead", 22 => "Merge",
+        24 => "Ssh", 25 => "Filter", 26 => "Revert", 27 => "Callback", _ => "None"
+    }
+    let kind = if rc == -3 { "NotFound" } else if rc == -4 { "Exists" } else if rc == -5 { "Ambiguous" }
+        else if rc == -6 { "Bufs" } else if rc == -12 { "InvalidSpec" } else if rc == -14 { "Locked" }
+        else if rc == -21 { "Invalid" } else { "GenericError" }
+    let reason = "$operation: ${error_text()}; class=$class ($code)"
+    if rc != -1 { reason.push("; code=$kind ($rc)") }
+    Failure { reason }
+}
+
+priv fn apply_identity(repo: i64, which: i32, identity: Identity) needs { Git } fails { Failure } {
+    let explicit = !identity.name.is_empty() && !identity.email.is_empty()
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(identity.name) catch { std.Malformed { .. } => fail Failure { reason: "invalid identity" } }
+        let address = std.ffi.CStr.from_str(identity.email) catch { std.Malformed { .. } => fail Failure { reason: "invalid identity" } }
+        let rc = Git.identity(repo, which, name, address)
+        if rc < 0 && !explicit {
+            rc = Git.identity(repo, which, c"Poracode", c"checkpoints@poracode.local")
+        }
+        if rc < 0 { fail Failure { reason: error_text() } }
+    }
+}
+
+priv fn project_spec(repo: i64, root: str) -> str needs { Git, std.sys.Fs } fails { Failure } {
+    let .Some(dir) = text(repo, WORKDIR, "") else { fail Failure { reason: "checkpoint requires a non-bare worktree" } }
+    let base = std.sys.Fs.resolve(dir) catch { std.sys.IoError { kind, .. } => fail Failure { reason: "resolve checkpoint worktree: ${os_error(kind)}" } }
+    let path = std.sys.Fs.resolve(root) catch { std.sys.IoError { kind, .. } => fail Failure { reason: "resolve checkpoint project root: ${os_error(kind)}" } }
+    if path == base { return "" }
+    if !std.path.is_under_in(childio.path_flavor(), path, base) {
+        fail Failure { reason: "checkpoint project root is outside the repository worktree" }
+    }
+    slash(std.path.relative_in(childio.path_flavor(), base, path))
+}
+
+priv fn deadline_check(limit: u64) needs { std.sys.Clock } fails { Failure } {
+    if childio.milliseconds() > limit { fail Failure { reason: "checkpoint timed out" } }
+}
+
+priv fn stage_snapshot(repo: i64, spec: str, deadline: u64) needs { Git, std.sys.Clock } fails { Failure } {
+    let count = provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(spec) catch { std.Malformed { .. } => fail Failure { reason: "invalid pathspec" } }
+        Git.diff(repo, 3, 0, path)
+    }
+    if count < 0 { fail git_error("diff checkpoint worktree", count.to_i32()) }
+    let paths = Vec.filled<u8>(65536, 0)
+    let kind = [0i32]
+    for i in 0..count.to_u64() {
+        deadline_check(deadline)?
+        let length = Git.delta(repo, i, mut kind, mut paths.slice_mut(0, 65536))
+        if length < 0 || length > 65536 { fail Failure { reason: "invalid checkpoint path" } }
+        if kind[0] == 0 || kind[0] == 6 { continue }
+        let remove = kind[0] == 2
+        let rc = Git.update(repo, i, as_bit(remove))
+        if rc < 0 {
+            let path = std.text.from_utf8_lossy(paths[0..length.to_u64()])
+            fail git_error(if remove { "unstage deleted $path" } else { "stage $path" }, rc)
+        }
+    }
+}
+
+priv fn checkpoint(req: Request, root: str, opts: Options) -> str
+    needs { Git, std.sys.Clock, std.sys.Fs } fails { Failure } {
+    if req.reference.is_empty() { fail Failure { reason: "checkpoint requires refName" } }
+    if req.message.is_empty() { fail Failure { reason: "checkpoint requires message" } }
+    let deadline = childio.milliseconds().saturating_add(std.num.max(req.timeout, 250))
+    if flag(0, VALID_REF, req.reference) != 1 {
+        fail Failure { reason: "invalid checkpoint ref name: ${std.json.encode(req.reference)}" }
+    }
+    if opts.inherited_config || opts.custom_index {
+        fail Failure { reason: "inherited Git configuration or index requires the TypeScript checkpoint path" }
+    }
+    let repo = open_repo(root)
+    if repo <= 0 { fail git_error("open checkpoint repository", repo.to_i32()) }
+    defer Git.close(repo)
+    let spec = project_spec(repo, root)?
+    if flag(repo, BOOLEAN, "core.sparsecheckout") == 1 {
+        fail Failure { reason: "sparse checkouts require the TypeScript checkpoint path" }
+    }
+    let count = Git.index(repo)
+    if count < 0 { fail git_error("read checkpoint index", count.to_i32()) }
+    if Git.intent(repo) != 0 { fail Failure { reason: "intent-to-add index entries require the TypeScript checkpoint path" } }
+    stage_snapshot(repo, spec, deadline)?
+    if !attributes(repo, opts) {
+        let what = if opts.attr_flags == -1 { "Alternate Git attribute sources require fallback" }
+            else { "Git content filters or working-tree encoding require fallback" }
+        fail Failure { reason: "checkpoint attributes require fallback: $what; class=Config (7); code=Invalid (-21)" }
+    }
+    deadline_check(deadline)?
+    if flag(repo, CONFLICTS, "") != 0 { fail Failure { reason: "unresolved index conflicts require the TypeScript checkpoint path" } }
+    let rc = Git.tree(repo)
+    if rc < 0 { fail git_error("write checkpoint tree", rc) }
+    apply_identity(repo, 0, opts.author)?
+    apply_identity(repo, 1, opts.committer)?
+    provide { std.mem.Arena } {
+        let message = std.ffi.CStr.from_str(req.message) catch { std.Malformed { .. } => fail Failure { reason: "write checkpoint commit: data provided contains a nul byte" } }
+        let name = std.ffi.CStr.from_str(req.reference) catch { std.Malformed { .. } => fail Failure { reason: "invalid checkpoint ref name" } }
+        rc = Git.commit(repo, message)
+        if rc < 0 { fail git_error("write checkpoint commit", rc) }
+        rc = Git.reference(repo, name)
+        if rc < 0 { fail git_error("update checkpoint ref", rc) }
+    }
+    let w = reply_start(req.id, true)
+    w.field_str("commit", text(repo, COMMIT_ID, "") ?? "")
+    w.field_str("tree", text(repo, TREE_ID, "") ?? "")
+    finish(move w)
+}

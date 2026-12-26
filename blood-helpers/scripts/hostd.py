@@ -22,12 +22,14 @@ def get(ready, path):
 
 
 @contextlib.contextmanager
-def serve(root, env, slots, extra=()):
+def serve(root, env, slots, extra=(), *, owner_pids=None):
     argv = [executable(RUST, "hostd"), "--serve", "--root", root / "owner",
             "--host", "127.0.0.1", "--port", "0", "--exit-on-stdin-eof", *extra]
     for slot, path in slots.items():
         argv.extend(["--" + slot, path])
     with running(argv, root, env) as child:
+        if owner_pids is not None:
+            owner_pids.append(child.pid)
         first = line(child.stdout, timeout=45)
         if not first:
             raise RuntimeError(f"hostd startup failed: {child.stderr.read(1800)!r}")

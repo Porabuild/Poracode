@@ -1,0 +1,157 @@
+namespace git_helper
+
+priv struct Indexed {
+    path: str,
+    folded: str,
+    directory: bool,
+    name_at: u64,
+    folded_at: u64,
+    units: u64
+}
+
+priv fn name_at(path: str) -> u64 {
+    let slash = std.text.rfind(path, "/") catch { NotFound { .. } => return 0 }
+    slash + 1
+}
+
+priv fn indexed(path: str, directory: bool, tree: bool) -> Indexed {
+    let name = name_at(path)
+    let folded = if tree { fold(path) } else { lowercase(path) }
+    let at = name_at(folded)
+    Indexed { path: path.clone(), folded, directory, name_at: name, folded_at: at, units: utf16_len(path) }
+}
+
+priv fn match_text(text: str, term: str, units: u64) -> u64 {
+    if (try text.find(term)) is .Ok(pos) {
+        if term.len() == text.len() { return 240 }
+        if pos == 0 { return 200 }
+        let prev = std.text.decode_char(text, std.text.char_start_before(text, pos))
+        let base: u64 = if std.text.is_alphanumeric(prev.c) { 140 } else { 160 }
+        return base - std.num.min(30, utf16_len(text[0..pos]))
+    }
+    if units < 2 { return 0 }
+    let i: u64 = 0
+    let next: u64 = 0
+    let first = std.u64.MAX
+    for cp in term.chars() {
+        let found = false
+        while i < text.len() {
+            let c = std.text.decode_char(text, i)
+            i += c.len
+            let pos = next
+            next += if c.c >= 65536 { 2 } else { 1 }
+            if cp == c.c {
+                if first == std.u64.MAX { first = pos }
+                found = true
+                break
+            }
+        }
+        if !found { return 0 }
+    }
+    if first == std.u64.MAX { return 0 }
+    let gap = next - first - units
+    if gap > 32 { return 0 }
+    let base: u64 = if first == 0 { 70 } else { 60 }
+    base - std.num.min(first + gap, 40)
+}
+
+priv struct Query { tree: bool, raw: str, words: Vec<str>, lengths: Vec<u64>, filter: Option<str> }
+
+priv fn make_query(req: Request, tree: bool) -> Query {
+    let raw = if tree { fold(req.query.trim()) } else { lowercase(req.query) }
+    let words = std.text.split_whitespace(raw)
+    let lengths: Vec<u64> = []
+    for term in words { lengths.push(utf16_len(term)) }
+    Query { tree, raw, words, lengths, filter: req.entry_type.clone() }
+}
+
+priv fn score(e: Indexed, query: Query) -> f64 {
+    let path = e.folded
+    let name = path[e.folded_at..path.len()]
+    if !query.tree {
+        if name.starts_with(query.raw) { return 3.0 }
+        if name.contains(query.raw) { return 2.0 }
+        if path.contains(query.raw) { return 1.0 }
+        return 0.0
+    }
+    if (e.directory && query.filter == .Some("file")) ||
+        (!e.directory && query.filter == .Some("directory")) { return 0.0 }
+    let total: f64 = 0.0
+    for i in 0..query.words.len() {
+        let a = match_text(name, query.words[i], query.lengths[i]).to_f64()
+        let b = match_text(path, query.words[i], query.lengths[i]).to_f64() * 0.4
+        if a == 0.0 && b == 0.0 { return 0.0 }
+        total += std.num.max(a, b)
+    }
+    if name == query.raw { total += 200.0 }
+    else if name.starts_with(query.raw) { total += 60.0 }
+    total
+}
+
+@derive(Copy)
+priv struct Candidate { index: u64, score: f64 }
+
+priv fn compare(a: Candidate, b: Candidate, items: Vec<Indexed>, listing: bool) -> Ordering {
+    let x = items[a.index]
+    let y = items[b.index]
+    if !listing {
+        if a.score > b.score { return .Less }
+        if b.score > a.score { return .Greater }
+        if x.directory != y.directory { return if x.directory { .Greater } else { .Less } }
+        if x.units != y.units { return std.Ord.cmp(x.units, y.units) }
+    }
+    natural(x.path, y.path)
+}
+
+// A worst-first heap keeps ranking scratch proportional to the requested
+// result count even when every one of the 100k indexed paths matches.
+priv fn consider(mut heap: Vec<Candidate>, item: Candidate, items: Vec<Indexed>, limit: u64, list: bool) {
+    if heap.len() < limit {
+        let n = heap.len()
+        heap.push(item)
+        while n > 0 {
+            let parent = (n - 1) / 2
+            if !(compare(heap[n], heap[parent], items, list) is .Greater) { break }
+            heap.swap(n, parent)
+            n = parent
+        }
+        return
+    }
+    if limit == 0 || !(compare(item, heap[0], items, list) is .Less) { return }
+    heap[0] = item
+    let n: u64 = 0
+    while n * 2 + 1 < heap.len() {
+        let child = n * 2 + 1
+        if child + 1 < heap.len() && compare(heap[child + 1], heap[child], items, list) is .Greater {
+            child += 1
+        }
+        if !(compare(heap[n], heap[child], items, list) is .Less) { break }
+        heap.swap(n, child)
+        n = child
+    }
+}
+
+priv fn rank(req: Request, items: Vec<Indexed>, query: Query) -> str {
+    let list = !query.tree && query.raw.is_empty()
+    let selected: Vec<Candidate> = []
+    if req.limit > 0 && (list || !query.tree || !query.words.is_empty()) {
+        for i in 0..items.len() {
+            let value: f64 = if list { 1.0 } else { score(items[i], query) }
+            if value > 0.0 {
+                consider(mut selected, Candidate { index: i, score: value }, items, req.limit, list)
+            }
+        }
+        selected.sort_by { a, b => compare(a, b, items, list) }
+    }
+    let w = reply_start(req.id, true)
+    w.key(if query.tree { "treeEntries" } else { "fileEntries" })
+    w.begin_array()
+    for hit in selected {
+        let item = items[hit.index]
+        let children: Option<bool> = if query.tree && item.directory { .Some(true) } else { .None }
+        write_entry(mut w, item.path, item.path[item.name_at..item.path.len()], item.directory, children)
+    }
+    w.end_array()
+    if !query.tree { w.field_u64("totalIndexed", items.len()) }
+    finish(move w)
+}

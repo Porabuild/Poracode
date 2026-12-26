@@ -1,0 +1,52 @@
+namespace git_helper
+
+@derive(Copy)
+priv struct FileCount { size: u64, time: i64, lines: u64 }
+
+@budget(max_heap_allocs: 0)
+priv fn binary(data: [u8]) -> bool {
+    let n = std.num.min(data.len(), 8000)
+    let suspicious: u64 = 0
+    for i in 0..n {
+        let c = data[i]
+        if c == 0 { return true }
+        if c < 7 || (c > 13 && c < 32) { suspicious += 1 }
+    }
+    suspicious * 10 > n * 3
+}
+
+priv fn count_lines(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let data = std.bytes.Bytes.with_capacity(8192)
+    while data.len() < 8000 {
+        let wanted = 8192 - data.len()
+        if std.sys.Fs.read_some_max(fd, mut data, wanted)? == 0 { break }
+    }
+    if data.is_empty() || binary(data) { return 0 }
+    let count: u64 = 0
+    let tail: u64 = 0
+    loop {
+        count += std.bytes.count_byte(data, 10)
+        tail = if data.view_of()[data.len() - 1] == 10 { 0 } else { 1 }
+        data.clear()
+        if std.sys.Fs.read_some_max(fd, mut data, 65536)? == 0 { break }
+    }
+    count + tail
+}
+
+priv fn insertions(cache: std.sync.Mutex<Map<str, FileCount>>, dir: str, relative: str) -> u64 needs { std.sys.Fs } {
+    let path = childio.path(dir, relative)
+    let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return 0 }
+    if !(meta.kind is .File) || meta.len == 0 { return 0 }
+    let name = if std.os.target() is .Windows { std.text.ascii_lower_str(slash(dir)) } else { dir.clone() }
+    let key = "$name|$relative"
+    let old = cache.with { mut files => files.lookup(key) }
+    if old is .Some(entry) && entry.size == meta.len && entry.time == meta.modified.ns { return entry.lines }
+    let lines = count_lines(path) catch { std.sys.IoError { .. } => return 0 }
+    cache.with { mut files =>
+        if files.len() >= 4096 && !files.contains(key) { files = Map.new() }
+        files.insert_str_view(key, FileCount { size: meta.len, time: meta.modified.ns, lines })
+    }
+    lines
+}

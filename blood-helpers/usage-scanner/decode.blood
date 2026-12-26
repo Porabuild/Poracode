@@ -3,8 +3,6 @@ namespace usage_scanner
 // The wire accepts serde's map and positional struct encodings. Validate
 // members in encounter order, before checking for missing fields at the
 // closing delimiter. Unknown fields never reach the scan or its signature.
-priv struct Problem { message: str, offset: u64 }
-
 priv fn fields_of(kind: str) -> Vec<str> {
     match kind {
         "ScanRequest" => ["roots", "sinceMs", "nowMs", "previousSignature", "cachePath", "fieldSpec"],
@@ -34,62 +32,39 @@ priv fn kind_of(key: str) -> str {
     }
 }
 
-priv fn json_space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
-
-priv fn token_at(bytes: [u8], offset: u64) -> u64 {
-    let pos = offset
-    while pos < bytes.len() && json_space(bytes[pos]) { pos += 1 }
-    pos
-}
-
-priv fn previous_token(bytes: [u8], offset: u64) -> u64 {
-    let pos = std.num.min(bytes.len(), offset)
-    while pos > 0 && json_space(bytes[pos - 1]) { pos -= 1 }
-    pos
-}
-
-priv fn message(bytes: [u8], p: Problem) -> str {
-    let row: u64 = 1
-    let col: u64 = 0
-    for i in 0..std.num.min(p.offset, bytes.len()) {
-        if bytes[i] == 10 { row += 1; col = 0 } else { col += 1 }
-    }
-    "invalid scan request: ${p.message} at line $row column $col"
-}
-
-priv fn invalid_type(mut reader: std.json.Pull, bytes: [u8], expected: str) fails { std.json.Bad, Problem } {
-    let start = token_at(bytes, reader.offset())
+priv fn invalid_type(mut reader: std.json.Pull, bytes: [u8], expected: str) fails { std.json.Bad, wire.Problem } {
+    let start = wire.token_at(bytes, reader.offset())
     let kind = reader.peek_kind()?
     if (kind is .Null) || (kind is .Bool) {
         let literal = if kind is .Null { "null" } else if start < bytes.len() && bytes[start] == 116 { "true" } else { "false" }
         if start + literal.len() <= bytes.len() && std.bytes.find(bytes, start, start + literal.len(), literal) == start {
-            let shown = if kind is .Null { "null" } else { "boolean ${quoted(literal)}" }
-            fail problem("invalid type: $shown, expected $expected", start + literal.len())
+            let shown = if kind is .Null { "null" } else { "boolean ${wire.quoted(literal)}" }
+            fail wire.problem("invalid type: $shown, expected $expected", start + literal.len())
         }
     }
     let desc = match kind {
         .Object => "map",
         .Array => "sequence",
         .Null => { reader.read_null()?; "null" },
-        .Bool => "boolean ${quoted(std.json.encode(reader.read_bool()?))}",
+        .Bool => "boolean ${wire.quoted(std.json.encode(reader.read_bool()?))}",
         .Str => "string ${std.json.encode(reader.read_str()?)}",
         .Number => {
             let raw = reader.read_raw()?
             let text = std.text.from_utf8_slice(raw) ?? ""
             if !(std.num.parse_f64(text) ?? std.f64.INFINITY).is_finite() {
-                fail problem("number out of range", range_end(raw, start + raw.len()))
+                fail wire.problem("number out of range", wire.range_end(raw, start + raw.len()))
             }
-            if text == "-0" { "floating point ${quoted("-0.0")}" }
-            else if text.contains(".") || text.contains("e") || text.contains("E") { "floating point ${quoted(text)}" }
-            else { "integer ${quoted(text)}" }
+            if text == "-0" { "floating point ${wire.quoted("-0.0")}" }
+            else if text.contains(".") || text.contains("e") || text.contains("E") { "floating point ${wire.quoted(text)}" }
+            else { "integer ${wire.quoted(text)}" }
         }
     }
     let offset = if (kind is .Object) || (kind is .Array) { start } else { reader.offset() }
-    fail Problem { message: "invalid type: $desc, expected $expected", offset }
+    fail wire.Problem { message: "invalid type: $desc, expected $expected", offset }
 }
 
 priv fn read_member(mut reader: std.json.Pull, bytes: [u8], mut w: std.json.Writer, name: str)
-    fails { std.json.Bad, Problem } {
+    fails { std.json.Bad, wire.Problem } {
     let shape = kind_of(name)
     let kind = reader.peek_kind()?
     if optional(name) && kind is .Null {
@@ -104,20 +79,20 @@ priv fn read_member(mut reader: std.json.Pull, bytes: [u8], mut w: std.json.Writ
             w.str(reader.read_str()?)
         },
         "i64" => {
-            let start = token_at(bytes, reader.offset())
+            let start = wire.token_at(bytes, reader.offset())
             if !(kind is .Number) { invalid_type(mut reader, bytes, shape)? }
             let number = reader.read_raw()?
             let text = std.text.from_utf8_slice(number) ?? ""
             if text == "-0" || text.contains(".") || text.contains("e") || text.contains("E") {
                 if !(std.num.parse_f64(text) ?? std.f64.INFINITY).is_finite() {
-                    fail problem("number out of range", range_end(number, start + number.len()))
+                    fail wire.problem("number out of range", wire.range_end(number, start + number.len()))
                 }
                 let shown = if text == "-0" { "-0.0" } else { text }
-                fail Problem { message: "invalid type: floating point ${quoted(shown)}, expected i64", offset: start + number.len() }
+                fail wire.Problem { message: "invalid type: floating point ${wire.quoted(shown)}, expected i64", offset: start + number.len() }
             }
             let n = std.num.parse_i64(text) catch {
-                std.Malformed { .. } | std.Overflow { .. } => fail Problem {
-                    message: "invalid value: integer ${quoted(text)}, expected i64", offset: start + number.len()
+                std.Malformed { .. } | std.Overflow { .. } => fail wire.Problem {
+                    message: "invalid value: integer ${wire.quoted(text)}, expected i64", offset: start + number.len()
                 }
             }
             w.i64(n)
@@ -137,7 +112,7 @@ priv fn read_member(mut reader: std.json.Pull, bytes: [u8], mut w: std.json.Writ
 }
 
 priv fn read_shape(mut reader: std.json.Pull, bytes: [u8], mut w: std.json.Writer, name: str)
-    fails { std.json.Bad, Problem } {
+    fails { std.json.Bad, wire.Problem } {
     let shape = fields_of(name)
     let seen: Set<str> = Set.new()
     let kind = reader.peek_kind()?
@@ -151,7 +126,7 @@ priv fn read_shape(mut reader: std.json.Pull, bytes: [u8], mut w: std.json.Write
     if array {
         reader.enter_array()?
         while reader.next_elem_kind()?.is_some() {
-            if count == shape.len() { fail Problem { message: "trailing characters", offset: reader.offset() + 1 } }
+            if count == shape.len() { fail wire.Problem { message: "trailing characters", offset: reader.offset() + 1 } }
             w.key(shape[count])
             let _ = seen.insert(shape[count].clone())
             read_member(mut reader, bytes, mut w, shape[count])?
@@ -165,9 +140,9 @@ priv fn read_shape(mut reader: std.json.Pull, bytes: [u8], mut w: std.json.Write
             let key = std.text.from_utf8_slice(raw) ?? ""
             if !shape.contains(key) { reader.skip_value()?; continue }
             if !seen.insert(key.clone()) {
-                let pos = previous_token(bytes, reader.offset())
-                let end = if pos > 0 && bytes[pos - 1] == 58 { previous_token(bytes, pos - 1) } else { pos }
-                fail Problem { message: "duplicate field ${quoted(key)}", offset: end }
+                let pos = wire.previous_token(bytes, reader.offset())
+                let end = if pos > 0 && bytes[pos - 1] == 58 { wire.previous_token(bytes, pos - 1) } else { pos }
+                fail wire.Problem { message: "duplicate field ${wire.quoted(key)}", offset: end }
             }
             w.key(key)
             read_member(mut reader, bytes, mut w, key)?
@@ -177,23 +152,23 @@ priv fn read_shape(mut reader: std.json.Pull, bytes: [u8], mut w: std.json.Write
         let key = shape[i]
         if seen.contains(key) || optional(key) || key == "dedupKeyFields" { continue }
         let reason = if array { "invalid length $i, expected struct $name with ${shape.len()} elements" }
-            else { "missing field ${quoted(key)}" }
-        fail Problem { message: reason, offset: reader.offset() }
+            else { "missing field ${wire.quoted(key)}" }
+        fail wire.Problem { message: reason, offset: reader.offset() }
     }
     w.end_object()
 }
 
-priv fn decode_request(bytes: [u8]) -> Request fails { Problem } {
+priv fn decode_request(bytes: [u8]) -> Request fails { wire.Problem } {
     let reader = std.json.Pull.with_surrogates(bytes, .Reject)
     let w = std.json.Writer.new()
     read_shape(mut reader, bytes, mut w, "ScanRequest") catch {
-        std.json.Bad { at, expected, found, .. } => fail syntax(bytes, std.json.Bad { at, expected, found }),
+        std.json.Bad { at, expected, found, .. } => fail wire.syntax(bytes, std.json.Bad { at, expected, found }),
         _ => ?
     }
     if !reader.at_end() {
-        fail Problem { message: "trailing characters", offset: token_at(bytes, reader.offset()) + 1 }
+        fail wire.Problem { message: "trailing characters", offset: wire.token_at(bytes, reader.offset()) + 1 }
     }
     let raw = std.json.Writer.finish(move w)
-    let doc = std.json.Doc.parse(raw) catch { bad => fail syntax(bytes, bad) }
-    parse_request(doc.root()) catch { Invalid { reason } => fail Problem { message: reason, offset: reader.offset() } }
+    let doc = std.json.Doc.parse(raw) catch { bad => fail wire.syntax(bytes, bad) }
+    parse_request(doc.root()) catch { Invalid { reason } => fail wire.Problem { message: reason, offset: reader.offset() } }
 }

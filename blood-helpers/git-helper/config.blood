@@ -1,0 +1,146 @@
+namespace git_helper
+
+// libgit2's default configuration stack handles most repositories. Git's
+// hasconfig:remote.*.url test also depends on URLs later in the input, so it
+// needs two passes and a read-only in-memory configuration for this request.
+priv const URL_RULE: str = "hasconfig:remote.*.url:"
+
+priv struct Resolution {
+    home: str,
+    branch: str,
+    git_dir: str,
+    urls: Vec<str> = [],
+    output: str = ""
+}
+
+priv fn interpolate(value: str, home: str) -> str fails { Refusal } {
+    if value.starts_with("%(prefix)/") || value.contains("\0") { fail .Fallback }
+    if value.starts_with("~/") {
+        if home.is_empty() { fail .Fallback }
+        return childio.path(home, value[2..value.len()].clone())
+    }
+    value.clone()
+}
+
+priv fn path_glob(pattern: str, path: str) -> bool {
+    let parts: Vec<str> = []
+    for part in path.split("/") { if !part.is_empty() { parts.push(part.clone()) } }
+    glob_matches(glob(pattern), parts)
+}
+
+priv fn applies(rule: str, source: str, ctx: Resolution) -> bool needs { std.sys.Fs } fails { Refusal } {
+    if rule.starts_with(URL_RULE) {
+        let pattern = rule[URL_RULE.len()..rule.len()].clone()
+        for url in ctx.urls { if path_glob(pattern, url) { return true } }
+        return false
+    }
+    if rule.starts_with("onbranch:") {
+        let pattern = rule[9..rule.len()].clone()
+        if pattern.ends_with("/") { pattern.push("**") }
+        return !ctx.branch.is_empty() && path_glob(pattern, ctx.branch)
+    }
+    let ignore = rule.starts_with("gitdir/i:")
+    if !ignore && !rule.starts_with("gitdir:") { return false }
+    let start: u64 = if ignore { 9 } else { 7 }
+    let pattern = rule[start..rule.len()].clone()
+    if pattern.starts_with("./") {
+        let parent = std.path.parent_in(childio.path_flavor(), source) ?? ""
+        pattern = slash(childio.path(parent, pattern[2..pattern.len()].clone()))
+    } else {
+        pattern = slash(interpolate(pattern, ctx.home)?)
+        if !std.path.OsPath.from_str(pattern).is_absolute() { pattern = "**/$pattern" }
+    }
+    if pattern.ends_with("/") { pattern.push("**") }
+    for path in [slash(ctx.git_dir), canonical(ctx.git_dir) ?? ""] {
+        if path.is_empty() { continue }
+        if ignore && path_glob(std.text.ascii_lower_str(pattern), std.text.ascii_lower_str(path)) { return true }
+        if !ignore && path_glob(pattern, path) { return true }
+    }
+    false
+}
+
+priv fn config_quote(value: str) -> str {
+    value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\u{8}", "\\b")
+}
+
+priv fn serialize_config(mut output: str, item: Setting) fails { Refusal } {
+    let first = item.key.find(".") catch { NotFound { .. } => fail .Fallback }
+    let last = std.text.rfind(item.key, ".") ?? first
+    output.push("[${item.key[0..first]}")
+    if last > first {
+        let sub = config_quote(item.key[first + 1..last].clone())
+        output.push(" \"$sub\"")
+    }
+    output.push("]\n${item.key[last + 1..item.key.len()]}")
+    if item.explicit { output.push(" = \"${config_quote(item.value)}\"") }
+    output.push("\n")
+}
+
+priv fn resolve_file(mut ctx: Resolution, file: str, depth: u64, scan: bool, forbid: bool)
+    needs { Git, std.sys.Fs } fails { Refusal } {
+    if depth > 10 { fail .Fallback }
+    let data = std.sys.Fs.read_regular_bounded(file, 16777216) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        std.sys.IoError { .. } => fail .Fallback
+    }
+    let parser = Git.config_parse(data)
+    if parser <= 0 { fail .Fallback }
+    defer Git.close(parser)
+    let values = settings(parser)?
+    for entry in values {
+        if entry.key.starts_with("remote.") && entry.key.ends_with(".url") {
+            if forbid { fail .Fallback }
+            if scan { ctx.urls.push(entry.value.clone()) }
+        }
+        let conditional = entry.key.starts_with("includeif.") && entry.key.ends_with(".path") && entry.key.len() >= 15
+        if entry.key == "include.path" || conditional {
+            let rule = if conditional { entry.key[10..entry.key.len() - 5].clone() } else { "" }
+            let guarded = rule.starts_with(URL_RULE)
+            if !conditional || (scan && guarded) || applies(rule, file, ctx)? {
+                if !entry.explicit { fail .Fallback }
+                let location = interpolate(entry.value, ctx.home)?
+                let parent = std.path.parent_in(childio.path_flavor(), file) ?? ""
+                let child = childio.path(parent, location)
+                resolve_file(mut ctx, child, depth + 1, scan, forbid || guarded)?
+            }
+        } else if !scan { serialize_config(mut ctx.output, entry)? }
+    }
+}
+
+priv fn layout(values: Vec<Setting>) -> Map<str, str> {
+    let map: Map<str, str> = Map.new()
+    for entry in values {
+        let key = entry.key
+        if key == "core.bare" || key == "core.worktree" || key == "core.repositoryformatversion" ||
+            key.starts_with("extensions.") {
+            map.insert_str_view(key, "${entry.explicit}:${entry.value}")
+        }
+    }
+    map
+}
+
+priv fn resolved(repo: i64, opts: Options) -> Vec<Setting> needs { Git, std.sys.Fs } fails { Refusal } {
+    let current = settings(repo)?
+    let roots: Vec<(str, str)> = []
+    let expand = false
+    for entry in current {
+        if opts.global_override && entry.level == "3" { expand = true; continue }
+        if entry.key.starts_with("includeif.hasconfig:remote.*.url:") { expand = true }
+        if (entry.key == "include.path" || (entry.key.starts_with("includeif.") && entry.key.ends_with(".path"))) &&
+            entry.value.starts_with("%(prefix)/") { fail .Fallback }
+        if entry.depth == "0" && !entry.source.is_empty() {
+            let item = (entry.level.clone(), entry.source.clone())
+            if !roots.contains(item) { roots.push(item) }
+        }
+    }
+    if !expand { return current }
+    roots.sort_by { a, b => if a.0 != b.0 { std.text.cmp(a.0, b.0) } else { std.text.cmp(a.1, b.1) } }
+    let ctx = Resolution { home: opts.home.clone(), branch: short_ref(text(repo, HEAD_NAME, "") ?? ""),
+        git_dir: text(repo, GIT_DIR, "") ?? "" }
+    for entry in roots { resolve_file(mut ctx, entry.1, 0, true, false)? }
+    for entry in roots { resolve_file(mut ctx, entry.1, 0, false, false)? }
+    if Git.config_memory(repo, ctx.output) < 0 { fail .Fallback }
+    let result = settings(repo)?
+    if layout(current) != layout(result) { fail .Fallback }
+    result
+}

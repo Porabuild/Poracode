@@ -32,13 +32,8 @@ priv struct FileInfo {
 priv struct Invalid { reason: str }
 
 priv fn required(obj: std.json.DocNode, key: str) -> std.json.DocNode from { obj } fails { Invalid } {
-    let .Some(v) = obj.get(key) else { fail Invalid { reason: "missing field ${quoted(key)}" } }
+    let .Some(v) = obj.get(key) else { fail Invalid { reason: "missing field ${wire.quoted(key)}" } }
     v
-}
-
-priv fn quoted(s: str) -> str {
-    let tick = "\u{60}"
-    "$tick$s$tick"
 }
 
 priv fn require_str(obj: std.json.DocNode, key: str) -> str fails { Invalid } {

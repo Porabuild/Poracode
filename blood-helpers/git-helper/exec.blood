@@ -1,0 +1,338 @@
+namespace git_helper
+
+priv const EXEC_LIMIT: u64 = 16777216
+
+priv struct ExecResult {
+    id: u64,
+    message: Option<str> = .None,
+    name: str = "Error",
+    code: Option<str> = .None,
+    exit_code: Option<u64> = .None,
+    signal: Option<str> = .None,
+    killed: Option<bool> = .None,
+    output: str = "",
+    errors: str = ""
+}
+
+priv fn emit_exec(result: ExecResult) needs { std.sys.Stdio } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("id", result.id)
+    w.field_bool("ok", result.message.is_none())
+    if result.message is .Some(message) {
+        w.field_str("message", message)
+        w.field_str("name", result.name)
+    }
+    w.field_opt("code", result.code)
+    w.field_opt("code", result.exit_code)
+    w.field_opt("signal", result.signal)
+    w.field_opt("killed", result.killed)
+    w.field_str("stdout", result.output)
+    w.field_str("stderr", result.errors)
+    let _ = wire.emit(finish(move w))
+}
+
+priv fn exec_error(id: u64, message: str) needs { std.sys.Stdio } {
+    emit_exec(ExecResult { id, message: .Some(message.clone()) })
+}
+
+priv fn invalid_arg(e: Exec) -> Option<str> {
+    if e.command.contains("\0") { return .Some("command") }
+    for a in e.args { if a.contains("\0") { return .Some("args") } }
+    if e.cwd.contains("\0") { return .Some("cwd") }
+    for entry in e.env { if entry.contains("\0") { return .Some("env") } }
+    .None
+}
+
+priv fn os_error(kind: std.sys.IoKind) -> str {
+    if std.os.target() is .Windows {
+        return match kind {
+            .NotFound => "The system cannot find the file specified. (os error 2)",
+            .Denied => "Access is denied. (os error 5)",
+            .NotDir => "The directory name is invalid. (os error 267)",
+            _ => "The parameter is incorrect. (os error 87)"
+        }
+    }
+    match kind {
+        .NotFound => "No such file or directory (os error 2)",
+        .Denied => "Permission denied (os error 13)",
+        .NotDir => "Not a directory (os error 20)",
+        .IsDir => "Is a directory (os error 21)",
+        .Other { code: 8 } => "Exec format error (os error 8)",
+        _ => "Invalid argument (os error 22)"
+    }
+}
+
+priv fn spawn_failure(req: Exec, kind: std.sys.IoKind) needs { std.sys.Stdio } {
+    let missing = std.os.target() is .Windows && kind is .NotFound && !req.command.contains("/") && !req.command.contains("\\")
+    let result = ExecResult { id: req.id, message: .Some(if missing { "program not found" } else { os_error(kind) }), killed: .Some(false) }
+    match kind {
+        .NotFound => { result.code = .Some("ENOENT") },
+        .Denied => { result.code = .Some("EACCES") },
+        .Other { code } => { if code > 0 { result.exit_code = .Some(code.to_u64()) } },
+        .Invalid => { result.name = "TypeError"; result.code = .Some("ERR_INVALID_ARG_VALUE") },
+        _ => {}
+    }
+    emit_exec(result)
+}
+
+priv fn signal_name(n: u8) -> str {
+    match n {
+        1 => "SIGHUP", 2 => "SIGINT", 3 => "SIGQUIT", 6 => "SIGABRT", 9 => "SIGKILL",
+        15 => "SIGTERM", _ => "SIG$n"
+    }
+}
+
+priv fn display(e: Exec) -> str {
+    if e.args.is_empty() { e.command.clone() } else { "${e.command} ${std.text.join(e.args, " ")}" }
+}
+
+@derive(Copy, Eq)
+priv enum Stop { NoneYet, Cancelled, Timeout, Output, Errors, Io }
+
+priv struct JobState {
+    req: Exec,
+    started: u64,
+    reason: Stop = .NoneYet,
+    grace: u64 = 0,
+    sent: u64 = 0,
+    input_closed: bool = false,
+    out: std.bytes.Bytes = std.bytes.Bytes.new(),
+    err: std.bytes.Bytes = std.bytes.Bytes.new(),
+    out_done: bool = false,
+    err_done: bool = false,
+    status: Option<std.sys.Exit> = .None
+}
+
+priv linear struct Job {
+    child: std.sys.IoChild,
+    state: JobState
+}
+
+// POSIX spawnp can search the parent's PATH. The request instead provides a
+// complete environment, including the path used for command lookup.
+priv fn executable(req: Exec) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if req.command.contains("/") || std.os.target() is .Windows { return req.command.clone() }
+    let path = "/usr/bin:/bin"
+    for entry in req.env {
+        if entry.starts_with("PATH=") { path = entry[5..entry.len()].clone(); break }
+    }
+    let denied = false
+    for part in path.split(":") {
+        let dir = if part.is_empty() { "." } else { part.clone() }
+        let name = std.path.join(dir, req.command)
+        let actual = if std.path.is_abs(name) || req.cwd.is_empty() { name.clone() } else { std.path.join(req.cwd, name) }
+        let metadata = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(actual)) catch {
+            std.sys.IoError { kind: .Denied, .. } => { denied = true; continue },
+            std.sys.IoError { .. } => continue
+        }
+        if metadata.kind is .File && metadata.mode & 0o111 != 0 { return name }
+        denied = true
+    }
+    let kind: std.sys.IoKind = if denied { .Denied } else { .NotFound }
+    fail std.sys.IoError { kind, path: req.command.clone() }
+}
+
+priv fn open_job(move req: Exec) -> Option<Job> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    if invalid_arg(req) is .Some(name) {
+        emit_exec(ExecResult { id: req.id, name: "TypeError", code: .Some("ERR_INVALID_ARG_VALUE"),
+            message: .Some("The argument '$name' is invalid: ${req.command}") })
+        return .None
+    }
+    if req.command.is_empty() { spawn_failure(req, .NotFound); return .None }
+    let program = executable(req) catch { std.sys.IoError { kind, .. } => { spawn_failure(req, kind); return .None } }
+    let cmd = std.sys.command(program)
+    cmd.args = req.args.clone()
+    cmd.cwd = req.cwd.clone()
+    cmd.env = .Some(req.env.clone())
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture,
+        own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { kind, .. } => {
+        spawn_failure(req, kind)
+        return .None
+    } }
+    .Some(Job { child: move child, state: JobState { req: move req, started: childio.milliseconds() } })
+}
+
+priv fn unsent(data: [u8], pos: u64) -> [u8] from { data } { data[pos..data.len()] }
+
+priv fn write_input(mut j: Job) needs { std.sys.Process } {
+    if j.state.input_closed { return }
+    let n = j.state.req.input.len()
+    if j.state.sent < n {
+        let written = j.child.write_some(unsent(j.state.req.input, j.state.sent)) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return,
+            std.sys.IoError { .. } => 0
+        }
+        if written != 0 {
+            j.state.sent += written
+            if j.state.sent < n { return }
+        }
+    }
+    j.child.close_stdin()
+    j.state.input_closed = true
+}
+
+priv fn drain_side(mut j: Job, err: bool) -> bool {
+    if (err && j.state.err_done) || (!err && j.state.out_done) { return false }
+    let count = try {
+        if err { j.child.read_stderr_within(mut j.state.err, 0)? }
+        else { j.child.read_stdout_within(mut j.state.out, 0)? }
+    } catch {
+        std.sys.IoError { kind: .TimedOut | .WouldBlock, .. } => return false,
+        std.sys.IoError { .. } => 0
+    }
+    if count == 0 {
+        if err { j.state.err_done = true } else { j.state.out_done = true }
+        return false
+    }
+    let cap = j.state.req.max_bytes
+    let size = if err { j.state.err.len() } else { j.state.out.len() }
+    if size > cap {
+        if err { j.state.err.truncate(cap) } else { j.state.out.truncate(cap) }
+        if j.state.reason == .NoneYet { j.state.reason = if err { .Errors } else { .Output } }
+    }
+    true
+}
+
+priv fn advance(mut j: Job, now: u64, cancelled: bool) -> bool needs { std.sys.Process, childio.Input } {
+    write_input(mut j)
+    for i in 0..32 {
+        let more = drain_side(mut j, false)
+        if !drain_side(mut j, true) && !more { break }
+    }
+    if j.state.status.is_none() {
+        j.state.status = j.child.try_wait() catch {
+            std.sys.IoError { .. } => { j.state.reason = .Io; return true }
+        }
+    }
+    if j.state.reason == .NoneYet {
+        if cancelled { j.state.reason = .Cancelled }
+        else if j.state.status.is_none() && j.state.req.timeout > 0 &&
+            now.saturating_sub(j.state.started) >= j.state.req.timeout { j.state.reason = .Timeout }
+    }
+    if j.state.reason != .NoneYet {
+        if std.os.target() is .Windows { return true }
+        if j.state.grace == 0 {
+            j.state.grace = now + 250
+            if j.state.status.is_none() { let _ = childio.Input.end_group(j.child.pid(), 15) }
+        }
+        if now >= j.state.grace { return true }
+    }
+    j.state.status.is_some() && j.state.out_done && j.state.err_done
+}
+
+priv fn response(state: JobState) -> ExecResult {
+    let r = ExecResult { id: state.req.id, output: std.text.from_utf8_lossy(state.out),
+        errors: std.text.from_utf8_lossy(state.err) }
+    if state.reason != .NoneYet {
+        r.killed = .Some(true)
+        r.signal = .Some("SIGTERM")
+        if state.reason == .Output || state.reason == .Errors {
+            let stream = if state.reason == .Output { "stdout" } else { "stderr" }
+            r.message = .Some("$stream maxBuffer length exceeded")
+            r.code = .Some("ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
+        } else if state.reason == .Timeout {
+            r.message = .Some("Command timed out after ${state.req.timeout} ms: ${display(state.req)}")
+        } else { r.message = .Some("Command was killed by SIGTERM") }
+        return r
+    }
+    match state.status ?? std.sys.Exit.Unknown {
+        .Code { code } => {
+            if code != 0 {
+                let message = "Command failed: ${display(state.req)}"
+                if !r.errors.is_empty() {
+                    let end = r.errors.floor_char_boundary(std.num.min(4096, r.errors.len()))
+                    message.push("\n")
+                    message.push(r.errors[0..end])
+                    if end < r.errors.len() { message.push("... (truncated)") }
+                }
+                r.message = .Some(message)
+                r.exit_code = .Some(code.to_u64())
+            }
+        },
+        .Signal { number } => {
+            let signal = signal_name(number)
+            r.message = .Some("Command was killed by $signal")
+            r.signal = .Some(signal)
+            r.killed = .Some(true)
+        },
+        .Unknown => { r.message = .Some("Command failed: ${display(state.req)}") }
+    }
+    r
+}
+
+priv fn finish_job(move job: Job) needs { std.sys.Process, std.sys.Stdio } {
+    let Job { child, state } = move job
+    let result = response(state)
+    if state.status.is_none() || !state.out_done || !state.err_done {
+        std.sys.IoChild.abort(move child)
+    } else {
+        let _ = std.sys.IoChild.close_exit(move child) ?? std.sys.Exit.Unknown
+    }
+    emit_exec(result)
+}
+
+priv fn exec_line(bytes: [u8], mut jobs: Vec<Job>, mut live: Set<u64>, mut cancelled: Set<u64>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let start = wire.token_at(bytes, 0)
+    let end = wire.previous_token(bytes, bytes.len())
+    if start >= end { return }
+    let raw = bytes[start..end]
+    let req = parse_exec(raw) catch { Invalid { reason } => {
+        exec_error(id_prefix(raw), "Invalid request JSON: $reason")
+        return
+    } }
+    if req.action == "cancel" {
+        if live.contains(req.id) { let _ = cancelled.insert(req.id) }
+    } else if req.action == "exec" {
+        let id = req.id
+        let .Some(job) = open_job(move req) else { return }
+        let _ = live.insert(id)
+        jobs.push_linear(move job)
+    } else { exec_error(req.id, "Unknown request kind: ${req.action}") }
+}
+
+priv fn exec_loop() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, childio.Input } {
+    let reader = childio.LineReader.new()
+    let jobs = Vec.new_linear<Job>()
+    let next = Vec.new_linear<Job>()
+    let live: Set<u64> = Set.new()
+    let cancelled: Set<u64> = Set.new()
+    let eof = false
+    while !eof || jobs.len_linear() > 0 {
+        let delay: i32 = if jobs.len_linear() == 0 { -1 } else { 5 }
+        if eof { std.sys.Clock.sleep(std.time.millis(5)) }
+        else {
+            let event = reader.read(EXEC_LIMIT, delay)
+            match event {
+                .Line { bytes, terminated } => {
+                    if terminated && bytes.len() == EXEC_LIMIT { oversized(bytes) }
+                    else { exec_line(bytes, mut jobs, mut live, mut cancelled) }
+                },
+                .Large(bytes) => oversized(bytes),
+                .Eof | .Error => { eof = true },
+                .Idle => {}
+            }
+        }
+        let now = childio.milliseconds()
+        while jobs.len_linear() > 0 {
+            let job = jobs.pop_linear() catch { NotFound { .. } => break }
+            let id = job.state.req.id
+            if advance(mut job, now, cancelled.contains(id)) {
+                let _ = live.remove(id)
+                let _ = cancelled.remove(id)
+                finish_job(move job)
+            } else { next.push_linear(move job) }
+        }
+        std.mem.swap(mut jobs, mut next)
+    }
+    Vec.drain_with(move jobs) { move job => finish_job(move job) }
+    Vec.drain_with(move next) { move job => finish_job(move job) }
+    0
+}
+
+priv fn oversized(raw: [u8]) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[poracode-git-helper] request line exceeded $EXEC_LIMIT bytes; drained")
+    exec_error(id_prefix(raw), "Request line exceeded $EXEC_LIMIT bytes.")
+}
