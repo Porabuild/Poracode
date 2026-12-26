@@ -6,6 +6,7 @@ import { openGitReviewForWorktree } from "@/renderer/actions/gitActions";
 import { dockPanelTab, openGitReview } from "@/renderer/actions/panelActions";
 import { openWorktreeTerminal, toggleGlobalTerminal } from "@/renderer/actions/terminalActions";
 import { useIsWorktreeFilesPanelActive } from "@/renderer/hooks/uiSelectors";
+import { usePanelVisibility } from "@/renderer/views/MainView/parts/AppShell/parts/usePanelVisibility";
 import { useAppStore } from "./appStore";
 import { useDevTerminalStore } from "./devTerminalStore";
 import { useFileEditorStore } from "./fileEditorStore";
@@ -105,6 +106,46 @@ describe("panelFocusScope", () => {
       usePanelStore.setState({ rightPanelTab: tab });
       expect(isRightPanelHiddenForFocus()).toBe(hidden);
     }
+  });
+
+  it.each([draftView, threadView(`draft:${project.id}#1`)])(
+    "hides the same project's Git review when entering a draft in the $kind view",
+    (view) => {
+      focus(threadView("thread-2"));
+      openGitReview(project.id);
+      const { result } = renderHook(() => {
+        useResetPanelRevealOnFocusChange();
+        return usePanelVisibility();
+      });
+      expect(result.current.sidePanelOpen).toBe(true);
+      act(() => focus(view));
+      expect(result.current.sidePanelOpen).toBe(false);
+      act(() => focus(threadView("thread-2")));
+      expect(result.current.sidePanelOpen).toBe(true);
+      act(() => focus(view));
+      act(() => openGitReview(project.id));
+      expect(result.current.sidePanelOpen).toBe(true);
+    },
+  );
+
+  it("limits an explicit Git open to the current draft visit", () => {
+    useAppStore.getState().openDraft(project.id);
+    openGitReview(project.id);
+    expect(isRightPanelHiddenForFocus()).toBe(false);
+    useAppStore.getState().openDraft(project.id);
+    expect(isRightPanelHiddenForFocus()).toBe(true);
+  });
+
+  it("does not show an empty Git tab on a draft when a background tab is open", () => {
+    useSharedSettings.setState({ terminalPosition: "bottom" });
+    usePanelStore.setState({ rightPanelTab: "git", usagePanelOpen: true, gitReviewContext: null });
+    focus(draftView);
+    const { result } = renderHook(() => usePanelVisibility());
+    expect(result.current.sidePanelOpen).toBe(false);
+    act(() => usePanelStore.setState({ rightPanelFollowsThread: false }));
+    expect(result.current.sidePanelOpen).toBe(false);
+    act(() => usePanelStore.getState().openUsagePanel());
+    expect(result.current.sidePanelOpen).toBe(true);
   });
 
   it("hides a foreign subagent on another thread unless Thread info is open", () => {
