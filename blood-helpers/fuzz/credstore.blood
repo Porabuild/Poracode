@@ -1,0 +1,17 @@
+namespace credstore
+
+test "arbitrary key base64 is canonical or rejected" (seed: u64, mut t: std.Tape) {
+    let count = if seed % 2 == 0 { 44 } else { t.pick(51) }
+    let chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=\r! "
+    let text = ""
+    for i in 0..count {
+        let at = t.pick(chars.len())
+        text.push(chars[at..at + 1])
+    }
+    let decoded = try decode_key(text)
+    assert text.len() == count
+    if decoded is .Ok(bytes) {
+        assert bytes.len() == 32
+        assert std.enc.base64_str(bytes, .Standard) == text
+    }
+}

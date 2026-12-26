@@ -1,0 +1,67 @@
+namespace credstore
+
+pub fn hello() -> str {
+    let caps: Vec<str> = if std.os.target() is .MacOs { ["macos-keychain-write-v1"] } else { [] }
+    "{\"helper\":\"poracode-credstore\",\"helperVersion\":\"0.1.0\",\"protocolVersion\":1,\"platform\":\"${wire.platform()}\",\"arch\":\"${wire.arch()}\",\"backend\":\"${backend()}\",\"capabilities\":${std.json.encode(caps)}}"
+}
+
+priv fn seal(record: Record, request: std.json.Value) -> bool needs { Store, std.sys.Fs, std.sys.Process } fails { Error } {
+    if request.get_view("createIfAbsent") is .Some(flag) && !flag.is_bool() { fail .Invalid }
+    let key = decode_key(wire.string(request, "keyBase64"))?
+    let existing = record.read() catch {
+        Error.NotFound => {
+            record.create(key)?
+            return true
+        },
+        _ => ?
+    }
+    if existing != key { fail .Collision }
+    false
+}
+
+pub fn dispatch(line: str, vault: str) -> str needs { Store, std.sys.Fs, std.sys.Process } fails { Error } {
+    let request = wire.parse(line.trim()) catch { std.json.Bad { .. } => fail .Invalid }
+    let .Some(op) = wire.field(request, "op").as_str() else { fail .Invalid }
+    if op == "write_generic_password" {
+        if !vault.is_empty() { fail .Unavailable }
+        if request.len() != 4 { fail .Invalid }
+        write_password(wire.string(request, "service"), wire.string(request, "account"), wire.string(request, "password"))?
+        return r#"{"ok":true}"#
+    }
+    let valid = vault.is_empty() || std.path.OsPath.from_str(vault).is_absolute()
+    if op == "status" {
+        let ready = if vault.is_empty() { available() } else { valid }
+        let reason = if ready { "" } else { ",\"reason\":\"unavailable\"" }
+        return "{\"ok\":true,\"available\":$ready,\"backend\":\"${backend()}\"$reason}"
+    }
+    if !valid { fail .Unavailable }
+    let service = wire.string(request, "service")
+    let id = wire.string(request, "recordId")
+    if !identifier(service) || !identifier(id) { fail .Invalid }
+    let record = Record { vault: vault.clone(), root: wire.field(request, "rootDir").as_str(), service, id }
+    match op {
+        "seal" => "{\"ok\":true,\"created\":${seal(record, request)?}}",
+        "unseal" => "{\"ok\":true,\"keyBase64\":\"${std.enc.base64_str(record.read()?, .Standard)}\"}",
+        "delete" => "{\"ok\":true,\"deleted\":${record.delete()?}}",
+        _ => fail .Invalid
+    }
+}
+
+priv fn run() -> u8 needs { Store, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let args = std.os.args()
+    if args.contains("--hello") { return wire.emit(hello()) }
+    if !args.contains("--op") {
+        std.sys.Stdio.eprintln("usage: poracode-credstore --hello | --op")
+        return 2
+    }
+    let vault = std.sys.Env.var("PORACODE_CREDSTORE_TEST_VAULT_DIR") ?? ""
+    let reader = std.io.StdinLineReader.new(.{ max_line_bytes: 4194305 })
+    let line = (reader.next_line() ?? .None) ?? ""
+    if line.len() >= 4194304 { return wire.emit(error_json(.Invalid)) }
+    let response = dispatch(line, vault) catch { e => error_json(e) }
+    wire.emit(response)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    provide { Store } { run() }
+}

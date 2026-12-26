@@ -1,0 +1,187 @@
+namespace credstore
+
+pub extern service Store {
+    fn keychain(op: u8, service: [u8], account: [u8], input: [u8], mut output: [u8]) -> i32 = "pc_keychain"
+    fn dpapi(protect: u8, input: [u8], mut output: [u8]) -> i32 = "pc_dpapi"
+}
+
+pub struct Record {
+    pub vault: str,
+    pub root: Option<str>,
+    pub service: str,
+    pub id: str
+}
+
+pub fn backend() -> str {
+    match std.os.target() {
+        .MacOs => "macos-keychain",
+        .Windows => "windows-dpapi",
+        .Linux => "linux-secret-service",
+        .Wasm => "unsupported"
+    }
+}
+
+priv fn checked(result: i32) -> u64 fails { Error } {
+    if result == -2 { fail .NotFound }
+    if result == -3 { fail .Invalid }
+    if result == -4 { fail .Collision }
+    if result < 0 { fail .Unavailable }
+    result.to_u64()
+}
+
+priv fn dpapi(protect: bool, input: [u8]) -> Vec<u8> needs { Store } fails { Error } {
+    let output = Vec.filled<u8>(65536, 0)
+    let n = checked(Store.dpapi(if protect { 1 } else { 0 }, input, mut output.items.slice_mut(0, 65536)))?
+    output.truncate(n)
+    output
+}
+
+priv fn keychain(op: u8, service: str, account: str, data: [u8]) -> Vec<u8> needs { Store } fails { Error } {
+    let output = Vec.filled<u8>(32, 0)
+    let n = checked(Store.keychain(op, service, account, data, mut output.items.slice_mut(0, 32)))?
+    output.truncate(n)
+    output
+}
+
+pub fn write_password(service: str, account: str, password: str) needs { Store } fails { Error } {
+    if !valid_target(service, account) || password.is_empty() || password.contains("\0") { fail .Invalid }
+    let _ = keychain(3, service, account, password)?
+}
+
+priv fn Record.secret_tool(r: Record, action: str, input: str) -> std.sys.Output
+    needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command("secret-tool")
+    cmd.args = if action == "store" {
+        ["store", "--label=Poracode credential", "app", r.service.clone(), "record_id", r.id.clone()]
+    } else {
+        [action.clone(), "app", r.service.clone(), "record_id", r.id.clone()]
+    }
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => fail .Unavailable }
+    if !input.is_empty() {
+        child.write_all(input) catch { std.sys.IoError { .. } => {
+            std.sys.PipeChild.abort(move child)
+            fail .Unavailable
+        } }
+    }
+    let out = std.sys.PipeChild.close(move child) catch { std.sys.IoError { .. } => fail .Unavailable }
+    if out.status is .Code { code: 0 } { return out }
+    if action != "store" && out.stderr.is_empty() { fail .NotFound }
+    fail .Unavailable
+}
+
+pub fn available() -> bool needs { Store, std.sys.Process } {
+    try {
+        match std.os.target() {
+            .MacOs => {
+                let _ = keychain(0, "poracode-credstore-probe", "__poracode_status_probe__", "")?
+                true
+            },
+            .Linux => {
+                let probe = Record { vault: "", root: .None, service: "poracode-credstore-probe", id: "__status__" }
+                let _ = probe.secret_tool("lookup", "")?
+                true
+            },
+            .Windows => {
+                let probe = Vec.filled<u8>(32, 7)
+                dpapi(false, dpapi(true, probe)?)? == probe
+            },
+            .Wasm => false
+        }
+    } catch { Error.NotFound => true, Error.Invalid => std.os.target() is .MacOs, Error.Collision | Error.Unavailable => false }
+}
+
+priv fn Record.path(r: Record) -> str fails { Error } {
+    if !r.vault.is_empty() { return std.path.join(r.vault, record_name(r.id, true)) }
+    let .Some(dir) = r.root else { fail .Unavailable }
+    std.path.join(dir, record_name(r.id, false))
+}
+
+priv fn read_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error } {
+    let meta = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail .NotFound,
+        std.sys.IoError { .. } => fail .Unavailable
+    }
+    if !(meta.kind is .File) || meta.len > 65536 { fail .Invalid }
+    std.sys.Fs.read_regular_bounded_nofollow(path, 65536) catch {
+        std.sys.IoError { .. } => fail .Unavailable
+    }
+}
+
+// Publish only after a durable write. A no-replace link closes the Unix
+// check/rename race between two processes trying to seal distinct keys.
+priv fn write_file(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let parent = std.path.parent(path) catch { NotFound { .. } => fail .Invalid }
+    let temp = "$path.${std.sys.Process.pid()}.tmp"
+    try {
+        if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+        let src = std.path.OsPath.from_str(temp)
+        let fd = std.sys.Fs.open_mode_os(src, .CreateNew, 0o600)?
+        defer std.sys.Fs.remove(temp)?
+        {
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, bytes)?
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+        std.sys.Fs.link_os(src, std.path.OsPath.from_str(path))?
+    } catch {
+        std.sys.IoError { kind: .Exists, .. } => fail .Collision,
+        std.sys.IoError { .. } => fail .Unavailable
+    }
+}
+
+pub fn Record.read(r: Record) -> Vec<u8> needs { Store, std.sys.Fs, std.sys.Process } fails { Error } {
+    if !r.vault.is_empty() {
+        let bytes = read_file(r.path()?)?
+        let data = wire.parse(bytes) catch { std.json.Bad { .. } => fail .Invalid }
+        if wire.string(data, "service") != r.service || wire.string(data, "recordId") != r.id { fail .Invalid }
+        return decode_key(wire.string(data, "keyBase64"))?
+    }
+    let data = match std.os.target() {
+        .MacOs => keychain(0, r.service, r.id, "")?,
+        .Windows => dpapi(false, read_file(r.path()?)?)?,
+        .Linux => {
+            let out = r.secret_tool("lookup", "")?
+            let end = out.stdout.len()
+            while end > 0 && (out.stdout.byte(end - 1) == 10 || out.stdout.byte(end - 1) == 13) { end -= 1 }
+            decode_key(out.stdout[0..end])?
+        },
+        .Wasm => fail .Unavailable
+    }
+    if data.len() != 32 { fail .Invalid }
+    data
+}
+
+pub fn Record.create(r: Record, key: [u8]) needs { Store, std.sys.Fs, std.sys.Process } fails { Error } {
+    if !r.vault.is_empty() {
+        let data = "{\"service\":${std.json.encode(r.service)},\"recordId\":${std.json.encode(r.id)},\"keyBase64\":\"${std.enc.base64_str(key, .Standard)}\"}"
+        write_file(r.path()?, data)?
+        return
+    }
+    match std.os.target() {
+        .MacOs => { let _ = keychain(1, r.service, r.id, key)? },
+        .Windows => write_file(r.path()?, dpapi(true, key)?)?,
+        .Linux => { let _ = r.secret_tool("store", std.enc.base64_str(key, .Standard))? },
+        .Wasm => fail .Unavailable
+    }
+}
+
+pub fn Record.delete(r: Record) -> bool needs { Store, std.sys.Fs, std.sys.Process } fails { Error } {
+    try {
+        if !r.vault.is_empty() {
+            let _ = r.read()?
+            std.sys.Fs.remove(r.path()?)?
+        } else {
+            match std.os.target() {
+                .MacOs => { let _ = keychain(2, r.service, r.id, "")? },
+                .Windows => std.sys.Fs.remove(r.path()?)?,
+                .Linux => { let _ = r.secret_tool("clear", "")? },
+                .Wasm => fail .Unavailable
+            }
+        }
+        true
+    } catch {
+        Error.NotFound | std.sys.IoError { kind: .NotFound, .. } => false,
+        std.sys.IoError { .. } => fail .Unavailable,
+        _ => ?
+    }
+}

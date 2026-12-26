@@ -1,0 +1,5 @@
+/bin/
+/tmp/
+/.blood/
+__pycache__/
+*.pyc

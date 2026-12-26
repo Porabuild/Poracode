@@ -1,0 +1,59 @@
+namespace wire
+
+pub fn platform() -> str {
+    match std.os.target() {
+        .MacOs => "darwin",
+        .Windows => "win32",
+        .Linux => "linux",
+        .Wasm => "wasm"
+    }
+}
+
+pub fn arch() -> str {
+    match std.os.host_cpu() {
+        .Aarch64 => "arm64",
+        .X86_64 => "x64"
+    }
+}
+
+pub fn string(obj: std.json.Value, key: str) -> str {
+    let .Some(v) = obj.get_view(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+pub fn field(obj: std.json.Value, key: str) -> std.json.Value {
+    obj.get(key) ?? .Null
+}
+
+pub fn emit(line: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out_no_sigpipe("$line\n")?
+        0
+    } catch { std.sys.IoError { .. } => 1 }
+}
+
+// serde_json rejects non-finite numbers and lone UTF-16 surrogates, including
+// values in unknown fields. Blood's default Value.parse accepts both.
+priv fn finite(node: std.json.DocNode) -> bool {
+    if node.is_number() { return node.as_f64().is_some() }
+    if node.is_object() {
+        let it = node.fields()
+        while it.next(node) is .Some(entry) {
+            if !finite(entry.value) { return false }
+        }
+    } else if node.is_array() {
+        let it = node.elems()
+        while it.next(node) is .Some(child) {
+            if !finite(child) { return false }
+        }
+    }
+    true
+}
+
+pub fn parse(bytes: [u8]) -> std.json.Value fails { std.json.Bad } {
+    let doc = std.json.Doc.parse_bytes_with(bytes, .{ max_depth: 127, surrogates: .Reject })?
+    if !finite(doc.root()) {
+        fail std.json.Bad { at: 0, expected: "finite number", found: .Number }
+    }
+    doc.to_value()
+}
