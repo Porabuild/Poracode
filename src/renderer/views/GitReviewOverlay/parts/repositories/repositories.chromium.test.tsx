@@ -153,6 +153,7 @@ describe.each([
     renderPanel();
     const footer = `Push (1) · ${LONG_NAME}`;
     const [push] = await screen.findAllByRole("button", { name: footer });
+    await document.fonts.ready;
     expect(overflowing(screen.getByTestId("frame"))).toEqual([]);
     expect(push).toBeVisible();
     const branch = screen.getByRole("button", { name: "Switch branch" });
