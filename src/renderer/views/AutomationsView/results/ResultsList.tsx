@@ -1,5 +1,6 @@
 import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { EmptyState } from "@/renderer/components/common/EmptyState";
 import type { ScheduledTaskRun, ScheduleRunInboxQuery } from "@/shared/contracts";
@@ -32,6 +33,7 @@ export function ResultsList(props: {
   onOpen: (run: ScheduledTaskRun) => void;
 }) {
   const { t } = useLingui();
+  const compact = useCompactLayout();
   const format = useAutomationFormat();
   if (props.runs === null)
     return (
@@ -53,17 +55,19 @@ export function ResultsList(props: {
             aria-label={t`View result for ${name}`}
             aria-current={selected ? "true" : undefined}
             onClick={() => props.onOpen(run)}
-            className={`flex w-full items-start gap-2.5 rounded-3xl px-2.5 py-2 text-left outline-none transition-colors focus-visible:focus-ring ${
-              selected ? "bg-[var(--row-active)]" : "hover:bg-[var(--row-hover)]"
-            }`}
+            className={`flex w-full items-start rounded-3xl text-left outline-none transition-colors focus-visible:focus-ring ${
+              compact ? "gap-2.5 px-2.5 py-2" : "gap-2 px-2 py-1.5"
+            } ${selected ? "bg-[var(--row-active)]" : "hover:bg-[var(--row-hover)]"}`}
           >
-            <span className="mt-1">
+            <span className={compact ? "mt-1" : "mt-0.5"}>
               <RunStatusIcon status={run.status} />
             </span>
             <span className="min-w-0 flex-1 space-y-0.5">
               <span className="flex items-center gap-2">
                 <span
-                  className={`min-w-0 flex-1 truncate text-sm text-foreground ${unread ? "font-semibold" : "font-medium"}`}
+                  className={`min-w-0 flex-1 truncate text-foreground ${
+                    compact ? "text-sm" : "text-xs"
+                  } ${unread ? "font-semibold" : "font-medium"}`}
                 >
                   {name}
                 </span>
@@ -76,7 +80,9 @@ export function ResultsList(props: {
                 ) : null}
               </span>
               <span
-                className={`line-clamp-2 text-xs ${run.status === "failed" ? "text-danger" : "text-foreground/80"}`}
+                className={`line-clamp-2 ${compact ? "text-xs" : "text-[11px]"} ${
+                  run.status === "failed" ? "text-danger" : "text-foreground/80"
+                }`}
               >
                 {runPreview(run) ??
                   (isShellRun(run) ? (
@@ -85,7 +91,7 @@ export function ResultsList(props: {
                     <Trans>No summary was provided.</Trans>
                   ))}
               </span>
-              <span className="block truncate text-xs text-muted">
+              <span className={`block truncate text-muted ${compact ? "text-xs" : "text-[10px]"}`}>
                 {format.dateTime(run.startedAt)}
               </span>
             </span>

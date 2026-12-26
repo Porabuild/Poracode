@@ -18,10 +18,13 @@ import {
   overlaySidebarSurfaceClass,
   sidebarBodyScrollClass,
   sidebarFooterNavClass,
+  sidebarIconRailClass,
   sidebarIconRailFooterClass,
 } from "@/renderer/components/layout/sidebarChrome";
 import { SidebarButton } from "@/renderer/components/common";
+import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
+import { SIDEBAR_MIN_WIDTH } from "@/renderer/views/MainView/parts/AppShell/parts/useResizablePanels";
 import type { ProjectSettingsSection } from "./types";
 
 export function SettingsSidebar(props: {
@@ -34,6 +37,9 @@ export function SettingsSidebar(props: {
   const { activeSection, onSectionChange, onClose } = props;
   const { t } = useLingui();
   const { isCollapsed, collapse, expand } = useSidebar();
+  const { setScrollContainer, scrollFadeStyle } = useScrollFade<HTMLDivElement>({
+    maxFadePx: 10,
+  });
 
   const sections: { id: ProjectSettingsSection; icon: React.ReactNode; label: string }[] = [
     { id: "general", icon: <Settings2 className="size-4" />, label: t`General` },
@@ -58,7 +64,7 @@ export function SettingsSidebar(props: {
   return (
     <div className={`relative h-full ${overlaySidebarSurfaceClass}`}>
       {isCollapsed && (
-        <div className="absolute inset-0 z-10 flex h-full min-h-0 flex-col items-start gap-3 pl-2 pb-1 pt-0">
+        <div className={sidebarIconRailClass()}>
           <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
             {sections.map((s) => (
               <SidebarButton
@@ -90,8 +96,9 @@ export function SettingsSidebar(props: {
 
       <div
         className={`${overlaySidebarColumnClass} transition-opacity duration-150 ${isCollapsed ? "invisible opacity-0" : "opacity-100 delay-100"}`}
+        style={{ minWidth: SIDEBAR_MIN_WIDTH }}
       >
-        <div className={sidebarBodyScrollClass()}>
+        <div ref={setScrollContainer} className={sidebarBodyScrollClass()} style={scrollFadeStyle}>
           <div className="space-y-0.5">
             {sections.map((s) => (
               <SidebarButton

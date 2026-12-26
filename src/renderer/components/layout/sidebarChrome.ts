@@ -132,19 +132,37 @@ export function gitReviewColumnClass(mode: "panel" | "overlay") {
  * Main scroll/split region: horizontal inset is on the column; scroll handles scrollbar margin.
  * Matches the primary app `Sidebar` scroll area (incl. non-Windows `pr-2` / `-mr-2` gutter).
  */
-export function sidebarBodyScrollClass(options?: { scrollbarInside?: boolean }) {
-  return `min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-0 ${
-    options?.scrollbarInside ? "" : "-mr-2"
-  } [scrollbar-gutter:stable] ${!isWindows() ? "pr-2" : ""}`.trim();
+export function sidebarBodyScrollClass(options?: {
+  scrollbarInside?: boolean;
+  overflowX?: "hidden" | "auto";
+}) {
+  return [
+    "min-h-0 min-w-0 flex-1 overflow-y-auto",
+    options?.overflowX === "auto" ? "overflow-x-auto" : "overflow-x-hidden",
+    "px-0",
+    options?.scrollbarInside ? "" : "-mr-2",
+    "[scrollbar-gutter:stable]",
+    !isWindows() ? "pr-2" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /**
  * Git review file list: same scroll behavior plus vertical spacing between staged/changes groups.
+ * Overlay mode already insets the column by `px-2`, so it pulls the scrollbar into that gutter
+ * (`-mr-2`) like every other left sidebar; panel mode uses a `px-0` column and keeps it inside.
  * @see {sidebarBodyScrollClass}
  */
-export function gitReviewSidebarListScrollClass() {
-  return `${sidebarBodyScrollClass({ scrollbarInside: true })} space-y-2`;
+export function gitReviewSidebarListScrollClass(mode: "panel" | "overlay" = "panel") {
+  return `${sidebarBodyScrollClass({ scrollbarInside: mode === "panel" })} space-y-2`;
 }
+
+/**
+ * Pinned top-of-sidebar control stack (filters, search fields, project/machine pickers)
+ * sitting above a `sidebarBodyScrollClass()` list inside a `px-2` column.
+ */
+export const sidebarControlStackClass = "shrink-0 space-y-1 pb-1.5";
 
 /**
  * Sticky/variable footers: Return to app, Hide sidebar, etc. Border spans column inset only.
@@ -154,10 +172,21 @@ export const sidebarFooterNavClass =
   "shrink-0 space-y-1 border-t border-[var(--hairline)] pt-2 pb-2";
 
 /**
+ * Collapsed overlay icon rail: matches the main `CollapsedSidebarRail` top inset
+ * (macOS keeps the titlebar spacer above; Windows/Linux start at y = 0).
+ */
+export function sidebarIconRailClass() {
+  return `absolute inset-0 z-10 flex h-full min-h-0 flex-col items-start gap-3 pl-2 pb-0 ${
+    hasMacWindowChrome() ? "pt-0" : "pt-2"
+  }`;
+}
+
+/**
  * Collapsed icon rail: bottom block (pr keeps icons off the right edge in the narrow column).
  * @see {sidebarColumnLayoutClass}
  */
-export const sidebarIconRailFooterClass = "space-y-1 border-t border-[var(--hairline)] pt-2 pr-2";
+export const sidebarIconRailFooterClass =
+  "space-y-1 border-t border-[var(--hairline)] pt-2 pb-2 pr-2";
 
 /** Shared collapsible group heading used by the main sidebar and review lists. */
 export const sidebarGroupHeaderRowClass = "group flex w-full items-center gap-1 rounded px-2";

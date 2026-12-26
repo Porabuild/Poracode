@@ -4,12 +4,15 @@ import { ArrowLeft, CalendarClock, PanelLeft, PanelLeftClose } from "lucide-reac
 import type { ScheduledTask } from "@/shared/contracts";
 import { SidebarButton } from "@/renderer/components/common";
 import {
-  gitReviewColumnClass,
+  overlaySidebarColumnClass,
+  overlaySidebarSurfaceClass,
   sidebarFooterNavClass,
+  sidebarIconRailClass,
   sidebarIconRailFooterClass,
 } from "@/renderer/components/layout/sidebarChrome";
 import { AutomationIcon } from "./list/AutomationIcon";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
+import { SIDEBAR_MIN_WIDTH } from "@/renderer/views/MainView/parts/AppShell/parts/useResizablePanels";
 
 /** The overlay's left column, with the standard collapse rail and footer. */
 export function AutomationsSidebar(props: {
@@ -22,9 +25,9 @@ export function AutomationsSidebar(props: {
   const { t } = useLingui();
   const { isCollapsed, collapse, expand } = useSidebar();
   return (
-    <div className="relative h-full">
+    <div className={`relative h-full ${overlaySidebarSurfaceClass}`}>
       {isCollapsed ? (
-        <div className="absolute inset-0 z-10 flex h-full min-h-0 flex-col items-start gap-3 pb-1 pl-2 pt-0">
+        <div className={sidebarIconRailClass()}>
           <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
             {props.tasks.length === 0 ? (
               <SidebarButton
@@ -64,11 +67,12 @@ export function AutomationsSidebar(props: {
         </div>
       ) : null}
       <div
-        className={`${gitReviewColumnClass("overlay")} transition-opacity duration-150 ${
+        className={`${overlaySidebarColumnClass} transition-opacity duration-150 ${
           isCollapsed ? "invisible opacity-0" : "opacity-100 delay-100"
         }`}
+        style={{ minWidth: SIDEBAR_MIN_WIDTH }}
       >
-        <div className="min-h-0 flex-1">{props.children}</div>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">{props.children}</div>
         <div className={sidebarFooterNavClass}>
           <SidebarButton
             icon={<ArrowLeft className="size-4" />}

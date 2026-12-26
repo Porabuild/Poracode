@@ -11,7 +11,7 @@ import {
 import { type MachineControl, useGitHubActionsProjectPicker } from "./gitHubActionsProjects";
 
 /** Shared by the project and machine controls so the pair reads as one row of equal controls. */
-const pickerTriggerClass = "h-8 justify-start gap-2 rounded-3xl px-2 text-sm text-muted";
+const pickerTriggerClass = "h-8 justify-start gap-2 rounded-3xl px-2 text-xs text-muted";
 
 /**
  * The machine slot keeps one width for every project and machine, so neither
