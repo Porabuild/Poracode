@@ -77,6 +77,7 @@ vi.mock("@/renderer/bridge", async () => {
   };
 });
 
+import { showGitReviewPanel } from "@/renderer/actions/panelActions";
 import {
   __resetProjectRepositoriesForTest,
   loadProjectRepositories,
@@ -298,12 +299,8 @@ describe.each([
 
   it("warns about a repository that left the branch, under one total", async () => {
     actual.api = "other-branch";
-    usePanelStore.setState({
-      rightPanelTab: "git",
-      gitOverlayOpen: false,
-      rightPanelSplit: null,
-      mobileUtilityPage: "workspace",
-    });
+    usePanelStore.setState({ rightPanelSplit: null, mobileUtilityPage: "workspace" });
+    showGitReviewPanel(workspaceProject.id, TREE, thread.id);
     render(
       <div className="bg-background" style={{ width: isPhone ? 390 : 340, height: 620 }}>
         <GitReviewPanel
