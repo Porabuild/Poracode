@@ -51,6 +51,22 @@ impl ReviewCall<'_> {
         self.args["prNumber"].clone()
     }
 
+    fn observe_pr(&self, branch: &Value, pr: &Value, details: Option<&Value>) {
+        if let Some(host) = self.server.durable.as_ref().and_then(Weak::upgrade) {
+            host.apply_observed_pull_request(&self.project["id"], branch, pr, details);
+        }
+    }
+
+    fn read_pr(&self, number: &Value) -> Result<Value, String> {
+        let result = self.forge("forgeGetPrDetails", json!({ "prNumber": number }))?;
+        self.observe_pr(
+            &result["details"]["headBranch"],
+            &result["pr"],
+            result.get("details"),
+        );
+        Ok(result)
+    }
+
     fn auto_link_caller_pr(&self, pr: &Value, details: Option<&Value>, source: &str) {
         let Some(thread_id) = self.caller_thread_id.as_deref() else {
             return;
@@ -213,7 +229,7 @@ impl ReviewCall<'_> {
     /// The result of a call plus the pull request as it is now. A failed read
     /// back must not look like a failed operation.
     fn with_pull_request(&self, pr_number: &Value, mut result: Value) -> Value {
-        match self.forge("forgeGetPrDetails", json!({ "prNumber": pr_number })) {
+        match self.read_pr(pr_number) {
             Ok(Value::Object(current)) => {
                 for (key, value) in current {
                     result[key] = value;
@@ -271,6 +287,9 @@ impl ReviewCall<'_> {
                 "isDraft": self.args["draft"].as_bool().unwrap_or(false),
             }),
         )?;
+        if matches!(pr["state"].as_str(), Some("open" | "draft")) {
+            self.observe_pr(branch, &pr, None);
+        }
         let number = pr["number"].clone();
         let mut result = json!({ "projectId": self.project["id"], "created": true, "pr": pr });
         if let Some(attachments) = self.args.get("attachments")
