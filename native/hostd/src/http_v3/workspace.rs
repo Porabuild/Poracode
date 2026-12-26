@@ -438,7 +438,7 @@ fn modified_at_ms(meta: &std::fs::Metadata) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn validate_regular_media_file(path: &Path) -> Result<(u64, f64), V3Response> {
+fn validate_regular_media_file(path: &Path, attachment: bool) -> Result<(u64, f64), V3Response> {
     let sym_meta = std::fs::symlink_metadata(path)
         .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
     if sym_meta.file_type().is_symlink() {
@@ -463,7 +463,7 @@ fn validate_regular_media_file(path: &Path) -> Result<(u64, f64), V3Response> {
         ));
     }
     let size_bytes = sym_meta.len();
-    if size_bytes > MAX_LOCAL_PROJECT_FILE_BYTES {
+    if !attachment && size_bytes > MAX_LOCAL_PROJECT_FILE_BYTES {
         return Err(V3Response::error(
             413,
             "file_too_large",
@@ -933,7 +933,7 @@ fn resolve_media_file_target(
         (target, Some(root))
     };
 
-    let (size_bytes, modified_at_ms) = validate_regular_media_file(&canonical_target)?;
+    let (size_bytes, modified_at_ms) = validate_regular_media_file(&canonical_target, attachment)?;
     let content_type = if attachment {
         "application/octet-stream".to_owned()
     } else {
@@ -1108,17 +1108,19 @@ fn handle_file_media_renew(
     if let Err(resp) = entry_snapshot.authorize_project(ctx) {
         return resp;
     }
-    let (size_bytes, modified_at_ms) =
-        match validate_regular_media_file(&entry_snapshot.canonical_path) {
-            Ok(meta) => meta,
-            Err(resp) => {
-                let mut guard = file_media_tickets()
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                guard.remove(ticket);
-                return resp;
-            }
-        };
+    let (size_bytes, modified_at_ms) = match validate_regular_media_file(
+        &entry_snapshot.canonical_path,
+        entry_snapshot.attachment,
+    ) {
+        Ok(meta) => meta,
+        Err(resp) => {
+            let mut guard = file_media_tickets()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard.remove(ticket);
+            return resp;
+        }
+    };
 
     if !std::fs::metadata(&entry_snapshot.canonical_path)
         .is_ok_and(|meta| file_version(&meta) == entry_snapshot.version)
@@ -1531,7 +1533,7 @@ fn handle_file_media(
     if let Err(resp) = entry.authorize_project(ctx) {
         return resp;
     }
-    if let Err(resp) = validate_regular_media_file(&entry.canonical_path) {
+    if let Err(resp) = validate_regular_media_file(&entry.canonical_path, entry.attachment) {
         return resp;
     }
     if std::fs::canonicalize(&entry.canonical_path).ok().as_ref() != Some(&entry.canonical_path) {
@@ -1557,7 +1559,7 @@ fn handle_file_media(
         deadline_ms: entry.stream_deadline,
     });
     let total_len = meta.len();
-    if total_len > MAX_LOCAL_PROJECT_FILE_BYTES {
+    if !entry.attachment && total_len > MAX_LOCAL_PROJECT_FILE_BYTES {
         return V3Response::error(
             413,
             "file_too_large",
