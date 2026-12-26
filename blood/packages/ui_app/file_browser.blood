@@ -112,7 +112,7 @@ pub fn file_dialog(s: Model, mut v: ui.View<Msg>) {
         .Conflict => "Discard unsaved editor changes?"
         .Discard | .Leave => "Discard changes?"
     }
-    hero.modal(mut v, "files-dialog", s.catalog.text(title), t, hero.Panel { header_icon: .Some(.FileText) }, Msg.Files(.Dismiss)) { mut v =>
+    modal(s, mut v, "files-dialog", s.catalog.text(title), t, hero.Panel { header_icon: .Some(.FileText) }, Msg.Files(.Dismiss)) { mut v =>
         if e.dialog == .Add || e.dialog == .Actions {
             let create = e.dialog == .Add
             let first = s.catalog.text(if create { "New File" } else { "Rename" })

@@ -31,7 +31,7 @@ priv fn welcome(s: Model, mut v: ui.View<Msg>) {
 
 priv fn project_dialog(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
-    hero.modal(mut v, "add-project", s.catalog.text("Add folder"), t, hero.Panel { header_icon: .Some(.FolderPlus) }, Msg.Dismiss) { mut v =>
+    modal(s, mut v, "add-project", s.catalog.text("Add folder"), t, hero.Panel { header_icon: .Some(.FolderPlus) }, Msg.Dismiss) { mut v =>
         hero.input(mut v, "folder", s.catalog.text("Folder path on the server"), s.folder, t, hero.Input { invalid: s.invalid }) { move value => .Folder(move value) }
         if s.invalid { hero.field_error(mut v, "invalid", s.catalog.text("Enter a valid absolute project path."), t) }
         v.row("actions", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
@@ -71,6 +71,7 @@ priv fn heading(s: Model) -> view str from { s } {
 
 priv fn chat_header(s: Model, mut v: ui.View<Msg>, width: f32) {
     let small = compact(s.surface, v.width())
+    if small && s.page == .Conversation && !s.terminal_open { phone_header(s, mut v); return }
     let t = s.theme
     let inset = if small { 6.0 } else { std.f32.max(12.0, (width - 920.0) * 0.5) }
     v.row("top", ui.Box { h: .Fixed(if small { 48.0 } else { 32.0 }), pad: ui.Insets.xy(inset, 0.0), align: .Center, gap: 6.0 }) { mut v =>
@@ -135,6 +136,19 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
             if panel > 0.0 { git_panel(s, mut v, panel) }
         }
         if panel == 0.0 && s.git.visible { git_overlay(s, mut v) }
+    }
+    if small && !s.git.visible && !s.terminal_open && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
+        v.key(.Escape, ui.Mods {}, .CloseComposer)
+        if !s.error_expanded {
+            let outer: f32 = if s.page == .Draft { 184.0 } else { 92.0 }
+            let blank = std.f32.max(1.0, v.height() - outer - editor_height(s.composer.current.doc.value(), true))
+            let clear = ui.Color.clear()
+            let hit = ui.Style {
+                color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero()
+                hover_bg: .Some(clear), pressed_bg: .Some(clear)
+            }
+            v.button_box("collapse", s.catalog.text("Collapse composer"), .Fill, .Fixed(blank), v.style(hit), Msg.CloseComposer)
+        }
     }
     if s.add_project { project_dialog(s, mut v) }
     else if s.explorer.dialog != .Closed { file_dialog(s, mut v) }

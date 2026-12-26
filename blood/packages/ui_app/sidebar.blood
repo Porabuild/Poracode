@@ -55,14 +55,19 @@ priv fn thread_link(s: Model, mut v: ui.View<Msg>, i: u64, small: bool) {
                     let face = ui.Font { size_pt: 12.0, explicit_face: true, face: ui.FACE_MEDIUM }
                     let color = if small || active { t.foreground } else { t.muted }
                     v.text_box("name", row.title, .Fill, .Fixed(17.0), v.style(ui.Style { font: face, color: .Some(hero.ink(color)) }))
-                    hero.text(mut v, "age", row.age, t, hero.Text { size: 10.0, muted: true })
+                    hero.text(mut v, "age", row.age, t, hero.Text { size: 10.0, muted: true, width: .Fixed(48.0), align: .Right })
                 }
                 v.row("project", ui.Box { gap: 4.0, h: .Fixed(14.0), align: .Center }) { mut v =>
                     hero.hero_icon(mut v, "folder", .Folder, 10.0, t.muted, "")
                     hero.text(mut v, "label", row.project_name, t, hero.Text { size: 10.0, muted: true })
-                    if small {
-                        hero.hero_icon(mut v, "host", .Monitor, 10.0, t.muted, "")
-                        hero.text(mut v, "server", s.connection.label, t, hero.Text { size: 10.0, muted: true, width: .Fill })
+                    if s.surface != .Desktop {
+                        hero.hero_icon(mut v, "host", .Server, 10.0, t.muted, "")
+                        hero.text(mut v, "server", s.connection.label, t, hero.Text { size: 10.0, muted: true, width: .Fixed(90.0) })
+                    }
+                    v.spacer("space", .Fill, .Hug)
+                    let changes = thread_changes(s, row.id)
+                    if !changes.is_empty() {
+                        hero.text(mut v, "changes", changes, t, hero.Text { size: 10.0, face: ui.FACE_MEDIUM, color: .Some(t.success) })
                     }
                 }
             }
@@ -100,12 +105,15 @@ pub fn thread_rows(s: Model, mut v: ui.View<Msg>, small: bool) {
 priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
     let side = 32.0
-    v.col("sidebar", ui.Box { w: .Fixed(48.0), h: .Fill, pad: ui.Insets { top: 36.0, bottom: 8.0 }, gap: 4.0, align: .Center }) { mut v =>
+    v.col("sidebar", ui.Box { w: .Fixed(48.0), h: .Fill, pad: ui.Insets { top: if s.surface == .Desktop { 32.0 } else { 8.0 }, bottom: 8.0 }, gap: 2.0, align: .Center }) { mut v =>
         compact_action(mut v, "home", s.catalog.text("Home"), .House, t, side, .Home)
         compact_action(mut v, "search", s.catalog.text("Search"), .Search, t, side, .Navigate(.Search))
         compact_action(mut v, "git", s.catalog.text("Git"), .GitBranch, t, side, .Git(.Toggle))
         compact_action(mut v, "terminal", s.catalog.text("Open terminal"), .Terminal, t, side, .ToggleTerminal)
-        compact_action(mut v, "new", s.catalog.text("New thread"), .Plus, t, side, .NewThread)
+        action(mut v, "new", s.catalog.text("New thread"), "", t, ActionStyle {
+            icon: .Some(.Plus), glyph: 16.0, width: side, height: side, label: false, center: true
+            active: s.page == .Draft || (s.surface == .Desktop && s.page == .Start)
+        }, .NewThread)
         v.scroll("threads", ui.Box { h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
             for i in 0..std.num.min(s.connection.workspace.threads.len(), s.navigation.visible) {
                 let row = s.connection.workspace.threads[i]

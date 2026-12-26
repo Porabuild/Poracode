@@ -14,7 +14,7 @@ assert.equal(session.state, "ready");
 assert.equal(await realpath(session.root), await realpath(dirname(manifest)));
 assert.equal(await realpath(session.repoRoot), await realpath(repo));
 const root = join(repo, "tmp/pr-shots/blood");
-const onThread = (scene) => ["thread", "git", "diff"].includes(scene);
+const onThread = (scene) => ["thread", "thread-open", "git", "diff"].includes(scene);
 const gitPane = (scene) => scene === "git" || scene === "diff";
 let profile;
 const buttons = {
@@ -193,15 +193,28 @@ async function browserCapture(client, dir, scene) {
     if (!compact) await button(page, back).waitFor({ state: "hidden", timeout: 7000 });
   }
   if (onThread(scene)) {
+    if (compact && client.current === "thread-open" && scene !== "thread-open") {
+      await page.mouse.click(viewport.width / 2, 80);
+      await button(page, "Collapse composer").waitFor({ state: "hidden", timeout: 7000 });
+    }
     if (!onThread(client.current)) {
-      if (reference && (await button(page, "Collapse composer").isVisible()))
-        await select("Collapse composer");
+      if (await button(page, "Collapse composer").isVisible()) await select("Collapse composer");
       const row = reference ? referenceThread(page) : button(page, "Fork smoke source");
       const loaded = page.waitForResponse(
         (r) => new URL(r.url()).pathname.endsWith("/history") && r.ok(),
         { timeout: 12000 },
       );
       await Promise.all([reference ? row.click() : press(page, row), loaded]);
+    }
+    if (compact && scene === "thread-open") {
+      await press(page, button(page, "Send a message..."));
+      await button(page, "Collapse composer").waitFor({ timeout: 7000 });
+      if (!reference) {
+        await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA", null, {
+          timeout: 3500,
+        });
+        await button(page, "Send message").waitFor({ timeout: 7000 });
+      }
     }
     if (gitPane(scene)) {
       if (!gitPane(client.current)) {
@@ -211,8 +224,7 @@ async function browserCapture(client, dir, scene) {
             .first()
             .click({ timeout: 7000 });
         else {
-          if (compact) await select("More");
-          await select("Git");
+          await select(compact ? "Review changes" : "Git");
         }
       }
       const change = reference
@@ -234,7 +246,7 @@ async function browserCapture(client, dir, scene) {
       );
     }
   } else {
-    if (onThread(client.current) && compact) await select(reference ? "Return to app" : "Home");
+    if (onThread(client.current) && compact) await select("Return to app");
     if (!(await button(page, "Launch thread").isVisible())) await select("New thread");
     if (!reference) await button(page, "Effort and context").waitFor({ timeout: 7000 });
     if (buttons[scene]) {

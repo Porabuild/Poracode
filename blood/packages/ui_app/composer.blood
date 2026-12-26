@@ -40,6 +40,11 @@ priv fn project_choice(s: Model, mut v: ui.View<Msg>, small: bool) {
             action(mut v, "add", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t,
                 ActionStyle { icon: .Some(.FolderPlus), width: 134.0, ..button }, .AddProject)
         }
+        if s.surface != .Desktop && !s.connection.label.is_empty() && v.width() > 338.0 {
+            hero.hero_icon(mut v, "host", .Server, 12.0, t.muted, "")
+            hero.text(mut v, "server", s.connection.label, t,
+                hero.Text { size: 11.0, face: ui.FACE_SEMIBOLD, width: .Fixed(if small { 97.0 } else { 152.0 }) })
+        }
         v.spacer("space", .Fill, .Hug)
         if small {
             action(mut v, "surface", s.catalog.text("Mode"), s.catalog.text(if chat { "Chat" } else { "CLI" }), t,
@@ -129,7 +134,7 @@ priv fn mode_controls(s: Model, mut v: ui.View<Msg>, width: f32) {
     }
 }
 
-priv fn editor_height(text: str, small: bool) -> f32 {
+pub fn editor_height(text: str, small: bool) -> f32 {
     let lines = 1u64
     let i = 0u64
     let cap = if small { 5u64 } else { 9u64 }
@@ -142,32 +147,39 @@ priv fn editor_height(text: str, small: bool) -> f32 {
     48.0 + 21.0 * (std.num.min(lines, cap) - 1).to_f32()
 }
 
+priv fn prompt_hint(s: Model, draft: bool, small: bool) -> view str from { s } {
+    if !draft && !s.composer.hint.is_empty() { return s.composer.hint }
+    if small { return s.catalog.text("Plan, ask, build…") }
+    s.catalog.text("Send a message...")
+}
+
 pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
     let small = compact(s.surface, v.width())
     let t = s.theme
-    let fill = if small && draft { t.surface_secondary } else { t.surface }
-    let panel = ui.Style { radius: if small { 12.0 } else { 8.0 }, bg: .Some(hero.ink(fill)), border_w: 1.0, border: .Some(hero.ink(t.border)) }
+    let fill = if small && draft { hero.core.rgba32(if t.is_dark() { 0x29292EFF } else { 0xFFFFFFFF }) }
+        else if small { mobile_theme(t).default } else { t.surface }
+    let panel = ui.Style { radius: if small && !draft { 16.0 } else { 8.0 }, bg: .Some(hero.ink(fill)), border_w: 1.0, border: .Some(hero.ink(t.border)) }
     let field = hero.theme.Theme { field: fill, field_foreground: if s.composer.current.doc.value().is_empty() { t.muted } else { t.foreground }, field_border_width: 0.0, field_radius: 7.0, ..t }
     let sending = s.connection.sending && s.connection.sending_to == s.connection.timeline.thread
-    v.col("compose", ui.Box { w: .Fixed(width), gap: 6.0 }) { mut v =>
+    v.col("compose", ui.Box { w: .Fixed(width), gap: if small { 14.0 } else { 6.0 } }) { mut v =>
         if draft { project_choice(s, mut v, small) }
         if s.composer.current.invalid {
             hero.field_error(mut v, "error", s.catalog.text("Could not open this thread. Try again."), t)
         }
-        v.col("card", ui.Box { style: v.style(panel), pad: ui.Insets { left: 2.0, right: 2.0, top: 2.0, bottom: 11.0 } }) { mut v =>
+        v.col("card", ui.Box { style: v.style(panel), pad: ui.Insets { left: 2.0, right: 2.0, top: 2.0, bottom: if small { 8.0 } else { 11.0 } } }) { mut v =>
             let error = s.connection.timeline.last_error
-            if !draft && !error.is_empty() && error != "history" { failure_bar(s, mut v) }
+            if !draft && (!small || s.error_expanded) && !error.is_empty() && error != "history" { failure_bar(s, mut v) }
             let doc = s.composer.current.doc
             let height = editor_height(doc.value(), small)
             let generation = s.composer.generation
-            let hint = s.catalog.text(if small { "Plan, ask, build…" } else { "Send a message..." })
+            let hint = prompt_hint(s, draft, small)
             v.col_at("entry", generation, ui.Box { h: .Fixed(height) }) { mut v =>
                 hero.text_area(mut v, "prompt", hint, doc, height, field, hero.Input { disabled: sending }) { move change =>
                     .Edit { generation, change: move change }
                 }
                 if !sending && !small { v.on_key(.Enter, ui.Mods {}, .Submit) }
             }
-            v.row("tools", ui.Box { h: .Fixed(36.0), pad: ui.Insets.xy(if small { 6.0 } else { 11.0 }, 0.0), gap: 4.0, align: .Center }) { mut v =>
+            v.row("tools", ui.Box { h: .Fixed(if small { 32.0 } else { 36.0 }), pad: ui.Insets.xy(if small { 6.0 } else { 11.0 }, 0.0), gap: 4.0, align: .Center }) { mut v =>
                 mode_controls(s, mut v, width)
                 v.spacer("space", .Fill, .Hug)
                 if s.working() && doc.value().trim_view().is_empty() {
@@ -177,7 +189,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
                     let allowed = s.can_submit()
                     let button = hero.theme.Theme { accent: t.foreground, accent_foreground: t.background, default: t.border, ..t }
                     hero.button(mut v, "send", s.catalog.text(if draft { "Launch thread" } else { "Send message" }), button,
-                        hero.Button { icon: .Some(.ArrowUp), disabled: !allowed, pending: sending, radius: .Lg, icon_only: true
+                        hero.Button { icon: .Some(.ArrowUp), disabled: !allowed, pending: sending, radius: if small { .Full } else { .Lg }, size: if small { .Sm } else { .Md }, icon_only: true
                             variant: if allowed { .Primary } else { .Tertiary } }, .Submit)
                 }
             }

@@ -24,7 +24,19 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
     s.surface.shell.core.theme = hero.kit(s.model.theme)
+    let expanding = !s.model.composer.expanded
+    let drafting = s.model.page != .Draft
     let h = s.surface.step(mut s.model, now_ns, kind, mods, a, b)
+    // Browser IMEs require focus inside the initiating gesture. A newly
+    // exposed field only has a valid route after its first committed frame.
+    if (expanding && s.model.composer.expanded && s.model.page == .Conversation) ||
+        (drafting && s.model.page == .Draft) {
+        let prompt = s.model.prompt_id()
+        if s.surface.win.focused() != prompt && s.surface.win.field_route(prompt).is_some() {
+            s.surface.win.input(mut s.model, .Focus(prompt))
+            h = s.surface.step(mut s.model, now_ns, 0, 0, 0, 0)
+        }
+    }
     s.model.fit_terminal(s.surface.win)
     s.model.track_controls(s.surface.win)
     project_controls(mut s, mut h)

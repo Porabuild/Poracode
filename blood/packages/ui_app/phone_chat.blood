@@ -1,0 +1,128 @@
+namespace ui_app
+
+pub fn thread_changes(s: Model, id: str) -> view str from { s } {
+    let workspace = s.connection.workspace
+    if workspace.summaries.get_view(id) is .Some(summary) { return summary.counts }
+    let repo = s.git.repo
+    if !repo.project.is_empty() && repo.host == s.connection.host_id {
+        for row in workspace.threads {
+            if row.id == id && row.project == repo.project && repo.worktree == row.worktree {
+                return repo.snapshot.status.counts
+            }
+        }
+    }
+    ""
+}
+
+pub fn phone_header(s: Model, mut v: ui.View<Msg>) {
+    let t = mobile_theme(s.theme)
+    v.row("top", ui.Box { h: .Fixed(48.0), align: .Center, pad: ui.Insets { left: 3.0, right: 11.0 } }) { mut v =>
+        let button = ActionStyle { width: 44.0, height: 44.0, label: false, center: true, glyph: 20.0 }
+        action(mut v, "menu", s.catalog.text("Return to app"), "", t,
+            ActionStyle { icon: .Some(.ChevronLeft), ..button }, .Home)
+        v.col("summary", ui.Box { justify: .Center, h: .Fill }) { mut v =>
+            let title = ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, explicit_face: true }
+            v.text_box("title", s.title, .Fill, .Fixed(20.0), v.style(ui.Style { font: title, color: .Some(hero.ink(t.foreground)) }))
+            v.row("source", ui.Box { h: .Fixed(14.0), gap: 4.0, align: .Center }) { mut v =>
+                if s.project_index() is .Some(i) {
+                    hero.hero_icon(mut v, "folder", .Folder, 10.0, t.muted, "")
+                    hero.text(mut v, "project", s.connection.workspace.projects[i].name, t,
+                        hero.Text { size: 10.0, muted: true })
+                }
+                hero.hero_icon(mut v, "server", .Server, 10.0, t.muted, "")
+                hero.text(mut v, "host", s.connection.label, t, hero.Text { size: 10.0, muted: true, width: .Fixed(90.0) })
+            }
+        }
+        action(mut v, "more", s.catalog.text("Thread actions"), "", t,
+            ActionStyle { icon: .Some(.Ellipsis), ..button }, .Navigate(.More))
+    }
+}
+
+priv fn chip(s: Model, mut v: ui.View<Msg>, key: str, text: str, small: bool, error: bool) {
+    let t = mobile_theme(s.theme)
+    let w = if error { 34.0 } else { std.f32.max(22.0, v.measure_text(text, ui.Font { size_pt: 11.0 })) + (if small { 29.0 } else { 18.0 }) }
+    let color = if error { hero.ink(t.danger) } else { hero.ink(t.border) }
+    let bg = ui.Style {
+        bg: .Some(hero.ink(t.default)), border_w: if error || small { 1.0 } else { 0.0 }
+        border: .Some(color), radius: 14.0
+    }
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(28.0), style: v.style(bg) }) { mut v =>
+        let name = s.catalog.text(if error { "Errors" } else { "Review changes" })
+        let clear = ui.Color.clear()
+        v.button_box("target", name, .Fill, .Fill, v.style(ui.Style { color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero() }),
+            if error { Msg.ExpandError } else { Msg.Git(.Toggle) })
+        v.describe(0u8, text)
+        v.row("item", ui.Box { h: .Fill, gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            if error {
+                hero.hero_icon(mut v, "warning", .TriangleAlert, 14.0, t.danger, "")
+            } else {
+                if small { hero.hero_icon(mut v, "branch", .GitBranch, 14.0, t.muted, "") }
+                if !text.is_empty() {
+                    hero.text(mut v, "count", text, t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, color: .Some(t.success) })
+                }
+            }
+        }
+    }
+}
+
+pub fn change_dock(s: Model, mut v: ui.View<Msg>, width: f32, small: bool) {
+    let data = s.connection.timeline
+    let error = small && !data.last_error.is_empty() && data.last_error != "history"
+    let changes = thread_changes(s, data.thread)
+    let git = !changes.is_empty() || (small && s.git.repo.snapshot.status.repo)
+    if !error && !git { return }
+    v.row("chips", ui.Box {
+        w: .Fixed(width), h: .Fixed(28.0), align: .Center, gap: 6.0
+        pad: ui.Insets.xy(if small { 0.0 } else { 12.0 }, 0.0)
+    }) { mut v =>
+        if !small { v.spacer("space", .Fill, .Hug) }
+        if git { chip(s, mut v, "diff", changes, small, false) }
+        if error { chip(s, mut v, "problems", "", true, true) }
+    }
+}
+
+priv fn compact_summary(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let c = s.composer.current
+    if !c.doc.value().is_empty() {
+        let text = c.doc.value()
+        let end = text.find("\n") ?? text.len()
+        hero.text(mut v, "preview", text[0..end], t, hero.Text { width: .Fill, size: 14.0 })
+        return
+    }
+    hero.hero_icon(mut v, "agent", .Bot, 15.0, t.foreground, "")
+    let chosen = s.connection.resolve(c.selection)
+    let label = if chosen is .Some(key) {
+        s.connection.providers[key.provider].surfaces[key.surface].choices[key.choice].label
+    } else { c.selection.model }
+    let extent = std.f32.clamp(v.measure_text(label, ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }) + 16.0,
+        32.0, std.f32.max(32.0, v.width() - 218.0))
+    let spec = hero.Text { size: 13.0, face: ui.FACE_SEMIBOLD, width: .Fixed(extent) }
+    hero.text(mut v, "model", label, t, spec)
+    hero.hero_icon(mut v, "effort", .Activity, 13.0, t.muted, "")
+    hero.hero_icon(mut v, "permission", .ShieldCheck, 13.0, t.foreground, "")
+    v.spacer("space", .Fill, .Hug)
+}
+
+pub fn phone_chat(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let t = mobile_theme(s.theme)
+    let dock = std.f32.max(1.0, width - 6.0)
+    change_dock(s, mut v, dock, true)
+    if s.composer.expanded {
+        composer(s, mut v, dock, false)
+        return
+    }
+    let style = ui.Style {
+        bg: .Some(hero.ink(t.default)), radius: 22.0, border_w: 1.0, border: .Some(hero.ink(t.border))
+        clip_children: true
+    }
+    v.stack("launch", ui.Box { w: .Fixed(dock), h: .Fixed(44.0), style: v.style(style) }) { mut v =>
+        let clear = ui.Color.clear()
+        let hit = ui.Style { color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero() }
+        v.button_box("expand", s.catalog.text("Send a message..."), .Fill, .Fill, v.style(hit), Msg.OpenComposer)
+        v.row("summary", ui.Box { h: .Fill, pad: ui.Insets.xy(14.0, 0.0), gap: 6.0, align: .Center }) { mut v =>
+            v.decorative()
+            compact_summary(s, mut v, t)
+        }
+    }
+}

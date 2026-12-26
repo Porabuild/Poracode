@@ -41,6 +41,7 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
                 }
                 action(mut v, "option", model.label, model.label, s.theme, ActionStyle {
                     size: if small { 14.0 } else { 12.0 }, height: if small { 44.0 } else { 28.0 }, active: chosen
+                    inset: if small { 12.0 } else { 8.0 }, face: if chosen { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
                 }, .Choose(item))
             }
             last = item.provider
@@ -132,9 +133,8 @@ pub fn choose_menu(s: Model, mut v: ui.View<Msg>) {
     if compact(s.surface, v.width()) {
         let viewport = v.height()
         let panel = hero.Panel { height: viewport, padding: 12.0, gap: 10.0 }
-        let sheet = hero.theme.Theme { radius: 11.0, ..s.theme }
-        hero.drawer(mut v, "picker", s.catalog.text(if menu == .Models { "Select model" } else { title }), .Bottom,
-            sheet, panel, Msg.Dismiss) { mut v =>
+        compact_layer(s, mut v, "picker", s.catalog.text(if menu == .Models { "Select model" } else { title }),
+            s.theme, panel, true, Msg.Dismiss) { mut v =>
                 choose_content(s, mut v, std.f32.max(viewport - 136.0, 104.0))
         }
     } else {

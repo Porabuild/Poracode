@@ -5,7 +5,7 @@ pub fn change_actions(s: Model, mut v: ui.View<Msg>) {
     let dialog = s.git.dialog
     if dialog == .RevertFile || dialog == .RevertGroup {
         let title = s.catalog.text(if dialog == .RevertFile { "Revert changes" } else { "Revert all changes" })
-        hero.modal(mut v, "revert", title, t, hero.Panel { header_icon: .Some(.RotateCcw) }, Msg.Dismiss) { mut v =>
+        modal(s, mut v, "revert", title, t, hero.Panel { header_icon: .Some(.RotateCcw) }, Msg.Dismiss) { mut v =>
             if dialog == .RevertFile && s.git.subject is .Some(slot) && s.git.file(slot) is .Some(file) {
                 hero.text(mut v, "path", file.path, t, hero.Text { width: .Fill })
             }
@@ -19,7 +19,7 @@ pub fn change_actions(s: Model, mut v: ui.View<Msg>) {
     let group = dialog == .GroupActions
     let staged = if group { s.git.group_staged } else if s.git.subject is .Some(slot) { slot.staged } else { return }
     let panel = hero.Panel { height: if group || staged { 206.0 } else { 256.0 }, padding: 14.0, gap: 5.0 }
-    hero.drawer(mut v, "sheet", s.catalog.text(if staged { "Staged" } else { "Changes" }), .Bottom, t, panel, Msg.Dismiss) { mut v =>
+    compact_layer(s, mut v, "sheet", s.catalog.text(if staged { "Staged" } else { "Changes" }), t, panel, true, Msg.Dismiss) { mut v =>
         let entry = ActionStyle { height: 44.0, size: 14.0 }
         if !group {
             let edit = s.catalog.text("Open in editor")
@@ -30,8 +30,10 @@ pub fn change_actions(s: Model, mut v: ui.View<Msg>) {
         let value = s.catalog.text(label)
         let event: GitMessage = if group { .StageAll(!staged) }
             else if s.git.subject is .Some(slot) { .ToggleFile(slot) } else { return }
+        let operation = if group { if staged { "gitUnstageAll" } else { "gitStageAll" } }
+            else if staged { "gitUnstage" } else { "gitStage" }
         action(mut v, "stage", value, value, t, ActionStyle { icon: .Some(if staged { .Minus } else { .Plus }),
-            disabled: !s.connection.can_call("gitStage"), ..entry }, .Git(move event))
+            disabled: !s.connection.can_call(operation), ..entry }, .Git(move event))
         if !staged {
             let name = s.catalog.text(if group { "Revert all" } else { "Revert changes" })
             action(mut v, "revert", name, name, t, ActionStyle { icon: .Some(.RotateCcw), disabled: !s.connection.can_call("gitRevert"), ..entry },

@@ -1,0 +1,67 @@
+namespace ui_app
+
+/// Desktop controls retain HeroUI dialog geometry. Compact dialogs own the
+/// viewport. A picker has a dismissible 12 pt inset and a drag handle.
+pub fn modal(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Theme,
+    spec: hero.Panel, move dismiss: Msg, body: (mut ui.View<Msg>) -> ()) {
+    if !compact(s.surface, v.width()) {
+        hero.modal(mut v, key, title, t, spec, move dismiss, body)
+        return
+    }
+    compact_layer(s, mut v, key, title, t, spec, false, move dismiss, body)
+}
+
+pub fn compact_layer(s: Model, mut v: ui.View<Msg>, key: str, title: str, t: hero.theme.Theme,
+    spec: hero.Panel, sheet: bool, move dismiss: Msg, body: (mut ui.View<Msg>) -> ()) {
+    let edge: f32 = if sheet { 12.0 } else { 0.0 }
+    let h = std.f32.max(1.0, std.f32.min(v.height() - edge, if sheet { spec.height } else { v.height() }))
+    let scrim = ui.Style { overlay: true, blocks_input: true, bg: .Some(hero.ink(t.backdrop)) }
+    let motion = ui.Style {
+        overlay: true, fade_enter: true, fade_exit: true, enter_dy: if sheet { 24.0 } else { 8.0 }
+        transition: .Curve(ui.motion.MORPH.enter)
+    }
+    let box = ui.Style {
+        overlay: true, blocks_input: true, clip_children: true
+        bg: .Some(hero.ink(if sheet { t.overlay } else { mobile_theme(t).background }))
+        radius: if sheet { 20.0 } else { 0.0 }
+    }
+    v.stack_at(key, 0, ui.Box { h: .Fill, style: v.style(scrim) }) { mut v =>
+        if sheet && spec.dismiss_outside {
+            let clear = ui.Color.clear()
+            let hit = ui.Style {
+                color: .Some(clear), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero()
+            }
+            v.button_box("backdrop", s.catalog.text("Dismiss"), .Fill, .Fill, v.style(hit), dismiss.clone())
+        }
+    }
+    v.stack(key, ui.Box { h: .Fill, style: v.style(motion) }) { mut v =>
+        v.col("place", ui.Box { h: .Fill, justify: .End }) { mut v =>
+            let pad = ui.Insets { left: 12.0, right: 12.0, bottom: 12.0 }
+            v.col("panel", ui.Box { h: .Fixed(h), pad, gap: spec.gap, style: v.style(box) }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, dismiss.clone())
+                if sheet {
+                    v.col("title", ui.Box { h: .Fixed(52.0), align: .Center, pad: ui.Insets { left: 12.0, right: 12.0 } }) { mut v =>
+                        v.on_drag { drag =>
+                            if drag.kind == .End && drag.y - drag.start_y > 64.0 { return .Some(dismiss.clone()) }
+                            .None
+                        }
+                        v.spacer("top", .Hug, .Fixed(15.0))
+                        let handle = ui.Style { bg: .Some(hero.ink(t.border)), radius: 2.0 }
+                        v.row("handle", ui.Box { h: .Fixed(4.0), w: .Fixed(32.0), style: v.style(handle) }) { mut _v => }
+                        v.spacer("after", .Hug, .Fixed(9.0))
+                        hero.text(mut v, "text", title, t,
+                            hero.Text { size: 15.0, line_height: 24.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                    }
+                } else {
+                    v.row("title", ui.Box { h: .Fixed(48.0), gap: 8.0, align: .Center }) { mut v =>
+                        if spec.header_icon is .Some(icon) { hero.hero_icon(mut v, "symbol", icon, 16.0, t.muted, "") }
+                        hero.text(mut v, "text", title, t, hero.Text { size: 16.0, face: ui.FACE_SEMIBOLD, width: .Fill })
+                        if spec.close_button { hero.close_button(mut v, "close", s.catalog.text("Close"), t, dismiss.clone()) }
+                    }
+                }
+                body(mut v)
+            }
+        }
+    }
+}

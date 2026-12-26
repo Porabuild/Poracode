@@ -76,6 +76,7 @@ pub fn interest_message(list: Vec<Interest>) -> str fails { Rejection } {
 pub struct Summary {
     pub repo: bool
     pub branch: str
+    pub counts: str = ""
     pub additions: u64
     pub deletions: u64
     pub ahead: u64
@@ -101,9 +102,13 @@ pub fn summary(row: std.json.Cursor) -> Summary fails { std.json.Bad, Rejection 
         if !bounded_length(problem.field("message")?.as_str()?, 0, 1000) { fail .Limit }
         let _ = problem.field("failedAt")?.as_str()?
     }
+    let add = row.field("totalInsertions")?.as_u64()?
+    let remove = row.field("totalDeletions")?.as_u64()?
+    if add > 9007199254740991 || remove > 9007199254740991 { fail .Invalid }
     Summary {
+        counts: change_count(add.to_i64(), remove.to_i64())
         repo: row.field("isRepo")?.as_bool()?, branch: row.field("branch")?.as_str()?
-        additions: row.field("totalInsertions")?.as_u64()?, deletions: row.field("totalDeletions")?.as_u64()?
+        additions: add, deletions: remove
         ahead: row.field("ahead")?.as_u64()?, behind: row.field("behind")?.as_u64()?
         pr: field_json(row, "pr")?, raw: std.text.from_utf8_slice(row.raw()?) ?? ""
     }

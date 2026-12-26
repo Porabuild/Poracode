@@ -97,7 +97,7 @@ pub fn git_dialog(s: Model, mut v: ui.View<Msg>) {
         .RemoveWorktree => "Remove worktree?"
         _ => return
     }
-    hero.modal(mut v, "git-dialog", s.catalog.text(title), t, hero.Panel { header_icon: .Some(.GitBranch) }, Msg.Dismiss) { mut v =>
+    modal(s, mut v, "git-dialog", s.catalog.text(title), t, hero.Panel { header_icon: .Some(.GitBranch) }, Msg.Dismiss) { mut v =>
         match s.git.dialog {
             .Branch => branch_list(s, mut v)
             .Worktrees => tree_list(s, mut v)

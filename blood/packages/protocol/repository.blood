@@ -26,6 +26,7 @@ pub struct GitStatus {
     pub unstaged: Vec<FileChange> = []
     pub staged_label: str = ""
     pub unstaged_label: str = ""
+    pub counts: str = ""
     pub staged_total: str = ""
     pub unstaged_total: str = ""
     pub conflicts: Vec<FileChange> = []
@@ -111,6 +112,7 @@ pub fn git_status(row: std.json.Cursor) -> GitStatus fails { std.json.Bad, Rejec
     }
     status.staged_label = "${status.staged.len()}"
     status.unstaged_label = "${status.unstaged.len()}"
+    status.counts = change_count(status.additions, status.deletions)
     status.staged_total = total(status.staged)
     status.unstaged_total = total(status.unstaged)
     let remote = row.field("remoteInfo")?

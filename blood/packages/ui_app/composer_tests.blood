@@ -106,10 +106,21 @@ test "compact draft, modal dismissal and thread navigation keep unsent drafts an
     h.model.conversation(0)
     h.redraw()
     assert h.model.page == .Conversation && h.model.composer.current.doc.value().is_empty()
+    assert h.find("surface/workspace/body/stage/compose/card/entry/#2/prompt").is_none()
+    assert h.click("surface/workspace/body/stage/launch/expand")
+    h.redraw()
+    assert h.model.composer.expanded
     h.input(.Focus(hero.scene.id("surface/workspace/body/stage/compose/card/entry/#2/prompt")))
     h.input(.Commit { text: "second" })
     h.redraw()
     assert h.model.composer.current.doc.value() == "second"
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert !h.model.composer.expanded
+    assert h.model.composer.current.doc.value() == "second"
+    assert h.click("surface/workspace/body/stage/launch/expand")
+    h.redraw()
+    assert h.model.composer.expanded && h.model.composer.current.doc.value() == "second"
     h.model.draft("project-fixture-001")
     h.redraw()
     assert h.model.composer.current.doc.value() == "first"

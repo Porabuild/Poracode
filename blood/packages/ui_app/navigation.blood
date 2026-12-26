@@ -49,7 +49,7 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
         .Closed => return
     }
     let size = std.f32.min(v.height() * 0.54, 460.0)
-    hero.modal(mut v, "navigate", s.catalog.text(label), t, hero.Panel { header_icon: .Some(icon) }, Msg.Dismiss) { mut v =>
+    modal(s, mut v, "navigate", s.catalog.text(label), t, hero.Panel { header_icon: .Some(icon) }, Msg.Dismiss) { mut v =>
         if menu == .Search {
             hero.input(mut v, "query", s.catalog.text("Search"), s.navigation.query, t,
                 hero.Input { clearable: true }) { move text => .FindThread(move text) }
@@ -92,10 +92,10 @@ pub fn mobile_home(s: Model, mut v: ui.View<Msg>) {
         }
     }
     if s.page == .Draft {
-        let w = std.f32.max(1.0, v.width() - 70.0)
+        let w = std.f32.max(1.0, v.width() - 74.0)
         let style = ui.Style { bg: .Some(hero.ink(t.surface)), radius: 16.0, border: .Some(hero.ink(t.border)), border_w: 1.0 }
         v.col("stage", ui.Box { pad: ui.Insets { left: 11.0, right: 11.0, bottom: 10.0 } }) { mut v =>
-            v.col("sheet", ui.Box { style: v.style(style), pad: ui.Insets { top: 20.0, bottom: 22.0 }, align: .Center }) { mut v =>
+            v.col("sheet", ui.Box { style: v.style(style), pad: ui.Insets { top: 30.0, bottom: 30.0 }, gap: 14.0, align: .Center }) { mut v =>
                 composer(s, mut v, w, true)
                 branch_strip(s, mut v, w)
             }

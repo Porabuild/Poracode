@@ -17,6 +17,8 @@ pub enum Msg {
     Edit { generation: u64, change: ui.FieldChange }
     Submit
     Interrupt
+    OpenComposer
+    CloseComposer
     ExpandError
     HideError
     Show { menu: Menu }
@@ -117,7 +119,7 @@ impl ui.App<Msg> for Model {
         }
     }
 
-    fn on(mut s: Model, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         match msg {
             .Git(event) => s.repository_action(event)
             .Files(action) => s.file_action(action)
@@ -147,7 +149,21 @@ impl ui.App<Msg> for Model {
                 }
             }
             .Submit => s.send()
-            .ExpandError => s.error_expanded = !s.error_expanded
+            .OpenComposer => {
+                if s.page == .Conversation && !s.terminal_open {
+                    s.composer.expanded = true
+                    cmds.focus(s.prompt_id())
+                }
+            }
+            .CloseComposer => {
+                if s.page == .Draft { s.page = .Home }
+                s.composer.expanded = false
+                cmds.focus(ui.Id.none())
+            }
+            .ExpandError => {
+                s.error_expanded = !s.error_expanded
+                if s.error_expanded { s.composer.expanded = true }
+            }
             .HideError => { s.error_expanded = false; s.connection.timeline.last_error = "" }
             .Interrupt => { let _ = s.connection.interrupt() }
             .Retry => {
