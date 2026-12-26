@@ -160,6 +160,15 @@ fn extract(raw: &str) -> String {
         }
         s = &s[s.len() - stripped.len()..];
     }
+    // Only shell -c scripts use environment assignments as an invocation prefix.
+    let script_title = |m: &regex::Captures<'_>, script: String| {
+        let prefix = &s[..m.get(0).map_or(0, |part| part.start())];
+        if pattern!(r#"(?:^|[\s/])(?:ba|da|k|z|a)?sh["']?\s*$"#).is_match(prefix) {
+            skip_environment_setup(script.trim()).to_owned()
+        } else {
+            script
+        }
+    };
     let unwrapped = if let Some(m) = pattern!(r"(?i)-command\s+'((?:''|[^'])*)'").captures(s) {
         if s[m.get(0).map_or(s.len(), |part| part.end())..].starts_with(['\'', '"']) {
             files::words(s)
@@ -174,13 +183,26 @@ fn extract(raw: &str) -> String {
             .replace_all(&m[1], "$1")
             .into_owned()
     } else if let Some(m) = pattern!(r"(?i)(?:^|[\s;])-[a-z]*c\s+'((?:\\.|[^'])*)'").captures(s) {
-        m[1].replace("\\'", "'")
+        let script = if let Some(part) = m.get(1)
+            && s[part.end() + 1..].starts_with(['\'', '"'])
+        {
+            files::words(&s[part.start() - 1..])
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+        } else {
+            m[1].replace("\\'", "'")
+        };
+        script_title(&m, script)
     } else if let Some(m) = pattern!(r#"(?i)(?:^|[\s;])-[a-z]*c\s+"((?:\\.|[^"\\])*)""#).captures(s)
     {
-        m[1].replace("\\\"", "\"")
+        script_title(&m, m[1].replace("\\\"", "\""))
     } else {
+        let command = skip_environment_setup(s);
         let tail = pattern!(r"\s+&&\s+").split(s).last().unwrap_or(s);
-        if pattern!(r#"(?i)^"[^"]+\.(exe|bat|cmd)""#).is_match(tail) {
+        if command.len() < s.len() {
+            command
+        } else if pattern!(r#"(?i)^"[^"]+\.(exe|bat|cmd)""#).is_match(tail) {
             s
         } else {
             tail
@@ -188,6 +210,37 @@ fn extract(raw: &str) -> String {
         .to_owned()
     };
     unwrapped.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// Match the renderer's shellCommand.ts before flattening newlines or clipping.
+fn skip_environment_setup(script: &str) -> &str {
+    let assignment =
+        pattern!(r#"^[A-Za-z_][A-Za-z_0-9]*=(?:[^\s"'\\;&|()<>`]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")*"#);
+    let mut rest = script;
+    let mut exporting = false;
+    while !rest.is_empty() {
+        if let Some(prefix) = pattern!(r"^export[ \t]+").find(rest) {
+            exporting = true;
+            rest = &rest[prefix.end()..];
+        }
+        let Some(word) = assignment.find(rest) else {
+            return if exporting || rest.starts_with(['#', ';', '&', '|', '<', '>']) {
+                script
+            } else {
+                rest
+            };
+        };
+        rest = &rest[word.end()..];
+        if let Some(separator) = pattern!(r"^[ \t]*(?:;|&&|\n)\s*").find(rest) {
+            rest = &rest[separator.end()..];
+            exporting = false;
+        } else if rest.starts_with([' ', '\t']) {
+            rest = rest.trim_start_matches([' ', '\t']);
+        } else {
+            return script;
+        }
+    }
+    script
 }
 
 fn interpret(cmd: &str) -> Value {
@@ -255,4 +308,33 @@ fn interpret(cmd: &str) -> Value {
         return label("git", "git", &truncate(cmd, 72));
     }
     label("command", "run", &truncate(cmd, 120))
+}
+
+#[test]
+fn command_headings_skip_environment_setup_before_classifying() -> Result<(), &'static str> {
+    let setup = r#"export PATH="$HOME/.blood/bin:$HOME/.blood/toolchains/v0.0.23:$HOME/.local/bin:$PATH" BLOOD_JOBS=3 BLOOD_BUILD_MODE=release"#;
+    for command in ["blood build gallery", "node scripts/screenshots.mjs"] {
+        let payload = json!({"command":format!("/bin/bash -lc '{setup}\n{command}'")});
+        assert_eq!(
+            heading(&payload)?["header"]["command"],
+            label("command", "run", command)
+        );
+    }
+    let legacy = json!({"args":{"command":"export PATH=\"/a b;/c:$PATH\"; export JOBS=3 && MODE=test git status"}});
+    assert_eq!(
+        heading(&legacy)?["header"]["command"],
+        label("git", "git", "git status")
+    );
+    let setup_only = "export PATH=/bin; export JOBS=3";
+    assert_eq!(extract(setup_only), setup_only);
+    assert_eq!(extract("python3 -c 'x=1; print(x)'"), "x=1; print(x)");
+    assert_eq!(
+        extract(r#"/bin/sh -c "export PATH=\"/a b:$PATH\"; make check""#),
+        "make check"
+    );
+    assert_eq!(
+        extract(r#"/bin/bash -lc 'export MODE=test; echo '"'"'gallery preview'"'"''"#),
+        "echo 'gallery preview'"
+    );
+    Ok(())
 }

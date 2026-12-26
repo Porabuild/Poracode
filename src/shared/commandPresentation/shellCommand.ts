@@ -42,6 +42,9 @@ export function extractShellCommand(full: string): string {
     work = next;
   }
 
+  const command = skipEnvironmentSetup(work);
+  if (command !== work) return collapseWhitespace(command);
+
   const tail = lastAmpersandSegment(work);
   if (tail && tail.length < work.length) {
     const nested = extractPowerShellQuotedCommand(tail) ?? extractDashCQuoted(tail) ?? null;
@@ -50,6 +53,34 @@ export function extractShellCommand(full: string): string {
   }
 
   return collapseWhitespace(work.trim());
+}
+
+// Read simple assignment words before flattening newlines or clipping the title.
+// An export without a following command is itself the action.
+function skipEnvironmentSetup(script: string): string {
+  const assignment = /^[A-Za-z_]\w*=(?:[^\s"'\\;&|()<>`]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")*/;
+  let rest = script;
+  let exporting = false;
+  while (rest) {
+    const prefix = /^export[ \t]+/.exec(rest);
+    if (prefix) {
+      exporting = true;
+      rest = rest.slice(prefix[0].length);
+    }
+    const word = assignment.exec(rest);
+    if (!word) return exporting || /^[#;&|<>]/.test(rest) ? script : rest;
+    rest = rest.slice(word[0].length);
+    const separator = /^[ \t]*(?:;|&&|\n)\s*/.exec(rest);
+    if (separator) {
+      rest = rest.slice(separator[0].length);
+      exporting = false;
+    } else if (/^[ \t]/.test(rest)) {
+      rest = rest.replace(/^[ \t]+/, "");
+    } else {
+      return script;
+    }
+  }
+  return script;
 }
 
 export function finalizeTitle(s: string): string {
@@ -91,12 +122,26 @@ function extractPowerShellCommandShellWord(s: string): string | null {
 }
 
 function extractDashCQuoted(s: string): string | null {
+  // Other interpreters also accept -c, but their assignments are program text.
+  function scriptTitle(prefix: string, script: string): string {
+    return /(?:^|[\s/])(?:ba|da|k|z|a)?sh["']?\s*$/.test(prefix)
+      ? skipEnvironmentSetup(script.trim())
+      : script;
+  }
   const reSq = /(?:^|[\s;])-[A-Za-z]*c\s+'((?:\\.|[^'])*)'/i;
   const m = reSq.exec(s);
-  if (m?.[1] != null) return m[1]!.replace(/\\'/g, "'");
+  if (m?.[1] != null) {
+    const end = m.index + m[0].length;
+    // Shell-escaped apostrophes can split one script across adjacent quotes.
+    if (s[end] === '"' || s[end] === "'") {
+      const joined = splitShellWords(s.slice(end - m[1].length - 2))[0];
+      if (joined) return scriptTitle(s.slice(0, m.index), joined);
+    }
+    return scriptTitle(s.slice(0, m.index), m[1].replace(/\\'/g, "'"));
+  }
   const reDq = /(?:^|[\s;])-[A-Za-z]*c\s+"((?:\\.|[^"\\])*)"/i;
   const m2 = reDq.exec(s);
-  if (m2?.[1] != null) return m2[1]!.replace(/\\"/g, '"');
+  if (m2?.[1] != null) return scriptTitle(s.slice(0, m2.index), m2[1].replace(/\\"/g, '"'));
   return null;
 }
 
