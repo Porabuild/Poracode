@@ -1596,7 +1596,98 @@ fn oversized_body_is_rejected_before_reading_it() {
 }
 
 #[test]
-fn only_a_settings_write_may_carry_a_large_settings_body() {
+fn memory_sync_accepts_a_full_snapshot_larger_than_an_ordinary_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+    let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));
+    let (pairing, _, _) = auth.mint_pairing().expect("pairing");
+    let grant = auth
+        .exchange_pairing(&pairing, None, None)
+        .expect("exchange");
+    let access = grant["accessToken"].as_str().expect("token");
+    let state = state().with_auth(auth);
+    db.update_shared_settings(
+        &json!({"memory":{"enabled":true,"syncEnabled":true}}),
+        None,
+        state.events(),
+    )
+    .expect("enable sync");
+    let state = state.with_db(db);
+    let now = "2026-01-01T00:00:00.000Z";
+    let entries: Vec<_> = (0..354)
+        .map(|i| {
+            json!({
+                "id": format!("entry-{i}"), "scope":"global", "projectId":null, "repoKey":null,
+                "category":"reference", "summary":format!("Note {i}"), "body":"界".repeat(1024),
+                "confidence":1.0, "polarity":"fact", "quote":null, "lockedByUser":false,
+                "pinned":false, "archived":false, "usageCount":0, "lastUsedAt":null,
+                "createdAt":now, "updatedAt":now, "source":"user"
+            })
+        })
+        .collect();
+    let snapshot = json!({"entries":entries,"tombstones":[
+        {"id":"removed","scope":"global","projectId":null,"repoKey":null,"deletedAt":now}
+    ]});
+    let body = snapshot.to_string();
+    assert!(body.len() > MAX_BODY_BYTES);
+    let request = format!(
+        "POST /api/memory/sync HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {access}\r\nx-poracode-protocol-version: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        crate::REMOTE_PROTOCOL_VERSION,
+        body.len()
+    );
+    let HeadRead::Complete(head, body, ..) =
+        read_from_peer(request.as_bytes(), Duration::from_secs(10), false)
+    else {
+        panic!("memory sync snapshot rejected before dispatch");
+    };
+    assert!(admit_large_body(&head, &state).is_ok());
+    let request = parse_request(&head, body);
+    // An intermediate request can be retried after losing its acknowledgement.
+    let mut batch = request_with_body(
+        "POST",
+        "/api/memory/sync",
+        access,
+        json!({
+            "entries": [], "tombstones": [
+                {"id":"earlier","scope":"global","projectId":null,"repoKey":null,"deletedAt":now}
+            ]
+        }),
+    );
+    batch.headers.push((
+        "x-poracode-protocol-version".into(),
+        crate::REMOTE_PROTOCOL_VERSION.to_string(),
+    ));
+    batch
+        .headers
+        .push(("prefer".into(), "return=minimal".into()));
+    for _ in 0..2 {
+        let response = api_dispatch(&batch, &state);
+        assert_eq!(response.status, 200, "{}", body_text(&response));
+        let receipt: Value = serde_json::from_slice(&response.body).expect("receipt");
+        assert_eq!(
+            receipt,
+            json!({"synced":true,"state":{"entries":[],"tombstones":[]}})
+        );
+    }
+    let response = api_dispatch(&request, &state);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let result: Value = serde_json::from_slice(&response.body).expect("sync response");
+    assert_eq!(result["synced"], true);
+    let synced = result["state"]["entries"].as_array().expect("entries");
+    assert_eq!(synced.len(), entries.len());
+    assert!(
+        synced
+            .iter()
+            .all(|entry| entry["body"] == entries[0]["body"])
+    );
+    let deleted = result["state"]["tombstones"].as_array().expect("deletions");
+    assert_eq!(deleted.len(), 2);
+    assert!(deleted.contains(&snapshot["tombstones"][0]));
+    assert!(deleted.iter().any(|row| row["id"] == "earlier"));
+}
+
+#[test]
+fn large_json_writes_are_limited_to_settings_and_memory_sync() {
     let read = |line: &str, length: usize| {
         let mut request =
             format!("{line} HTTP/1.1\r\nContent-Length: {length}\r\n\r\n").into_bytes();
@@ -1614,6 +1705,10 @@ fn only_a_settings_write_may_carry_a_large_settings_body() {
         ("POST /api/settings", 16 * MAX_BODY_BYTES + 1),
         ("GET /api/settings", MAX_BODY_BYTES + 1),
         ("POST /api/settings/mcp-servers", MAX_BODY_BYTES + 1),
+        ("POST /api/memory/sync", 16 * MAX_BODY_BYTES + 1),
+        ("GET /api/memory/sync", MAX_BODY_BYTES + 1),
+        ("POST /api/memory/catalog", MAX_BODY_BYTES + 1),
+        ("POST /api/memory/sync/other", MAX_BODY_BYTES + 1),
     ] {
         assert!(
             matches!(read(line, length), HeadRead::BodyTooLarge),
@@ -1640,6 +1735,10 @@ fn a_proxied_upload_gets_the_childs_cap_after_the_parent_is_authenticated() {
     assert_eq!(
         limit(&format!("{proxy}/api/settings")),
         Some(crate::settings_authority::MAX_SETTINGS_TRANSACTION_BYTES)
+    );
+    assert_eq!(
+        limit(&format!("{proxy}/api/memory/sync")),
+        Some(MAX_MEMORY_SYNC_BODY_BYTES)
     );
     assert_eq!(limit(&format!("{proxy}/api/git/call")), None);
     assert_eq!(limit(&format!("{proxy}/../api/files/attachment")), None);

@@ -1070,6 +1070,20 @@ mod tests {
     }
 
     #[test]
+    fn sync_propagates_new_deletions_even_without_a_local_entry() -> Result<(), String> {
+        use serde_json::json;
+        let conn = migrated_memory_db()?;
+        let input = json!({"projectRepoKeys":{}, "state":{"entries":[], "tombstones":[
+            {"id":"removed", "scope":"global", "deletedAt":"3"}
+        ]}});
+        let result = op(&conn, "sync_memory", input.clone())?;
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["state"]["tombstones"][0]["id"], "removed");
+        assert_eq!(op(&conn, "sync_memory", input)?["changed"], false);
+        Ok(())
+    }
+
+    #[test]
     fn sync_rejects_cross_repository_deletions_and_is_idempotent() -> Result<(), String> {
         use serde_json::json;
         let conn = migrated_memory_db()?;

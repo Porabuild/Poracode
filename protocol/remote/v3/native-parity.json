@@ -1906,7 +1906,7 @@
         "id": "memory-sync",
         "scopes": ["session:operate"],
         "batch": "settings-integrations",
-        "note": "Cross-environment memory merge endpoint used by paired desktop hosts; native client adoption is planned.",
+        "note": "Paired desktops send ordered batches and can request minimal intermediate replies with Prefer: return=minimal. Native clients do not export a local snapshot.",
         "ios": {
           "wire": {
             "disposition": "implemented",
@@ -1928,7 +1928,7 @@
           "ui": {
             "disposition": "partial",
             "evidence": [
-              "android/app/src/main/kotlin/com/poracode/app/ui/settings/HostParityManagementPanes.kt"
+              "android/app/src/main/kotlin/com/poracode/app/ui/settings/HostMemoryCatalogPane.kt"
             ],
             "note": "Implemented on Android; device qualification remains pending."
           }

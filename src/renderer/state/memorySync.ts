@@ -168,13 +168,13 @@ async function runSync(): Promise<MemorySyncOutcome> {
           skippedDisabledHosts.push(peer.label);
           continue;
         }
-        syncedHosts += 1;
-        syncedPeers.push(peer);
         const merged = (await bridge.memoryCommand({
           action: "sync-merge",
           state: response.state,
           projectRepoKeys,
         })) as { synced: boolean; changed?: boolean; state: MemorySyncState };
+        syncedHosts += 1;
+        syncedPeers.push(peer);
         if (merged.changed) {
           changed = true;
           localState = merged.state;

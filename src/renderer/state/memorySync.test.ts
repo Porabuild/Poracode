@@ -143,6 +143,14 @@ describe("syncMemoryAcrossEnvironments", () => {
     );
     await expect(background).resolves.toEqual({ syncedHosts: 0, changed: false });
     expect(peerSync).toHaveBeenCalledTimes(2);
+
+    bridgeMock.memoryCommand
+      .mockResolvedValueOnce(localState)
+      .mockRejectedValueOnce(new Error("Local snapshot merge failed"));
+    await expect(syncMemoryAcrossEnvironments({ force: true })).rejects.toThrow(
+      "Local snapshot merge failed",
+    );
+    expect(useMemoryOperationsStore.getState().syncing).toBe(false);
   });
 
   it("reports skipped peers and live sync progress via useMemoryOperationsStore", async () => {
