@@ -1,5 +1,7 @@
 import { Button, Tooltip } from "@heroui/react";
-import type { LucideIcon } from "lucide-react";
+import { ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
+import { useLingui } from "@lingui/react/macro";
+import { MIN_SCALE, type useImageLightboxZoom } from "./useImageLightboxZoom";
 import {
   floatingGlassDividerClass,
   floatingGlassSurfaceClass,
@@ -42,6 +44,29 @@ export function LightboxBarButton(props: {
       </Button>
       <Tooltip.Content>{label}</Tooltip.Content>
     </Tooltip>
+  );
+}
+
+export function LightboxZoomControls({ zoom }: { zoom: ReturnType<typeof useImageLightboxZoom> }) {
+  const { t } = useLingui();
+  return (
+    <>
+      <LightboxBarButton
+        label={t`Zoom out`}
+        icon={ZoomOut}
+        isDisabled={zoom.scale <= MIN_SCALE}
+        onPress={zoom.zoomOut}
+      />
+      <span className="poracode-image-lightbox__zoom-value" aria-live="polite">
+        {Math.round(zoom.scale * zoom.fit * 100)}%
+      </span>
+      <LightboxBarButton
+        label={t`Zoom in`}
+        icon={ZoomIn}
+        isDisabled={zoom.scale >= zoom.maxScale}
+        onPress={zoom.zoomIn}
+      />
+    </>
   );
 }
 

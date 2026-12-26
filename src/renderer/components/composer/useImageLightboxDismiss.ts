@@ -115,6 +115,7 @@ export function useImageLightboxDismiss(options: {
   /** Identity of the open page; a drag or snap-back never outlives it, a committed close does. */
   pageKey: string;
   onClose: () => void;
+  onConfirmClose?: (() => void) | undefined;
 }) {
   const { dialogRef, pageKey, onClose } = options;
   const phaseRef = useRef<DismissPhase>("idle");
@@ -232,6 +233,11 @@ export function useImageLightboxDismiss(options: {
       const offset = dismissOffset(dy);
       if (!root || !shouldCommitDismiss(offset, velocity, heightRef.current)) {
         snapBack(offset);
+        return false;
+      }
+      if (options.onConfirmClose) {
+        snapBack(offset);
+        options.onConfirmClose();
         return false;
       }
       close(root, heightRef.current);

@@ -23,8 +23,8 @@ const LABEL_INSET_PX = 6;
 
 /** Free space around the picture, in screen pixels. */
 export interface CanvasMargins {
-  /** On either side. */
-  readonly x: number;
+  readonly left: number;
+  readonly right: number;
   readonly above: number;
   readonly below: number;
 }
@@ -36,10 +36,13 @@ function promptPlacement(
   margins: CanvasMargins,
   scale: number,
 ): CSSProperties {
-  const width = Math.min(PROMPT_WIDTH_PX, sheet.width + 2 * margins.x);
+  const width = Math.min(PROMPT_WIDTH_PX, sheet.width + margins.left + margins.right);
   const top = area.y * scale;
   const bottom = (area.y + area.height) * scale;
-  const left = Math.max(-margins.x, Math.min(area.x * scale, sheet.width + margins.x - width));
+  const left = Math.max(
+    -margins.left,
+    Math.min(area.x * scale, sheet.width + margins.right - width),
+  );
   if (sheet.height + margins.below - bottom >= PROMPT_HEIGHT_PX)
     return { width, left, top: bottom + PROMPT_GAP_PX };
   if (top + margins.above >= PROMPT_HEIGHT_PX)
@@ -54,9 +57,9 @@ function labelPlacement(
   margins: CanvasMargins,
   scale: number,
 ): CSSProperties {
-  const left = area.x * scale + margins.x;
+  const left = area.x * scale + margins.left;
   const width = area.width * scale;
-  const roomToRight = sheet.width + 2 * margins.x - left;
+  const roomToRight = sheet.width + margins.left + margins.right - left;
   const beside = `calc(100% + ${LABEL_INSET_PX}px)`;
   const roomBelow = sheet.height + margins.below - (area.y + area.height) * scale;
   const vertical: CSSProperties =

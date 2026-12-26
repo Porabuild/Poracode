@@ -7383,8 +7383,17 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   touch-action: none;
 }
 
-.poracode-image-lightbox__stage--with-strip {
+.poracode-image-lightbox__stage--with-strip,
+.poracode-image-lightbox__stage--with-strip ~ .poracode-image-canvas__stage {
   inset: 3rem 3rem 8.25rem;
+}
+
+/* Reserve the second row of drawing tools before switching to canvas. */
+@media (max-width: 42rem) {
+  .poracode-image-lightbox__stage--with-strip,
+  .poracode-image-lightbox__stage--with-strip ~ .poracode-image-canvas__stage {
+    inset: 3rem 1rem 11rem;
+  }
 }
 
 /* Pager track: holds the previous, current and next slides. It moves only while
@@ -7681,9 +7690,12 @@ html[data-compact-layout] .poracode-image-lightbox__stage {
     calc(env(safe-area-inset-bottom) + 3.75rem);
 }
 
-html[data-compact-layout] .poracode-image-lightbox__stage--with-strip {
+html[data-compact-layout] .poracode-image-lightbox__stage--with-strip,
+html[data-compact-layout]
+  .poracode-image-lightbox__stage--with-strip
+  ~ .poracode-image-canvas__stage {
   inset: calc(var(--m-top-safe-inset, env(safe-area-inset-top)) + 3rem) 0
-    calc(env(safe-area-inset-bottom) + 7.5rem);
+    calc(env(safe-area-inset-bottom) + 12.5rem);
 }
 
 html[data-compact-layout] .poracode-image-lightbox__image {

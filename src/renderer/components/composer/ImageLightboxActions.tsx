@@ -13,10 +13,12 @@ export function ImageLightboxActions({
   image,
   isDisabled = false,
   readPngBytes,
+  onSaved,
   attach,
 }: {
   image: LightboxImage;
   isDisabled?: boolean;
+  onSaved?: (() => void) | undefined;
   /** Reads the image as PNG when that is cheaper than converting its bytes. */
   readPngBytes?: () => Promise<Uint8Array<ArrayBuffer>>;
   /** Adds an action that hands the image, or parts of it, to a composer. */
@@ -53,7 +55,8 @@ export function ImageLightboxActions({
         }
       } else if (action === "save") {
         const data = image.readBytes ? await image.readBytes() : await fetchImageBytes(image.src);
-        await readBridge().saveImageFile({ data, suggestedName: fileName });
+        const saved = await readBridge().saveImageFile({ data, suggestedName: fileName });
+        if (saved) onSaved?.();
       } else {
         await attach?.run();
       }

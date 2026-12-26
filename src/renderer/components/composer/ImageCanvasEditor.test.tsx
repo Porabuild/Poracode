@@ -23,10 +23,12 @@ vi.mock("../thread/useThreadGalleryImages", () => ({
 
 class TestPointerEvent extends MouseEvent {
   readonly pointerId: number;
+  readonly pointerType: string;
   readonly isPrimary: boolean;
   constructor(type: string, init: PointerEventInit = {}) {
     super(type, init);
     this.pointerId = init.pointerId ?? 1;
+    this.pointerType = init.pointerType ?? "mouse";
     this.isPrimary = init.isPrimary ?? true;
   }
 }
@@ -111,7 +113,9 @@ function ComposerStub(props: { id: string; onAttach: (images: readonly ComposerI
   return null;
 }
 
-async function openCanvas(options: { bytes?: number[]; composers?: React.ReactNode } = {}) {
+async function openCanvas(
+  options: { bytes?: number[]; composers?: React.ReactNode; previewSrc?: string } = {},
+) {
   const onClose = vi.fn<() => void>();
   const readBytes = async () => new Uint8Array(options.bytes ?? PNG);
   render(
@@ -119,7 +123,13 @@ async function openCanvas(options: { bytes?: number[]; composers?: React.ReactNo
       {options.composers}
       <ImageLightboxView
         images={[
-          { src: "blob:one", alt: "Mockup", fileName: "mockup.webp", readBytes },
+          {
+            src: "blob:one",
+            alt: "Mockup",
+            fileName: "mockup.webp",
+            readBytes,
+            ...(options.previewSrc ? { previewSrc: options.previewSrc } : {}),
+          },
           { src: "blob:two", alt: "Other", readBytes },
         ]}
         initialIndex={0}
@@ -155,6 +165,41 @@ function writePrompt(canvas: HTMLElement, from: [number, number], to: [number, n
 }
 
 describe("image canvas mode", () => {
+  it("zooms to native size, maps marks to image pixels and keeps zoom on exit", async () => {
+    const { canvas } = await openCanvas();
+    expect(screen.getByText("50%")).toBeInTheDocument();
+    fireEvent.click(button("Zoom in"));
+    expect(screen.getByText("75%")).toBeInTheDocument();
+    fireEvent.click(button("Zoom in"));
+    expect(screen.getByText("100%")).toBeInTheDocument();
+    fireEvent.click(button("Rectangle"));
+    drag(canvas, [10, 20], [60, 50]);
+    expect(ctx.rect).toHaveBeenLastCalledWith(10, 20, 50, 30);
+    fireEvent.click(button("Zoom out"));
+    expect(screen.getByText("75%")).toBeInTheDocument();
+    fireEvent.click(button("Back to preview"));
+    expect(screen.getByText("75%")).toBeInTheDocument();
+  });
+
+  it("zooms with the wheel and pinches without leaving a mark or paging", async () => {
+    const { canvas } = await openCanvas();
+    fireEvent.wheel(canvas, { deltaY: -200 });
+    expect(screen.getByText("75%")).toBeInTheDocument();
+    fireEvent.wheel(canvas, { deltaY: 200 });
+    expect(screen.getByText("50%")).toBeInTheDocument();
+    canvas.hasPointerCapture = () => false;
+    const first = { pointerType: "touch", pointerId: 1, clientX: 100, clientY: 100 };
+    const second = { ...first, isPrimary: false, pointerId: 2, clientX: 200 };
+    fireEvent.pointerDown(canvas, first);
+    fireEvent.pointerDown(canvas, second);
+    fireEvent.pointerMove(canvas, { ...second, clientX: 300 });
+    fireEvent.pointerUp(canvas, second);
+    fireEvent.pointerUp(canvas, first);
+    expect(screen.getByText("100%")).toBeInTheDocument();
+    expect(button("Undo")).toBeDisabled();
+    expect(screen.getByRole("dialog", { name: "Mockup" })).toBeInTheDocument();
+  });
+
   it("draws in image pixels and copies the drawing", async () => {
     const { canvas } = await openCanvas();
     fireEvent.click(button("Rectangle"));
@@ -242,6 +287,89 @@ describe("image canvas mode", () => {
     expect(button("Close preview")).toHaveFocus();
   });
 
+  it("keeps the strip mounted and remembers each drawing without asking to switch", async () => {
+    const { canvas, onClose } = await openCanvas({ previewSrc: "blob:two" });
+    const first = button("Open image 1 of 2");
+    const second = button("Open image 2 of 2");
+    drag(canvas, [10, 10], [50, 50]);
+    fireEvent.click(second);
+    await waitFor(() =>
+      expect(document.querySelector("canvas")).toHaveAttribute("aria-label", "Other"),
+    );
+    expect(button("Undo")).toBeDisabled();
+    fireEvent.click(first);
+    await waitFor(() =>
+      expect(document.querySelector("canvas")).toHaveAttribute("aria-label", "Mockup"),
+    );
+    expect(button("Undo")).toBeEnabled();
+    fireEvent.click(button("Back to preview"));
+    expect(button("Open image 1 of 2")).toBe(first);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    fireEvent.click(button("Close preview"));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(button("Switch to canvas mode"));
+    await waitFor(() => expect(button("Undo")).toBeEnabled());
+    fireEvent.click(button("Undo"));
+    fireEvent.click(button("Back to preview"));
+    fireEvent.click(button("Close preview"));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the first image's edits when attaching the second", async () => {
+    const attached = vi.fn<(images: readonly ComposerImage[]) => void>();
+    const { canvas, onClose } = await openCanvas({
+      composers: <ComposerStub id="thread-a" onAttach={attached} />,
+    });
+    drag(canvas, [10, 10], [55, 55]);
+    fireEvent.click(button("Open image 2 of 2"));
+    await waitFor(() =>
+      expect(document.querySelector("canvas")).toHaveAttribute("aria-label", "Other"),
+    );
+    drag(document.querySelector("canvas")!, [20, 20], [60, 60]);
+    fireEvent.click(button("Attach to composer"));
+    await waitFor(() => expect(attached).toHaveBeenCalledOnce());
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(button("Open image 1 of 2"));
+    fireEvent.click(button("Switch to canvas mode"));
+    await waitFor(() => expect(button("Undo")).toBeEnabled());
+  });
+
+  it("keeps unsaved changes when the save dialog is canceled", async () => {
+    const { canvas, onClose } = await openCanvas();
+    drag(canvas, [10, 10], [30, 30]);
+    fireEvent.click(button("Save image"));
+    await waitFor(() => expect(bridge.saveImageFile).toHaveBeenCalledOnce());
+    fireEvent.click(button("Back to preview"));
+    fireEvent.click(button("Close preview"));
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes without confirmation after saving the current drawing", async () => {
+    const { canvas, onClose } = await openCanvas();
+    drag(canvas, [10, 10], [50, 50]);
+    bridge.saveImageFile.mockResolvedValueOnce("saved.png");
+    fireEvent.click(button("Save image"));
+    await waitFor(() => expect(bridge.saveImageFile).toHaveBeenCalledOnce());
+    fireEvent.click(button("Back to preview"));
+    fireEvent.click(button("Close preview"));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("asks before discarding a prompt from a different image on backdrop click", async () => {
+    const { canvas, onClose } = await openCanvas({
+      composers: <ComposerStub id="thread-a" onAttach={() => {}} />,
+    });
+    fireEvent.click(button("Prompt"));
+    writePrompt(canvas, [10, 10], [50, 50])("Keep this");
+    fireEvent.click(button("Open image 2 of 2"));
+    fireEvent.click(button("Back to preview"));
+    fireEvent.click(screen.getByRole("dialog"));
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("undoes and redoes with the keyboard", async () => {
     const { canvas } = await openCanvas();
     expect(button("Undo")).toBeDisabled();
@@ -307,6 +435,8 @@ describe("image canvas mode", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -339,6 +469,30 @@ describe("image canvas mode", () => {
     fireEvent.click(button("Switch to canvas mode"));
     expect(await screen.findByRole("button", { name: "Switch to canvas mode" })).toBeVisible();
     expect(danger).toHaveBeenCalledOnce();
+  });
+
+  it("holds the drawing steady during attachment and unlocks after an encoding failure", async () => {
+    const attached = vi.fn<(images: readonly ComposerImage[]) => void>();
+    const { canvas, onClose } = await openCanvas({
+      composers: <ComposerStub id="thread-a" onAttach={attached} />,
+    });
+    drag(canvas, [10, 10], [40, 40]);
+    let finish!: BlobCallback;
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((callback) => {
+      finish = callback;
+    });
+    const danger = vi.spyOn(toast, "danger").mockImplementation(() => undefined as never);
+    fireEvent.click(button("Attach to composer"));
+    await waitFor(() => expect(finish).toBeDefined());
+    expect(canvas.closest(".poracode-image-canvas__stage")).toHaveAttribute("inert");
+    expect(button("Undo")).toBeDisabled();
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    await act(async () => finish(null));
+    expect(danger).toHaveBeenCalledOnce();
+    expect(canvas.closest(".poracode-image-canvas__stage")).not.toHaveAttribute("inert");
+    expect(button("Undo")).toBeEnabled();
+    expect(attached).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("drops an attach when canvas mode is left before the picture is encoded", async () => {

@@ -926,7 +926,7 @@ describe("progressive image preview", () => {
       ),
     );
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-    const before = screen.getByRole("img").getAttribute("style");
+    const before = screen.getByRole("img").style.transform;
     act(() =>
       updateImageLightboxFromPreview("blob:thumbnail", [
         { src: "blob:other", alt: "other.png" },
@@ -940,11 +940,11 @@ describe("progressive image preview", () => {
       ]),
     );
     expect(screen.getByRole("img")).toHaveAttribute("src", "blob:thumbnail");
-    expect(screen.getByRole("img").getAttribute("style")).toBe(before);
+    expect(screen.getByRole("img").style.transform).toBe(before);
     expect(screen.getByText("2 / 2")).toBeInTheDocument();
     await act(async () => decoded.resolve());
     expect(screen.getByRole("img")).toHaveAttribute("src", "blob:original");
-    expect(screen.getByRole("img").getAttribute("style")).toBe(before);
+    expect(screen.getByRole("img").style.transform).toBe(before);
     fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
     expect(screen.getByRole("img")).toHaveAttribute("src", "blob:other");
     expect(screen.getByText("100%")).toBeInTheDocument();

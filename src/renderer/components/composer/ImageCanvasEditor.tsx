@@ -39,6 +39,7 @@ import {
   type CanvasPoint,
   type CanvasTool,
 } from "./imageCanvasMarks";
+import type { useImageLightboxZoom } from "./useImageLightboxZoom";
 import type { LightboxImage } from "./lightboxTypes";
 
 /** Sizes on screen; dividing by the display scale gives the size in image pixels. */
@@ -46,8 +47,6 @@ const STROKE_WIDTH_PX = 4;
 const TEXT_SIZE_PX = 20;
 /** Shorter drags are slips of the pointer, not arrows, rectangles or prompt boxes. */
 const MIN_DRAG_PX = 4;
-/** Small images are enlarged on screen so there is room to draw on them. */
-const MIN_DISPLAY_EDGE_PX = 480;
 /** Height the two bars cover at the lower edge of a page. Same as in ImageCanvasEditor.css. */
 const PAGE_BARS_PX = 96;
 /** iOS Safari's canvas area limit; larger originals are scaled down to it. */
@@ -144,6 +143,9 @@ export function ImageCanvasEditor(props: {
   /** Takes the images when no composer on screen can. */
   awayComposer?: ReturnType<typeof useCurrentComposerImageTarget>;
   page?: CanvasPage;
+  controlsHost?: HTMLDivElement;
+  onSaved?: (marks: CanvasHistory["marks"]) => void;
+  zoom?: ReturnType<typeof useImageLightboxZoom>;
   history: CanvasHistory;
   onHistoryChange: (history: CanvasHistory) => void;
   onExit: () => void;
@@ -152,13 +154,16 @@ export function ImageCanvasEditor(props: {
   const { t } = useLingui();
   const { image, page, history, onHistoryChange, onExit, onAttached } = props;
   const attachToComposer = useCurrentComposerImageTarget(props.composerId) ?? props.awayComposer;
-  const stageRef = useRef<HTMLDivElement>(null);
+  const { zoom } = props;
+  const localStageRef = useRef<HTMLDivElement>(null);
+  const stageRef = zoom?.stageRef ?? localStageRef;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement>(null);
   const strokeRef = useRef<LiveStroke | null>(null);
   const liveAreaRef = useRef<LiveArea | null>(null);
   const liveAreaBoxRef = useRef<HTMLDivElement>(null);
   const closedDraftRef = useRef(false);
+  const [attaching, setAttaching] = useState(false);
   const [base, setBase] = useState<CanvasBase | null>(null);
   const [stage, setStage] = useState({ width: 0, height: 0 });
   const [tool, setTool] = useState<CanvasTool>("pen");
@@ -172,6 +177,7 @@ export function ImageCanvasEditor(props: {
     onExit();
   });
   useEffect(() => {
+    if (!image.src && !image.readBytes) return;
     let active = true;
     void loadCanvasBase(image).then(
       (loaded) => {
@@ -204,7 +210,7 @@ export function ImageCanvasEditor(props: {
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [stageRef]);
 
   function paintLive(stroke: CanvasMark | null) {
     if (base && liveCanvasRef.current) {
@@ -233,14 +239,29 @@ export function ImageCanvasEditor(props: {
     : page
       ? // A page keeps its size and scrolls, unless there is room for more.
         Math.max(page.scale ?? 0, heightFit)
-      : Math.min(heightFit, Math.max(1, MIN_DISPLAY_EDGE_PX / Math.max(size.width, size.height)));
-  const scale = Math.min(widthFit, largest) || 1;
+      : Math.min(heightFit, 1);
+  const fit = Math.min(widthFit, largest) || 1;
+  const scale = fit * (zoom?.scale ?? 1);
+  const pan = zoom?.pan ?? { x: 0, y: 0 };
+  const measureZoom = useEffectEvent(() => {
+    if (!size) return;
+    zoom?.measureCanvas({
+      naturalWidth: size.width,
+      naturalHeight: size.height,
+      clientWidth: size.width * fit,
+      clientHeight: size.height * fit,
+    });
+  });
+  useLayoutEffect(() => {
+    if (base && stage.width && stage.height) measureZoom();
+  }, [base, stage]);
   const sheet = { width: (size?.width ?? 0) * scale, height: (size?.height ?? 0) * scale };
   const marginY = (stage.height - sheet.height) / 2;
   const margins: CanvasMargins = {
-    x: (stage.width - sheet.width) / 2,
+    left: (stage.width - sheet.width) / 2 + pan.x,
+    right: (stage.width - sheet.width) / 2 - pan.x,
     ...(page?.scale === undefined
-      ? { above: marginY, below: marginY }
+      ? { above: marginY + pan.y, below: marginY - pan.y }
       : { above: 0, below: Math.max(0, 2 * marginY - PAGE_BARS_PX) }),
   };
   // Never finer than the picture itself, so a stroke looks the same once it is finished.
@@ -287,7 +308,7 @@ export function ImageCanvasEditor(props: {
     const key = event.key.toLowerCase();
     if (key !== "z" && key !== "y") return;
     event.preventDefault();
-    if (strokeRef.current || liveAreaRef.current) return;
+    if (attaching || strokeRef.current || liveAreaRef.current) return;
     onHistoryChange(
       key === "y" || event.shiftKey ? redoCanvasChange(history) : undoCanvasChange(history),
     );
@@ -425,11 +446,15 @@ export function ImageCanvasEditor(props: {
     const { marks, areas } = commitDraft();
     // Text committed just now is not on screen until React renders.
     if (marks !== history.marks) paintCanvas(canvas, base.canvas, marks);
-    return { canvas, areas };
+    return { canvas, areas, marks };
   }
 
+  // Each save owns the marks it encoded, even if editing continues during the dialog.
+  const savingMarks = useRef(history.marks);
   async function readEditedBytes(mime: CanvasBase["mime"]) {
-    return encodeCanvas(finishPicture().canvas, mime);
+    const picture = finishPicture();
+    savingMarks.current = picture.marks;
+    return encodeCanvas(picture.canvas, mime);
   }
 
   async function attach(send: (images: readonly ComposerImage[]) => void) {
@@ -451,7 +476,7 @@ export function ImageCanvasEditor(props: {
     }
     if (images.length === 0) images.push({ file: await toFile(canvas) });
     // Canvas mode was left while the picture was being encoded.
-    if (!stageRef.current) return;
+    if (!canvasRef.current) return;
     onAttached();
     send(images);
   }
@@ -479,9 +504,37 @@ export function ImageCanvasEditor(props: {
         ref={stageRef}
         className="poracode-image-canvas__stage"
         data-loaded={size !== null || undefined}
+        inert={attaching}
+        onPointerDown={
+          zoom
+            ? (event) => {
+                if (
+                  event.target !== event.currentTarget &&
+                  !(event.target instanceof HTMLCanvasElement)
+                )
+                  return;
+                if (event.pointerType === "touch" && !event.isPrimary) {
+                  // A pinch cancels the tentative stroke or prompt started by the first finger.
+                  strokeRef.current = null;
+                  liveAreaRef.current = null;
+                  showLiveArea(null);
+                  paintLive(null);
+                }
+                zoom.onPointerDown(event);
+              }
+            : undefined
+        }
+        onPointerMove={zoom?.onPointerMove}
+        onPointerUp={zoom?.onPointerUp}
+        onPointerCancel={zoom?.onPointerCancel}
+        onLostPointerCapture={zoom?.onLostPointerCapture}
+        onClickCapture={zoom?.onClickCapture}
       >
         {size ? (
-          <div className="poracode-image-canvas__sheet" style={sheet}>
+          <div
+            className="poracode-image-canvas__sheet"
+            style={{ ...sheet, left: pan.x, top: pan.y }}
+          >
             <canvas
               ref={canvasRef}
               className="poracode-image-canvas__surface"
@@ -562,6 +615,9 @@ export function ImageCanvasEditor(props: {
         )}
       </div>
       <ImageCanvasToolbar
+        controlsHost={props.controlsHost}
+        onSaved={() => props.onSaved?.(savingMarks.current)}
+        zoom={zoom}
         tool={tool}
         onToolChange={setTool}
         color={color}
@@ -572,8 +628,8 @@ export function ImageCanvasEditor(props: {
           event.stopPropagation();
           setTextDraft(null);
         }}
-        canUndo={history.past.length > 0}
-        canRedo={history.future.length > 0}
+        canUndo={!attaching && history.past.length > 0}
+        canRedo={!attaching && history.future.length > 0}
         onUndo={() => onHistoryChange(undoCanvasChange(history))}
         onRedo={() => onHistoryChange(redoCanvasChange(history))}
         isLoading={!base}
@@ -596,7 +652,16 @@ export function ImageCanvasEditor(props: {
                         other: "Attach # prompts to composer",
                       })}`
                     : t`Attach to composer`,
-                run: () => attach(attachToComposer),
+                run: async () => {
+                  // Attaching can close the editor. Keep every crop on the same revision.
+                  if (strokeRef.current || liveAreaRef.current) return;
+                  setAttaching(true);
+                  try {
+                    await attach(attachToComposer);
+                  } finally {
+                    setAttaching(false);
+                  }
+                },
               },
             }
           : {})}

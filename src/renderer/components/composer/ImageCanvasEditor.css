@@ -15,6 +15,11 @@
   color: white;
 }
 
+.poracode-image-lightbox--canvas .poracode-image-canvas__stage {
+  overflow: clip;
+  touch-action: none;
+}
+
 .poracode-image-canvas__sheet {
   position: relative;
   flex: none;
@@ -230,25 +235,36 @@
     0 0 0 3.5px var(--foreground);
 }
 
-/* The two bars stack in the narrowest desktop windows. */
-@media (max-width: 34rem) {
+/* Leave room for both bars when the zoom controls push actions onto another row. */
+@media (max-width: 42rem) {
   .poracode-image-canvas__stage {
     inset: 3rem 1rem 7rem;
   }
 }
 
+html[data-compact-layout] .poracode-image-lightbox--canvas .poracode-image-lightbox__bar,
 html[data-compact-layout] .poracode-image-lightbox__bar[role="toolbar"] {
   gap: 0;
   max-width: 100%;
 }
 
-/* Five tools and seven swatches share a phone's width. They stay as tall as a finger needs. */
+/* Each row fits the phone while keeping the full touch height. */
+html[data-compact-layout]
+  .poracode-image-lightbox--canvas
+  .poracode-image-lightbox__bar
+  .poracode-image-lightbox__bar-button,
 html[data-compact-layout]
   .poracode-image-lightbox__bar[role="toolbar"]
   .poracode-image-lightbox__bar-button {
   flex: 0 1 auto;
   width: 2.75rem;
   min-width: 2rem;
+}
+
+@media (max-width: 21rem) {
+  html[data-compact-layout] .poracode-image-lightbox--canvas .poracode-image-canvas__color {
+    min-width: 1.125rem;
+  }
 }
 
 /* A finger needs a larger target than the badge itself, and iOS zooms into smaller type. */

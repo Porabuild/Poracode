@@ -55,10 +55,6 @@ export function ImageLightboxSlide(props: {
     : undefined;
   const knownSize =
     image.width && image.height ? { width: image.width, height: image.height } : placeholderSize;
-  // An image opened from a card keeps the card's aspect box even while that
-  // card is its own original (no separate placeholder), so the later swap to
-  // the real original never resizes the stage.
-  const sizedFromCard = Boolean(placeholderSrc) || Boolean(image.previewSrc);
   const imageZoom = isCurrent ? zoom : undefined;
 
   return (
@@ -87,9 +83,9 @@ export function ImageLightboxSlide(props: {
                   ...(imageZoom.animate ? {} : { transition: "none" }),
                 }
               : {}),
-            ...(sizedFromCard && knownSize
+            ...(showingPlaceholder && knownSize
               ? {
-                  width: `min(100%, calc(100cqh * ${knownSize.width} / ${knownSize.height}))`,
+                  width: `min(${knownSize.width}px, 100%, calc(100cqh * ${knownSize.width} / ${knownSize.height}))`,
                   aspectRatio: `${knownSize.width} / ${knownSize.height}`,
                 }
               : {}),
