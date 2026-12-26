@@ -15,6 +15,9 @@ pub struct Connection {
     pub host_id: str = ""
     pub label: str = ""
     pub descriptor: Option<protocol.Environment> = .None
+    pub bounded: bool = false
+    priv thread_pages: Pages = Pages {}
+    priv project_pages: Pages = Pages {}
     pub workspace: Workspace = Workspace {}
     pub revision: u64 = 0
     pub socket: u64 = 0
@@ -224,6 +227,7 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             s.label = host.label.clone()
             s.scopes = protocol.known_scopes(host.scopes)
             s.supports_input = host.terminal_input
+            s.bounded = host.bounded
             s.descriptor = .Some(move host)
             s.phase = .Pairing
             s.enqueue("token-exchange", Command { body: move body })?
@@ -242,7 +246,7 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
                 if s.history_read == resend.serial { s.history_read = s.next_id }
                 prioritize(mut s.queue)
                 s.retried_serial = s.next_id
-            } else if !rotating { s.enqueue("shell-snapshot", Command {})? }
+            } else if !rotating { s.shell_read()? }
         }
         "shell-snapshot" => {
             let next = snapshot(data)?
@@ -256,6 +260,7 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             s.cursor = next.seq
             s.origin = next.origin.clone()
             s.workspace = move next
+            s.first_pages(std.json.Cursor.new(data))?
             s.project_seq = s.cursor
             s.thread_seq = s.cursor
             s.agent_seq = 0
@@ -263,6 +268,8 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             s.phase = .Synchronizing
             s.enqueue("websocket-ticket", Command {})?
         }
+        "thread-list" => s.accept_threads(data)?
+        "project-list" => s.accept_projects(data)?
         "websocket-ticket" => open_socket(mut s, data)?
         "agent-statuses" => {
             if s.agent_seq <= s.active_seq { s.providers = agents(data)?; s.refresh_picker()? }
@@ -331,7 +338,7 @@ pub fn Connection.reconnect(mut s: Connection, fresh: bool) fails { protocol.Rej
     s.retry = .None
     s.phase = .Recovering
     s.recovering = true
-    if fresh { s.enqueue("shell-snapshot", Command {})? }
+    if fresh { s.shell_read()? }
     else { s.enqueue("websocket-ticket", Command {})? }
 }
 

@@ -70,6 +70,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             if id == s.timeline.thread { s.refresh_control() }
         }
         "thread-state" => {
+            s.thread_seq = seq
             let id = protocol.required(event, "threadId")?
             let status = protocol.required(event, "status")?
             let attention = protocol.required(event, "attention")?
@@ -82,14 +83,20 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
             }
         }
         "remote-projects-changed" => {
-            if event.str_or("mode", "")? == "signal" { return false }
+            if event.str_or("mode", "")? == "signal" { return s.refresh_projects(seq)? }
             s.workspace.projects = project_list(event.field("projects")?)?
             s.project_seq = seq
         }
         "remote-threads-changed" => {
-            if event.str_or("mode", "")? == "signal" { return false }
-            s.workspace.threads = thread_list(event.field("threads")?)?
-            s.thread_seq = seq
+            let ids = event.field("threadIds")?.decode<Vec<str>>()?
+            if (ids.any { id => id.is_empty() }) { fail .Invalid }
+            if event.bool_or("deleted", false)? {
+                s.workspace.threads.retain { thread => !ids.contains(thread.id) }
+                s.requests.retain { e => !ids.contains(e.thread) }
+                s.controls.retain { entry => !ids.contains(entry.thread) }
+                if ids.contains(s.timeline.thread) { s.select_thread("")? }
+            }
+            return s.refresh_threads(seq)?
         }
         "windows-agent-statuses" | "wsl-agent-statuses" => {
             let statuses = event.field("statuses")?
@@ -146,6 +153,7 @@ pub fn Connection.caught_up(mut s: Connection) fails { protocol.Rejection } {
                 s.select_thread(id)?
             }
         }
+        s.continue_pages()?
         s.recovering = false
     }
 }
