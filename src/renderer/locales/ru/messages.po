@@ -142,6 +142,16 @@ msgstr "{0, plural, one {# проект} few {# проекта} many {# прое
 msgid "{0, plural, one {# running} other {# running}}"
 msgstr "{0, plural, one {# выполняется} few {# выполняются} many {# выполняется} other {# выполняется}}"
 
+#. placeholder {0}: selectedImportable.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# selected} other {# selected}}"
+msgstr "{0, plural, one {Выбрана #} few {Выбрано #} many {Выбрано #} other {Выбрано #}}"
+
+#. placeholder {0}: visible.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# session} other {# sessions}}"
+msgstr "{0, plural, one {# сессия} few {# сессии} many {# сессий} other {# сессий}}"
+
 #. placeholder {0}: entry.skills.length
 #. placeholder {0}: props.skills.length
 #. placeholder {0}: skills.length
@@ -174,7 +184,7 @@ msgstr "{0, plural, one {# строка с пробелами скрыта} few 
 msgid "{0, plural, one {edit} other {edits}}"
 msgstr "{0, plural, one {правка} few {правки} many {правок} other {правки}}"
 
-#. placeholder {0}: selected.size
+#. placeholder {0}: selectedImportable.length
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "{0, plural, one {Import # session} other {Import # sessions}}"
 msgstr "{0, plural, one {Импортировать # сессию} few {Импортировать # сессии} many {Импортировать # сессий} other {Импортировать # сессии}}"
@@ -1616,6 +1626,10 @@ msgstr "Добавьте проект перед входом."
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 msgid "Add a project before updating an agent."
 msgstr "Добавьте проект перед обновлением агента."
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Add a project first to import sessions whose original folder no longer exists."
+msgstr "Сначала добавьте проект, чтобы импортировать сессии, чья исходная папка больше не существует."
 
 #: src/renderer/components/providers/settings/ProviderCredentialAccounts.tsx
 msgid "Add a project in this environment before signing in."
@@ -3149,6 +3163,7 @@ msgstr "Ветка {name}: {branch}"
 msgid "Branch or tag"
 msgstr "Ветка или тег"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Branch protection rules blocked this merge."
 msgstr "Правила защиты ветки заблокировали это слияние."
@@ -3166,8 +3181,8 @@ msgid "Bring back to panel"
 msgstr "Вернуть на панель"
 
 #: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations you started in an agent CLI into Poracode. Transcript files are read, never modified."
-msgstr "Перенесите в Poracode разговоры, начатые в CLI агента. Файлы транскриптов только читаются и никогда не изменяются."
+msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
+msgstr "Перенесите диалоги, начатые в CLI агента, в Poracode. Транскрипты открываются только для чтения, а каждый импортированный тред продолжает исходную сессию провайдера."
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -4181,6 +4196,7 @@ msgid "Cleanup script"
 msgstr "Скрипт очистки"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Clear"
 msgstr "Очистить"
 
@@ -4220,6 +4236,7 @@ msgstr "Очистить день"
 msgid "Clear filter"
 msgstr "Очистить фильтр"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
@@ -4231,6 +4248,7 @@ msgid "Clear goal"
 msgstr "Очистить цель"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
@@ -4472,6 +4490,7 @@ msgstr "Закрыть PR"
 msgid "Close preview"
 msgstr "Закрыть предпросмотр"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Close pull request"
 msgstr "Закрыть pull request"
@@ -4811,12 +4830,14 @@ msgid "Comments on lines that are not shown in this diff"
 msgstr "Комментарии к строкам, не показанным в этом diff"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "Коммит"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Create PR"
 msgstr "Коммит и создать PR"
@@ -4826,6 +4847,7 @@ msgstr "Коммит и создать PR"
 msgid "Commit & PR language"
 msgstr "Язык коммитов и PR"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Push"
 msgstr "Коммит и push"
@@ -5355,6 +5377,11 @@ msgstr "Разговор"
 msgid "Conversations from all paired desktops will appear here."
 msgstr "Здесь появятся беседы со всех подключённых компьютеров."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Conversations you start in supported agent CLIs will appear here automatically."
+msgstr "Диалоги, начатые в поддерживаемых CLI агентов, появятся здесь автоматически."
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Convert to draft"
 msgstr "Преобразовать в черновик"
@@ -5875,6 +5902,7 @@ msgstr "Создать автоматизацию"
 msgid "Create custom theme"
 msgstr "Создать свою тему"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "Create Draft PR"
 msgstr "Создать черновик PR"
@@ -5904,6 +5932,7 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "Создайте команду из шаблона, затем выберите её в разделе Poracode в выборе модели."
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -8825,13 +8854,13 @@ msgstr "Складной"
 msgid "Folder"
 msgstr "Папка"
 
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Folder missing"
+msgstr "Папка не найдена"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Folder name"
 msgstr "Имя папки"
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Folder no longer exists — imports into the project chosen above."
-msgstr "Папка больше не существует — импорт в проект, выбранный выше."
 
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
@@ -9635,6 +9664,10 @@ msgstr "Скрыть дерево файлов"
 msgid "Hide from Git"
 msgstr "Скрыть в Git"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Hide imported"
+msgstr "Скрыть импортированные"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.tsx
 msgid "Hide keyboard"
 msgstr "Скрыть клавиатуру"
@@ -9783,6 +9816,10 @@ msgstr "Хост не в сети. Показаны последние изве�
 msgid "Host update failed."
 msgstr "Не удалось обновить хост."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Host update required"
+msgstr "Требуется обновление хоста"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -9914,10 +9951,6 @@ msgstr "Ожидание"
 msgid "If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent."
 msgstr "Если агент роли недоступен, запускаются резервные варианты. Режим «Сначала Crew» может использовать следующего агента в рейтинге."
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "If the folder no longer exists, import into"
-msgstr "Если папка больше не существует, импортировать в"
-
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "If this agent is unavailable, try:"
 msgstr "Если агент недоступен, попробуйте:"
@@ -9958,6 +9991,7 @@ msgstr "Выполняет задачу основной модели целик
 
 #. Settings section: import existing CLI sessions as threads
 #: src/renderer/components/newsLine/featureCatalog.ts
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Import"
@@ -10038,7 +10072,7 @@ msgstr "Импортировать в {destinationProjectName}"
 msgid "Import to Global"
 msgstr "Импортировать глобально"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Imported"
 msgstr "Импортировано"
 
@@ -10981,7 +11015,7 @@ msgstr "Ссылка скопирована"
 msgid "Link on GitHub"
 msgstr "Связать на GitHub"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
@@ -11911,6 +11945,7 @@ msgstr "Управление каталогом воспоминаний нед�
 msgid "Memory settings"
 msgstr "Настройки памяти"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 msgid "Merge"
@@ -11938,10 +11973,12 @@ msgstr "Слить и удалить"
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "Объединяет и убирает заметки. Пропускается, если нового нет."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
 msgstr "Коммит слияния"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Merge conflicts must be resolved."
 msgstr "Конфликты слияния должны быть разрешены."
@@ -11995,6 +12032,7 @@ msgstr "Слить PR: Squash"
 msgid "Merge readiness"
 msgstr "Готовность к слиянию"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Merge requested. Refresh to check its progress."
 msgstr "Слияние запрошено. Обновите данные, чтобы проверить ход выполнения."
@@ -12184,6 +12222,10 @@ msgstr "Минуты"
 msgid "Missed runs"
 msgstr "Пропущенные запуски"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Missing folder destination"
+msgstr "Проект для отсутствующих папок"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Mobile push notifications"
 msgstr "Мобильные push-уведомления"
@@ -12309,6 +12351,8 @@ msgctxt "threadDockOverflow"
 msgid "More"
 msgstr "Ещё"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "More actions"
@@ -12357,7 +12401,6 @@ msgstr "Больше параметров PR"
 msgid "More providers"
 msgstr "Другие провайдеры"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "Больше параметров pull request"
@@ -13962,6 +14005,7 @@ msgstr "В этом пул-реквесте можно редактироват�
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/utils/prStatus.ts
@@ -13975,6 +14019,10 @@ msgstr "Открыть"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Open {0}"
 msgstr "Открыть {0}"
+
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Open {heading}"
+msgstr "Открыть {heading}"
 
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
@@ -14127,7 +14175,7 @@ msgid "Open fullscreen"
 msgstr "Открыть в полноэкранном режиме"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 msgid "Open Git"
 msgstr "Открыть Git"
 
@@ -15863,6 +15911,7 @@ msgstr "Публичный URL обновлён."
 msgid "Publish the current worktree with a proper PR description and before/after UI screenshots."
 msgstr "Опубликовать текущее рабочее дерево с подробным описанием PR и снимками интерфейса до и после изменений."
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull"
 msgstr "Pull"
@@ -15940,7 +15989,6 @@ msgstr "Сведения о pull request"
 msgid "Pull request lookup failed"
 msgstr "Не удалось проверить pull request"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
@@ -15967,6 +16015,7 @@ msgstr "Pull request"
 msgid "Pulling…"
 msgstr "Получение…"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -15974,12 +16023,14 @@ msgstr "Получение…"
 msgid "Push"
 msgstr "Push"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "Push ({ahead})"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "Push и создать PR"
@@ -16017,6 +16068,7 @@ msgstr "QR-код"
 msgid "Questions"
 msgstr "Вопросы"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Queue"
 msgstr "Поставить в очередь"
@@ -16209,6 +16261,7 @@ msgstr "Готово · {0}"
 msgid "Ready for dictation."
 msgstr "Готово к диктовке."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Ready for review"
 msgstr "Готов к ревью"
@@ -16243,6 +16296,7 @@ msgstr "Рассуждение для {memberLabel}"
 msgid "Reattach this file on this device before sending it to another environment."
 msgstr "Заново прикрепите этот файл на этом устройстве, прежде чем отправлять его в другое окружение."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Rebase and merge"
 msgstr "Rebase и слияние"
@@ -16430,6 +16484,10 @@ msgstr "Обновить реестр"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Refresh run"
 msgstr "Обновить запуск"
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Refresh sessions"
+msgstr "Обновить сессии"
 
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Refresh skills"
@@ -16803,14 +16861,12 @@ msgstr "Удалить этот плагин и его учётные запис
 msgid "Remove worktree?"
 msgstr "Удалить worktree?"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue"
 msgstr "Удалено из очереди слияния"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16821,7 +16877,6 @@ msgstr "Удалено из очереди слияния: проверки не
 msgid "Removed from merge queue: checks failed."
 msgstr "Удалено из очереди слияния: проверки не пройдены."
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16937,6 +16992,7 @@ msgstr "Рендерер столкнулся с неперехваченной 
 msgid "Renderer hit an unhandled promise rejection"
 msgstr "Рендерер столкнулся с необработанным отклонением промиса"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Reopen pull request"
 msgstr "Открыть pull request повторно"
@@ -17345,6 +17401,7 @@ msgstr "Только использование, сохранённое на э�
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
@@ -17437,6 +17494,7 @@ msgstr "Повторить распознавание"
 msgid "Retry when a run fails before it completes."
 msgstr "Повторить, если запуск завершится ошибкой до окончания."
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Retry with admin"
 msgstr "Повторить с правами администратора"
@@ -18147,6 +18205,10 @@ msgstr "Для сканирования нужно защищённое подк
 msgid "Scanning provider configurations…"
 msgstr "Сканирование конфигураций провайдеров…"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Scanning sessions…"
+msgstr "Поиск сессий…"
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Scanning Windows and WSL for installed CLIs. This usually takes a couple of seconds."
 msgstr "Сканирование Windows и WSL на наличие установленных CLI. Обычно это занимает пару секунд."
@@ -18439,8 +18501,8 @@ msgid "Search threads, commands, settings, and files…"
 msgstr "Поиск тредов, команд, настроек и файлов…"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Search titles, messages and folders"
-msgstr "Искать в заголовках, сообщениях и папках"
+msgid "Search titles, messages, and folders…"
+msgstr "Поиск по заголовкам, сообщениям и папкам…"
 
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 msgid "Search: \"{query}\" in {scope}"
@@ -18779,6 +18841,10 @@ msgstr "Поиск по истории сессий"
 msgid "Session ID"
 msgstr "ID сессии"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Sessions whose original folder no longer exists will import here."
+msgstr "Сессии, чья исходная папка больше не существует, будут импортированы сюда."
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "Set group color"
 msgstr "Задать цвет группы"
@@ -19103,6 +19169,7 @@ msgstr "Показать подсказки моделей"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Show more"
 msgstr "Показать больше"
 
@@ -19210,8 +19277,8 @@ msgid "Showing the last loaded version. Read-only until it refreshes."
 msgstr "Показана последняя загруженная версия. Только для чтения до обновления."
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Showing the most recent sessions — narrow the filters to see more."
-msgstr "Показаны последние сессии — уточните фильтры, чтобы увидеть больше."
+msgid "Showing the most recent sessions. Narrow the search or filters to find older ones."
+msgstr "Показаны самые свежие сессии. Уточните поиск или фильтры, чтобы найти более старые."
 
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Showing tokens (model is unpriced)"
@@ -19700,6 +19767,7 @@ msgstr "Разделить терминал"
 msgid "Split view"
 msgstr "Разделённый вид"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Squash and merge"
 msgstr "Squash и слияние"
@@ -20385,6 +20453,7 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "Переключение запускает новый тред с тем же названием, так как чат можно продолжить на месте только между двумя чат-провайдерами."
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -21438,10 +21507,6 @@ msgstr "Задача ещё не подтвердила остановку. По
 #: src/renderer/actions/clientDraftSubmission.ts
 msgid "The thread could not be started. Your draft is still saved on this device."
 msgstr "Не удалось запустить тред. Черновик по-прежнему сохранён на этом устройстве."
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "The thread keeps its provider session, so your next message continues where you left off."
-msgstr "Тред сохраняет сессию провайдера, поэтому следующее сообщение продолжит разговор с того места, где вы остановились."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The thread moved, but your message was not sent. Send it from the moved thread."
@@ -23045,7 +23110,7 @@ msgstr "Удалить {name}"
 msgid "Unknown"
 msgstr "Неизвестно"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Unknown folder"
 msgstr "Неизвестная папка"
 
@@ -23250,6 +23315,7 @@ msgstr "Обновите Antigravity до версии {minVersion} или но�
 msgid "Update available"
 msgstr "Доступно обновление"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"

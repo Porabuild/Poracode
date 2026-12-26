@@ -142,6 +142,16 @@ msgstr "{0, plural, one {# proje} other {# proje}}"
 msgid "{0, plural, one {# running} other {# running}}"
 msgstr "{0, plural, one {# çalışıyor} other {# çalışıyor}}"
 
+#. placeholder {0}: selectedImportable.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# selected} other {# selected}}"
+msgstr "{0, plural, one {# seçildi} other {# seçildi}}"
+
+#. placeholder {0}: visible.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# session} other {# sessions}}"
+msgstr "{0, plural, one {# oturum} other {# oturum}}"
+
 #. placeholder {0}: entry.skills.length
 #. placeholder {0}: props.skills.length
 #. placeholder {0}: skills.length
@@ -174,7 +184,7 @@ msgstr "{0, plural, one {# boşluk satırı gizlendi} other {# boşluk satırı 
 msgid "{0, plural, one {edit} other {edits}}"
 msgstr "{0, plural, one {düzenleme} other {düzenleme}}"
 
-#. placeholder {0}: selected.size
+#. placeholder {0}: selectedImportable.length
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "{0, plural, one {Import # session} other {Import # sessions}}"
 msgstr "{0, plural, one {# oturumu içe aktar} other {# oturumu içe aktar}}"
@@ -1616,6 +1626,10 @@ msgstr "Oturum açmadan önce bir proje ekleyin."
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 msgid "Add a project before updating an agent."
 msgstr "Bir aracıyı güncellemeden önce proje ekleyin."
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Add a project first to import sessions whose original folder no longer exists."
+msgstr "Özgün klasörü artık bulunmayan oturumları içe aktarmak için önce bir proje ekleyin."
 
 #: src/renderer/components/providers/settings/ProviderCredentialAccounts.tsx
 msgid "Add a project in this environment before signing in."
@@ -3149,6 +3163,7 @@ msgstr "{name} şubesi: {branch}"
 msgid "Branch or tag"
 msgstr "Dal veya etiket"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Branch protection rules blocked this merge."
 msgstr "Dal koruma kuralları bu birleştirmeyi engelledi."
@@ -3166,8 +3181,8 @@ msgid "Bring back to panel"
 msgstr "Panele geri getir"
 
 #: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations you started in an agent CLI into Poracode. Transcript files are read, never modified."
-msgstr "Bir ajan CLI'sinde başlattığınız konuşmaları Poracode'a taşıyın. Döküm dosyaları yalnızca okunur, asla değiştirilmez."
+msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
+msgstr "Bir ajan CLI’ında başlattığınız konuşmaları Poracode’a aktarın. Transkriptler salt okunurdur ve içe aktarılan her konu özgün sağlayıcı oturumuna devam eder."
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -4181,6 +4196,7 @@ msgid "Cleanup script"
 msgstr "Temizleme komut dosyası"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Clear"
 msgstr "Temizle"
 
@@ -4220,6 +4236,7 @@ msgstr "Günü temizle"
 msgid "Clear filter"
 msgstr "Filtreyi temizle"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
@@ -4231,6 +4248,7 @@ msgid "Clear goal"
 msgstr "Hedefi temizle"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
@@ -4472,6 +4490,7 @@ msgstr "PR'yi kapat"
 msgid "Close preview"
 msgstr "Önizlemeyi kapat"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Close pull request"
 msgstr "Çekme isteğini kapat"
@@ -4811,12 +4830,14 @@ msgid "Comments on lines that are not shown in this diff"
 msgstr "Bu farkta gösterilmeyen satırlardaki yorumlar"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "Commit"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Create PR"
 msgstr "Commit Et ve PR Oluştur"
@@ -4826,6 +4847,7 @@ msgstr "Commit Et ve PR Oluştur"
 msgid "Commit & PR language"
 msgstr "Commit ve PR dili"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Push"
 msgstr "Commit Et ve Push'la"
@@ -5355,6 +5377,11 @@ msgstr "Konuşma"
 msgid "Conversations from all paired desktops will appear here."
 msgstr "Eşleştirilmiş tüm masaüstü bilgisayarlardaki konuşmalar burada görünür."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Conversations you start in supported agent CLIs will appear here automatically."
+msgstr "Desteklenen ajan CLI’larında başlattığınız konuşmalar burada otomatik olarak görünür."
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Convert to draft"
 msgstr "Taslağa dönüştür"
@@ -5875,6 +5902,7 @@ msgstr "Otomasyon oluştur"
 msgid "Create custom theme"
 msgstr "Özel tema oluştur"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "Create Draft PR"
 msgstr "Taslak PR Oluştur"
@@ -5904,6 +5932,7 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "Bir şablondan oluşturun, ardından model seçicide Poracode altından seçin."
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -8825,13 +8854,13 @@ msgstr "Katlanabilir"
 msgid "Folder"
 msgstr "Klasör"
 
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Folder missing"
+msgstr "Klasör eksik"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Folder name"
 msgstr "Klasör adı"
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Folder no longer exists — imports into the project chosen above."
-msgstr "Klasör artık yok — yukarıda seçilen projeye içe aktarılır."
 
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
@@ -9635,6 +9664,10 @@ msgstr "Dosya ağacını gizle"
 msgid "Hide from Git"
 msgstr "Git'te gizle"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Hide imported"
+msgstr "İçe aktarılanları gizle"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.tsx
 msgid "Hide keyboard"
 msgstr "Klavyeyi gizle"
@@ -9783,6 +9816,10 @@ msgstr "Ana makine çevrimdışı. Bilinen son kullanım gösteriliyor."
 msgid "Host update failed."
 msgstr "Ana bilgisayar güncellenemedi."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Host update required"
+msgstr "Ana bilgisayar güncellemesi gerekli"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -9914,10 +9951,6 @@ msgstr "Boşta"
 msgid "If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent."
 msgstr "Rolün ajanı kullanılamıyorsa yedekleri çalışır. Önce Crew, sıralamadaki sonraki ajanı da kullanabilir."
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "If the folder no longer exists, import into"
-msgstr "Klasör artık yoksa şuraya içe aktar"
-
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "If this agent is unavailable, try:"
 msgstr "Bu ajan kullanılamıyorsa şunu dene:"
@@ -9958,6 +9991,7 @@ msgstr "Ana modelin görevini baştan sona uygular, en dar derleme ve testlerle 
 
 #. Settings section: import existing CLI sessions as threads
 #: src/renderer/components/newsLine/featureCatalog.ts
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Import"
@@ -10038,7 +10072,7 @@ msgstr "{destinationProjectName} projesine içe aktar"
 msgid "Import to Global"
 msgstr "Genel kapsama içe aktar"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Imported"
 msgstr "İçe aktarıldı"
 
@@ -10981,7 +11015,7 @@ msgstr "Bağlantı kopyalandı"
 msgid "Link on GitHub"
 msgstr "GitHub’da bağla"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
@@ -11911,6 +11945,7 @@ msgstr "Bu bağlantıda bellek kataloğu yönetimi kullanılamıyor."
 msgid "Memory settings"
 msgstr "Bellek ayarları"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 msgid "Merge"
@@ -11938,10 +11973,12 @@ msgstr "Birleştir ve Kaldır"
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "Notları birleştirir ve eskilerini ayırır. Yeni kayıt yoksa atlanır."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
 msgstr "Birleştirme commit'i"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Merge conflicts must be resolved."
 msgstr "Birleştirme çakışmaları çözülmelidir."
@@ -11995,6 +12032,7 @@ msgstr "PR Birleştirme: Squash"
 msgid "Merge readiness"
 msgstr "Birleştirme hazırlığı"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Merge requested. Refresh to check its progress."
 msgstr "Birleştirme istendi. İlerlemeyi kontrol etmek için yenileyin."
@@ -12184,6 +12222,10 @@ msgstr "Dakika"
 msgid "Missed runs"
 msgstr "Kaçırılan çalıştırmalar"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Missing folder destination"
+msgstr "Eksik klasör hedefi"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Mobile push notifications"
 msgstr "Mobil push bildirimleri"
@@ -12309,6 +12351,8 @@ msgctxt "threadDockOverflow"
 msgid "More"
 msgstr "Daha fazla"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "More actions"
@@ -12357,7 +12401,6 @@ msgstr "Daha fazla PR seçeneği"
 msgid "More providers"
 msgstr "Diğer sağlayıcılar"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "Daha fazla çekme isteği seçeneği"
@@ -13962,6 +14005,7 @@ msgstr "Bu çekme isteğinde yalnızca kendi yorumlarınızı düzenleyebilirsin
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/utils/prStatus.ts
@@ -13975,6 +14019,10 @@ msgstr "Açık"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Open {0}"
 msgstr "{0} aç"
+
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Open {heading}"
+msgstr "{heading} öğesini aç"
 
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
@@ -14127,7 +14175,7 @@ msgid "Open fullscreen"
 msgstr "Tam ekranı aç"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 msgid "Open Git"
 msgstr "Git'i aç"
 
@@ -15863,6 +15911,7 @@ msgstr "Genel URL güncellendi."
 msgid "Publish the current worktree with a proper PR description and before/after UI screenshots."
 msgstr "Geçerli çalışma ağacını uygun bir PR açıklaması ve arayüzün önceki ve sonraki ekran görüntüleriyle yayımlayın."
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull"
 msgstr "Çek"
@@ -15940,7 +15989,6 @@ msgstr "Çekme isteği ayrıntıları"
 msgid "Pull request lookup failed"
 msgstr "Pull request sorgulanamadı"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
@@ -15967,6 +16015,7 @@ msgstr "Çekme istekleri"
 msgid "Pulling…"
 msgstr "Çekiliyor…"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -15974,12 +16023,14 @@ msgstr "Çekiliyor…"
 msgid "Push"
 msgstr "Push"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "Push ({ahead})"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "Push Et ve PR Oluştur"
@@ -16017,6 +16068,7 @@ msgstr "QR kodu"
 msgid "Questions"
 msgstr "Sorular"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Queue"
 msgstr "Kuyruğa al"
@@ -16209,6 +16261,7 @@ msgstr "Hazır · {0}"
 msgid "Ready for dictation."
 msgstr "Dikte için hazır."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Ready for review"
 msgstr "İnceleme için hazır"
@@ -16243,6 +16296,7 @@ msgstr "{memberLabel} için akıl yürütme"
 msgid "Reattach this file on this device before sending it to another environment."
 msgstr "Bu dosyayı başka bir ortama göndermeden önce bu cihazda yeniden ekleyin."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Rebase and merge"
 msgstr "Rebase ve birleştir"
@@ -16430,6 +16484,10 @@ msgstr "Kayıt defterini yenile"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Refresh run"
 msgstr "Çalıştırmayı yenile"
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Refresh sessions"
+msgstr "Oturumları yenile"
 
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Refresh skills"
@@ -16803,14 +16861,12 @@ msgstr "Bu eklenti ve hizmet hesapları Poracode'dan kaldırılsın mı?"
 msgid "Remove worktree?"
 msgstr "Çalışma ağacı kaldırılsın mı?"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue"
 msgstr "Birleştirme kuyruğundan çıkarıldı"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16821,7 +16877,6 @@ msgstr "Birleştirme kuyruğundan çıkarıldı: kontroller başarısız"
 msgid "Removed from merge queue: checks failed."
 msgstr "Birleştirme kuyruğundan çıkarıldı: kontroller başarısız."
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16937,6 +16992,7 @@ msgstr "Oluşturucu yakalanmamış bir hatayla karşılaştı"
 msgid "Renderer hit an unhandled promise rejection"
 msgstr "Oluşturucu işlenmeyen bir promise reddiyle karşılaştı"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Reopen pull request"
 msgstr "Çekme isteğini yeniden aç"
@@ -17345,6 +17401,7 @@ msgstr "Yalnızca bu sunucuda saklanan kullanım."
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
@@ -17437,6 +17494,7 @@ msgstr "Transkripsiyonu yeniden dene"
 msgid "Retry when a run fails before it completes."
 msgstr "Bir çalıştırma tamamlanmadan önce başarısız olursa yeniden deneyin."
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Retry with admin"
 msgstr "Yönetici ile tekrar dene"
@@ -18147,6 +18205,10 @@ msgstr "Tarama için güvenli bağlantı gerekir"
 msgid "Scanning provider configurations…"
 msgstr "Sağlayıcı yapılandırmaları taranıyor…"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Scanning sessions…"
+msgstr "Oturumlar taranıyor…"
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Scanning Windows and WSL for installed CLIs. This usually takes a couple of seconds."
 msgstr "Yüklü CLI'ler için Windows ve WSL taranıyor. Bu genellikle birkaç saniye sürer."
@@ -18439,8 +18501,8 @@ msgid "Search threads, commands, settings, and files…"
 msgstr "Konuşmalarda, komutlarda, ayarlarda ve dosyalarda ara…"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Search titles, messages and folders"
-msgstr "Başlıklarda, mesajlarda ve klasörlerde ara"
+msgid "Search titles, messages, and folders…"
+msgstr "Başlık, mesaj ve klasörlerde ara…"
 
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 msgid "Search: \"{query}\" in {scope}"
@@ -18779,6 +18841,10 @@ msgstr "Oturum geçmişi araması"
 msgid "Session ID"
 msgstr "Oturum kimliği"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Sessions whose original folder no longer exists will import here."
+msgstr "Özgün klasörü artık bulunmayan oturumlar buraya içe aktarılır."
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "Set group color"
 msgstr "Grup rengini ayarla"
@@ -19103,6 +19169,7 @@ msgstr "Model önerilerini göster"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Show more"
 msgstr "Daha fazlasını göster"
 
@@ -19210,8 +19277,8 @@ msgid "Showing the last loaded version. Read-only until it refreshes."
 msgstr "Son yüklenen sürüm gösteriliyor. Yenilenene kadar salt okunur."
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Showing the most recent sessions — narrow the filters to see more."
-msgstr "En son oturumlar gösteriliyor — daha fazlasını görmek için filtreleri daraltın."
+msgid "Showing the most recent sessions. Narrow the search or filters to find older ones."
+msgstr "En son oturumlar gösteriliyor. Daha eskileri bulmak için aramayı veya filtreleri daraltın."
 
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Showing tokens (model is unpriced)"
@@ -19700,6 +19767,7 @@ msgstr "Bölünmüş Terminal"
 msgid "Split view"
 msgstr "Bölünmüş görünüm"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Squash and merge"
 msgstr "Squash ve birleştir"
@@ -20385,6 +20453,7 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "Sohbet yalnızca iki sohbet sağlayıcısı arasında yerinde sürdürülebildiğinden, geçiş yapmak aynı başlıkla yeni bir konu başlatır."
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -21438,10 +21507,6 @@ msgstr "Görev durduğunu henüz doğrulamadı. Tekrar deneyin."
 #: src/renderer/actions/clientDraftSubmission.ts
 msgid "The thread could not be started. Your draft is still saved on this device."
 msgstr "Konuşma başlatılamadı. Taslağınız bu cihazda kayıtlı kalmaya devam ediyor."
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "The thread keeps its provider session, so your next message continues where you left off."
-msgstr "Konu sağlayıcı oturumunu korur; böylece bir sonraki mesajınız kaldığınız yerden devam eder."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The thread moved, but your message was not sent. Send it from the moved thread."
@@ -23045,7 +23110,7 @@ msgstr "{name} kaldır"
 msgid "Unknown"
 msgstr "Bilinmiyor"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Unknown folder"
 msgstr "Bilinmeyen klasör"
 
@@ -23250,6 +23315,7 @@ msgstr "GUI sohbetlerini kullanmak için Antigravity'yi {minVersion} veya daha y
 msgid "Update available"
 msgstr "Güncelleme mevcut"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"

@@ -142,6 +142,16 @@ msgstr "{0, plural, one {# proyecto} other {# proyectos}}"
 msgid "{0, plural, one {# running} other {# running}}"
 msgstr "{0, plural, one {# en curso} other {# en curso}}"
 
+#. placeholder {0}: selectedImportable.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# selected} other {# selected}}"
+msgstr "{0, plural, one {# seleccionada} other {# seleccionadas}}"
+
+#. placeholder {0}: visible.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# session} other {# sessions}}"
+msgstr "{0, plural, one {# sesión} other {# sesiones}}"
+
 #. placeholder {0}: entry.skills.length
 #. placeholder {0}: props.skills.length
 #. placeholder {0}: skills.length
@@ -174,7 +184,7 @@ msgstr "{0, plural, one {# línea de espacios en blanco oculta} other {# líneas
 msgid "{0, plural, one {edit} other {edits}}"
 msgstr "{0, plural, one {edición} other {ediciones}}"
 
-#. placeholder {0}: selected.size
+#. placeholder {0}: selectedImportable.length
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "{0, plural, one {Import # session} other {Import # sessions}}"
 msgstr "{0, plural, one {Importar # sesión} other {Importar # sesiones}}"
@@ -1616,6 +1626,10 @@ msgstr "Agrega un proyecto antes de iniciar sesión."
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 msgid "Add a project before updating an agent."
 msgstr "Añade un proyecto antes de actualizar un agente."
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Add a project first to import sessions whose original folder no longer exists."
+msgstr "Añade primero un proyecto para importar sesiones cuya carpeta original ya no existe."
 
 #: src/renderer/components/providers/settings/ProviderCredentialAccounts.tsx
 msgid "Add a project in this environment before signing in."
@@ -3149,6 +3163,7 @@ msgstr "Rama de {name}: {branch}"
 msgid "Branch or tag"
 msgstr "Rama o etiqueta"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Branch protection rules blocked this merge."
 msgstr "Las reglas de protección de ramas bloquearon esta fusión."
@@ -3166,8 +3181,8 @@ msgid "Bring back to panel"
 msgstr "Devolver al panel"
 
 #: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations you started in an agent CLI into Poracode. Transcript files are read, never modified."
-msgstr "Trae a Poracode las conversaciones que iniciaste en la CLI de un agente. Los archivos de transcripción solo se leen, nunca se modifican."
+msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
+msgstr "Trae a Poracode las conversaciones iniciadas en una CLI de agente. Las transcripciones son de solo lectura y cada hilo importado continúa su sesión original del proveedor."
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -4181,6 +4196,7 @@ msgid "Cleanup script"
 msgstr "Script de limpieza"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Clear"
 msgstr "Limpiar"
 
@@ -4220,6 +4236,7 @@ msgstr "Borrar día"
 msgid "Clear filter"
 msgstr "Borrar filtro"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
@@ -4231,6 +4248,7 @@ msgid "Clear goal"
 msgstr "Borrar objetivo"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
@@ -4472,6 +4490,7 @@ msgstr "Cerrar PR"
 msgid "Close preview"
 msgstr "Cerrar vista previa"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Close pull request"
 msgstr "Cerrar pull request"
@@ -4811,12 +4830,14 @@ msgid "Comments on lines that are not shown in this diff"
 msgstr "Comentarios en líneas que no se muestran en este diff"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "Commit"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Create PR"
 msgstr "Hacer commit y crear PR"
@@ -4826,6 +4847,7 @@ msgstr "Hacer commit y crear PR"
 msgid "Commit & PR language"
 msgstr "Idioma de commits y PR"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Push"
 msgstr "Hacer commit y push"
@@ -5355,6 +5377,11 @@ msgstr "Conversación"
 msgid "Conversations from all paired desktops will appear here."
 msgstr "Las conversaciones de todos los ordenadores vinculados aparecerán aquí."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Conversations you start in supported agent CLIs will appear here automatically."
+msgstr "Las conversaciones que inicies en las CLI de agente compatibles aparecerán aquí automáticamente."
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Convert to draft"
 msgstr "Convertir en borrador"
@@ -5875,6 +5902,7 @@ msgstr "Crear automatización"
 msgid "Create custom theme"
 msgstr "Crear tema personalizado"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "Create Draft PR"
 msgstr "Crear PR en borrador"
@@ -5904,6 +5932,7 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "Crea una desde una plantilla y luego elígela en Poracode, en el selector de modelos."
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -8825,13 +8854,13 @@ msgstr "Plegable"
 msgid "Folder"
 msgstr "Carpeta"
 
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Folder missing"
+msgstr "Carpeta no encontrada"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Folder name"
 msgstr "Nombre de carpeta"
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Folder no longer exists — imports into the project chosen above."
-msgstr "La carpeta ya no existe: se importa en el proyecto elegido arriba."
 
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
@@ -9635,6 +9664,10 @@ msgstr "Ocultar árbol de archivos"
 msgid "Hide from Git"
 msgstr "Ocultar en Git"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Hide imported"
+msgstr "Ocultar importadas"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.tsx
 msgid "Hide keyboard"
 msgstr "Ocultar teclado"
@@ -9783,6 +9816,10 @@ msgstr "Host sin conexión. Se muestra el último uso conocido."
 msgid "Host update failed."
 msgstr "No se pudo actualizar el host."
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Host update required"
+msgstr "Actualización de host requerida"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -9914,10 +9951,6 @@ msgstr "Inactivo"
 msgid "If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent."
 msgstr "Si el agente de un rol no está disponible, se usan sus alternativas. Equipo primero también puede usar el siguiente agente clasificado."
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "If the folder no longer exists, import into"
-msgstr "Si la carpeta ya no existe, importar en"
-
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "If this agent is unavailable, try:"
 msgstr "Si este agente no está disponible, prueba:"
@@ -9958,6 +9991,7 @@ msgstr "Hace la tarea del principal de principio a fin y la verifica con la comp
 
 #. Settings section: import existing CLI sessions as threads
 #: src/renderer/components/newsLine/featureCatalog.ts
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Import"
@@ -10038,7 +10072,7 @@ msgstr "Importar a {destinationProjectName}"
 msgid "Import to Global"
 msgstr "Importar a Global"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Imported"
 msgstr "Importada"
 
@@ -10981,7 +11015,7 @@ msgstr "Enlace copiado"
 msgid "Link on GitHub"
 msgstr "Vincular en GitHub"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
@@ -11911,6 +11945,7 @@ msgstr "La gestión del catálogo de recuerdos no está disponible en esta conex
 msgid "Memory settings"
 msgstr "Ajustes de memoria"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 msgid "Merge"
@@ -11938,10 +11973,12 @@ msgstr "Fusionar y eliminar"
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "Fusiona y retira notas. Se omite si no se capturó nada nuevo."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
 msgstr "Commit de fusión"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Merge conflicts must be resolved."
 msgstr "Los conflictos de fusión deben resolverse."
@@ -11995,6 +12032,7 @@ msgstr "Fusionar PR: Squash"
 msgid "Merge readiness"
 msgstr "Preparación para fusionar"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Merge requested. Refresh to check its progress."
 msgstr "Fusión solicitada. Actualiza para comprobar su progreso."
@@ -12184,6 +12222,10 @@ msgstr "Minutos"
 msgid "Missed runs"
 msgstr "Ejecuciones perdidas"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Missing folder destination"
+msgstr "Destino para carpetas faltantes"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Mobile push notifications"
 msgstr "Notificaciones push móviles"
@@ -12309,6 +12351,8 @@ msgctxt "threadDockOverflow"
 msgid "More"
 msgstr "Más"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "More actions"
@@ -12357,7 +12401,6 @@ msgstr "Más opciones de PR"
 msgid "More providers"
 msgstr "Más proveedores"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "Más opciones de pull request"
@@ -13962,6 +14005,7 @@ msgstr "Solo puedes editar tus propios comentarios en esta solicitud de cambios.
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/utils/prStatus.ts
@@ -13975,6 +14019,10 @@ msgstr "Abrir"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Open {0}"
 msgstr "Abrir {0}"
+
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Open {heading}"
+msgstr "Abrir {heading}"
 
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
@@ -14127,7 +14175,7 @@ msgid "Open fullscreen"
 msgstr "Abrir en pantalla completa"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 msgid "Open Git"
 msgstr "Abrir Git"
 
@@ -15863,6 +15911,7 @@ msgstr "URL pública actualizada."
 msgid "Publish the current worktree with a proper PR description and before/after UI screenshots."
 msgstr "Publicar el worktree actual con una descripción adecuada del PR y capturas de la interfaz antes y después."
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull"
 msgstr "Pull"
@@ -15940,7 +15989,6 @@ msgstr "Detalles de la pull request"
 msgid "Pull request lookup failed"
 msgstr "Error al buscar el pull request"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
@@ -15967,6 +16015,7 @@ msgstr "Pull requests"
 msgid "Pulling…"
 msgstr "Haciendo pull…"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -15974,12 +16023,14 @@ msgstr "Haciendo pull…"
 msgid "Push"
 msgstr "Push"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "Push ({ahead})"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "Push y crear PR"
@@ -16017,6 +16068,7 @@ msgstr "Código QR"
 msgid "Questions"
 msgstr "Preguntas"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Queue"
 msgstr "Poner en cola"
@@ -16209,6 +16261,7 @@ msgstr "Listo · {0}"
 msgid "Ready for dictation."
 msgstr "Listo para dictar."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Ready for review"
 msgstr "Listo para revisión"
@@ -16243,6 +16296,7 @@ msgstr "Razonamiento para {memberLabel}"
 msgid "Reattach this file on this device before sending it to another environment."
 msgstr "Vuelve a adjuntar este archivo en este dispositivo antes de enviarlo a otro entorno."
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Rebase and merge"
 msgstr "Rebase y fusión"
@@ -16430,6 +16484,10 @@ msgstr "Actualizar registro"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Refresh run"
 msgstr "Actualizar ejecución"
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Refresh sessions"
+msgstr "Actualizar sesiones"
 
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Refresh skills"
@@ -16803,14 +16861,12 @@ msgstr "¿Eliminar este plugin y sus cuentas de servicio de Poracode?"
 msgid "Remove worktree?"
 msgstr "¿Eliminar worktree?"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue"
 msgstr "Eliminado de la cola de fusión"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16821,7 +16877,6 @@ msgstr "Eliminado de la cola de fusión: fallaron las comprobaciones"
 msgid "Removed from merge queue: checks failed."
 msgstr "Eliminado de la cola de fusión: fallaron las comprobaciones."
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16937,6 +16992,7 @@ msgstr "El renderizador encontró un error no capturado"
 msgid "Renderer hit an unhandled promise rejection"
 msgstr "El renderizador encontró un rechazo de promesa no controlado"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Reopen pull request"
 msgstr "Reabrir pull request"
@@ -17345,6 +17401,7 @@ msgstr "Solo el uso conservado en este host."
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
@@ -17437,6 +17494,7 @@ msgstr "Reintentar transcripción"
 msgid "Retry when a run fails before it completes."
 msgstr "Reintenta cuando una ejecución falla antes de completarse."
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Retry with admin"
 msgstr "Reintentar como administrador"
@@ -18147,6 +18205,10 @@ msgstr "El escaneo necesita una conexión segura"
 msgid "Scanning provider configurations…"
 msgstr "Analizando configuraciones de proveedores…"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Scanning sessions…"
+msgstr "Buscando sesiones…"
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Scanning Windows and WSL for installed CLIs. This usually takes a couple of seconds."
 msgstr "Escaneando Windows y WSL en busca de CLIs instaladas. Esto suele tardar un par de segundos."
@@ -18439,8 +18501,8 @@ msgid "Search threads, commands, settings, and files…"
 msgstr "Buscar hilos, comandos, ajustes y archivos…"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Search titles, messages and folders"
-msgstr "Buscar títulos, mensajes y carpetas"
+msgid "Search titles, messages, and folders…"
+msgstr "Buscar títulos, mensajes y carpetas…"
 
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 msgid "Search: \"{query}\" in {scope}"
@@ -18779,6 +18841,10 @@ msgstr "Búsqueda del historial de sesiones"
 msgid "Session ID"
 msgstr "ID de sesión"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Sessions whose original folder no longer exists will import here."
+msgstr "Las sesiones cuya carpeta original ya no existe se importarán aquí."
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "Set group color"
 msgstr "Establecer color del grupo"
@@ -19103,6 +19169,7 @@ msgstr "Mostrar sugerencias de modelos"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Show more"
 msgstr "Mostrar más"
 
@@ -19210,8 +19277,8 @@ msgid "Showing the last loaded version. Read-only until it refreshes."
 msgstr "Se muestra la última versión cargada. Solo lectura hasta que se actualice."
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Showing the most recent sessions — narrow the filters to see more."
-msgstr "Se muestran las sesiones más recientes: acota los filtros para ver más."
+msgid "Showing the most recent sessions. Narrow the search or filters to find older ones."
+msgstr "Se muestran las sesiones más recientes. Afina la búsqueda o los filtros para encontrar otras anteriores."
 
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Showing tokens (model is unpriced)"
@@ -19700,6 +19767,7 @@ msgstr "Dividir terminal"
 msgid "Split view"
 msgstr "Vista dividida"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Squash and merge"
 msgstr "Squash y fusión"
@@ -20385,6 +20453,7 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "Cambiar inicia un nuevo hilo con el mismo título, porque el chat solo puede continuar en el mismo lugar entre dos proveedores de chat."
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -21438,10 +21507,6 @@ msgstr "La tarea no ha confirmado que se haya detenido. Inténtalo de nuevo."
 #: src/renderer/actions/clientDraftSubmission.ts
 msgid "The thread could not be started. Your draft is still saved on this device."
 msgstr "No se pudo iniciar el hilo. Tu borrador sigue guardado en este dispositivo."
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "The thread keeps its provider session, so your next message continues where you left off."
-msgstr "El hilo conserva su sesión del proveedor, así que tu próximo mensaje continúa donde lo dejaste."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The thread moved, but your message was not sent. Send it from the moved thread."
@@ -23045,7 +23110,7 @@ msgstr "Desinstalar {name}"
 msgid "Unknown"
 msgstr "Desconocido"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Unknown folder"
 msgstr "Carpeta desconocida"
 
@@ -23250,6 +23315,7 @@ msgstr "Actualiza Antigravity a {minVersion} o una versión posterior para usar 
 msgid "Update available"
 msgstr "Actualización disponible"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"

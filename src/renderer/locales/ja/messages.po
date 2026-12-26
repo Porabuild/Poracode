@@ -142,6 +142,16 @@ msgstr "{0, plural, one {#件のプロジェクト} other {#件のプロジェ�
 msgid "{0, plural, one {# running} other {# running}}"
 msgstr "{0, plural, other {# 件実行中}}"
 
+#. placeholder {0}: selectedImportable.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# selected} other {# selected}}"
+msgstr "{0, plural, other {# 件選択中}}"
+
+#. placeholder {0}: visible.length
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "{0, plural, one {# session} other {# sessions}}"
+msgstr "{0, plural, other {# 件のセッション}}"
+
 #. placeholder {0}: entry.skills.length
 #. placeholder {0}: props.skills.length
 #. placeholder {0}: skills.length
@@ -174,7 +184,7 @@ msgstr "{0, plural, other {# 個の空白行が非表示}}"
 msgid "{0, plural, one {edit} other {edits}}"
 msgstr "{0, plural, one {件の編集} other {件の編集}}"
 
-#. placeholder {0}: selected.size
+#. placeholder {0}: selectedImportable.length
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "{0, plural, one {Import # session} other {Import # sessions}}"
 msgstr "{0, plural, one {#件のセッションをインポート} other {#件のセッションをインポート}}"
@@ -1615,6 +1625,10 @@ msgstr "サインインする前にプロジェクトを追加してください
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 msgid "Add a project before updating an agent."
 msgstr "エージェントを更新する前にプロジェクトを追加してください。"
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Add a project first to import sessions whose original folder no longer exists."
+msgstr "元のフォルダーが存在しないセッションをインポートするには、先にプロジェクトを追加してください。"
 
 #: src/renderer/components/providers/settings/ProviderCredentialAccounts.tsx
 msgid "Add a project in this environment before signing in."
@@ -3148,6 +3162,7 @@ msgstr "{name} のブランチ: {branch}"
 msgid "Branch or tag"
 msgstr "ブランチまたはタグ"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Branch protection rules blocked this merge."
 msgstr "ブランチ保護ルールにより、このマージがブロックされました。"
@@ -3165,8 +3180,8 @@ msgid "Bring back to panel"
 msgstr "パネルに戻す"
 
 #: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations you started in an agent CLI into Poracode. Transcript files are read, never modified."
-msgstr "エージェントの CLI で始めた会話を Poracode に取り込みます。トランスクリプトファイルは読み取るだけで、変更しません。"
+msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
+msgstr "エージェント CLI で開始した会話を Poracode に取り込みます。トランスクリプトは読み取り専用で、インポートされた各スレッドは元のプロバイダーセッションを引き継ぎます。"
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -4180,6 +4195,7 @@ msgid "Cleanup script"
 msgstr "クリーンアップスクリプト"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Clear"
 msgstr "クリア"
 
@@ -4219,6 +4235,7 @@ msgstr "この日の分を消去"
 msgid "Clear filter"
 msgstr "フィルターをクリア"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
@@ -4230,6 +4247,7 @@ msgid "Clear goal"
 msgstr "目標をクリア"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
@@ -4471,6 +4489,7 @@ msgstr "PRを閉じる"
 msgid "Close preview"
 msgstr "プレビューを閉じる"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Close pull request"
 msgstr "プルリクエストをクローズ"
@@ -4810,12 +4829,14 @@ msgid "Comments on lines that are not shown in this diff"
 msgstr "この差分に表示されていない行へのコメント"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "コミット"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Create PR"
 msgstr "コミットして PR を作成"
@@ -4825,6 +4846,7 @@ msgstr "コミットして PR を作成"
 msgid "Commit & PR language"
 msgstr "コミットと PR の言語"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Push"
 msgstr "コミットとプッシュ"
@@ -5354,6 +5376,11 @@ msgstr "会話"
 msgid "Conversations from all paired desktops will appear here."
 msgstr "ペアリング済みのすべてのデスクトップの会話がここに表示されます。"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Conversations you start in supported agent CLIs will appear here automatically."
+msgstr "対応するエージェント CLI で開始した会話はここに自動的に表示されます。"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Convert to draft"
 msgstr "ドラフトに変換"
@@ -5874,6 +5901,7 @@ msgstr "オートメーションを作成"
 msgid "Create custom theme"
 msgstr "カスタムテーマを作成"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "Create Draft PR"
 msgstr "PR 草案の作成"
@@ -5903,6 +5931,7 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "テンプレートから作成し、モデルピッカーの Poracode で選択してください。"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -8824,13 +8853,13 @@ msgstr "折りたたみ式"
 msgid "Folder"
 msgstr "フォルダ"
 
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Folder missing"
+msgstr "フォルダーが見つかりません"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Folder name"
 msgstr "フォルダ名"
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Folder no longer exists — imports into the project chosen above."
-msgstr "フォルダーが存在しません — 上で選んだプロジェクトにインポートします。"
 
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
@@ -9634,6 +9663,10 @@ msgstr "ファイルツリーを非表示"
 msgid "Hide from Git"
 msgstr "Git で非表示にする"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Hide imported"
+msgstr "インポート済みを非表示"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.tsx
 msgid "Hide keyboard"
 msgstr "キーボードを非表示"
@@ -9782,6 +9815,10 @@ msgstr "ホストはオフラインです。最後に取得した使用量を表
 msgid "Host update failed."
 msgstr "ホストのアップデートに失敗しました。"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Host update required"
+msgstr "ホストの更新が必要です"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -9913,10 +9950,6 @@ msgstr "アイドル状態"
 msgid "If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent."
 msgstr "ロールのエージェントが利用できない場合、フォールバックを実行します。Crew優先では次のランクのエージェントも使用できます。"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "If the folder no longer exists, import into"
-msgstr "フォルダーが存在しない場合のインポート先"
-
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "If this agent is unavailable, try:"
 msgstr "このエージェントが利用できない場合に試す:"
@@ -9957,6 +9990,7 @@ msgstr "主モデルのタスクを最後まで実装し、必要最小限のビ
 
 #. Settings section: import existing CLI sessions as threads
 #: src/renderer/components/newsLine/featureCatalog.ts
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Import"
@@ -10037,7 +10071,7 @@ msgstr "{destinationProjectName} にインポート"
 msgid "Import to Global"
 msgstr "グローバルにインポート"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Imported"
 msgstr "インポート済み"
 
@@ -10980,7 +11014,7 @@ msgstr "リンクをコピーしました"
 msgid "Link on GitHub"
 msgstr "GitHub でリンク"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
@@ -11910,6 +11944,7 @@ msgstr "この接続ではメモリカタログを管理できません。"
 msgid "Memory settings"
 msgstr "メモリ設定"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 msgid "Merge"
@@ -11937,10 +11972,12 @@ msgstr "マージして削除"
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "メモを統合し、不要なものを外します。新しい取り込みがなければスキップします。"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
 msgstr "マージコミット"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Merge conflicts must be resolved."
 msgstr "マージの競合を解決する必要があります。"
@@ -11993,6 +12030,7 @@ msgstr "PR のマージ: スカッシュ"
 msgid "Merge readiness"
 msgstr "マージの準備状況"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Merge requested. Refresh to check its progress."
 msgstr "マージをリクエストしました。更新して進行状況を確認してください。"
@@ -12182,6 +12220,10 @@ msgstr "分"
 msgid "Missed runs"
 msgstr "実行できなかった回"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Missing folder destination"
+msgstr "フォルダー不在時のインポート先"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Mobile push notifications"
 msgstr "モバイルプッシュ通知"
@@ -12307,6 +12349,8 @@ msgctxt "threadDockOverflow"
 msgid "More"
 msgstr "その他"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "More actions"
@@ -12355,7 +12399,6 @@ msgstr "その他の PR オプション"
 msgid "More providers"
 msgstr "その他のプロバイダー"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "その他のプルリクエストオプション"
@@ -13960,6 +14003,7 @@ msgstr "このプルリクエストでは自分のコメントのみ編集でき
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/utils/prStatus.ts
@@ -13973,6 +14017,10 @@ msgstr "開く"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Open {0}"
 msgstr "{0} を開く"
+
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
+msgid "Open {heading}"
+msgstr "{heading} を開く"
 
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
@@ -14125,7 +14173,7 @@ msgid "Open fullscreen"
 msgstr "全画面で開く"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 msgid "Open Git"
 msgstr "Git を開く"
 
@@ -15861,6 +15909,7 @@ msgstr "公開URLを更新しました。"
 msgid "Publish the current worktree with a proper PR description and before/after UI screenshots."
 msgstr "適切なPRの説明とUI変更前後のスクリーンショットを添えて、現在のワークツリーを公開します。"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull"
 msgstr "プル"
@@ -15938,7 +15987,6 @@ msgstr "プルリクエストの詳細"
 msgid "Pull request lookup failed"
 msgstr "プルリクエストを確認できませんでした"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
@@ -15965,6 +16013,7 @@ msgstr "プルリクエスト"
 msgid "Pulling…"
 msgstr "プル中…"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -15972,12 +16021,14 @@ msgstr "プル中…"
 msgid "Push"
 msgstr "プッシュ"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "プッシュ ({ahead})"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "プッシュして PR を作成"
@@ -16015,6 +16066,7 @@ msgstr "QR コード"
 msgid "Questions"
 msgstr "質問"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Queue"
 msgstr "キューに入れる"
@@ -16207,6 +16259,7 @@ msgstr "準備完了 · {0}"
 msgid "Ready for dictation."
 msgstr "音声入力の準備ができました。"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Ready for review"
 msgstr "レビュー準備完了"
@@ -16241,6 +16294,7 @@ msgstr "{memberLabel} の推論"
 msgid "Reattach this file on this device before sending it to another environment."
 msgstr "別の環境に送信する前に、このデバイスでファイルを添付し直してください。"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Rebase and merge"
 msgstr "リベースしてマージ"
@@ -16428,6 +16482,10 @@ msgstr "レジストリを更新する"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Refresh run"
 msgstr "実行を更新"
+
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Refresh sessions"
+msgstr "セッションを更新"
 
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Refresh skills"
@@ -16801,14 +16859,12 @@ msgstr "このプラグインとそのサービスアカウントをPoracodeか�
 msgid "Remove worktree?"
 msgstr "ワークツリーを削除しますか?"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue"
 msgstr "マージキューから削除されました"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16819,7 +16875,6 @@ msgstr "マージキューから削除されました: チェックが失敗し�
 msgid "Removed from merge queue: checks failed."
 msgstr "マージキューから削除されました: チェックが失敗しました。"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16935,6 +16990,7 @@ msgstr "レンダラーでキャッチされないエラーが発生しました
 msgid "Renderer hit an unhandled promise rejection"
 msgstr "レンダラーが未処理の Promise 拒否に遭遇しました"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Reopen pull request"
 msgstr "プルリクエストを再オープン"
@@ -17343,6 +17399,7 @@ msgstr "このホストに保存された使用量のみです。"
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
@@ -17435,6 +17492,7 @@ msgstr "転写を再試行します"
 msgid "Retry when a run fails before it completes."
 msgstr "完了前に実行が失敗した場合に再試行します。"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Retry with admin"
 msgstr "管理者で再試行してください"
@@ -18145,6 +18203,10 @@ msgstr "スキャンには安全な接続が必要です"
 msgid "Scanning provider configurations…"
 msgstr "プロバイダー設定をスキャンしています…"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Scanning sessions…"
+msgstr "セッションをスキャン中…"
+
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Scanning Windows and WSL for installed CLIs. This usually takes a couple of seconds."
 msgstr "Windows と WSL をスキャンして、インストールされている CLI を探します。通常、これには数秒かかります。"
@@ -18437,8 +18499,8 @@ msgid "Search threads, commands, settings, and files…"
 msgstr "スレッド、コマンド、設定、ファイルを検索…"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Search titles, messages and folders"
-msgstr "タイトル、メッセージ、フォルダーを検索"
+msgid "Search titles, messages, and folders…"
+msgstr "タイトル、メッセージ、フォルダーを検索…"
 
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 msgid "Search: \"{query}\" in {scope}"
@@ -18777,6 +18839,10 @@ msgstr "セッション履歴検索"
 msgid "Session ID"
 msgstr "セッション ID"
 
+#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+msgid "Sessions whose original folder no longer exists will import here."
+msgstr "元のフォルダーが存在しないセッションはここにインポートされます。"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "Set group color"
 msgstr "グループの色を設定"
@@ -19101,6 +19167,7 @@ msgstr "モデルの候補を表示"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Show more"
 msgstr "もっと見る"
 
@@ -19208,8 +19275,8 @@ msgid "Showing the last loaded version. Read-only until it refreshes."
 msgstr "最後に読み込んだバージョンを表示しています。更新されるまで読み取り専用です。"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "Showing the most recent sessions — narrow the filters to see more."
-msgstr "最新のセッションを表示しています — さらに表示するにはフィルターを絞り込んでください。"
+msgid "Showing the most recent sessions. Narrow the search or filters to find older ones."
+msgstr "最新のセッションを表示しています。古いセッションを探すには検索やフィルターで絞り込んでください。"
 
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Showing tokens (model is unpriced)"
@@ -19698,6 +19765,7 @@ msgstr "ターミナルを分割"
 msgid "Split view"
 msgstr "分割ビュー"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Squash and merge"
 msgstr "スカッシュしてマージ"
@@ -20383,6 +20451,7 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "チャットをその場で継続できるのはチャットプロバイダー同士の場合のみのため、切り替えると同じタイトルで新しいスレッドが開始されます。"
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -21436,10 +21505,6 @@ msgstr "タスクの停止がまだ確認されていません。もう一度お
 #: src/renderer/actions/clientDraftSubmission.ts
 msgid "The thread could not be started. Your draft is still saved on this device."
 msgstr "スレッドを開始できませんでした。下書きはこのデバイスに保存されています。"
-
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
-msgid "The thread keeps its provider session, so your next message continues where you left off."
-msgstr "スレッドはプロバイダーのセッションを保持するため、次のメッセージは中断したところから続きます。"
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "The thread moved, but your message was not sent. Send it from the moved thread."
@@ -23043,7 +23108,7 @@ msgstr "{name}をアンインストール"
 msgid "Unknown"
 msgstr "不明"
 
-#: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/sessionImport/SessionImportRow.tsx
 msgid "Unknown folder"
 msgstr "不明なフォルダー"
 
@@ -23248,6 +23313,7 @@ msgstr "GUI チャットを使用するには、Antigravity を {minVersion} 以
 msgid "Update available"
 msgstr "利用可能なアップデート"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"
