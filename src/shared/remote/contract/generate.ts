@@ -4,6 +4,7 @@ import {
   remoteWebSocketClientMessageSchema,
   remoteWebSocketServerMessageSchema,
 } from "../protocol";
+import { BLOOD_BINDING_PATH, buildBloodBinding } from "./blood";
 import { canonicalize } from "./canonical";
 import { buildRemoteV3AuthorityInput, manifestHashOf, sourceHashOf } from "./hashes";
 import { zodToJsonSchema } from "./jsonSchema";
@@ -97,6 +98,9 @@ function procedureIr(procedure: (typeof REMOTE_CONTRACT_REGISTRY.procedures)[num
     },
   };
 }
+
+export type RemoteV3RouteIr = ReturnType<typeof routeIr>;
+export type RemoteV3ProcedureIr = ReturnType<typeof procedureIr>;
 
 export function buildRemoteV3UnsignedIr(manifest: unknown): Record<string, unknown> {
   const routes = [...REMOTE_CONTRACT_REGISTRY.routes]
@@ -311,6 +315,7 @@ export function buildRemoteV3GeneratedFiles(): RemoteV3GeneratedFiles {
   const native = buildNativeBindingOutput(ir, manifest);
   return {
     ...core,
+    [BLOOD_BINDING_PATH]: buildBloodBinding(ir, manifest),
     ...Object.fromEntries(
       Object.entries(native.files).map(([path, contents]) => [`native/${path}`, contents]),
     ),

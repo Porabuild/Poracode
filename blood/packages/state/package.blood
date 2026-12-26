@@ -1,0 +1,6 @@
+Package {
+    name: "state"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "protocol" }]
+}

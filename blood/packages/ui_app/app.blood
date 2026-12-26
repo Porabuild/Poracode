@@ -1,0 +1,80 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum Surface { Desktop, Browser }
+
+pub enum Msg {
+    EditLink { value: str }
+    Connect
+    Manual
+}
+
+pub struct Model {
+    pub theme: hero.theme.Theme
+    pub surface: Surface
+    pub link: str = ""
+    pub manual: bool = false
+    pub invalid: bool = false
+    pub connection: state.Connection = state.Connection {}
+    pub pairing: Option<protocol.Pairing> = .None
+}
+
+pub fn new(surface: Surface, dark: bool) -> Model {
+    let theme = if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() }
+    theme.accent = hero.core.rgba32(if dark { 0x8B7BFFFF } else { 0x6759E9FF })
+    Model { surface, theme }
+}
+
+pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && width < 768.0 }
+
+impl ui.App<Msg> for Model {
+    fn draw(s: Model, mut v: ui.View<Msg>) {
+        let t = s.theme
+        let small = compact(s.surface, v.width())
+        let w = std.f32.clamp(v.width() - 48.0, 120.0, 460.0)
+        hero.page(mut v, "page", t) { mut v =>
+            v.col("pair", ui.Box { w: .Fixed(w), gap: 32.0, align: .Center }) { mut v =>
+                app_icon(mut v)
+                v.col("brand", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                    wordmark(mut v, t, if small { 28.0 } else { 48.0 })
+                    hero.text(mut v, "sync", "Pair with Poracode on your desktop to sync threads, projects, and settings.", t,
+                        hero.Text { size: 14.0, line_height: 24.0, width: .Fixed(std.f32.min(w, 384.0)), muted: true, align: .Center })
+                }
+                if small && !s.manual {
+                    hero.button(mut v, "manual", "Other ways to connect", t, hero.Button { variant: .Secondary, full_width: true }, Msg.Manual)
+                } else {
+                    v.row("link", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        let busy = s.connection.phase == .Discovering || s.connection.phase == .Pairing
+                        hero.input(mut v, "url", "Paste pairing URL…", s.link, t, hero.Input { size: .Lg, invalid: s.invalid, disabled: busy }) { move value => .EditLink(move value) }
+                        hero.button(mut v, "connect", if busy { "Pairing…" } else { "Connect" }, t, hero.Button { size: .Lg, variant: .Tertiary, disabled: s.link.trim().is_empty(), pending: busy }, Msg.Connect)
+                    }
+                    if s.invalid { hero.field_error(mut v, "error", "Enter the pairing URL shown on your desktop.", t) }
+                }
+                hero.text(mut v, "help", "Open Settings → Remote Access in Poracode on your desktop, then copy the pairing URL shown there.", t,
+                    hero.Text { size: 12.0, line_height: 20.0, width: .Fixed(std.f32.min(w, 384.0)), muted: true, align: .Center })
+            }
+        }
+    }
+
+    fn on(mut s: Model, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Manual => s.manual = true
+            .EditLink(value) => {
+                s.invalid = false
+                s.link = value.clone()
+            }
+            .Connect => {
+                if s.pairing.is_some() { return }
+                let link = protocol.parse_pairing(s.link) catch {
+                    protocol.InvalidLink { .. } => {
+                        s.invalid = true
+                        return
+                    }
+                }
+                s.connection.start(link.endpoint)
+                s.link = ""
+                s.pairing = .Some(move link)
+            }
+        }
+    }
+}

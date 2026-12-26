@@ -1,0 +1,35 @@
+namespace state
+
+@derive(Copy, Eq)
+pub enum Phase { Disconnected, Discovering, Pairing, Synchronizing, Live, Recovering, Refused }
+
+pub struct Connection {
+    pub phase: Phase = .Disconnected
+    pub epoch: u64 = 0
+    pub endpoint: str = ""
+    pub scopes: u64 = 0
+    pub cursor: u64 = 0
+    pub host_id: str = ""
+}
+
+pub fn Connection.start(mut s: Connection, endpoint: str) {
+    s.epoch += 1
+    s.endpoint = endpoint.clone()
+    s.host_id = ""
+    s.phase = .Discovering
+    s.scopes = 0
+    s.cursor = 0
+}
+
+pub fn Connection.discover(mut s: Connection, epoch: u64, version: u64, host: str, scopes: Vec<str>) -> bool {
+    if epoch != s.epoch || s.phase != .Discovering { return false }
+    let mask = protocol.known_scopes(scopes)
+    if version != protocol.VERSION || host.is_empty() || mask == 0 {
+        s.phase = .Refused
+        return false
+    }
+    s.host_id = host.clone()
+    s.scopes = mask
+    s.phase = .Pairing
+    true
+}

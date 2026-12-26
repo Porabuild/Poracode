@@ -1,0 +1,40 @@
+namespace ui_app
+
+/// Draw the three paths from branding/assets/poracode-icon.svg in local points.
+/// This keeps the mark sharp without an OS icon lookup or external texture.
+priv fn logo(mut ctx: ui.canvas.Ctx) {
+    let white = ui.Color.srgb(234, 240, 251, 1.0)
+    let top = ui.canvas.StrokeStyle { width: 7.1875, ink: white }
+    ctx.line(ui.canvas.Pt.new(32.1875, 23.4375), ui.canvas.Pt.new(32.1875, 57.03125),
+        ui.canvas.StrokeStyle { width: 9.375, ink: white })
+    ctx.line(ui.canvas.Pt.new(36.0, 27.03125), ui.canvas.Pt.new(43.4375, 27.03125), top)
+    ctx.line(ui.canvas.Pt.new(36.0, 43.59375), ui.canvas.Pt.new(43.4375, 43.59375), top)
+    ctx.arc(ui.canvas.Pt.new(43.4375, 35.3125), 8.28125, -std.f32.TAU * 0.25, std.f32.TAU * 0.25, top)
+    ctx.arc(ui.canvas.Pt.new(49.6875, 54.21875), 1.75, 0.0, std.f32.TAU,
+        ui.canvas.StrokeStyle { width: 3.6875, ink: ui.Color.srgb(139, 123, 255, 1.0) })
+}
+
+pub fn app_icon(mut v: ui.View<Msg>) {
+    let outside = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(14, 14, 20, 1.0)), radius: 26.4
+        border: .Some(ui.Color.srgb(139, 123, 255, 0.6)), border_w: 1.5
+    })
+    v.col("icon", ui.Box { w: .Fixed(96.0), h: .Fixed(96.0), align: .Center, justify: .Center }) { mut v =>
+        v.col("tile", ui.Box { w: .Fixed(84.0), h: .Fixed(84.0), style: outside, align: .Center, justify: .Center }) { mut v =>
+            v.canvas_static("mark", ui.Size { w: 80.0, h: 80.0 }) { mut ctx => logo(mut ctx) }
+        }
+    }
+}
+
+pub fn wordmark(mut v: ui.View<Msg>, t: hero.theme.Theme, size: f32) {
+    let diameter = size * 0.18
+    let dot = v.style(ui.Style { bg: .Some(hero.ink(t.accent)), radius: diameter })
+    v.row("title", ui.Box { w: .Hug, align: .Center }) { mut v =>
+        hero.text(mut v, "name", "Pora", t, hero.Text { face: ui.FACE_BOLD, size })
+        v.col("separator", ui.Box { w: .Fixed(size * 0.37), h: .Fixed(size), align: .Center, pad: ui.Insets { top: size * 0.68 } }) { mut v =>
+            v.col("dot", ui.Box { w: .Fixed(diameter), h: .Fixed(diameter), style: dot }) { mut _v => }
+        }
+        hero.text(mut v, "suffix", "code", t, hero.Text { face: ui.FACE_SEMIBOLD, size })
+    }
+    v.describe_heading()
+}

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#09090b" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: wss: http: ws:; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <link rel="icon" href="./icon.png" />
+    <link rel="apple-touch-icon" href="./icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="stylesheet" href="./app.css" />
+    <title>Poracode</title>
+  </head>
+  <body>
+    <main id="surface" data-capture-scroll="true" aria-label="Poracode">
+      <canvas id="back" aria-hidden="true"></canvas>
+      <canvas id="labels" aria-hidden="true"></canvas>
+      <div id="access"></div>
+    </main>
+    <p id="error" role="alert" hidden></p>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

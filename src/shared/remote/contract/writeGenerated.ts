@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import { BLOOD_BINDING_PATH } from "./blood";
 import { buildRemoteV3GeneratedFiles } from "./generate";
 import { compareUnicodeCodePoints } from "./unicodeOrder";
 
@@ -26,25 +27,39 @@ export function writeRemoteV3Generated(
   mkdirSync(parent, { recursive: true });
   const staging = mkdtempSync(join(parent, ".generated-stage-"));
   const backup = `${staging}-previous`;
-  for (const [name, contents] of Object.entries(files)) {
-    const target = join(staging, name);
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, contents, "utf8");
-  }
+  const binding = files[BLOOD_BINDING_PATH];
+  const bindingTarget = join(repositoryRoot, BLOOD_BINDING_PATH);
+  const stagedBinding = `${staging}-blood`;
   let movedExisting = false;
+  let published = false;
   try {
+    for (const [name, contents] of Object.entries(files)) {
+      if (name === BLOOD_BINDING_PATH) continue;
+      const target = join(staging, name);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, contents, "utf8");
+    }
+    if (binding !== undefined) {
+      mkdirSync(dirname(bindingTarget), { recursive: true });
+      writeFileSync(stagedBinding, binding, "utf8");
+    }
     if (existsSync(directory)) {
       renameSync(directory, backup);
       movedExisting = true;
     }
     renameSync(staging, directory);
-    if (movedExisting) rmSync(backup, { recursive: true, force: true });
+    published = true;
+    if (binding !== undefined) renameSync(stagedBinding, bindingTarget);
   } catch (error) {
-    if (!existsSync(directory) && movedExisting && existsSync(backup))
+    if (published) renameSync(directory, staging);
+    if (movedExisting && existsSync(backup)) {
       renameSync(backup, directory);
+    }
+    rmSync(stagedBinding, { force: true });
     rmSync(staging, { recursive: true, force: true });
     throw error;
   }
+  if (movedExisting) rmSync(backup, { recursive: true, force: true });
   return files;
 }
 
@@ -79,16 +94,18 @@ export function checkRemoteV3Generated(
 
   const expectedNames = new Set(Object.keys(expected));
   for (const name of onDisk) {
-    if (!expectedNames.has(name)) {
+    if (name === BLOOD_BINDING_PATH || !expectedNames.has(name)) {
       errors.push(`extra generated file: ${name}`);
     }
   }
   for (const name of Object.keys(expected).sort(compareUnicodeCodePoints)) {
-    if (!onDisk.includes(name)) {
+    const external = name === BLOOD_BINDING_PATH;
+    const path = join(external ? repositoryRoot : directory, name);
+    if (external ? !existsSync(path) : !onDisk.includes(name)) {
       errors.push(`missing generated file: ${name}`);
       continue;
     }
-    const actual = readFileSync(join(directory, name), "utf8");
+    const actual = readFileSync(path, "utf8");
     if (actual !== expected[name]) {
       errors.push(`stale generated file: ${name}`);
     }

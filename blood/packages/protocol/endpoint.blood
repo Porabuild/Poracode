@@ -1,0 +1,188 @@
+/// Paste-box normalization and the stricter transport boundary are separate.
+namespace protocol
+
+@derive(Copy)
+pub struct InvalidLink {}
+
+pub struct Pairing {
+    pub endpoint: str
+    pub token: str
+    pub host: Option<str>
+    pub pin: Option<str>
+}
+
+priv fn hex_digit(b: u8) -> u8 fails { InvalidLink } {
+    if b >= 48 && b <= 57 { return b - 48 }
+    let lower = std.text.ascii_lower(b)
+    if lower >= 97 && lower <= 102 { return lower - 87 }
+    fail InvalidLink {}
+}
+
+priv fn decode_param(value: str) -> str fails { InvalidLink } {
+    let buf = std.bytes.Bytes.with_capacity(value.len())
+    let i = 0u64
+    while i < value.len() {
+        let c = value.byte(i)
+        if c == 37 {
+            if i + 2 >= value.len() { fail InvalidLink {} }
+            buf.push_byte(hex_digit(value.byte(i + 1))? * 16 + hex_digit(value.byte(i + 2))?)
+            i += 3
+        } else {
+            buf.push_byte(if c == 43 { 32u8 } else { c })
+            i += 1
+        }
+    }
+    buf.to_str() catch { std.Malformed { .. } => fail InvalidLink {} }
+}
+
+pub fn encode_param(value: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let buf = std.bytes.Bytes.new()
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            b == 45 || b == 46 || b == 95 || b == 126 {
+            buf.push_byte(b)
+        } else {
+            buf.push_byte(37)
+            buf.push_byte(hex.byte(b.to_u64() / 16))
+            buf.push_byte(hex.byte(b.to_u64() % 16))
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn param(raw: str, name: str) -> Option<str> fails { InvalidLink } {
+    for pair in raw.split("&") {
+        let at = pair.find("=") ?? pair.len()
+        if decode_param(pair[0..at])? == name {
+            if at == pair.len() { return .Some("") }
+            return .Some(decode_param(pair[at + 1..pair.len()])?)
+        }
+    }
+    .None
+}
+
+priv struct Url {
+    scheme: str
+    hostname: str
+    port: str
+    path: str
+    query: str
+    fragment: str
+}
+
+priv fn url(value: str) -> Url fails { InvalidLink } {
+    if value.len() > 16384 { fail InvalidLink {} }
+    let s = value.trim()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b <= 32 || b == 92 || b == 127 { fail InvalidLink {} }
+    }
+    let sep = s.find("://") catch { NotFound { .. } => fail InvalidLink {} }
+    let scheme = std.text.ascii_lower_str(s[0..sep].clone())
+    if scheme != "http" && scheme != "https" { fail InvalidLink {} }
+    let rest = s[sep + 3..s.len()]
+    let hash = rest.find("#") ?? rest.len()
+    let base = rest[0..hash]
+    let q = base.find("?") ?? base.len()
+    let address = base[0..q]
+    let slash = address.find("/") ?? address.len()
+    let authorities = address[0..slash].clone().split("@")
+    let authority = std.text.ascii_lower_str(authorities[authorities.len() - 1])
+    if authority.is_empty() { fail InvalidLink {} }
+    let ipv6 = authority.starts_with("[")
+    let limit = if ipv6 {
+        let close = authority.find("]") catch { NotFound { .. } => fail InvalidLink {} }
+        if close < 3 || !authority.contains(":") { fail InvalidLink {} }
+        close + 1
+    } else { authority.find(":") ?? authority.len() }
+    if limit == 0 { fail InvalidLink {} }
+    let hostname = authority[0..limit].clone()
+    for i in 0..limit {
+        let b = hostname.byte(i)
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 { continue }
+        if ipv6 && (b == 58 || (i == 0 && b == 91) || (i + 1 == limit && b == 93)) { continue }
+        fail InvalidLink {}
+    }
+    let port = ""
+    if limit < authority.len() {
+        if authority.byte(limit) != 58 { fail InvalidLink {} }
+        let raw = authority[limit + 1..authority.len()]
+        let n = std.num.parse_u64(raw) ?? 65536u64
+        if n == 0 || n > 65535 { fail InvalidLink {} }
+        if !((scheme == "http" && n == 80) || (scheme == "https" && n == 443)) { port = ":$n" }
+    }
+    Url {
+        scheme: move scheme, hostname: move hostname, port: move port
+        path: address[slash..address.len()].clone()
+        query: if q < base.len() { base[q + 1..base.len()].clone() } else { "" }
+        fragment: if hash < rest.len() { rest[hash + 1..rest.len()].clone() } else { "" }
+    }
+}
+
+priv fn normalize(u: Url, dev: bool) -> str fails { InvalidLink } {
+    let port = if dev && u.port == ":3100" { ":49152" } else { u.port.clone() }
+    let result = "${u.scheme}://${u.hostname}$port"
+    let parts: Vec<str> = []
+    for segment in u.path.split("/") {
+        if segment.is_empty() { continue }
+        let plain = decode_param(segment)?
+        if plain == "." { continue }
+        if plain == ".." {
+            let _ = parts.pop() ?? ""
+            continue
+        }
+        if plain.contains("/") || plain.contains("\\") { fail InvalidLink {} }
+        parts.push(segment.clone())
+    }
+    if !parts.is_empty() {
+        let last = parts[parts.len() - 1]
+        if last == "pair" || last == "app" || last == "desktop" || last == "index.html" || last == "mobile.html" {
+            let _ = parts.pop() ?? ""
+        }
+    }
+    for part in parts {
+        result.push("/")
+        result.push(part)
+    }
+    move result
+}
+
+pub fn normalize_endpoint(value: str) -> str fails { InvalidLink } {
+    let direct = url(value)?
+    if param(direct.query, "host")? is .Some(host) && !host.is_empty() {
+        return normalize(url(host)?, false)?
+    }
+    normalize(direct, true)?
+}
+
+pub fn cleartext_lan(value: str) -> bool {
+    let u = url(value) catch { InvalidLink { .. } => return false }
+    u.scheme == "http" && u.hostname != "localhost" && u.hostname != "[::1]" &&
+        u.hostname != "127.0.0.1" && !u.hostname.ends_with(".localhost")
+}
+
+pub fn parse_pairing(value: str) -> Pairing fails { InvalidLink } {
+    let direct = url(value)?
+    let .Some(token) = param(direct.fragment, "token")? else { fail InvalidLink {} }
+    if token.trim().is_empty() { fail InvalidLink {} }
+    let endpoint = normalize_endpoint(value)?
+    let pin: Option<str> = .None
+    if param(direct.fragment, "fp")? is .Some(fp) {
+        if !endpoint.starts_with("https://") || fp.len() != 71 || !fp.starts_with("sha256:") {
+            fail InvalidLink {}
+        }
+        for i in 7..71 { let _ = hex_digit(fp.byte(i))? }
+        pin = .Some(std.text.ascii_lower_str(fp[7..71].clone()))
+    }
+    Pairing { endpoint: move endpoint, token: move token, host: param(direct.query, "host")?, pin: move pin }
+}
+
+pub fn socket_url(endpoint: str, ticket: str, seq: u64) -> str fails { InvalidLink } {
+    let u = url(endpoint)?
+    if ticket.is_empty() || !u.query.is_empty() || !u.fragment.is_empty() { fail InvalidLink {} }
+    let scheme = if u.scheme == "https" { "wss" } else { "ws" }
+    let path = if u.path.ends_with("/") { u.path[0..u.path.len() - 1].clone() } else { u.path.clone() }
+    "$scheme://${u.hostname}${u.port}$path/ws?ticket=${encode_param(ticket)}&lastSeenSeq=$seq"
+}

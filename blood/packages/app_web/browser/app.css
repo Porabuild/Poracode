@@ -1,0 +1,41 @@
+@font-face {
+  font-family: Geist;
+  src: url("./Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+}
+@font-face {
+  font-family: GeistMono;
+  src: url("./GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+}
+html,
+body {
+  background: #09090b;
+  color: #fafafa;
+  font:
+    14px Geist,
+    system-ui,
+    sans-serif;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+#surface {
+  width: 100%;
+  height: 100dvh;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+#surface input {
+  font:
+    16px Geist,
+    system-ui,
+    sans-serif;
+  padding-inline: 12px;
+}
+#error {
+  position: fixed;
+  inset: 20%;
+  white-space: pre-wrap;
+}

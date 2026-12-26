@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { BLOOD_BINDING_PATH } from "./blood";
 import * as generator from "./generate";
 import { buildRemoteV3GeneratedFiles, buildRemoteV3IrDocument } from "./generate";
 import * as nativeGenerator from "./native/generate";
@@ -140,6 +141,11 @@ describe("remote v3 generator", () => {
         buildRemoteV3GeneratedFiles(),
       );
       expect(first.files).toEqual(second);
+      const blood = first.files[BLOOD_BINDING_PATH] ?? "";
+      expect(blood).toContain("pub const VERSION: u64 = 17");
+      expect(blood.match(/=> \.Some\(Route \{/gu)).toHaveLength(136);
+      expect(blood.match(/=> \.Some\(Procedure \{/gu)).toHaveLength(212);
+      expect(blood.match(/omitted: true/gu)).toHaveLength(69);
       expect(secondNative).toEqual(first.nativeOutput);
       const ir = JSON.parse(first.files["ir.json"]) as {
         doNotEdit: string;
@@ -208,6 +214,31 @@ describe("remote v3 generator", () => {
       }
     },
   );
+
+  it("checks the Blood target outside the generated tree without replacing handwritten code", () => {
+    const root = mkdtempSync(join(tmpdir(), "remote-v3-blood-"));
+    try {
+      const expected = { "inventory.json": "{}\n", [BLOOD_BINDING_PATH]: "namespace protocol\n" };
+      writeRemoteV3Generated(root, expected);
+      const binding = join(root, BLOOD_BINDING_PATH);
+      const sibling = join(root, "blood/packages/protocol/contract.blood");
+      writeFileSync(sibling, "handwritten");
+      writeFileSync(binding, "stale");
+      expect(checkRemoteV3Generated(root, expected)).toEqual([
+        `stale generated file: ${BLOOD_BINDING_PATH}`,
+      ]);
+      expect(readFileSync(binding, "utf8")).toBe("stale");
+      rmSync(binding);
+      expect(checkRemoteV3Generated(root, expected)).toEqual([
+        `missing generated file: ${BLOOD_BINDING_PATH}`,
+      ]);
+      writeRemoteV3Generated(root, expected);
+      expect(checkRemoteV3Generated(root, expected)).toEqual([]);
+      expect(readFileSync(sibling, "utf8")).toBe("handwritten");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("result schemas validate representative fixtures and reject mutations", () => {
     expect(gitStatusResultSchema.parse(sampleGitStatus).ahead).toBe(0);
