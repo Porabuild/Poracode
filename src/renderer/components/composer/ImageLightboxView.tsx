@@ -1,11 +1,17 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import { createPortal } from "react-dom";
-import { Brush, ChevronLeft, ChevronRight, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Brush, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
+import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
 import { ImageCanvasEditor } from "./ImageCanvasEditor";
 import { EMPTY_CANVAS_HISTORY, type CanvasHistory } from "./imageCanvasHistory";
 import { ImageLightboxActions } from "./ImageLightboxActions";
-import { lightboxBarClass, LightboxBarButton, LightboxBarDivider } from "./ImageLightboxChrome";
+import {
+  lightboxBarClass,
+  LightboxBarButton,
+  LightboxBarDivider,
+  LightboxZoomControls,
+} from "./ImageLightboxChrome";
 import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
 import { ImageLightboxOriginalStatus } from "./ImageLightboxOriginalStatus";
 import { ImageLightboxSlide } from "./ImageLightboxSlide";
@@ -20,7 +26,7 @@ import {
 import { useImageLightboxDismiss } from "./useImageLightboxDismiss";
 import { trapDialogTab, useImageLightboxFocus } from "./useImageLightboxFocus";
 import { useImageLightboxPager } from "./useImageLightboxPager";
-import { MIN_SCALE, useImageLightboxZoom } from "./useImageLightboxZoom";
+import { useImageLightboxZoom } from "./useImageLightboxZoom";
 
 /** Clicks landing on these layers are clicks on the backdrop, not on the image. */
 const BACKDROP_CLASSES = [
@@ -53,12 +59,31 @@ export function ImageLightboxView(props: {
   const previousImage = !isVideo && index > 0 ? images[index - 1] : undefined;
   const nextImage = !isVideo ? images[index + 1] : undefined;
   const registry = useLightboxSlideRegistry();
-  // Canvas mode keeps the image it was opened with, whatever the gallery does
-  // meanwhile. Marks stay per image until the lightbox closes.
+  // Pin the original while editing. Two slides can share a preview URL, so
+  // their histories use the same distinct keys as the slides.
   const [canvas, setCanvas] = useState<{ key: string; image: LightboxImage } | null>(null);
+  const [controlsHost, setControlsHost] = useState<HTMLDivElement | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [savedMarks, setSavedMarks] = useState<ReadonlyMap<string, CanvasHistory["marks"]>>(
+    () => new Map(),
+  );
   const [canvasHistories, setCanvasHistories] = useState<ReadonlyMap<string, CanvasHistory>>(
     () => new Map(),
   );
+  const hasEdits = (except?: string) => {
+    for (const [key, history] of canvasHistories) {
+      if (
+        key !== except &&
+        (history.areas.length || (history.marks.length && history.marks !== savedMarks.get(key)))
+      )
+        return true;
+    }
+    return false;
+  };
+  const requestClose = () => {
+    if (hasEdits()) setConfirmDiscard(true);
+    else onClose();
+  };
   const currentSource = useLightboxSlideSource(selected, "current", registry);
   const previousSource = useLightboxSlideSource(previousImage, "previous", registry);
   const nextSource = useLightboxSlideSource(nextImage, "next", registry);
@@ -66,6 +91,7 @@ export function ImageLightboxView(props: {
   const current = selected ? { ...selected, src: fullSrc } : undefined;
   const currentImageKey = selected && !isVideo ? lightboxStageKey(selected) : undefined;
   const slideKeys = lightboxSlideKeys(images);
+  const slideKey = (slideIndex: number) => slideKeys[slideIndex] ?? String(slideIndex);
   const pageKey = `${index}:${slideKeys[index] ?? ""}`;
   const goPrevious = () => setIndex((prev) => Math.max(0, prev - 1));
   const goNext = () => setIndex((prev) => Math.min(count - 1, prev + 1));
@@ -83,17 +109,25 @@ export function ImageLightboxView(props: {
   });
   const { dialogRef, closeRef } = useImageLightboxFocus(current !== undefined);
   const { controller: dismissController, onTransitionEnd: onDismissTransitionEnd } =
-    useImageLightboxDismiss({ dialogRef, pageKey, onClose });
+    useImageLightboxDismiss({
+      dialogRef,
+      pageKey,
+      onClose,
+      onConfirmClose: hasEdits() ? requestClose : undefined,
+    });
+  const zoom = useImageLightboxZoom(
+    canvas ? `canvas:${canvas.key}` : currentImageKey,
+    !canvas && count > 1 ? swipeController : undefined,
+    canvas ? undefined : dismissController,
+    !!canvas,
+  );
   const {
     scale,
-    maxScale,
     pan,
     animate,
     interacting,
     stageRef,
     imageRef,
-    zoomIn,
-    zoomOut,
     resetZoom,
     onImageLoad,
     onDoubleClick,
@@ -103,11 +137,7 @@ export function ImageLightboxView(props: {
     onPointerCancel,
     onLostPointerCapture,
     onClickCapture,
-  } = useImageLightboxZoom(
-    currentImageKey,
-    count > 1 ? swipeController : undefined,
-    dismissController,
-  );
+  } = zoom;
 
   // Reset the index when a new lightbox opens, and reset zoom/pan whenever
   // the visible image changes (prop or keyboard/button nav) — tracked during
@@ -143,9 +173,24 @@ export function ImageLightboxView(props: {
     closeRef.current?.focus({ preventScroll: true });
   };
   const exitCanvasOnEscape = useEffectEvent(exitCanvas);
+  const closeOnEscape = useEffectEvent(requestClose);
+  const selectThumbnail = (next: number) => {
+    if (next === index) return;
+    if (canvas) {
+      const image = images[next]!;
+      if (image.kind === "video") exitCanvas();
+      else
+        setCanvas({
+          key: slideKey(next),
+          image: image.resource ? { ...image, src: "" } : image,
+        });
+    }
+    setIndex(next);
+  };
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (confirmDiscard) return;
       if (e.target instanceof Element && e.target.closest('[data-slot="color-picker-popover"]')) {
         // The canvas color picker opens outside the dialog and handles its own keys.
         return;
@@ -154,7 +199,7 @@ export function ImageLightboxView(props: {
       } else if (canvas) {
         if (e.key === "Escape") exitCanvasOnEscape();
       } else if (e.key === "Escape") {
-        onClose();
+        closeOnEscape();
       } else if (e.target instanceof HTMLVideoElement) {
         return;
       } else if (e.key === "ArrowLeft") {
@@ -165,11 +210,10 @@ export function ImageLightboxView(props: {
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, count, dialogRef, canvas]);
+  }, [confirmDiscard, count, dialogRef, canvas]);
 
   if (!current || !selected) return null;
 
-  const slideKey = (slideIndex: number) => slideKeys[slideIndex] ?? String(slideIndex);
   const originalStatus = isVideo
     ? undefined
     : currentSource.isFailed
@@ -187,6 +231,12 @@ export function ImageLightboxView(props: {
         ? { ...current, src: placeholderSrc }
         : undefined;
 
+  // A remote thumbnail can be selected before its original has arrived.
+  if (canvas && !canvas.image.src && !canvas.image.readBytes && canvas.key === slideKey(index)) {
+    if (currentSource.isFailed) setCanvas(null);
+    else if (fullSrc) setCanvas({ ...canvas, image: current });
+  }
+
   return createPortal(
     <div // eslint-disable-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- backdrop click-to-dismiss is mouse-only by design; Escape (handled via the useEffect above) is the keyboard equivalent
       ref={dialogRef}
@@ -200,7 +250,7 @@ export function ImageLightboxView(props: {
           (target instanceof HTMLElement &&
             BACKDROP_CLASSES.some((className) => target.classList.contains(className)))
         ) {
-          onClose();
+          requestClose();
         }
       }}
       onTransitionEnd={onDismissTransitionEnd}
@@ -213,7 +263,7 @@ export function ImageLightboxView(props: {
         type="button"
         className={`${floatingGlassSurfaceClass} poracode-image-lightbox__close`}
         aria-label={canvas ? t`Back to preview` : t`Close preview`}
-        onClick={canvas ? exitCanvas : onClose}
+        onClick={canvas ? exitCanvas : requestClose}
       >
         <X className="size-4" />
       </button>
@@ -234,7 +284,7 @@ export function ImageLightboxView(props: {
       ) : null}
 
       <div
-        ref={stageRef}
+        ref={canvas ? undefined : stageRef}
         className={`poracode-image-lightbox__stage${count > 1 ? " poracode-image-lightbox__stage--with-strip" : ""}`}
         style={{ containerType: "size" }}
         {...(!isVideo
@@ -297,69 +347,79 @@ export function ImageLightboxView(props: {
         </button>
       ) : null}
 
-      {canvas ? (
+      {canvas && controlsHost ? (
         <ImageCanvasEditor
+          key={canvas.key}
+          controlsHost={controlsHost}
           image={canvas.image}
+          zoom={zoom}
           composerId={props.composerId}
           history={canvasHistories.get(canvas.key) ?? EMPTY_CANVAS_HISTORY}
           onHistoryChange={(history) =>
             setCanvasHistories((previous) => new Map(previous).set(canvas.key, history))
           }
+          onSaved={(marks) => setSavedMarks((previous) => new Map(previous).set(canvas.key, marks))}
           onExit={exitCanvas}
-          onAttached={onClose}
+          onAttached={() => {
+            if (hasEdits(canvas.key)) {
+              setCanvasHistories((previous) => {
+                const remaining = new Map(previous);
+                remaining.delete(canvas.key);
+                return remaining;
+              });
+              exitCanvas();
+            } else onClose();
+          }}
         />
-      ) : (
-        <div className="poracode-image-lightbox__footer">
-          <div className="poracode-image-lightbox__footer-controls">
-            {!isVideo ? (
-              <div className={lightboxBarClass}>
-                <LightboxBarButton
-                  label={t`Zoom out`}
-                  icon={ZoomOut}
-                  isDisabled={scale <= MIN_SCALE}
-                  onPress={zoomOut}
-                />
-                <span className="poracode-image-lightbox__zoom-value" aria-live="polite">
-                  {Math.round(scale * 100)}%
+      ) : null}
+      <div className="poracode-image-lightbox__footer">
+        <div ref={setControlsHost} className="contents">
+          {!canvas ? (
+            <div className="poracode-image-lightbox__footer-controls">
+              {!isVideo ? (
+                <div className={lightboxBarClass}>
+                  <LightboxZoomControls zoom={zoom} />
+                  {actionImage ? (
+                    <>
+                      <LightboxBarDivider />
+                      <ImageLightboxActions image={actionImage} />
+                      <LightboxBarButton
+                        label={t`Switch to canvas mode`}
+                        icon={Brush}
+                        onPress={() => setCanvas({ key: slideKey(index), image: actionImage })}
+                      />
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+              {originalStatus ? <ImageLightboxOriginalStatus status={originalStatus} /> : null}
+              {count > 1 ? (
+                <span className={`${lightboxBarClass} poracode-image-lightbox__counter`}>
+                  {index + 1} / {count}
                 </span>
-                <LightboxBarButton
-                  label={t`Zoom in`}
-                  icon={ZoomIn}
-                  isDisabled={scale >= maxScale}
-                  onPress={zoomIn}
-                />
-                {actionImage ? (
-                  <>
-                    <LightboxBarDivider />
-                    <ImageLightboxActions image={actionImage} />
-                    <LightboxBarButton
-                      label={t`Switch to canvas mode`}
-                      icon={Brush}
-                      onPress={() =>
-                        setCanvas({ key: lightboxStageKey(selected), image: actionImage })
-                      }
-                    />
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-            {originalStatus ? <ImageLightboxOriginalStatus status={originalStatus} /> : null}
-            {count > 1 ? (
-              <span className={`${lightboxBarClass} poracode-image-lightbox__counter`}>
-                {index + 1} / {count}
-              </span>
-            ) : null}
-          </div>
-          {count > 1 ? (
-            <LightboxThumbnailStrip
-              images={images}
-              activeIndex={index}
-              activeSrc={current.src || placeholderSrc || ""}
-              onSelect={setIndex}
-            />
+              ) : null}
+            </div>
           ) : null}
         </div>
-      )}
+        {count > 1 ? (
+          <LightboxThumbnailStrip
+            images={images}
+            activeIndex={index}
+            activeSrc={current.src || placeholderSrc || ""}
+            onSelect={selectThumbnail}
+          />
+        ) : null}
+      </div>
+      {confirmDiscard ? (
+        <ConfirmDialog
+          isOpen
+          title={t`Discard changes?`}
+          body={t`This cannot be undone.`}
+          confirmLabel={t`Discard changes`}
+          onConfirm={onClose}
+          onClose={() => setConfirmDiscard(false)}
+        />
+      ) : null}
     </div>,
     document.body,
   );

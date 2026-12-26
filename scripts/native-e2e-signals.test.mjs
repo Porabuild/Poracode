@@ -213,12 +213,15 @@ printf '%s\\n' "$*" >> "\${TEST_NATIVE_ANDROID_ADB_LOG}"
 exit 0
 `;
       const gradleScript = `#!/usr/bin/env node
-import { existsSync, writeFileSync } from "node:fs";
-writeFileSync(process.env.TEST_NATIVE_ANDROID_GRADLE_PID, String(process.pid));
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 process.on("SIGTERM", () => {
   writeFileSync(process.env.TEST_NATIVE_ANDROID_GRADLE_TERM, "term");
   process.exit(0);
 });
+// The supervisor can signal us as soon as the complete PID is visible.
+const pidPath = process.env.TEST_NATIVE_ANDROID_GRADLE_PID;
+writeFileSync(pidPath + ".tmp", String(process.pid));
+renameSync(pidPath + ".tmp", pidPath);
 setInterval(() => {
   if (!existsSync(process.env.TEST_NATIVE_ANDROID_ROOT)) process.exit(0);
 }, 100);

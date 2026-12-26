@@ -156,39 +156,56 @@ describe("adaptive zoom ceiling", () => {
       readouts.push(zoomReadout());
     }
 
-    expect(readouts).toEqual(["100%", "150%", "200%", "300%", "400%", "600%", "800%", "1200%"]);
+    expect(readouts).toEqual(["17%", "25%", "33%", "50%", "67%", "100%", "133%", "200%"]);
     expect(screen.getByRole("button", { name: "Zoom in" })).toBeDisabled();
     expect(image).toHaveStyle({ transform: "translate3d(0px, 0px, 0) scale(12)" });
+  });
+
+  it("stops at the original pixel size even when the fitted width is fractional", () => {
+    const { image } = renderStage(undefined, {
+      naturalWidth: 700,
+      naturalHeight: 800,
+      clientWidth: 263,
+      clientHeight: 300,
+    });
+    fireEvent.load(image);
+    expect(zoomReadout()).toBe("38%");
+    clickZoomIn();
+    clickZoomIn();
+    clickZoomIn();
+    expect(zoomReadout()).toBe("100%");
+    const scale = Number(image.style.transform.match(/scale\(([^)]+)\)/)?.[1]);
+    expect(scale * 300).toBeCloseTo(800, 2);
   });
 
   it("steps back down the same ladder from the ceiling", () => {
     const { image } = renderStage(undefined, LARGE);
     fireEvent.load(image);
     for (let index = 0; index < 7; index++) clickZoomIn();
-    expect(zoomReadout()).toBe("1200%");
+    expect(zoomReadout()).toBe("200%");
 
     const readouts: string[] = [];
     for (let index = 0; index < 7; index++) {
       fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
       readouts.push(zoomReadout());
     }
-    expect(readouts).toEqual(["800%", "600%", "400%", "300%", "200%", "150%", "100%"]);
+    expect(readouts).toEqual(["133%", "100%", "67%", "50%", "33%", "25%", "17%"]);
     expect(screen.getByRole("button", { name: "Zoom out" })).toBeDisabled();
   });
 
-  it("lets ctrl+wheel zoom past 400% and clamps at the measured ceiling", () => {
+  it("lets ctrl+wheel zoom past native size and clamps at the measured ceiling", () => {
     const { stage, image } = renderStage(undefined, LARGE);
     fireEvent.load(image);
 
     ctrlWheel(stage, -1000);
-    expect(Number.parseInt(zoomReadout(), 10)).toBeGreaterThan(400);
+    expect(Number.parseInt(zoomReadout(), 10)).toBeGreaterThan(100);
 
     ctrlWheel(stage, -100_000);
-    expect(zoomReadout()).toBe("1200%");
+    expect(zoomReadout()).toBe("200%");
     expect(screen.getByRole("button", { name: "Zoom in" })).toBeDisabled();
 
     ctrlWheel(stage, 100_000);
-    expect(zoomReadout()).toBe("100%");
+    expect(zoomReadout()).toBe("17%");
   });
 
   it("clamps native WebKit gesture zoom at the measured ceiling", () => {
@@ -207,7 +224,7 @@ describe("adaptive zoom ceiling", () => {
     gesture("gesturestart", 1);
     gesture("gesturechange", 100);
     gesture("gestureend", 100);
-    expect(zoomReadout()).toBe("1200%");
+    expect(zoomReadout()).toBe("200%");
   });
 
   it("keeps 400% for an image with no more detail than its fitted size", () => {
@@ -247,21 +264,21 @@ describe("adaptive zoom ceiling", () => {
     );
     expect(complete).toHaveBeenCalled();
     for (let index = 0; index < 7; index++) clickZoomIn();
-    expect(zoomReadout()).toBe("1200%");
+    expect(zoomReadout()).toBe("200%");
   });
 
   it("pulls the zoom back under a lower ceiling when the layout changes", () => {
     const { image } = renderStage(undefined, LARGE);
     fireEvent.load(image);
     for (let index = 0; index < 7; index++) clickZoomIn();
-    expect(zoomReadout()).toBe("1200%");
+    expect(zoomReadout()).toBe("200%");
 
     // A larger fitted box shrinks the detail ratio: 6000 / 3000 -> 2x -> 4x ceiling.
     setImageMetrics(image, { ...LARGE, clientWidth: 3000, clientHeight: 1500 });
     act(() => {
       window.dispatchEvent(new Event("resize"));
     });
-    expect(zoomReadout()).toBe("400%");
+    expect(zoomReadout()).toBe("200%");
     expect(screen.getByRole("button", { name: "Zoom in" })).toBeDisabled();
   });
 
@@ -273,7 +290,7 @@ describe("adaptive zoom ceiling", () => {
     const { image } = renderStage(images, LARGE);
     fireEvent.load(image);
     for (let index = 0; index < 7; index++) clickZoomIn();
-    expect(zoomReadout()).toBe("1200%");
+    expect(zoomReadout()).toBe("200%");
 
     // Navigation resets the zoom but keeps the measured ceiling until the next load.
     fireEvent.click(screen.getByRole("button", { name: "Next image" }));
@@ -300,9 +317,9 @@ describe("adaptive zoom ceiling", () => {
     const { image } = renderStage(undefined, LARGE);
     fireEvent.load(image);
     fireEvent.doubleClick(image, { clientX: 200, clientY: 150 });
-    expect(zoomReadout()).toBe("200%");
+    expect(zoomReadout()).toBe("33%");
     fireEvent.doubleClick(image, { clientX: 200, clientY: 150 });
-    expect(zoomReadout()).toBe("100%");
+    expect(zoomReadout()).toBe("17%");
   });
 });
 

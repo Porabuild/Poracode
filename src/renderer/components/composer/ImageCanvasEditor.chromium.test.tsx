@@ -52,6 +52,44 @@ afterEach(() => {
 });
 
 describe("image canvas layout", () => {
+  it.each([1280, 620, 360])(
+    "holds the gallery image and thumbnails in place at %i px",
+    async (width) => {
+      if (width === 360) document.documentElement.setAttribute("data-compact-layout", "");
+      await setViewport(width, 800);
+      render(
+        <>
+          <Composer />
+          <ImageLightboxView
+            images={[
+              { src: tallImage, alt: "Tall" },
+              { src: image, alt: "Wide" },
+            ]}
+            initialIndex={0}
+            onClose={() => undefined}
+          />
+        </>,
+      );
+      const preview = screen.getByRole("img", { name: "Tall" }) as HTMLImageElement;
+      await preview.decode();
+      const bounds = preview.getBoundingClientRect();
+      const thumb = screen.getByRole("button", { name: "Open image 1 of 2" });
+      const stripTop = thumb.getBoundingClientRect().top;
+      const toolbarBottom = bars().at(-1)!.getBoundingClientRect().bottom;
+      fireEvent.click(screen.getByRole("button", { name: "Switch to canvas mode" }));
+      await waitFor(() => {
+        const canvas = document.querySelector("canvas")!.getBoundingClientRect();
+        expect(canvas.top).toBeCloseTo(bounds.top, 1);
+        expect(canvas.left).toBeCloseTo(bounds.left, 1);
+        expect(canvas.height).toBeCloseTo(bounds.height, 1);
+        expect(canvas.bottom).toBeLessThanOrEqual(bars()[0]!.getBoundingClientRect().top);
+      });
+      expect(screen.getByRole("button", { name: "Open image 1 of 2" })).toBe(thumb);
+      expect(thumb.getBoundingClientRect().top).toBe(stripTop);
+      expect(bars().at(-1)!.getBoundingClientRect().bottom).toBe(toolbarBottom);
+    },
+  );
+
   it("lays the tools and actions out as two 36px bars in one row", async () => {
     await setViewport(1280, 800);
     await openCanvas();
@@ -65,7 +103,7 @@ describe("image canvas layout", () => {
 
   it.each([
     { width: 900, rows: 1 },
-    { width: 620, rows: 1 },
+    { width: 620, rows: 2 },
     { width: 420, rows: 2 },
   ])("keeps the bars off a tall image in a $width px window", async ({ width, rows }) => {
     await setViewport(width, 640);

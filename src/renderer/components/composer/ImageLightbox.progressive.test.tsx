@@ -129,7 +129,7 @@ describe("progressive stage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(zoomReadout()).toBe("150%");
-    const before = stageImage().getAttribute("style");
+    const before = stageImage().style.transform;
 
     fake.setFull("blob:full");
     // Decoding has not finished: the card stays until the original can paint.
@@ -139,7 +139,7 @@ describe("progressive stage", () => {
     await act(async () => decoded.resolve());
     expect(stageImage()).toHaveAttribute("src", "blob:full");
     expect(zoomReadout()).toBe("150%");
-    expect(stageImage().getAttribute("style")).toBe(before);
+    expect(stageImage().style.transform).toBe(before);
     expect(screen.queryByRole("status")).toBeNull();
   });
 
@@ -421,7 +421,7 @@ describe("progressive stage", () => {
     expect(zoomReadout()).toBe("200%");
   });
 
-  it("applies the card's aspect box to both the card and the decoded original", async () => {
+  it("releases the card's aspect box so the decoded original can use its intrinsic size", async () => {
     const { decoded } = deferredDecode();
     const fake = createResource({ preview: "blob:card" });
     renderLightbox([
@@ -431,7 +431,8 @@ describe("progressive stage", () => {
     expect(withCard).toContain("width");
     fake.setFull("blob:full");
     await act(async () => decoded.resolve());
-    expect(stageImage().getAttribute("style")).toBe(withCard);
+    expect(stageImage().style.width).toBe("");
+    expect(stageImage().style.aspectRatio).toBe("");
   });
 });
 
@@ -444,7 +445,7 @@ function loadWithNaturalSize(image: HTMLImageElement, width: number, height: num
 }
 
 describe("progressive stage sizing without known dimensions", () => {
-  it("hides the card until its own size is known, then sizes the card and the original from it", async () => {
+  it("hides the card until its own size is known, then limits sizing to the placeholder", async () => {
     const { decoded } = deferredDecode();
     const fake = createResource({ full: "blob:full", preview: "blob:card" });
     renderLightbox([{ src: "", resource: fake.resource, alt: "big.png" }]);
@@ -457,12 +458,12 @@ describe("progressive stage sizing without known dimensions", () => {
     loadWithNaturalSize(stageImage(), 960, 480);
     expect(stageImage().style.visibility).toBe("");
     expect(stageImage().getAttribute("style")).toContain("aspect-ratio: 960 / 480");
-    const sized = stageImage().getAttribute("style");
+    expect(stageImage().style.width).toContain("960px");
 
     await act(async () => decoded.resolve());
     expect(stageImage()).toHaveAttribute("src", "blob:full");
     expect(stageImage().style.visibility).toBe("");
-    expect(stageImage().getAttribute("style")).toBe(sized);
+    expect(stageImage().style.width).toBe("");
   });
 
   it("ignores a size reported by the original instead of the placeholder", async () => {

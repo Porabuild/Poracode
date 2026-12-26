@@ -44,7 +44,14 @@ function stageWidth(stage: HTMLDivElement | null): number {
 
 type Point = { x: number; y: number };
 
+type ImageMetrics = Pick<
+  HTMLImageElement,
+  "naturalWidth" | "naturalHeight" | "clientWidth" | "clientHeight"
+>;
+
 interface ZoomState {
+  /** Fraction of the original displayed at the minimum (fitted) zoom. */
+  fit: number;
   scale: number;
   pan: Point;
   animate: boolean;
@@ -154,7 +161,7 @@ function clampPan(
   point: Point,
   scale: number,
   stage: HTMLDivElement | null,
-  image: HTMLImageElement | null,
+  image: ImageMetrics | null,
 ): Point {
   if (!stage || !image || scale <= MIN_SCALE) return { x: 0, y: 0 };
   const maxX = Math.max(0, (image.clientWidth * scale - stage.clientWidth) / 2);
@@ -182,7 +189,7 @@ function zoomedState(
   newAnchor: Point,
   animate: boolean,
   stage: HTMLDivElement | null,
-  image: HTMLImageElement | null,
+  image: ImageMetrics | null,
 ): ZoomState {
   const scale = clampScale(requestedScale, previous.maxScale);
   const ratio = scale / previous.scale;
@@ -190,7 +197,7 @@ function zoomedState(
     x: newAnchor.x - (oldAnchor.x - previous.pan.x) * ratio,
     y: newAnchor.y - (oldAnchor.y - previous.pan.y) * ratio,
   };
-  return { scale, pan: clampPan(pan, scale, stage, image), animate, maxScale: previous.maxScale };
+  return { ...previous, scale, pan: clampPan(pan, scale, stage, image), animate };
 }
 
 /**
@@ -201,7 +208,8 @@ function zoomedState(
 function measuredZoomState(
   previous: ZoomState,
   stage: HTMLDivElement | null,
-  image: HTMLImageElement | null,
+  image: ImageMetrics | null,
+  preservePixels = false,
 ): ZoomState {
   const maxScale = image
     ? lightboxMaxScale(
@@ -211,9 +219,24 @@ function measuredZoomState(
         image.clientHeight,
       )
     : previous.maxScale;
-  const scale = Math.min(previous.scale, maxScale);
+  // clientWidth rounds a height-constrained image to whole pixels.
+  const fit =
+    image && image.naturalWidth && image.clientWidth
+      ? Math.min(
+          1,
+          image.clientHeight === stage?.clientHeight && image.naturalHeight
+            ? image.clientHeight / image.naturalHeight
+            : image.clientWidth / image.naturalWidth,
+        )
+      : 1;
+  // Keep the user's chosen pixel scale when switching stages or resizing.
+  const scale =
+    !preservePixels || previous.scale === MIN_SCALE
+      ? Math.min(previous.scale, maxScale)
+      : clampScale((previous.scale * previous.fit) / fit, maxScale);
   const pan = clampPan(previous.pan, scale, stage, image);
   if (
+    fit === previous.fit &&
     maxScale === previous.maxScale &&
     scale === previous.scale &&
     pan.x === previous.pan.x &&
@@ -221,7 +244,7 @@ function measuredZoomState(
   ) {
     return previous;
   }
-  return { ...previous, maxScale, scale, pan };
+  return { ...previous, fit, maxScale, scale, pan };
 }
 
 function midpoint(first: PointerEntry, second: PointerEntry): Point {
@@ -247,8 +270,10 @@ export function useImageLightboxZoom(
   currentImageKey: string | undefined,
   swipe?: LightboxSwipeController,
   dismiss?: LightboxDismissController,
+  canvas = false,
 ) {
   const [zoom, setZoom] = useState<ZoomState>({
+    fit: 1,
     scale: MIN_SCALE,
     pan: { x: 0, y: 0 },
     animate: true,
@@ -278,6 +303,8 @@ export function useImageLightboxZoom(
   }, [currentImageKey, resetRevision]);
   const stageRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
+  const canvasMetrics = useRef<ImageMetrics | null>(null);
+  const metricsRef = canvas ? canvasMetrics : imageRef;
   const pointersRef = useRef(new Map<number, PointerEntry>());
   const nativeGestureRef = useRef<NativeGestureState | null>(null);
   const suppressClickRef = useRef(false);
@@ -294,20 +321,21 @@ export function useImageLightboxZoom(
   const edgesAtStartRef = useRef<PanEdges>(NO_EDGES);
 
   useEffect(() => {
+    if (canvas) return;
     function handleResize() {
-      setZoom((previous) => measuredZoomState(previous, stageRef.current, imageRef.current));
+      setZoom((previous) => measuredZoomState(previous, stageRef.current, imageRef.current, true));
     }
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
-  }, []);
+  }, [canvas]);
 
   // An already-decoded image (cached, or navigated back to) never fires `load`
   // again, so measure it as soon as it is on screen.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const image = imageRef.current;
-    if (currentImageKey === undefined || !image?.complete) return;
-    setZoom((previous) => measuredZoomState(previous, stageRef.current, image));
-  }, [currentImageKey]);
+    if (canvas || currentImageKey === undefined || !image?.complete) return;
+    setZoom((previous) => measuredZoomState(previous, stageRef.current, image, true));
+  }, [currentImageKey, canvas]);
 
   useEffect(
     () => () => {
@@ -331,13 +359,13 @@ export function useImageLightboxZoom(
           anchor,
           false,
           stageRef.current,
-          imageRef.current,
+          metricsRef.current,
         ),
       );
     }
 
     function onWheel(event: WheelEvent) {
-      if (!event.ctrlKey) return;
+      if (!event.ctrlKey && (!canvas || event.target instanceof HTMLTextAreaElement)) return;
       event.preventDefault();
       event.stopPropagation();
       // A WebKit gesture already owns this pinch; the synthesized ctrl-wheel
@@ -420,7 +448,7 @@ export function useImageLightboxZoom(
       stage.removeEventListener("gesturechange", onGestureChange);
       stage.removeEventListener("gestureend", onGestureEnd);
     };
-  }, [currentImageKey]);
+  }, [currentImageKey, canvas, metricsRef]);
 
   // A key+revision generation owns only the pointers started in that generation.
   useEffect(() => {
@@ -469,7 +497,7 @@ export function useImageLightboxZoom(
       return {
         ...previous,
         scale,
-        pan: clampPan(previous.pan, scale, stageRef.current, imageRef.current),
+        pan: clampPan(previous.pan, scale, stageRef.current, metricsRef.current),
         animate: true,
       };
     });
@@ -477,15 +505,27 @@ export function useImageLightboxZoom(
 
   /** Wire to the stage `<img onLoad>`: the original's natural size sets the ceiling. */
   function measureImage() {
+    if (canvas) return;
     setZoom((previous) => measuredZoomState(previous, stageRef.current, imageRef.current));
   }
 
+  function measureCanvas(image: ImageMetrics) {
+    canvasMetrics.current = image;
+    setZoom((previous) => measuredZoomState(previous, stageRef.current, image, true));
+  }
+
   function zoomIn() {
-    zoomToScale((previous) => nextZoomInScale(previous.scale, previous.maxScale));
+    zoomToScale(({ scale, maxScale, fit }) => {
+      const step = nextZoomInScale(scale, maxScale);
+      return scale < 1 / fit - ZOOM_STEP_EPSILON ? Math.min(step, 1 / fit) : step;
+    });
   }
 
   function zoomOut() {
-    zoomToScale((previous) => nextZoomOutScale(previous.scale));
+    zoomToScale(({ scale, fit }) => {
+      const step = nextZoomOutScale(scale);
+      return scale > 1 / fit + ZOOM_STEP_EPSILON ? Math.max(step, 1 / fit) : step;
+    });
   }
 
   function resetZoom() {
@@ -496,6 +536,7 @@ export function useImageLightboxZoom(
     setInteraction((previous) => patchInteraction(previous, { gesture: false, wheel: false }));
     setResetRevision((revision) => revision + 1);
     setZoom((previous) => ({
+      fit: 1,
       scale: MIN_SCALE,
       pan: { x: 0, y: 0 },
       animate: true,
@@ -510,6 +551,7 @@ export function useImageLightboxZoom(
     setZoom((previous) => {
       if (previous.scale > MIN_SCALE) {
         return {
+          fit: previous.fit,
           scale: MIN_SCALE,
           pan: { x: 0, y: 0 },
           animate: true,
@@ -560,15 +602,22 @@ export function useImageLightboxZoom(
     // A finger landing on a settling track freezes it where it is and the pager owns the
     // gesture from here: there is no slop to wait for, so a swipe down cannot dismiss.
     if (isTouch && firstPointer && swipe?.begin()) swipeLockedRef.current = true;
-    const image = imageRef.current;
+    const image = metricsRef.current;
     // Swiping needs no image, so a touch registers without one; zoom and pan do. A pen
     // registers at fit scale too, so a swipe down can dismiss; a mouse never does.
     const penDismisses = dismiss !== undefined && isDismissPointerType(event.pointerType);
-    if (!isTouch && (!image || event.button !== 0 || (zoom.scale <= MIN_SCALE && !penDismisses))) {
+    if (
+      !isTouch &&
+      (!image || event.button !== (canvas ? 1 : 0) || (zoom.scale <= MIN_SCALE && !penDismisses))
+    ) {
       return;
     }
     if (isTouch && firstPointer) edgesAtStartRef.current = panEdgesNow();
-    const captureTarget = image && event.target === image ? image : event.currentTarget;
+    const captureTarget =
+      event.target instanceof HTMLElement &&
+      (event.target === imageRef.current || (canvas && event.target instanceof HTMLCanvasElement))
+        ? event.target
+        : event.currentTarget;
     captureTarget.setPointerCapture(event.pointerId);
     pointersRef.current.set(event.pointerId, {
       pointerId: event.pointerId,
@@ -629,7 +678,7 @@ export function useImageLightboxZoom(
       const afterSecond = after[1];
       if (!beforeFirst || !beforeSecond || !afterFirst || !afterSecond) return;
       // Pinch zoom scales the image; with none there is nothing to scale.
-      if (!imageRef.current) return;
+      if (!metricsRef.current) return;
       const oldDistance = distance(beforeFirst, beforeSecond);
       const newDistance = distance(afterFirst, afterSecond);
       if (oldDistance <= 0 || newDistance <= 0) return;
@@ -645,12 +694,14 @@ export function useImageLightboxZoom(
           newAnchor,
           false,
           stageRef.current,
-          imageRef.current,
+          metricsRef.current,
         ),
       );
       return;
     }
     if (!moved) return;
+    // A single finger draws until a second finger takes over the gesture.
+    if (canvas && entry.pointerType === "touch" && !hadMultiTouchRef.current) return;
     if (
       dismiss &&
       zoom.scale <= MIN_SCALE &&
@@ -713,7 +764,7 @@ export function useImageLightboxZoom(
         { x: previous.pan.x + deltaX, y: previous.pan.y + deltaY },
         previous.scale,
         stageRef.current,
-        imageRef.current,
+        metricsRef.current,
       ),
       animate: false,
     }));
@@ -788,6 +839,8 @@ export function useImageLightboxZoom(
 
   return {
     scale: zoom.scale,
+    fit: zoom.fit,
+    measureCanvas,
     maxScale: zoom.maxScale,
     pan: zoom.pan,
     animate: zoom.animate,
