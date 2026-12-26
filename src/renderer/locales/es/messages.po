@@ -273,8 +273,10 @@ msgid "{0} devices"
 msgstr "{0} dispositivos"
 
 #. placeholder {0}: String(olderFailedCount)
+#. placeholder {0}: jobSummary.failed
 #. placeholder {0}: summary.failed
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrChecksIndicator.tsx
 msgid "{0} failed"
 msgstr "{0} con errores"
@@ -368,11 +370,11 @@ msgstr "{0} necesita autenticación."
 msgid "{0} of {1}"
 msgstr "{0} de {1}"
 
-#. placeholder {0}: job.steps.filter((step) => step.status === "completed").length
-#. placeholder {1}: job.steps.length
+#. placeholder {0}: jobSummary.passed
+#. placeholder {1}: jobSummary.total
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
-msgid "{0} of {1} steps"
-msgstr "{0} de {1} pasos"
+msgid "{0} of {1} passed"
+msgstr "{0} de {1} correctos"
 
 #. placeholder {0}: formatPercentShare(costShare)
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
@@ -404,6 +406,11 @@ msgstr "Razonamiento de {0}"
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
 msgid "{0} run"
 msgstr "{0} ejecución"
+
+#. placeholder {0}: jobSummary.active
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "{0} running"
+msgstr "{0} en ejecución"
 
 #. placeholder {0}: count.toLocaleString()
 #. placeholder {0}: runs.length
@@ -643,6 +650,11 @@ msgstr "{commentCount, plural, one {# comentario} other {# comentarios}}"
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{commits} commits"
 msgstr "{commits} commits"
+
+#. placeholder {0}: job.steps.length
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "{completedSteps} of {0} steps"
+msgstr "{completedSteps} de {0} pasos"
 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{conflicts} conflicts"
@@ -1508,6 +1520,7 @@ msgstr "Acciones para el puerto {0}"
 #: src/renderer/views/AutomationsView/detail/AutomationDetail.tsx
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 #: src/renderer/views/AutomationsView/list/AutomationList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Active"
@@ -2128,6 +2141,7 @@ msgstr "Alertas cuando los hilos necesitan tu atención"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/views/AutomationsView/results/ResultsFilterMenu.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
@@ -2157,6 +2171,10 @@ msgstr "Todas las apps de agentes"
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "All agents"
 msgstr "Todos los agentes"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "All branches"
+msgstr "Todas las ramas"
 
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
@@ -2232,6 +2250,10 @@ msgstr "Todos los hilos de Listo se eliminarán permanentemente."
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 msgid "All threads in this group will be permanently deleted."
 msgstr "Todos los hilos de este grupo se eliminarán permanentemente."
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
+msgid "All workflows"
+msgstr "Todos los workflows"
 
 #: src/renderer/components/workspace/workspaceMenuItems.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
@@ -2679,9 +2701,10 @@ msgstr "Selección del navegador adjuntada."
 msgid "Attachments"
 msgstr "Adjuntos"
 
+#. placeholder {0}: props.run.attempt
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
-msgid "Attempt"
-msgstr "Intento"
+msgid "Attempt {0}"
+msgstr "Intento {0}"
 
 #. placeholder {0}: run.attempt ?? 1
 #. placeholder {1}: run.iteration ?? 1
@@ -3536,7 +3559,7 @@ msgstr "cancelado"
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserDownloadsPage.tsx
 msgid "Cancelled"
 msgstr "Cancelado"
@@ -4242,6 +4265,7 @@ msgid "Clear filter"
 msgstr "Borrar filtro"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
@@ -4251,6 +4275,10 @@ msgstr "Borrar filtros"
 #: src/renderer/components/thread/ThreadGoalControls.tsx
 msgid "Clear goal"
 msgstr "Borrar objetivo"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Clear run filter"
+msgstr "Limpiar filtro de ejecuciones"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
@@ -4269,6 +4297,11 @@ msgstr "Borrar búsqueda"
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Clear transcript"
 msgstr "Borrar transcripción"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsMobileWorkflowList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
+msgid "Clear workflow search"
+msgstr "Limpiar búsqueda de workflows"
 
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/thread/PresentationModeTabs.tsx
@@ -4680,6 +4713,7 @@ msgstr "Contraer uso del agente"
 msgid "Collapse agent vision"
 msgstr "Contraer visión del agente"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/parts/UsagePanelHeaderActions.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -5402,6 +5436,7 @@ msgstr "Cookies"
 #: src/renderer/components/thread/CopyValueButton.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/RendererCrashScreen.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copied"
@@ -5447,6 +5482,10 @@ msgstr "Copiar dirección"
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 msgid "Copy code"
 msgstr "Copiar código"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "Copy commit SHA"
+msgstr "Copiar SHA del commit"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Copy Current URL"
@@ -5655,6 +5694,10 @@ msgstr "No se pudieron cargar las entradas del workflow."
 #: src/renderer/components/providers/HostUsageView.tsx
 msgid "Could not load usage. Check the host connection and permissions, then try again."
 msgstr "No se pudo cargar el uso. Comprueba la conexión y los permisos del host e inténtalo de nuevo."
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Could not load workflows."
+msgstr "No se pudieron cargar los workflows."
 
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
@@ -7470,6 +7513,10 @@ msgstr "Los proyectos duplicados tenían distintos hilos de automatización. Rev
 msgid "Duplicate server name in scan"
 msgstr "Nombre de servidor duplicado en el análisis"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "Duration"
+msgstr "Duración"
+
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "e.g. -NoProfile"
 msgstr "p. ej. -NoProfile"
@@ -8126,6 +8173,7 @@ msgstr "Expandir uso del agente"
 msgid "Expand agent vision"
 msgstr "Expandir visión del agente"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/parts/UsagePanelHeaderActions.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
@@ -8356,13 +8404,18 @@ msgstr "fallido"
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Failed"
 msgstr "Fallida"
 
 #: src/renderer/views/GitHubActionsView/useGitHubActionsViewModel.ts
 msgid "Failed jobs queued to run again."
 msgstr "Los trabajos fallidos se pusieron en cola para ejecutarse de nuevo."
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "Failed only"
+msgstr "Solo fallidos"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Failed to close pull request: {detail}"
@@ -8630,6 +8683,10 @@ msgstr "Filtrar y ordenar ({count} activos)"
 msgid "Filter by #number, title, or branch"
 msgstr "Filtrar por #número, título o rama"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Filter by branch"
+msgstr "Filtrar por rama"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
 msgid "Filter by project"
 msgstr "Filtrar por proyecto"
@@ -8666,6 +8723,10 @@ msgstr "Filtrar pull requests"
 msgid "Filter results"
 msgstr "Filtrar resultados"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Filter runs"
+msgstr "Filtrar ejecuciones"
+
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Filter skills by status"
 msgstr "Filtrar skills por estado"
@@ -8681,6 +8742,10 @@ msgstr "Filtrar hilos"
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Filter timeline"
 msgstr "Filtrar línea de tiempo"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Filter workflow runs by status"
+msgstr "Filtrar ejecuciones de workflows por estado"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Filter…"
@@ -10129,7 +10194,8 @@ msgstr "Mejorado en {version}"
 msgid "in {count} of {total, plural, one {# repo} other {# repos}}"
 msgstr "en {count} de {total, plural, one {# repo} other {# repos}}"
 
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 msgid "In progress"
 msgstr "En curso"
 
@@ -11290,6 +11356,11 @@ msgstr "Cargando entradas del workflow"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "Loading workflow runs"
 msgstr "Cargando ejecuciones de flujos de trabajo"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Loading workflows"
+msgstr "Cargando workflows"
 
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "Loading:"
@@ -13304,6 +13375,15 @@ msgstr "No hay filas coincidentes"
 msgid "No matching threads"
 msgstr "No hay hilos coincidentes"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+msgid "No matching workflow runs."
+msgstr "No hay ejecuciones de workflows coincidentes."
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsMobileWorkflowList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
+msgid "No matching workflows."
+msgstr "No hay workflows coincidentes."
+
 #: src/renderer/components/composer/ComposerMcpServersMenu.tsx
 msgid "No MCP servers are enabled for this run"
 msgstr "No hay servidores MCP habilitados para esta ejecución"
@@ -15087,6 +15167,7 @@ msgid "Pink"
 msgstr "Rosa"
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadItemSuffix.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
@@ -16102,7 +16183,7 @@ msgstr "Poner mensaje en cola"
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
@@ -17427,6 +17508,7 @@ msgstr "Solo el uso conservado en este host."
 #: src/renderer/i18n/sharedMessages.ts
 #: src/renderer/state/managedRootCatalog/ManagedRootCatalogStatusNotice.tsx
 #: src/renderer/views/AutomationsView/AutomationsView.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useSourceBranchData.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
@@ -18517,6 +18599,11 @@ msgstr "Buscar hilos, comandos, ajustes y archivos…"
 msgid "Search titles, messages, and folders…"
 msgstr "Buscar títulos, mensajes y carpetas…"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsMobileWorkflowList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
+msgid "Search workflows"
+msgstr "Buscar workflows"
+
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 msgid "Search: \"{query}\" in {scope}"
 msgstr "Búsqueda: \"{query}\" en {scope}"
@@ -19574,7 +19661,7 @@ msgstr "Omitir ejecuciones perdidas"
 
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 msgid "Skipped"
 msgstr "Omitido"
 
@@ -20282,7 +20369,8 @@ msgid "Submit review"
 msgstr "Enviar revisión"
 
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Succeeded"
 msgstr "Exitosa"
 
@@ -22316,7 +22404,7 @@ msgstr "Límite de tiempo alcanzado"
 msgid "Time zone"
 msgstr "Zona horaria"
 
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 msgid "Timed out"
 msgstr "Tiempo de espera agotado"
 
@@ -22554,10 +22642,6 @@ msgstr "Clasifica el correo de Microsoft Outlook y gestiona tu calendario."
 msgid "Triage PRs, issues, CI, and publish flows."
 msgstr "Gestiona PRs, incidencias, CI y flujos de publicación."
 
-#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
-msgid "Triggers:"
-msgstr "Desencadenadores:"
-
 #: src/renderer/components/providers/codex/index.tsx
 #: src/renderer/components/providers/permissionModeControls.ts
 msgid "Trusted"
@@ -22566,6 +22650,10 @@ msgstr "Confianza total"
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Try a crew"
 msgstr "Probar un equipo"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+msgid "Try adjusting your search or filter criteria."
+msgstr "Prueba a ajustar los criterios de búsqueda o filtro."
 
 #: src/renderer/components/repositories/RepositoryLaunchFailure.tsx
 msgid "Try again"
@@ -23116,7 +23204,7 @@ msgstr "Desinstalar {name}"
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/components/thread/threadContextUsage.ts
 #: src/renderer/utils/prStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostTrend.tsx
@@ -24054,7 +24142,7 @@ msgstr "Espera a que el hilo termine de iniciarse."
 msgid "Wait this long after a turn finishes."
 msgstr "Esperar este tiempo cuando termina un turno."
 
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 msgid "Waiting"
 msgstr "En espera"
 

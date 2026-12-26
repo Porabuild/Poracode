@@ -3,6 +3,10 @@ import { toast } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { useShallow } from "zustand/shallow";
 import type {
+  GhGetWorkflowDefinitionResult,
+  GhGetWorkflowRunResult,
+  GhListWorkflowRunsResult,
+  GhListWorkflowsResult,
   GitHubAccount,
   GitHubAccountRef,
   GitHubActionsRun,
@@ -51,27 +55,82 @@ function definitionCacheKey(
   return `${workflowCacheKey(projectId, workflowId, account)}\0${ref ?? ""}`;
 }
 
+function runDetailsCacheKey(
+  projectId: string,
+  runId: number,
+  account: GitHubAccountRef | undefined,
+): string {
+  return `${projectAccountCacheKey(projectId, account)}\0run:${runId}`;
+}
+
 // Module scope rather than refs: the overlay unmounts on close, so per-instance
 // caches were discarded every time and each reopen sat on an empty sidebar
-// waiting for the gh calls. Kept here, a reopen paints the last known workflows
-// and runs on its first frame while the refetch updates them in place. Bounded
-// by the projects and workflows actually visited, and dropped on reload.
+// waiting for the gh calls. Kept here, a reopen paints the last known workflows,
+// runs, and inspected run details on its first frame while revalidating in place.
+// Bounded by the projects and workflows actually visited, and dropped on reload.
 //
-// Every read is followed by a refetch, so the TTL is not about freshness — it
-// only caps how stale the seed may be before showing nothing beats showing the
-// wrong thing. Runs expire quickly because a run's status moves on its own;
-// the workflow list and a workflow's definition only change when the repo does.
+// Runs expire quickly because an active run's status moves on its own; completed
+// run details, workflow lists, accounts, and definitions stay valid much longer.
 const RUNS_CACHE_TTL_MS = 60_000;
 const WORKFLOWS_CACHE_TTL_MS = 10 * 60_000;
 const DEFINITION_CACHE_TTL_MS = 10 * 60_000;
+const COMPLETED_RUN_DETAILS_TTL_MS = 10 * 60_000;
+const ACTIVE_RUN_DETAILS_TTL_MS = 20_000;
+const ACCOUNTS_CACHE_TTL_MS = 5 * 60_000;
+const MAX_RUN_DETAILS_CACHE_ENTRIES = 100;
 
 const workflowsCache: TtlCache<GitHubActionsWorkflow[]> = new Map();
 const runsCache: TtlCache<GitHubActionsRun[]> = new Map();
 const definitionCache: TtlCache<GitHubActionsWorkflowDefinition> = new Map();
+const runDetailsCache: TtlCache<GitHubActionsRun> = new Map();
+const accountsCache: TtlCache<GitHubAccount[]> = new Map();
+
+function writeBoundedRunDetailCache(key: string, run: GitHubActionsRun): void {
+  if (runDetailsCache.size >= MAX_RUN_DETAILS_CACHE_ENTRIES && !runDetailsCache.has(key)) {
+    const oldestKey = runDetailsCache.keys().next().value;
+    if (oldestKey !== undefined) runDetailsCache.delete(oldestKey);
+  }
+  writeTtlCache(runDetailsCache, key, run);
+}
+
+function cachedDetailMatchesListRun(
+  cached: GitHubActionsRun,
+  listRun: GitHubActionsRun | undefined,
+): boolean {
+  if (!listRun) return false;
+  return (
+    listRun.status === cached.status &&
+    listRun.conclusion === cached.conclusion &&
+    listRun.attempt === cached.attempt &&
+    listRun.updatedAt === cached.updatedAt
+  );
+}
+
+// In-flight deduplication prevents rapid workflow/run toggling from spawning
+// duplicate `gh` subprocesses for the same request identity.
+const inFlightWorkflows = new Map<string, Promise<GhListWorkflowsResult>>();
+const inFlightRuns = new Map<string, Promise<GhListWorkflowRunsResult>>();
+const inFlightDefinitions = new Map<string, Promise<GhGetWorkflowDefinitionResult>>();
+const inFlightRunDetails = new Map<string, Promise<GhGetWorkflowRunResult>>();
+
+function dedupeRequest<T>(
+  map: Map<string, Promise<T>>,
+  key: string,
+  factory: () => Promise<T>,
+): Promise<T> {
+  const existing = map.get(key);
+  if (existing) return existing;
+  const promise = factory().finally(() => {
+    if (map.get(key) === promise) map.delete(key);
+  });
+  map.set(key, promise);
+  return promise;
+}
 
 // Stable empties so seeding never re-renders with a fresh [] on mount.
 const EMPTY_WORKFLOWS: GitHubActionsWorkflow[] = [];
 const EMPTY_RUNS: GitHubActionsRun[] = [];
+const EMPTY_ACCOUNTS: GitHubAccount[] = [];
 
 /**
  * Which workflow to show: the current one if it still exists, else the first
@@ -137,14 +196,39 @@ function cachedDefinitionFor(
   );
 }
 
+function cachedRunDetailsFor(
+  projectId: string | undefined,
+  runId: number | null,
+  account: GitHubAccountRef | undefined,
+): GitHubActionsRun | undefined {
+  if (!projectId || runId === null) return undefined;
+  const key = runDetailsCacheKey(projectId, runId, account);
+  const entry = runDetailsCache.get(key);
+  if (!entry) return undefined;
+  const ttlMs = workflowRunIsActive(entry.value)
+    ? ACTIVE_RUN_DETAILS_TTL_MS
+    : COMPLETED_RUN_DETAILS_TTL_MS;
+  return readTtlCache(runDetailsCache, key, ttlMs);
+}
+
+function cachedAccountsFor(projectId: string | undefined): GitHubAccount[] | undefined {
+  return projectId ? readTtlCache(accountsCache, projectId, ACCOUNTS_CACHE_TTL_MS) : undefined;
+}
+
 /**
- * Drops every cached list. These caches deliberately outlive the component, so
- * tests need a seam to get a cold start between cases.
+ * Drops every cached list and in-flight tracker. These caches deliberately
+ * outlive the component, so tests need a seam to get a cold start between cases.
  */
 export function resetGitHubActionsCaches(): void {
   workflowsCache.clear();
   runsCache.clear();
   definitionCache.clear();
+  runDetailsCache.clear();
+  accountsCache.clear();
+  inFlightWorkflows.clear();
+  inFlightRuns.clear();
+  inFlightDefinitions.clear();
+  inFlightRunDetails.clear();
 }
 
 export function useGitHubActionsViewModel(props: { projectId?: string; runId?: number }) {
@@ -177,7 +261,9 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
       : null,
   );
   const [selectedRunId, setSelectedRunId] = useState<number | null>(props.runId ?? null);
-  const [selectedRunDetails, setSelectedRunDetails] = useState<GitHubActionsRun | null>(null);
+  const [selectedRunDetails, setSelectedRunDetails] = useState<GitHubActionsRun | null>(
+    () => cachedRunDetailsFor(selectedProjectId, props.runId ?? null, ghAccount) ?? null,
+  );
   const [definition, setDefinition] = useState<GitHubActionsWorkflowDefinition | null>(null);
   const [definitionRef, setDefinitionRef] = useState<string | undefined>();
   const [definitionError, setDefinitionError] = useState<string | null>(null);
@@ -193,7 +279,9 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
   const [dispatching, setDispatching] = useState(false);
   const [pendingRunId, setPendingRunId] = useState<number | null>(null);
   const [deleteRun, setDeleteRun] = useState<GitHubActionsRun | null>(null);
-  const [accounts, setAccounts] = useState<GitHubAccount[]>([]);
+  const [accounts, setAccounts] = useState<GitHubAccount[]>(
+    () => cachedAccountsFor(selectedProjectId) ?? EMPTY_ACCOUNTS,
+  );
   const [resolvedAccount, setResolvedAccount] = useState<GitHubAccountRef | undefined>();
   // A selection derived from the cache seed is a guess, not a choice: once the
   // real list lands it must still resolve to the default (first pinned), or a
@@ -208,21 +296,28 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
     userPickedWorkflowRef.current = userPickedWorkflow;
   }, [userPickedWorkflow]);
 
-  // Request identities: every input that must restart a request is folded
-  // into a key the fetch effects consume (staleness guard), instead of
-  // listing trigger-only versions (workflowRefreshVersion, runsRefreshVersion,
-  // runRefreshVersion) as effect dependencies.
+  // Request identities: data keys identify the logical resource (used to
+  // coalesce overlapping in-flight requests across mounts, polls, and toggles),
+  // while request keys fold in trigger-only refresh versions for effect
+  // restarts and staleness checks.
   const ghAccountKey = `${ghAccount?.host ?? ""}\0${ghAccount?.login ?? ""}`;
   const projectResetKey = `${selectedProjectId ?? ""}\0${props.runId ?? ""}`;
-  const workflowsRequestKey = `${selectedProjectId ?? ""}\0${ghAccountKey}\0${workflowRefreshVersion}`;
+  const workflowsDataKey = `${selectedProjectId ?? ""}\0${ghAccountKey}`;
+  const workflowsRequestKey = `${workflowsDataKey}\0${workflowRefreshVersion}`;
   const runsDataKey = `${selectedProjectId ?? ""}\0${selectedWorkflowId ?? ""}\0${ghAccountKey}`;
   const runsRequestKey = `${runsDataKey}\0${runsRefreshVersion}`;
-  const definitionRequestKey = `${selectedProjectId ?? ""}\0${selectedWorkflowId ?? ""}\0${ghAccountKey}\0${definitionRef ?? ""}\0${workflowRefreshVersion}`;
-  const runDetailsKey = `${selectedProjectId ?? ""}\0${selectedRunId ?? ""}\0${ghAccountKey}\0${runRefreshVersion}`;
+  const definitionDataKey = `${selectedProjectId ?? ""}\0${selectedWorkflowId ?? ""}\0${ghAccountKey}\0${definitionRef ?? ""}`;
+  const definitionRequestKey = `${definitionDataKey}\0${workflowRefreshVersion}`;
+  const runDetailsDataKey = `${selectedProjectId ?? ""}\0${selectedRunId ?? ""}\0${ghAccountKey}`;
+  const runDetailsKey = `${runDetailsDataKey}\0${runRefreshVersion}`;
   const activeWorkflowsKeyRef = useRef(workflowsRequestKey);
   const activeRunsKeyRef = useRef(runsRequestKey);
   const activeDefinitionKeyRef = useRef(definitionRequestKey);
   const activeRunDetailsKeyRef = useRef(runDetailsKey);
+  const selectedRunIdRef = useRef(selectedRunId);
+  useEffect(() => {
+    selectedRunIdRef.current = selectedRunId;
+  }, [selectedRunId]);
 
   // Switching project resets the view. Seed from cache rather than clearing, so
   // this also leaves the mount-time seed above intact (same references in, no
@@ -241,7 +336,9 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
         : null,
     );
     setSelectedRunId(props.runId ?? null);
-    setSelectedRunDetails(null);
+    setSelectedRunDetails(
+      cachedRunDetailsFor(selectedProjectId, props.runId ?? null, ghAccount) ?? null,
+    );
     setDefinition(null);
     setDefinitionRef(undefined);
     setLoadingRuns(false);
@@ -274,7 +371,7 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
   const [prevAccountsProject, setPrevAccountsProject] = useState(selectedProject);
   if (prevAccountsProject !== selectedProject) {
     setPrevAccountsProject(selectedProject);
-    setAccounts([]);
+    setAccounts(cachedAccountsFor(selectedProject?.id) ?? EMPTY_ACCOUNTS);
   }
 
   useEffect(() => {
@@ -285,10 +382,13 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
     void readBridge()
       .ghListAccounts({ runtime: selectedProject.location })
       .then((result) => {
-        if (!cancelled) setAccounts(result.accounts);
+        if (!cancelled) {
+          writeTtlCache(accountsCache, selectedProject.id, result.accounts);
+          setAccounts(result.accounts);
+        }
       })
       .catch(() => {
-        if (!cancelled) setAccounts([]);
+        if (!cancelled && !cachedAccountsFor(selectedProject.id)) setAccounts(EMPTY_ACCOUNTS);
       });
     return () => {
       cancelled = true;
@@ -313,47 +413,47 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
     }
     let cancelled = false;
     const capturedKey = workflowsRequestKey;
-    void readBridge()
-      .ghListWorkflows({
+    void dedupeRequest(inFlightWorkflows, workflowsDataKey, () =>
+      readBridge().ghListWorkflows({
         projectLocation: selectedProject.location,
         ...(ghAccount ? { ghAccount } : {}),
-      })
-      .then(
-        (result) => {
-          if (cancelled || activeWorkflowsKeyRef.current !== capturedKey) return;
-          const activeWorkflows = result.workflows.filter(
-            (workflow) => workflow.state.toLowerCase() === "active",
-          );
-          writeTtlCache(
-            workflowsCache,
-            projectAccountCacheKey(selectedProject.id, ghAccount),
+      }),
+    ).then(
+      (result) => {
+        if (cancelled || activeWorkflowsKeyRef.current !== capturedKey) return;
+        const activeWorkflows = result.workflows.filter(
+          (workflow) => workflow.state.toLowerCase() === "active",
+        );
+        writeTtlCache(
+          workflowsCache,
+          projectAccountCacheKey(selectedProject.id, ghAccount),
+          activeWorkflows,
+        );
+        setWorkflows(activeWorkflows);
+        setResolvedAccount(result.account);
+        setSelectedWorkflowId((current) =>
+          resolveSelectedWorkflowId(
+            selectedProject.id,
             activeWorkflows,
-          );
-          setWorkflows(activeWorkflows);
-          setResolvedAccount(result.account);
-          setSelectedWorkflowId((current) =>
-            resolveSelectedWorkflowId(
-              selectedProject.id,
-              activeWorkflows,
-              userPickedWorkflowRef.current ? current : null,
-            ),
-          );
-          setLoadingWorkflows(false);
-        },
-        (error: unknown) => {
-          if (cancelled || activeWorkflowsKeyRef.current !== capturedKey) return;
-          // Keep whatever the cache seeded — showing a stale list beside the
-          // error beats blanking the sidebar on a transient gh failure. An
-          // expired entry counts as absent, so this clears once the TTL lapses.
-          if (!cachedWorkflowsFor(selectedProject.id, ghAccount)) setWorkflows(EMPTY_WORKFLOWS);
-          setLoadError(friendlyError(error));
-          setLoadingWorkflows(false);
-        },
-      );
+            userPickedWorkflowRef.current ? current : null,
+          ),
+        );
+        setLoadingWorkflows(false);
+      },
+      (error: unknown) => {
+        if (cancelled || activeWorkflowsKeyRef.current !== capturedKey) return;
+        // Keep whatever the cache seeded — showing a stale list beside the
+        // error beats blanking the sidebar on a transient gh failure. An
+        // expired entry counts as absent, so this clears once the TTL lapses.
+        if (!cachedWorkflowsFor(selectedProject.id, ghAccount)) setWorkflows(EMPTY_WORKFLOWS);
+        setLoadError(friendlyError(error));
+        setLoadingWorkflows(false);
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [ghAccount, selectedProject, workflowsRequestKey]);
+  }, [ghAccount, selectedProject, workflowsDataKey, workflowsRequestKey]);
 
   const [prevRunsKey, setPrevRunsKey] = useState<string | null>(null);
   const [prevRunsDataKey, setPrevRunsDataKey] = useState<string | null>(null);
@@ -380,43 +480,65 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
     }
     let cancelled = false;
     const capturedKey = runsRequestKey;
-    void readBridge()
-      .ghListWorkflowRuns({
+    void dedupeRequest(inFlightRuns, runsDataKey, () =>
+      readBridge().ghListWorkflowRuns({
         projectLocation: selectedProject.location,
         workflowId: selectedWorkflowId,
         ...(ghAccount ? { ghAccount } : {}),
-      })
-      .then(
-        (result) => {
-          if (cancelled || activeRunsKeyRef.current !== capturedKey) return;
-          writeTtlCache(
-            runsCache,
-            workflowCacheKey(selectedProject.id, selectedWorkflowId, ghAccount),
-            result.runs,
-          );
-          setRuns(result.runs);
+      }),
+    ).then(
+      (result) => {
+        if (cancelled || activeRunsKeyRef.current !== capturedKey) return;
+        writeTtlCache(
+          runsCache,
+          workflowCacheKey(selectedProject.id, selectedWorkflowId, ghAccount),
+          result.runs,
+        );
+        setRuns(result.runs);
+        const openRunId = selectedRunIdRef.current;
+        if (openRunId !== null) {
+          const freshRun = result.runs.find((candidate) => candidate.id === openRunId);
+          const cachedDetail = cachedRunDetailsFor(selectedProject.id, openRunId, ghAccount);
           if (
-            dispatchRequestedAt !== null &&
-            result.runs.some(
-              (run) =>
-                run.event === "workflow_dispatch" &&
-                new Date(run.createdAt).getTime() >= dispatchRequestedAt - POLL_INTERVAL_MS,
-            )
+            freshRun &&
+            cachedDetail &&
+            !cachedDetailMatchesListRun(cachedDetail, freshRun) &&
+            !inFlightRunDetails.has(runDetailsDataKey)
           ) {
-            setDispatchRequestedAt(null);
+            runDetailsCache.delete(runDetailsCacheKey(selectedProject.id, openRunId, ghAccount));
+            setRunRefreshVersion((current) => current + 1);
           }
-          setLoadingRuns(false);
-        },
-        (error: unknown) => {
-          if (cancelled || activeRunsKeyRef.current !== capturedKey) return;
-          setLoadError(friendlyError(error));
-          setLoadingRuns(false);
-        },
-      );
+        }
+        if (
+          dispatchRequestedAt !== null &&
+          result.runs.some(
+            (run) =>
+              run.event === "workflow_dispatch" &&
+              new Date(run.createdAt).getTime() >= dispatchRequestedAt - POLL_INTERVAL_MS,
+          )
+        ) {
+          setDispatchRequestedAt(null);
+        }
+        setLoadingRuns(false);
+      },
+      (error: unknown) => {
+        if (cancelled || activeRunsKeyRef.current !== capturedKey) return;
+        setLoadError(friendlyError(error));
+        setLoadingRuns(false);
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [dispatchRequestedAt, ghAccount, runsRequestKey, selectedProject, selectedWorkflowId]);
+  }, [
+    dispatchRequestedAt,
+    ghAccount,
+    runDetailsDataKey,
+    runsDataKey,
+    runsRequestKey,
+    selectedProject,
+    selectedWorkflowId,
+  ]);
 
   const [prevDefinitionKey, setPrevDefinitionKey] = useState<string | null>(null);
   if (prevDefinitionKey !== definitionRequestKey) {
@@ -447,48 +569,76 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
       ghAccount,
       definitionRef,
     );
-    void readBridge()
-      .ghGetWorkflowDefinition({
+    void dedupeRequest(inFlightDefinitions, definitionDataKey, () =>
+      readBridge().ghGetWorkflowDefinition({
         projectLocation: selectedProject.location,
         workflowId: selectedWorkflowId,
         ...(definitionRef ? { ref: definitionRef } : {}),
         ...(ghAccount ? { ghAccount } : {}),
-      })
-      .then(
-        (result) => {
-          if (cancelled || activeDefinitionKeyRef.current !== capturedKey) return;
-          writeTtlCache(
-            definitionCache,
-            definitionCacheKey(selectedProject.id, selectedWorkflowId, ghAccount, definitionRef),
-            result.definition,
-          );
-          setDefinition(result.definition);
-          setLoadingDefinition(false);
-        },
-        (error: unknown) => {
-          if (cancelled || activeDefinitionKeyRef.current !== capturedKey) return;
-          if (!cachedDefinition) {
-            setDefinition(null);
-            setDefinitionError(friendlyError(error));
-          }
-          setLoadError(friendlyError(error));
-          setLoadingDefinition(false);
-        },
-      );
+      }),
+    ).then(
+      (result) => {
+        if (cancelled || activeDefinitionKeyRef.current !== capturedKey) return;
+        writeTtlCache(
+          definitionCache,
+          definitionCacheKey(selectedProject.id, selectedWorkflowId, ghAccount, definitionRef),
+          result.definition,
+        );
+        setDefinition(result.definition);
+        setLoadingDefinition(false);
+      },
+      (error: unknown) => {
+        if (cancelled || activeDefinitionKeyRef.current !== capturedKey) return;
+        if (!cachedDefinition) {
+          setDefinition(null);
+          setDefinitionError(friendlyError(error));
+        }
+        setLoadError(friendlyError(error));
+        setLoadingDefinition(false);
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [definitionRef, definitionRequestKey, ghAccount, selectedProject, selectedWorkflowId]);
+  }, [
+    definitionDataKey,
+    definitionRef,
+    definitionRequestKey,
+    ghAccount,
+    selectedProject,
+    selectedWorkflowId,
+  ]);
 
   const [prevRunDetailsKey, setPrevRunDetailsKey] = useState<string | null>(null);
+  const [prevRunDetailsDataKey, setPrevRunDetailsDataKey] = useState<string | null>(null);
+  const matchingListRun =
+    selectedRunId !== null ? runs.find((run) => run.id === selectedRunId) : undefined;
+  const matchingListRunRef = useRef<GitHubActionsRun | undefined>(matchingListRun);
+  useEffect(() => {
+    matchingListRunRef.current = matchingListRun;
+  }, [matchingListRun]);
+
   if (prevRunDetailsKey !== runDetailsKey) {
     setPrevRunDetailsKey(runDetailsKey);
     if (!selectedProject || !selectedRunId) {
       setSelectedRunDetails(null);
       setLoadingRun(false);
     } else {
-      setLoadingRun(true);
+      const cachedDetail = cachedRunDetailsFor(selectedProject.id, selectedRunId, ghAccount);
+      const switchingRun = prevRunDetailsDataKey !== runDetailsDataKey;
+      if (switchingRun) {
+        setSelectedRunDetails(cachedDetail ?? null);
+        if (cachedDetail?.workflowId) setSelectedWorkflowId(cachedDetail.workflowId);
+      }
+      // Completed runs with cached jobs matching the list summary do not need a
+      // redundant fetch when revisiting them; explicit refreshes clear the cache first.
+      const reuseCompletedCache =
+        cachedDetail !== undefined &&
+        !workflowRunIsActive(cachedDetail) &&
+        cachedDetailMatchesListRun(cachedDetail, matchingListRun);
+      setLoadingRun(!reuseCompletedCache);
     }
+    setPrevRunDetailsDataKey(runDetailsDataKey);
   }
 
   useEffect(() => {
@@ -496,54 +646,99 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
     if (!selectedProject || !selectedRunId) {
       return;
     }
+    const cachedDetail = cachedRunDetailsFor(selectedProject.id, selectedRunId, ghAccount);
+    if (
+      cachedDetail &&
+      !workflowRunIsActive(cachedDetail) &&
+      cachedDetailMatchesListRun(cachedDetail, matchingListRunRef.current)
+    ) {
+      return;
+    }
     let cancelled = false;
     const capturedKey = runDetailsKey;
-    void readBridge()
-      .ghGetWorkflowRun({
+    void dedupeRequest(inFlightRunDetails, runDetailsDataKey, () =>
+      readBridge().ghGetWorkflowRun({
         projectLocation: selectedProject.location,
         runId: selectedRunId,
         ...(ghAccount ? { ghAccount } : {}),
-      })
-      .then(
-        (result) => {
-          if (cancelled || activeRunDetailsKeyRef.current !== capturedKey) return;
-          setSelectedRunDetails(result.run);
-          if (result.run.workflowId) setSelectedWorkflowId(result.run.workflowId);
-          setLoadingRun(false);
-        },
-        (error: unknown) => {
-          if (cancelled || activeRunDetailsKeyRef.current !== capturedKey) return;
-          setSelectedRunDetails(null);
-          setLoadError(friendlyError(error));
-          setLoadingRun(false);
-        },
-      );
+      }),
+    ).then(
+      (result) => {
+        if (cancelled || activeRunDetailsKeyRef.current !== capturedKey) return;
+        writeBoundedRunDetailCache(
+          runDetailsCacheKey(selectedProject.id, selectedRunId, ghAccount),
+          result.run,
+        );
+        setSelectedRunDetails(result.run);
+        if (result.run.workflowId) setSelectedWorkflowId(result.run.workflowId);
+        setLoadingRun(false);
+      },
+      (error: unknown) => {
+        if (cancelled || activeRunDetailsKeyRef.current !== capturedKey) return;
+        if (!cachedDetail) setSelectedRunDetails(null);
+        setLoadError(friendlyError(error));
+        setLoadingRun(false);
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [ghAccount, runDetailsKey, selectedProject, selectedRunId]);
+  }, [ghAccount, runDetailsDataKey, runDetailsKey, selectedProject, selectedRunId]);
 
   const hasActiveRuns = runs.some(workflowRunIsActive);
   useEffect(() => {
     if (!selectedProject || (!hasActiveRuns && dispatchRequestedAt === null)) return;
-    const interval = window.setInterval(() => {
+    const pollTick = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       if (
         dispatchRequestedAt !== null &&
         Date.now() - dispatchRequestedAt >= DISPATCH_DISCOVERY_TIMEOUT_MS
       ) {
         setDispatchRequestedAt(null);
       }
-      setRunsRefreshVersion((current) => current + 1);
-      if (selectedRunId) setRunRefreshVersion((current) => current + 1);
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(interval);
-  }, [dispatchRequestedAt, hasActiveRuns, selectedProject, selectedRunId]);
+      // Do not bump refresh versions while a prior poll for the same resource is
+      // still in flight; otherwise slow (>5s) calls discard responses and overlap.
+      if (!inFlightRuns.has(runsDataKey)) {
+        setRunsRefreshVersion((current) => current + 1);
+      }
+      if (selectedRunId && !inFlightRunDetails.has(runDetailsDataKey)) {
+        setRunRefreshVersion((current) => current + 1);
+      }
+    };
+    const interval = window.setInterval(pollTick, POLL_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) pollTick();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      window.clearInterval(interval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }, [
+    dispatchRequestedAt,
+    hasActiveRuns,
+    runDetailsDataKey,
+    runsDataKey,
+    selectedProject,
+    selectedRunId,
+  ]);
 
   const selectedWorkflow = workflows.find((workflow) => workflow.id === selectedWorkflowId);
   const selectedRun =
     selectedRunDetails?.id === selectedRunId
       ? selectedRunDetails
       : (runs.find((run) => run.id === selectedRunId) ?? null);
+
+  function invalidateRunDetailCache(runId: number) {
+    if (!selectedProjectId) return;
+    runDetailsCache.delete(runDetailsCacheKey(selectedProjectId, runId, ghAccount));
+    inFlightRunDetails.delete(`${selectedProjectId}\0${runId}\0${ghAccountKey}`);
+  }
+
   function selectWorkflow(workflowId: number) {
     userPickedWorkflowRef.current = true;
     setUserPickedWorkflow(true);
@@ -594,9 +789,23 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
   }
 
   function refresh() {
+    inFlightWorkflows.delete(workflowsDataKey);
+    inFlightRuns.delete(runsDataKey);
+    inFlightDefinitions.delete(definitionDataKey);
+    if (selectedRunId) invalidateRunDetailCache(selectedRunId);
     setWorkflowRefreshVersion((current) => current + 1);
     setRunsRefreshVersion((current) => current + 1);
     if (selectedRunId) setRunRefreshVersion((current) => current + 1);
+  }
+
+  function refreshRuns() {
+    inFlightRuns.delete(runsDataKey);
+    setRunsRefreshVersion((current) => current + 1);
+  }
+
+  function refreshRun() {
+    if (selectedRunId) invalidateRunDetailCache(selectedRunId);
+    setRunRefreshVersion((current) => current + 1);
   }
 
   async function dispatchWorkflow(ref: string, inputs: Record<string, string>) {
@@ -611,6 +820,7 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
         ...(ghAccount ? { ghAccount } : {}),
       });
       setDispatchRequestedAt(Date.now());
+      inFlightRuns.delete(runsDataKey);
       setRunsRefreshVersion((current) => current + 1);
       toast.success(t`Workflow dispatch requested.`);
       return true;
@@ -632,6 +842,8 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
         failedOnly,
         ...(ghAccount ? { ghAccount } : {}),
       });
+      invalidateRunDetailCache(run.id);
+      inFlightRuns.delete(runsDataKey);
       setRunsRefreshVersion((current) => current + 1);
       setRunRefreshVersion((current) => current + 1);
       toast.success(
@@ -653,6 +865,8 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
         runId: run.id,
         ...(ghAccount ? { ghAccount } : {}),
       });
+      invalidateRunDetailCache(run.id);
+      inFlightRuns.delete(runsDataKey);
       setRunsRefreshVersion((current) => current + 1);
       setRunRefreshVersion((current) => current + 1);
       toast.success(t`Workflow cancellation requested.`);
@@ -673,6 +887,7 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
         runId,
         ...(ghAccount ? { ghAccount } : {}),
       });
+      invalidateRunDetailCache(runId);
       setRuns((current) => current.filter((run) => run.id !== runId));
       // By the workflow the run was deleted from: another may be on screen by now.
       const cachedRuns = selectedWorkflowId
@@ -725,8 +940,8 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
     confirmDeleteRun,
     dispatchWorkflow,
     refresh,
-    refreshRun: () => setRunRefreshVersion((current) => current + 1),
-    refreshRuns: () => setRunsRefreshVersion((current) => current + 1),
+    refreshRun,
+    refreshRuns,
     rerunWorkflow,
     selectDefinitionRef,
     resetDefinitionRef,

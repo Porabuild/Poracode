@@ -1,11 +1,12 @@
 import { type ReactNode, useState } from "react";
 import { Button, Checkbox, Description, Label, TextField } from "@heroui/react";
-import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ChevronDown, GitBranch, Play } from "lucide-react";
-import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { GitHubActionsWorkflow, GitHubActionsWorkflowDefinition } from "@/shared/contracts";
 import { BranchSelector, Select } from "@/renderer/components/common";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
+import { Input } from "@/renderer/components/common/Input";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import {
   ResponsiveMenuSurface,
   useResponsiveMenu,
@@ -98,8 +99,12 @@ export function GitHubActionsDispatchPopover(props: {
     props.trigger !== undefined ? (
       props.trigger
     ) : (
-      <Button variant="primary" {...(mobile ? { onPress: () => props.onOpenChange(true) } : {})}>
-        <Play className="size-4" />
+      <Button
+        size="sm"
+        variant="tertiary"
+        {...(mobile ? { onPress: () => props.onOpenChange(true) } : {})}
+      >
+        <Play className="size-3.5" />
         <Trans>Run workflow</Trans>
       </Button>
     );
@@ -166,13 +171,13 @@ export function GitHubActionsDispatchPopover(props: {
             <Trans>Loading workflow inputs</Trans>
           </div>
         ) : !props.definition ? (
-          <p role="alert" className="text-xs text-danger">
+          <InlineAlert tone="danger" density="compact" className="text-xs">
             {props.definitionError ?? <Trans>Could not load the workflow inputs.</Trans>}
-          </p>
+          </InlineAlert>
         ) : !props.definition.dispatchable ? (
-          <p role="status" className="text-xs text-warning">
+          <InlineAlert tone="warning" density="compact" className="text-xs">
             <Trans>This workflow cannot be started manually.</Trans>
-          </p>
+          </InlineAlert>
         ) : (
           <>
             {props.definition.inputs.map((input) =>
@@ -245,6 +250,7 @@ export function GitHubActionsDispatchPopover(props: {
       <div className="flex justify-end gap-2 border-t border-[var(--hairline)] px-4 py-3">
         {!mobile ? (
           <Button
+            size="sm"
             variant="ghost"
             isDisabled={props.isPending}
             onPress={() => props.onOpenChange(false)}
@@ -253,14 +259,15 @@ export function GitHubActionsDispatchPopover(props: {
           </Button>
         ) : null}
         <Button
-          variant="primary"
+          size="sm"
+          variant="tertiary"
           isPending={props.isPending}
           isDisabled={props.isDefinitionLoading || !props.definition?.dispatchable}
           onPress={() => void runWorkflow()}
         >
           {({ isPending }) => (
             <>
-              {isPending ? <PixelLoader size="sm" aria-hidden /> : <Play className="size-4" />}
+              {isPending ? <PixelLoader size="sm" aria-hidden /> : <Play className="size-3.5" />}
               <Trans>Run</Trans>
             </>
           )}
