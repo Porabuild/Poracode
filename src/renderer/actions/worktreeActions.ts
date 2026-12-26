@@ -329,7 +329,7 @@ export function forgetRemovedWorktreeGroup(
 }
 
 export interface WorktreeGroupRemovalOptions extends RepositoryWorkConsent {
-  /** Runs instead of an error when the host knows other threads in the worktree. */
+  /** Thread deletion can proceed without the checkout on a pre-cleanup refusal. */
   readonly onThreadsChanged?: () => void;
 }
 
@@ -356,7 +356,7 @@ export function deleteWorktreeGroup(
       onThreadsChanged &&
       error instanceof RemoteClientError &&
       error.status === 409 &&
-      error.code === "worktree_threads_changed"
+      (error.code === "worktree_threads_changed" || error.code === "thread_stop_unconfirmed")
     ) {
       onThreadsChanged();
       return;

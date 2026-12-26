@@ -62,6 +62,26 @@ fn a_fork_is_a_new_inactive_thread_and_deleting_removes_it() {
 }
 
 #[test]
+fn deleting_a_thread_keeps_its_worktree_when_stop_is_unconfirmed() {
+    let (_dir, mcp, calls) = fake_mcp(|method, _| {
+        Ok(match method {
+            "closeThreadConfirmed" => json!({"confirmed": false}),
+            _ => Value::Null,
+        })
+    });
+    seed_thread(&mcp, "me", json!({}));
+    seed_thread(
+        &mcp,
+        "t",
+        json!({"worktreePath": "/trees/t", "done": true, "status": "inactive"}),
+    );
+    let result = call(&mcp, "delete_thread", json!({"threadId": "t"})).unwrap();
+    assert_eq!(result["removedOwnedWorktree"], false);
+    assert!(stored(&mcp, "t").is_null());
+    assert!(!methods(&calls).iter().any(|name| name.starts_with("git")));
+}
+
+#[test]
 fn a_move_creates_a_checkout_once_per_operation_key() {
     let (_dir, mcp, calls) = server();
     let args = json!({"threadId": "t", "operationKey": "move-0001"});

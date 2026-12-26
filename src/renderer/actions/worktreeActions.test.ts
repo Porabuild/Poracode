@@ -80,6 +80,7 @@ function pairedWorktree() {
 
 it.each([
   { status: 409, code: "worktree_threads_changed", fallback: true },
+  { status: 409, code: "thread_stop_unconfirmed", fallback: true },
   { status: 500, code: "worktree_remove_failed", fallback: false },
   { status: 0, code: "network_error", fallback: false },
   { status: 409, code: "command_outcome_uncertain", fallback: false },

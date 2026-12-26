@@ -96,6 +96,9 @@ impl ThreadCommands<'_> {
             };
             match self.remove_worktree_group(&project_id, &path, &linked, confirmed) {
                 Ok(()) => deleted.extend(linked),
+                // Keep the checkout. The ordinary thread-only loop below still
+                // deletes the selected rows and requests a best-effort close.
+                Err(error) if error.code == "thread_stop_unconfirmed" => {}
                 Err(error) => {
                     failure.get_or_insert(error);
                     kept.extend(linked);
@@ -612,7 +615,14 @@ impl ThreadCommands<'_> {
         let reason = match (self.supervisor)("closeThreadConfirmed", request) {
             None => return Ok(()),
             Some(Ok(reply)) if reply["confirmed"] == true => return Ok(()),
-            Some(Ok(_)) => format!("Could not confirm thread {thread_id} stopped."),
+            Some(Ok(reply)) if reply["confirmed"] == false => {
+                return Err(CommandError::new(
+                    409,
+                    "thread_stop_unconfirmed",
+                    format!("Could not confirm thread {thread_id} stopped."),
+                ));
+            }
+            Some(Ok(_)) => "Invalid thread stop confirmation.".to_owned(),
             Some(Err(error)) => error.message,
         };
         Err(CommandError::new(500, "worktree_remove_failed", reason))
