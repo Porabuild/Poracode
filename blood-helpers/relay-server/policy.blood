@@ -1,0 +1,133 @@
+namespace relay_server
+
+priv struct Policy { base: str, host: str, port: str }
+priv struct Authority { host: str, port: str }
+priv struct Forward { id: str, origin: str }
+priv struct ForwardLabel { owner: str, hex: str }
+
+priv fn before(s: str, delimiter: str) -> str {
+    let end = s.find(delimiter) ?? s.len()
+    s[0..end].clone()
+}
+
+priv fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
+
+priv fn public_base(s: str) -> Option<str> {
+    let text = s.trim()
+    if !(text.starts_with("https://") || text.starts_with("http://")) { return .None }
+    let raw = before(before(text, "#"), "?")
+    let end = raw.len()
+    while end > 0 && raw.byte(end - 1) == 47 { end -= 1 }
+    if end == 0 { return .None }
+    .Some(raw[0..end].clone())
+}
+
+priv fn authority(raw: str) -> Option<Authority> from {} {
+    let parts = raw.split(":")
+    if parts.len() > 2 || parts.is_empty() || parts[0].is_empty() { return .None }
+    let port = if parts.len() == 2 { parts[1].clone() } else { "" }
+    .Some(Authority { host: lower(parts[0]), port })
+}
+
+priv fn port_suffix(text: str) -> Option<str> {
+    if text.is_empty() { return .Some("") }
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return .None } }
+    let port = std.num.parse_u64(text) ?? 65536
+    if port > 65535 { return .None }
+    if port == 443 { .Some("") } else { .Some(":$port") }
+}
+
+priv fn policy(raw: str) -> Option<Policy> {
+    let text = raw.trim()
+    if !lower(text).starts_with("https://") { return .None }
+    let end = if text.ends_with("/") { text.len() - 1 } else { text.len() }
+    if end <= 8 { return .None }
+    let address = text[8..end].clone()
+    let parsed = authority(address)?
+    let host = parsed.host
+    if host.len() > 193 || (try std.sys.IpAddr.parse(host)).is_ok() { return .None }
+    for label in host.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return .None }
+        for i in 0..label.len() {
+            if !std.text.is_ascii_alnum(label.byte(i)) && label.byte(i) != 45 { return .None }
+        }
+    }
+    let port = port_suffix(parsed.port)?
+    let base = "https://$host$port"
+    .Some(Policy { base, host, port })
+}
+
+priv fn forward_label(label: str) -> Option<ForwardLabel> {
+    if label.len() != 59 || !label.starts_with("f-") || label.byte(26) != 45 { return .None }
+    let owner = label[2..26].clone()
+    let hex = label[27..59].clone()
+    if !std.enc.is_lower_hex(owner) || !std.enc.is_lower_hex(hex) { return .None }
+    .Some(ForwardLabel { owner, hex })
+}
+
+priv fn forward_host(raw: str, zone: Option<Policy>) -> bool {
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != 46 && c != 45 && c != 58 { return false }
+    }
+    let .Some(addr) = authority(raw) else { return false }
+    if forward_label(before(addr.host, ".")).is_some() { return true }
+    let .Some(policy) = zone else { return false }
+    let n = addr.host.len()
+    let trimmed = if addr.host.ends_with(".") { addr.host[0..n - 1].clone() } else { addr.host.clone() }
+    trimmed == policy.host || trimmed.ends_with(".${policy.host}")
+}
+
+priv fn resolve_forward(raw: str, zone: Policy) -> Option<ForwardLabel> {
+    let addr = authority(raw)?
+    let suffix = ".${zone.host}"
+    if port_suffix(addr.port)? != zone.port || !addr.host.ends_with(suffix) { return .None }
+    forward_label(addr.host[0..addr.host.len() - suffix.len()])
+}
+
+priv fn forward_context(label: ForwardLabel, zone: Policy) -> Forward {
+    let h = label.hex
+    let id = "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+    let origin = "https://f-${label.owner}-$h.${zone.host}${zone.port}"
+    Forward { id, origin }
+}
+
+priv fn origin_secret(s: str) -> Option<Vec<u8>> {
+    if s.len() != 43 { return .None }
+    let key = std.enc.base64_decode_vec(s, .UrlNoPad) catch { std.Malformed { .. } => return .None }
+    if key.len() != 32 || std.enc.base64_str(key, .UrlNoPad) != s { return .None }
+    .Some(key)
+}
+
+priv fn owner(key: [u8], server: str) -> Option<str> needs { oscrypto.Native } {
+    if server.is_empty() { return .None }
+    let message = "poracode-forward-origin-v1\0$server"
+    let hash = oscrypto.hmac(key, message)?
+    .Some(std.enc.hex_str(hash[0..12]))
+}
+
+priv fn uuid() -> Option<str> needs { oscrypto.Native } {
+    let bytes = oscrypto.random(16)?
+    bytes[6] = (bytes[6] & 15) | 64
+    bytes[8] = (bytes[8] & 63) | 128
+    let hex = std.enc.hex_str(bytes)
+    .Some("${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}")
+}
+
+// An opaque visitor key partitions local admission counters. Only the peer
+// address is included. Forwarded headers must not influence the partition.
+priv fn visitor_key(salt: [u8], peer: str) -> str {
+    let name = if peer.starts_with("::ffff:") { peer[7..peer.len()].clone() }
+        else if peer.is_empty() { "unknown" } else { peer.clone() }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(salt)
+    bytes.push_byte(0)
+    bytes.push_str(name)
+    let out = ""
+    for seed in [0xcbf29ce484222325u64, 0x84222325cbf29ce4u64] {
+        let hash = seed
+        for b in bytes.view_of() { hash = (hash ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+        std.text.push_hex_u64(mut out, hash, 16)
+    }
+    out
+}

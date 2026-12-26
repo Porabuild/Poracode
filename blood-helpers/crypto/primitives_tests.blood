@@ -1,0 +1,23 @@
+namespace oscrypto
+
+test "RFC 6455 websocket accept and SHA-256" {
+    provide { Native } {
+        assert ws_accept("dGhlIHNhbXBsZSBub25jZQ==") == .Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+        let hash = sha256("abc") ?? []
+        assert std.enc.hex_str(hash) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+}
+
+test "RFC 4231 HMAC case one and fail closed on missing key" {
+    provide { Native } {
+        let key = Vec.filled<u8>(20, 11)
+        let digest = hmac(key, "Hi There") ?? []
+        assert std.enc.hex_str(digest) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        assert hmac("", "Hi There").is_none()
+        assert same(digest, digest)
+        assert !same(digest, key)
+        assert !same("abcd", "xbcd")
+        assert !same("abcd", "abcx")
+        assert random(32) != random(32)
+    }
+}

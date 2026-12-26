@@ -1,0 +1,28 @@
+namespace relay_server
+
+test "a validated websocket prefix can only address available bytes" (seed: u64, mut t: std.Tape) {
+    let data: Vec<u8> = []
+    let n = t.pick(64)
+    for i in 0..n { data.push(t.pick(256).to_u8()) }
+    let parsed = frame_header(data, seed % FRAME_LIMIT)
+    assert data.len() == n
+    if parsed is .Data(meta) {
+        assert meta.at >= 6
+        assert meta.at + meta.size <= n
+        assert meta.size <= FRAME_LIMIT
+    }
+    if envelope_id(data) is .Some(id) {
+        assert id.len() > 0 && id.len() <= 128 && id.len() + 3 <= n
+    }
+}
+
+test "escaped segments roundtrip independently of routing delimiters" (seed: u64, mut t: std.Tape) {
+    let segments = ["🐈", "?", "/", "%", "abc", "+", "&=", ":", "..", "\u{80}"]
+    let raw = "$seed"
+    let n = t.pick(40)
+    for i in 0..n { raw.push(segments[t.pick(segments.len())]) }
+    let encoded = percent_encode(raw)
+    assert percent_decode(encoded) == .Some(raw)
+    assert !encoded.contains("/")
+    assert !encoded.contains("?")
+}

@@ -1,0 +1,160 @@
+namespace relay_server
+
+priv struct Chunked {
+    body: std.bytes.Bytes = std.bytes.Bytes.new(),
+    bytes_left: u64 = 0,
+    trailers: bool = false,
+    terminator: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum BodyStatus { Ready, Need, Invalid, Large }
+
+priv fn read_chunks(mut state: Chunked, mut buffer: std.bytes.Bytes) -> BodyStatus {
+    let pos: u64 = 0
+    while pos < buffer.len() {
+        if state.bytes_left != 0 {
+            let count = std.num.min(state.bytes_left, buffer.len() - pos)
+            state.body.push_bytes(buffer.view_range(pos, pos + count))
+            pos += count
+            state.bytes_left -= count
+            if state.bytes_left == 0 { state.terminator = true }
+            continue
+        }
+        if state.terminator {
+            if buffer.len() - pos < 2 { break }
+            let bytes = buffer.view_of()
+            if bytes[pos] != 13 || bytes[pos + 1] != 10 { return .Invalid }
+            pos += 2
+            state.terminator = false
+            continue
+        }
+        let end = std.bytes.find_byte(buffer, pos, buffer.len(), 10)
+        if end - pos > 1024 { return .Invalid }
+        if end == buffer.len() { break }
+        let stop = if end > pos && buffer.view_of()[end - 1] == 13 { end - 1 } else { end }
+        let line = std.text.from_utf8_slice(buffer.view_range(pos, stop)) catch { std.Malformed { .. } => return .Invalid }
+        pos = end + 1
+        if state.trailers {
+            if line.is_empty() { return .Ready }
+            continue
+        }
+        let size = std.num.parse_u64_radix(before(line, ";").trim(), 16) catch {
+            std.Malformed { .. } | std.Overflow { .. } => return .Invalid
+        }
+        if size > MAX_BODY - state.body.len() { return .Large }
+        if size == 0 { state.trailers = true }
+        state.bytes_left = size
+    }
+    buffer.consume(pos)
+    .Need
+}
+
+priv fn send_request(mut hub: Hub, mut p: Peer, req: Request, body: [u8], socket: bool) needs { oscrypto.Native } {
+    if socket && peer_count(hub, p.client, true) >= 32 {
+        close_ws(mut p, 1013, "relay admission limit")
+        return
+    }
+    if !socket && (hub.pending.len() >= 256 || peer_count(hub, p.client, false) >= 16) {
+        reply(mut p, 429, "relay admission limit")
+        return
+    }
+    let .Some(id) = uuid() else {
+        if socket { close_ws(mut p, 1012, "server offline") } else { reply(mut p, 502, "relay error") }
+        return
+    }
+    let frame = request_frame(id, p.client, p.route, req, body, socket)
+    if !socket && frame.len() > FRAME_LIMIT { reply(mut p, 413, "request too large for the relay link"); return }
+    let host = take_peer(mut hub, p.owner_fd)
+    let accepted = host.mode == .Host && host.route.server == p.route.server && queue(mut host, 1, frame, false)
+    put_peer(mut hub, move host)
+    if !accepted {
+        if socket { close_ws(mut p, 1012, "server offline") } else { reply(mut p, 502, "server offline") }
+        return
+    }
+    p.id = id.clone()
+    if socket {
+        hub.channels.insert(id, p.fd)
+        p.mode = .Visitor
+        p.ping = hub.now + 30000
+        p.last_pong = hub.now
+    } else {
+        hub.pending.insert(id, p.fd)
+        p.mode = .Pending
+        let long = p.route.forward.is_none() && removal(req.method, p.route.target, body)
+        p.deadline = hub.now + (if long { std.num.max(300000, hub.request_ms) } else { hub.request_ms })
+    }
+}
+
+priv fn accept_head(mut hub: Hub, mut p: Peer, move request: Request) needs { oscrypto.Native } {
+    let path = before(request.target, "?")
+    let socket = upgrade(request)
+    let forward = forward_host(request.headers.lookup("host") ?? "", hub.zone)
+    let response = ""
+    if socket {
+        if request.version != "HTTP/1.1" { reply(mut p, 400, "websocket requires HTTP/1.1"); return }
+        let key = request.headers.lookup("sec-websocket-key") ?? ""
+        let .Some(accepted) = handshake(key) else { reply(mut p, 400, "bad websocket handshake"); return }
+        if request.headers.lookup("sec-websocket-version") != .Some("13") {
+            reply(mut p, 426, "upgrade required")
+            return
+        }
+        response = accepted
+        if path == "/host" && !forward {
+            p.output.push_str(response)
+            p.mode = .Register
+            p.deadline = hub.now + 10000
+            p.ping = hub.now + 30000
+            p.last_pong = hub.now
+            return
+        }
+    } else if path == "/healthz" && !forward { reply(mut p, 200, "ok"); return }
+    let .Some(route) = route_for(hub, request) else { reply(mut p, 404, "not found"); return }
+    let .Some(fd) = hub.hosts.get_cloned_str(route.server) else { reply(mut p, 502, "server offline"); return }
+    p.route = route
+    p.owner_fd = fd
+    if socket {
+        if p.route.forward is .Some(ctx) && request.headers.lookup("origin") is .Some(origin) && origin != ctx.origin {
+            reply(mut p, 403, "forbidden origin")
+            return
+        }
+        p.output.push_str(response)
+        send_request(mut hub, mut p, request, "", true)
+        return
+    }
+    if request.expect { p.output.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
+    if request.length > MAX_BODY { reply(mut p, 413, "request too large"); return }
+    p.header = .Some(move request)
+    p.mode = .Body
+}
+
+priv fn process_http(mut hub: Hub, mut p: Peer) needs { oscrypto.Native } {
+    if p.mode == .Head {
+        let end = std.bytes.find(p.input, 0, p.input.len(), "\r\n\r\n")
+        if end == p.input.len() {
+            if end > MAX_HEAD { reply(mut p, 431, "request head too large") }
+            return
+        }
+        let .Some(req) = parse_head(p.input.view_range(0, end)) else {
+            reply(mut p, 400, "bad request")
+            return
+        }
+        p.input.consume(end + 4)
+        accept_head(mut hub, mut p, move req)
+    }
+    if p.mode != .Body { return }
+    let .Some(req) = std.mem.replace(mut p.header, .None) else { p.mode = .Dead; return }
+    let status = if req.chunked { read_chunks(mut p.chunk, mut p.input) }
+        else if p.input.len() >= req.length { BodyStatus.Ready } else { BodyStatus.Need }
+    match status {
+        .Need => { p.header = .Some(req) },
+        .Large => reply(mut p, 413, "request too large"),
+        .Invalid => reply(mut p, 400, "bad request"),
+        .Ready => {
+            let body = if req.chunked { std.mem.replace(mut p.chunk.body, std.bytes.Bytes.new()) }
+                else { std.mem.replace(mut p.input, std.bytes.Bytes.new()) }
+            if !req.chunked { body.truncate(req.length) }
+            send_request(mut hub, mut p, req, body, false)
+        }
+    }
+}

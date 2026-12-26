@@ -59,7 +59,7 @@ def build_sample(helper, side):
         else:
             cwd = ROOT
             env.update(BLOOD_DB=str(scratch / "database"), BLOOD_CACHE_DIR=str(scratch / "cache"))
-            build = ["blood", "build", ENTRIES[helper], "-o", str(scratch / "bin")]
+            build = ["blood", "build", "--symbols", ENTRIES[helper], "-o", str(scratch / "bin")]
             check = ["blood", "check", helper]
         def run(cmd):
             sp.run(cmd, check=True, cwd=cwd, env=env, stdout=sp.DEVNULL)
@@ -74,12 +74,14 @@ def measure(helper, count, builds):
     samples = {"rust": [], "blood": []}
     binaries = {"rust": executable(RUST, helper), "blood": executable(BIN, helper)}
     with sandbox("bench") as (root, env):
+        symbols = root / "blood-symbols"
+        sp.run(["blood", "build", "--symbols", ENTRIES[helper], "-o", symbols], cwd=ROOT, check=True)
         for run in range(count):
             order = ("blood", "rust") if run % 2 else ("rust", "blood")
             for side in order:
                 binary = binaries[side]
                 startup, rss = launch(binary, env)
-                raw, stripped = sizes(binary, root)
+                raw, stripped = sizes(binary if side == "rust" else symbols, root)
                 metric, rate = hot(binary, root, env)
                 samples[side].append(dict(unstripped_bytes=raw, stripped_bytes=stripped,
                                           hello_ms=startup, hello_peak_bytes=rss, **{metric: rate}))

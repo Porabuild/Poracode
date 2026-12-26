@@ -1,0 +1,149 @@
+namespace relay_server
+
+// A single owner serializes host replacement, deadlines and channel
+// admission. No socket operation may block another client's progress.
+priv fn wake_at(p: Peer) -> u64 {
+    let next = match p.mode {
+        .Head | .Body | .Pending | .Stream | .Ending | .Register => p.deadline,
+        .Host | .Visitor => std.num.min(p.ping, p.last_pong + 60001),
+        .Flush => std.u64.MAX,
+        .Dead => 0
+    }
+    if queued(p) > 0 && p.blocked != 0 { std.num.min(next, p.blocked) } else { next }
+}
+
+priv fn timeout(mut hub: Hub, mut p: Peer) {
+    if p.blocked != 0 && hub.now >= p.blocked {
+        retire(mut hub, mut p)
+        p.mode = .Dead
+        return
+    }
+    match p.mode {
+        .Head | .Body => { if hub.now >= p.deadline { reply(mut p, 400, "bad request") } },
+        .Pending | .Stream | .Ending => {
+            if hub.now >= p.deadline {
+                retire(mut hub, mut p)
+                abort_http(mut p, "Relay request timed out.")
+            }
+        },
+        .Register => { if hub.now >= p.deadline { close_ws(mut p, 1008, "host must register first") } },
+        .Host | .Visitor => {
+            if hub.now.saturating_sub(p.last_pong) > 60000 {
+                retire(mut hub, mut p)
+                close_ws(mut p, 1001, "heartbeat timeout")
+            } else if hub.now >= p.ping {
+                let _ = queue(mut p, 9, "", true)
+                p.ping = hub.now + 30000
+            }
+        },
+        _ => {}
+    }
+}
+
+priv fn accept_connections(mut hub: Hub, listener: i64) needs { Sockets } {
+    for i in 0..64 {
+        let name = [0u8; 128]
+        let fd = Sockets.accept(listener, mut name)
+        if fd < 0 { break }
+        let client = visitor_key(hub.salt, name_of(name))
+        let peer = Peer { fd, client, deadline: hub.now + 60000 }
+        hub.peers.insert(fd, peer)
+    }
+}
+
+priv fn read_input(mut hub: Hub, mut p: Peer, mut scratch: [u8]) needs { Sockets, oscrypto.Native } {
+    let n = if p.mode == .Head {
+        Sockets.receive(p.fd, mut scratch[0..4096])
+    } else { Sockets.receive(p.fd, mut scratch) }
+    if n == -2 { return }
+    if n <= 0 {
+        if p.mode == .Body || (p.mode == .Head && !p.input.is_empty()) {
+            reply(mut p, 400, "bad request")
+        } else {
+            retire(mut hub, mut p)
+            p.mode = .Dead
+        }
+        return
+    }
+    if p.mode == .Head || p.mode == .Body {
+        p.deadline = hub.now + 60000
+        p.input.push_bytes(scratch[0..n.to_u64()])
+        process_http(mut hub, mut p)
+    } else if p.mode == .Host || p.mode == .Visitor || p.mode == .Register {
+        p.input.push_bytes(scratch[0..n.to_u64()])
+    }
+    if p.mode == .Host || p.mode == .Visitor || p.mode == .Register {
+        process_websocket(mut hub, mut p)
+    }
+}
+
+priv fn flush(mut hub: Hub, mut p: Peer) needs { Sockets } {
+    if queued(p) > 0 {
+        let stop = if p.split > p.sent { p.split } else { p.output.len() }
+        let count = Sockets.send(p.fd, p.output.view_range(p.sent, stop))
+        if count == -2 {
+            if p.blocked == 0 { p.blocked = hub.now + 30000 }
+            return
+        }
+        if count <= 0 {
+            retire(mut hub, mut p)
+            p.mode = .Dead
+            return
+        }
+        p.sent += count.to_u64()
+        if p.split != 0 && p.sent == p.split && p.sent < p.output.len() {
+            p.split = 0
+            let body = Sockets.send(p.fd, p.output.view_range(p.sent, p.output.len()))
+            if body > 0 { p.sent += body.to_u64() }
+            else if body != -2 { retire(mut hub, mut p); p.mode = .Dead; return }
+        }
+        if queued(p) > 0 {
+            if p.blocked == 0 { p.blocked = hub.now + 30000 }
+            return
+        }
+        if p.output.len() > 1048576 { p.output = std.bytes.Bytes.new() }
+        else { p.output.clear() }
+        p.sent = 0
+        p.forced = 0
+        p.charges.clear()
+        p.blocked = 0
+    }
+    if p.mode == .Ending { retire(mut hub, mut p); p.mode = .Dead }
+    if p.mode == .Flush { p.mode = .Dead }
+}
+
+priv fn dispatch_loop(mut hub: Hub, listener: i64) needs { Sockets, oscrypto.Native, std.sys.Clock } {
+    let events: Vec<Watch> = []
+    let scratch = Vec.filled<u8>(65536, 0)
+    loop {
+        events.clear()
+        events.push(Watch { fd: listener, interests: 1 })
+        let wake = std.u64.MAX
+        for p in hub.peers.values_view() {
+            let interest: i32 = if p.mode == .Flush || p.mode == .Dead { 0 } else { 1 }
+            if queued(p) != 0 { interest = interest | 2 }
+            events.push(Watch { fd: p.fd, interests: interest })
+            wake = std.num.min(wake, wake_at(p))
+        }
+        let now = std.sys.Clock.now() / 1000000
+        let wait: i32 = if wake == std.u64.MAX { -1 } else { std.num.min(wake.saturating_sub(now), 60000).to_i32() }
+        let count = events.len()
+        if Sockets.wait(mut events.slice_mut(0, count), wait) < 0 { break }
+        hub.now = std.sys.Clock.now() / 1000000
+        if events[0].ready & 1 != 0 { accept_connections(mut hub, listener) }
+        for i in 1..count {
+            let event = events[i]
+            let .Some(ref_peer) = hub.peers.get_view(event.fd) else { continue }
+            if event.ready == 0 && wake_at(ref_peer) > hub.now && queued(ref_peer) == 0 && ref_peer.mode != .Flush { continue }
+            let peer = take_peer(mut hub, event.fd)
+            if wake_at(peer) <= hub.now { timeout(mut hub, mut peer) }
+            if event.ready & 5 != 0 && peer.mode != .Flush && peer.mode != .Dead {
+                read_input(mut hub, mut peer, mut scratch.items.slice_mut(0, 65536))
+            }
+            if peer.mode != .Dead { flush(mut hub, mut peer) }
+            if peer.mode == .Dead { Sockets.close(peer.fd) }
+            else { put_peer(mut hub, move peer) }
+        }
+    }
+    for p in hub.peers.values_view() { Sockets.close(p.fd) }
+}

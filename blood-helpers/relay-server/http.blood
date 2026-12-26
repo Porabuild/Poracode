@@ -1,0 +1,206 @@
+namespace relay_server
+
+priv const MAX_HEAD: u64 = 65536
+priv const MAX_BODY: u64 = 67108864
+
+priv struct Request {
+    method: str,
+    target: str,
+    version: str,
+    headers: Map<str, str>,
+    length: u64,
+    chunked: bool,
+    expect: bool
+}
+
+priv fn header_token(name: str) -> bool {
+    if name.is_empty() { return false }
+    let symbols = "!#$%&'*+-.^_\u{60}|~"
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_alnum(c) && std.bytes.find_byte_opt(symbols, c).is_none() { return false }
+    }
+    true
+}
+
+priv fn has_token(value: str, token: str) -> bool {
+    for s in value.split(",") {
+        if std.text.eq_ignore_ascii_case(s.trim(), token) { return true }
+    }
+    false
+}
+
+priv fn parse_head(bytes: [u8]) -> Option<Request> {
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .None }
+    let lines = text.split("\r\n")
+    if lines.is_empty() { return .None }
+    let parts = lines[0].split(" ")
+    if parts.len() != 3 || !header_token(parts[0]) || !parts[1].starts_with("/") ||
+        (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0") { return .None }
+    let headers: Map<str, str> = Map.new()
+    let content_length: Option<u64> = .None
+    let chunked = false
+    let expect = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        if line.starts_with(" ") || line.starts_with("\t") { return .None }
+        let pos = line.find(":") catch { NotFound { .. } => return .None }
+        let name = lower(line[0..pos].trim())
+        if !header_token(name) { return .None }
+        let value = line[pos + 1..line.len()].trim()
+        if name == "content-length" {
+            let n = std.num.parse_u64(value) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+            if content_length is .Some(old) && old != n { return .None }
+            content_length = .Some(n)
+        } else if name == "transfer-encoding" {
+            chunked = has_token(value, "chunked")
+        } else if name == "expect" { expect = lower(value) == "100-continue" }
+        if headers.lookup(name) is .Some(previous) {
+            let join = if name == "cookie" { "; " } else { ", " }
+            headers.insert(name, "$previous$join$value")
+        } else { headers.insert(name, value) }
+    }
+    if content_length.is_some() && chunked { return .None }
+    .Some(Request {
+        method: parts[0].clone(), target: parts[1].clone(), version: parts[2].clone(),
+        headers, length: content_length ?? 0, chunked, expect
+    })
+}
+
+priv fn strip_cookie(raw: str) -> Option<str> {
+    let kept: Vec<str> = []
+    for piece in raw.split(";") {
+        let item = piece.trim()
+        if !item.is_empty() && before(item, "=") != "lc_relay" { kept.push(item) }
+    }
+    if kept.is_empty() { .None } else { .Some(std.text.join(kept, "; ")) }
+}
+
+priv fn percent_encode(s: str) -> str {
+    let result = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_alnum(b) || b == 45 || b == 95 || b == 46 || b == 126 {
+            result.push_byte(b)
+        } else {
+            result.push_byte(37)
+            result.push_hex(b.to_u64(), 2, .Upper)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move result)
+}
+
+priv fn percent_decode(s: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != 37 {
+            out.push_byte(s.byte(i))
+            i += 1
+        } else {
+            if i + 2 >= s.len() { return .None }
+            let hi = std.enc.hex_nibble(s.byte(i + 1))?
+            let lo = std.enc.hex_nibble(s.byte(i + 2))?
+            out.push_byte((hi << 4) | lo)
+            i += 3
+        }
+    }
+    let text = std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => return .None }
+    .Some(text)
+}
+
+priv struct Route { server: str, target: str, forward: Option<Forward> = .None }
+
+priv fn visitor_path(target: str) -> Option<Route> {
+    if !target.starts_with("/s/") { return .None }
+    let slash = target.find_from("/", 3) ?? target.len()
+    let query = target.find_from("?", 3) ?? target.len()
+    let end = std.num.min(slash, query)
+    if end == 3 { return .None }
+    let server = percent_decode(target[3..end])?
+    let suffix = target[end..target.len()].clone()
+    let url = if slash < query { suffix } else { "/$suffix" }
+    .Some(Route { server, target: url })
+}
+
+priv fn reason(code: u64) -> str {
+    match code {
+        100 => "Continue", 200 => "OK", 201 => "Created", 202 => "Accepted",
+        204 => "No Content", 206 => "Partial Content", 301 => "Moved Permanently",
+        302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect",
+        308 => "Permanent Redirect", 400 => "Bad Request", 401 => "Unauthorized",
+        403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 409 => "Conflict",
+        413 => "Payload Too Large", 422 => "Unprocessable Entity", 429 => "Too Many Requests",
+        500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway",
+        503 => "Service Unavailable", 504 => "Gateway Timeout", _ => ""
+    }
+}
+
+priv fn simple_response(code: u64, text: str) -> str {
+    "HTTP/1.1 $code ${reason(code)}\r\ncontent-type: text/plain\r\ncontent-length: ${text.len()}\r\nconnection: close\r\n\r\n$text"
+}
+
+priv fn hop(name: str) -> bool {
+    match lower(name) {
+        "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" |
+        "upgrade" | "te" | "trailer" | "content-length" => true,
+        _ => false
+    }
+}
+
+priv fn clean_header(text: str) -> bool {
+    !text.contains("\r") && !text.contains("\n") && !text.contains("\0")
+}
+
+priv fn response_head(obj: std.json.DocNode, length: Option<u64>) -> Option<str> {
+    let status = obj.get("status")?.as_u64()?
+    if status < 100 || status > 599 { return .None }
+    let raw = obj.get("headers")?
+    if !raw.is_object() { return .None }
+    let headers: Map<str, str> = Map.new()
+    let it = raw.fields()
+    while it.next(raw) is .Some(entry) {
+        let key = entry.key_str()
+        let text = entry.value.as_str()?
+        if !header_token(key) || !clean_header(text) { return .None }
+        if !hop(key) { headers.insert(key, text) }
+    }
+    let out = "HTTP/1.1 $status ${reason(status)}\r\n"
+    let keys = headers.keys()
+    keys.sort()
+    for key in keys {
+        out.push("$key: ${headers.lookup(key) ?? ""}\r\n")
+    }
+    if obj.get("setCookies") is .Some(cookies) {
+        if !cookies.is_array() { return .None }
+        let items = cookies.elems()
+        while items.next(cookies) is .Some(cookie) {
+            let value = cookie.as_str()?
+            if !clean_header(value) { return .None }
+            out.push("set-cookie: $value\r\n")
+        }
+    }
+    if length is .Some(size) { out.push("content-length: $size\r\n") }
+    else { out.push("transfer-encoding: chunked\r\n") }
+    out.push("connection: close\r\n\r\n")
+    .Some(out)
+}
+
+priv fn removal(method: str, target: str, body: [u8]) -> bool {
+    if method != "POST" || body.len() > 1048576 { return false }
+    let path = before(target, "?")
+    if path.starts_with("/api/environments/") {
+        let suffix = path.find_from("/proxy", 18) ?? path.len()
+        if suffix == path.len() || path[18..suffix].contains("/") { return false }
+        let next = path[suffix + 6..path.len()].clone()
+        path = next
+    }
+    if !path.starts_with("/api/threads/") || !path.ends_with("/command") || path.len() <= 21 ||
+        path[13..path.len() - 8].contains("/") { return false }
+    let obj = wire.parse(body) catch { std.json.Bad { .. } => return false }
+    match wire.string(obj, "kind") {
+        "archive" | "delete" | "delete-worktree-group" | "remove-threads" => true,
+        _ => false
+    }
+}

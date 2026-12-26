@@ -40,6 +40,8 @@ def sources(helper, rust=False):
     sha = hashlib.sha256()
     base = NATIVE if rust else ROOT
     folders = [helper, "crates"] if rust else [helper, "common"]
+    if not rust and helper in ("relay-server", "execd", "mcp-relay"):
+        folders.append("crypto")
     paths = [base / f for f in (["Cargo.lock", "Cargo.toml"] if rust else ["package.lock", "workspace.blood"])]
     for folder in folders:
         paths.extend(p for p in (base / folder).rglob("*")
@@ -51,6 +53,9 @@ def sources(helper, rust=False):
         paths.append(base / "fuzz" / (helper + ".blood"))
         if helper != "credstore":
             paths.append(base / "scripts/rpc.py")
+        if helper == "relay-server":
+            paths.extend(base / "scripts" / name for name in
+                         ("ws.py", "relay_deadlines.py", "fixtures/relay_deadlines.rs", "fixtures/relay_deadlines.blood"))
     for p in sorted(paths, key=lambda path: path.relative_to(base).as_posix().encode()):
         sha.update(p.relative_to(base).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
     return sha.hexdigest()

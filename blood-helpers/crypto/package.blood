@@ -1,0 +1,11 @@
+Package {
+    name: "oscrypto"
+    caps: []
+    ffi: Ffi {
+        symbols: ["pc_random", "pc_digest", "pc_equal"]
+        common: Link { c_sources: ["platform.c"] }
+        macos: Link { frameworks: ["Security"] }
+        linux: Link { libs: ["crypto"] }
+        windows: Link { libs: ["bcrypt"] }
+    }
+}

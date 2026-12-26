@@ -1,0 +1,71 @@
+namespace relay_server
+
+priv const USAGE: str = "usage: poracode-relay --hello | --serve --host <ip> --port <port> [--forward-base-url <url>]"
+
+priv struct Config {
+    host: str,
+    port: u16,
+    public_url: Option<str>,
+    forward_url: Option<str>,
+    request_ms: u64 = 60000,
+    binding_ms: u64 = 86400000
+}
+
+priv struct StartupError { message: str }
+
+priv fn setting(key: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(key)?.trim()
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+priv fn parse_port(s: str) -> Option<u16> {
+    let text = s.trim()
+    let n = std.num.parse_u64(text) ?? 65536
+    if n > 65535 { .None } else { .Some(n.to_u16()) }
+}
+
+priv fn config(args: Vec<str>) -> Config needs { std.sys.Env } fails { StartupError } {
+    let cfg = Config {
+        host: setting("PORACODE_RELAY_HOST") ?? "0.0.0.0",
+        port: parse_port(setting("PORACODE_RELAY_PORT") ?? "") ?? 38990,
+        public_url: setting("PORACODE_RELAY_PUBLIC_BASE_URL"),
+        forward_url: setting("PORACODE_RELAY_FORWARD_BASE_URL")
+    }
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        if arg != "--host" && arg != "--port" && arg != "--forward-base-url" {
+            fail StartupError { message: "unknown argument: $arg" }
+        }
+        if i + 1 == args.len() || (arg != "--port" && args[i + 1].starts_with("--")) {
+            fail StartupError { message: "$arg requires a value" }
+        }
+        let value = args[i + 1]
+        if arg == "--host" { cfg.host = value.clone() }
+        else if arg == "--port" {
+            let .Some(p) = parse_port(value) else { fail StartupError { message: "invalid port: $value" } }
+            cfg.port = p
+        } else { cfg.forward_url = .Some(value.clone()) }
+        i += 2
+    }
+    cfg
+}
+
+priv fn run() -> u8 needs { Sockets, oscrypto.Native, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    let args = std.os.args()
+    if args.contains("--hello") {
+        return wire.emit("{\"helper\":\"poracode-relay\",\"helperVersion\":\"0.1.0\",\"protocolVersion\":3,\"platform\":\"${wire.platform()}\",\"arch\":\"${wire.arch()}\"}")
+    }
+    if args.is_empty() || args[0] != "--serve" {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    try {
+        let cfg = config(args)?
+        serve(cfg)?
+        0
+    } catch { StartupError { message } => {
+        std.sys.Stdio.eprintln("[poracode-relay] $message")
+        1
+    } }
+}

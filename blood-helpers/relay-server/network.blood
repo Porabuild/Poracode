@@ -1,0 +1,56 @@
+namespace relay_server
+
+@repr(C)
+@derive(Copy)
+pub struct Watch { pub fd: i64, pub interests: i32, pub ready: i32 = 0 }
+
+pub extern service Sockets {
+    fn listen(host: [u8], port: u16, mut name: [u8], @ptr mut actual: [u16]) -> i64 = "pc_listen"
+    fn accept(listener: i64, mut name: [u8]) -> i64 = "pc_accept"
+    fn close(fd: i64) = "pc_close"
+    fn wait(mut watches: [Watch], timeout_ms: i32) -> i32 = "pc_wait"
+    fn receive(fd: i64, mut buf: [u8]) -> i64 = "pc_recv"
+    fn send(fd: i64, buf: [u8]) -> i64 = "pc_send"
+}
+
+priv fn name_of(bytes: [u8]) -> str {
+    let n = std.bytes.find_byte(bytes, 0, bytes.len(), 0)
+    std.text.from_utf8_lossy(bytes[0..n])
+}
+
+priv fn startup(cfg: Config, text: str) -> StartupError {
+    StartupError { message: "failed to bind ${cfg.host}:${cfg.port}: $text" }
+}
+
+priv fn serve(cfg: Config) needs { Sockets, oscrypto.Native, std.sys.Stdio, std.sys.Clock, std.sys.Random }
+    fails { StartupError } {
+    let actual = [0u16]
+    let name = [0u8; 512]
+    let listener = Sockets.listen(cfg.host, cfg.port, mut name, mut actual)
+    let address = name_of(name)
+    if listener < 0 { fail startup(cfg, address) }
+    defer Sockets.close(listener)
+    let port = actual[0]
+    let base = "http://127.0.0.1:$port"
+    if cfg.public_url is .Some(raw) {
+        let .Some(url) = public_base(raw) else { fail startup(cfg, "PORACODE_RELAY_PUBLIC_BASE_URL must be an absolute http(s) URL.") }
+        base = url
+    }
+    let zone: Option<Policy> = .None
+    if cfg.forward_url is .Some(raw) {
+        let .Some(parsed) = policy(raw) else { fail startup(cfg, "Forward base URL must be an HTTPS DNS origin without a path or credentials.") }
+        zone = .Some(parsed)
+        if (try base.find("://")) is .Ok(pos) && forward_host(before(base[pos + 3..base.len()], "/"), zone) {
+            fail startup(cfg, "Relay API origin must be outside the forward hostname namespace.")
+        }
+    }
+    let .Some(salt) = oscrypto.random(32) else { fail startup(cfg, "OS randomness unavailable") }
+    let hosts = std.SecureMap.new<str, i64>() catch { std.sys.IoError { .. } => fail startup(cfg, "OS randomness unavailable") }
+    let bindings = std.SecureMap.new<str, Binding>() catch { std.sys.IoError { .. } => fail startup(cfg, "OS randomness unavailable") }
+    let now = std.sys.Clock.now() / 1000000
+    let hub = Hub { base, zone, now, swept: now, salt, hosts, bindings,
+        request_ms: cfg.request_ms, binding_ms: cfg.binding_ms }
+    let ready = "{\"event\":\"ready\",\"address\":${std.json.encode(address)},\"port\":$port,\"url\":${std.json.encode(hub.base)}}"
+    if wire.emit(ready) != 0 { fail StartupError { message: "ready write failed" } }
+    dispatch_loop(mut hub, listener)
+}

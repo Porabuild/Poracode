@@ -1,0 +1,14 @@
+namespace relay_server
+
+// A separate test entry, compiled against the same socket loop and protocol.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    provide { Sockets, oscrypto.Native } {
+        let ttl: u64 = if std.sys.Env.var("FIXTURE_BIND_FOREVER").is_some() { 0 } else { 200 }
+        let cfg = Config { host: "127.0.0.1", port: 0, public_url: .None, forward_url: .None,
+            request_ms: 650, binding_ms: ttl }
+        try {
+            serve(cfg)?
+            0
+        } catch { StartupError { message } => { std.sys.Stdio.eprintln(message); 1 } }
+    }
+}

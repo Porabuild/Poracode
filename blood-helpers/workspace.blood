@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.23"
-    members: ["common", "credstore", "usage-scanner"]
+    members: ["common", "credstore", "usage-scanner", "crypto", "relay-server"]
 }

@@ -1,0 +1,144 @@
+namespace relay_server
+
+priv const FRAME_LIMIT: u64 = (MAX_BODY * 4 + 2) / 3 + 1048576
+priv const BINARY_LIMIT: u64 = FRAME_LIMIT - 131
+priv const OVERSIZE: str = "payload too large"
+
+priv fn base64(text: str) -> Option<Vec<u8>> {
+    if text.len() % 4 != 0 { return .None }
+    let bytes = std.enc.base64_decode_vec(text, .Standard) catch { std.Malformed { .. } => return .None }
+    .Some(bytes)
+}
+
+priv fn upgrade(req: Request) -> bool {
+    lower(req.headers.lookup("upgrade") ?? "") == "websocket" &&
+        has_token(req.headers.lookup("connection") ?? "", "upgrade")
+}
+
+priv fn handshake(key: str) -> Option<str> needs { oscrypto.Native } {
+    if base64(key)?.len() != 16 { return .None }
+    let accepted = oscrypto.ws_accept(key)?
+    .Some("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accepted\r\n\r\n")
+}
+
+@derive(Copy)
+priv struct Frame { opcode: u8, complete: bool, at: u64, size: u64 }
+
+@derive(Copy)
+priv enum Parsed { More, Error(u16), Data(Frame) }
+
+@budget(max_heap_allocs: 0)
+priv fn frame_header(input: [u8], fragmented: u64) -> Parsed {
+    if input.len() < 2 { return .More }
+    let opcode = input[0] & 15
+    let final_bit = input[0] & 128 != 0
+    if input[0] & 112 != 0 || (opcode > 2 && opcode < 8) || opcode > 10 { return .Error(1002) }
+    let size = (input[1] & 127).to_u64()
+    let pos: u64 = 2
+    if size == 126 {
+        if input.len() < 4 { return .More }
+        size = std.bytes.load_u16_be(input, 2).to_u64()
+        pos = 4
+    } else if size == 127 {
+        if input.len() < 10 { return .More }
+        size = std.bytes.load_u64_be(input, 2)
+        pos = 10
+    }
+    if (opcode >= 8 && (!final_bit || size > 125)) || input[1] & 128 == 0 { return .Error(1002) }
+    if input.len() < pos + 4 { return .More }
+    if size > FRAME_LIMIT.saturating_sub(fragmented) { return .Error(1009) }
+    if input.len() < pos + 4 + size { return .More }
+    .Data(Frame { opcode, complete: final_bit, at: pos + 4, size })
+}
+
+priv fn append_frame(mut out: std.bytes.Bytes, opcode: u8, payload: [u8]) {
+    out.push_byte(128 | opcode)
+    if payload.len() < 126 { out.push_byte(payload.len().to_u8()) }
+    else if payload.len() <= 65535 {
+        out.push_byte(126)
+        out.push_u16_be(payload.len().to_u16())
+    } else {
+        out.push_byte(127)
+        out.push_u64_be(payload.len())
+    }
+    out.push_bytes(payload)
+}
+
+priv fn close_frame(mut out: std.bytes.Bytes, code: u16, text: str) {
+    let payload = std.bytes.Bytes.new()
+    if (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999) {
+        payload.push_u16_be(code)
+        payload.push_str(text[0..text.floor_char_boundary(std.num.min(text.len(), 123))])
+    }
+    append_frame(mut out, 8, payload)
+}
+
+priv struct Fragments {
+    opcode: u8 = 0,
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv enum Message {
+    More, Partial,
+    Close { code: u16, text: str },
+    Ping(std.bytes.Bytes), Pong,
+    Data { opcode: u8, bytes: std.bytes.Bytes }
+}
+
+priv fn decode(mut fragments: Fragments, src: [u8], mut consumed: u64) -> Message {
+    let frame = match frame_header(src, fragments.data.len()) {
+        .More => return .More,
+        .Error(code) => return .Close { code, text: "" },
+        .Data(meta) => meta
+    }
+    let at = frame.at
+    let code = frame.opcode
+    let part = code == 0 || !frame.complete
+    if (code == 0 && fragments.opcode == 0) || ((code == 1 || code == 2) && fragments.opcode != 0) {
+        return .Close { code: 1002, text: "" }
+    }
+    let payload = if part { std.mem.replace(mut fragments.data, std.bytes.Bytes.new()) }
+        else { std.bytes.Bytes.new() }
+    let start = payload.len()
+    payload.resize(start + frame.size, 0)
+    {
+        let target = payload.slice_mut(start, start + frame.size)
+        for i in 0..frame.size { target[i] = src[at + i] ^ src[at - 4 + (i & 3)] }
+    }
+    consumed = at + frame.size
+    if code == 8 {
+        if payload.len() < 2 { return .Close { code: 0, text: "" } }
+        return .Close { code: std.bytes.load_u16_be(payload, 0), text: std.text.from_utf8_lossy(payload.view_range(2, payload.len())) }
+    }
+    if code == 9 { return .Ping(payload) }
+    if code == 10 { return .Pong }
+    if !frame.complete {
+        if code != 0 { fragments.opcode = code }
+        fragments.data = payload
+        return .Partial
+    }
+    let opcode = if code == 0 { fragments.opcode } else { code }
+    fragments.opcode = 0
+    if opcode == 1 {
+        std.bytes.validate_utf8(payload) catch { std.Malformed { .. } => return .Close { code: 1007, text: "" } }
+    }
+    .Data { opcode, bytes: payload }
+}
+
+priv fn envelope(channel: str, payload: [u8]) -> Option<std.bytes.Bytes> {
+    if channel.is_empty() || channel.len() > 128 { return .None }
+    let out = std.bytes.Bytes.with_capacity(3 + channel.len() + payload.len())
+    out.push_byte(1)
+    out.push_u16_be(channel.len().to_u16())
+    out.push_str(channel)
+    out.push_bytes(payload)
+    .Some(out)
+}
+
+priv fn envelope_id(bytes: [u8]) -> Option<str> {
+    if bytes.len() < 3 || bytes[0] != 1 { return .None }
+    let n = std.bytes.load_u16_be(bytes, 1).to_u64()
+    if n == 0 || n > 128 || n + 3 > bytes.len() { return .None }
+    let id = std.text.from_utf8_slice(bytes[3..3 + n]) catch { std.Malformed { .. } => return .None }
+    .Some(id)
+}
