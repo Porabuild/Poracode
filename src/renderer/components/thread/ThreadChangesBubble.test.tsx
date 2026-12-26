@@ -1,7 +1,8 @@
 import { fireEvent, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { GitStatusResult } from "@/shared/contracts";
+import { threadSchema, type GitStatusResult } from "@/shared/contracts";
+import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
@@ -42,6 +43,7 @@ function makeStatus(overrides: Partial<GitStatusResult> = {}): GitStatusResult {
 describe("ThreadChangesBubble", () => {
   beforeEach(() => {
     compactLayoutMock.value = false;
+    useAppStore.setState({ threads: [] });
     useGitStore.setState({
       statuses: {},
       worktreeStatuses: {},
@@ -216,6 +218,43 @@ describe("ThreadChangesBubble", () => {
         .getByRole("button", { name: /^Review changes/ })
         .querySelector(".lucide-git-pull-request"),
     ).toHaveClass("text-warning");
+  });
+
+  it.each([
+    ["PENDING", "text-warning", "Checks pending"],
+    ["FAILURE", "text-danger", "Checks failed"],
+  ])("shows %s linked checks before the branch lookup finishes", (checksStatus, tone, label) => {
+    const now = "2026-07-30T00:00:00.000Z";
+    const thread = threadSchema.parse({
+      id: "thread-1",
+      projectId: "project-1",
+      title: "Test",
+      agentKind: "codex",
+      config: { model: "test" },
+      status: "idle",
+      attention: "none",
+      createdAt: now,
+      updatedAt: now,
+      pullRequests: [
+        {
+          projectId: "project-1",
+          repository: "owner/repo",
+          url: "https://github.com/owner/repo/pull/427",
+          number: 427,
+          state: "open",
+          source: "created",
+          checksStatus,
+          linkedAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+    useAppStore.setState({ threads: [thread] });
+    render(
+      <ThreadChangesBubble threadId={thread.id} projectId={thread.projectId} worktreePath="/wt" />,
+    );
+    const bubble = screen.getByRole("button", { name: `Review changes, #427 ${label}` });
+    expect(bubble.querySelector(".lucide-git-pull-request")).toHaveClass(tone);
   });
 
   it("stays hidden for a clean root project", () => {
