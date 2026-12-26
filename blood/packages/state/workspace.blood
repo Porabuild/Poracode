@@ -4,6 +4,7 @@ pub struct Project {
     pub id: str
     pub name: str
     pub path: str
+    pub last_draft: str = ""
     pub location: str
     pub raw: str
 }
@@ -47,6 +48,7 @@ pub fn project(row: std.json.Cursor) -> Project fails { std.json.Bad, protocol.R
     let path = if row.opt_field("location")? is .Some(loc) { loc.str_or("path", "")? } else { "" }
     Project {
         id: protocol.required(row, "id")?, name: row.str_or("name", "")?, path: move path
+        last_draft: protocol.field_json(row,"lastDraftConfig")?
         location: protocol.field_json(row, "location")?, raw: std.text.from_utf8_slice(row.raw()?) ?? ""
     }
 }

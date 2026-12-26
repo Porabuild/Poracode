@@ -1620,5 +1620,87 @@
         "cases": [20, 21, 22, 23, 24, 25, 26]
       }
     }
+  },
+  "composer-preferences": {
+    "complete": true,
+    "features": ["fixture:client-composer-preferences"],
+    "implementation": [
+      "packages/state/selection.blood",
+      "packages/protocol/preferences.blood",
+      "packages/ui_app/restore.blood",
+      "packages/ui_app/drafts.blood"
+    ],
+    "checks": [
+      "packages/protocol/preferences_tests.blood#client-composer-preferences:",
+      "packages/protocol/preferences_tests.blood#saved model restoration",
+      "tests/composer.test.mjs#device model preferences restore",
+      "packages/state/selection_tests.blood#composer preferences project"
+    ],
+    "inputHash": "30e405106f2a7927e468433d9fb6f503e307d5442ca182a436eb3e859a0c2b4d",
+    "suites": {
+      "src/renderer/components/thread/threadDraftViewHelpers.test.ts": {
+        "digest": "14a675ed2352f4609718a595bbe024a4ab6bfa8c8f77efca4831c43b544bfb87",
+        "cases": [1, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+      }
+    }
+  },
+  "host-order": {
+    "complete": true,
+    "features": ["fixture:client-provider-order"],
+    "implementation": [
+      "packages/state/provider_order.blood",
+      "packages/state/catalog.blood",
+      "packages/state/picker.blood",
+      "packages/state/visibility.blood"
+    ],
+    "checks": [
+      "packages/state/provider_order_tests.blood#client-provider-order:",
+      "packages/state/provider_order_tests.blood#provider discovery order remains"
+    ],
+    "inputHash": "285225f4dee20dd52ed7978ab11bc83e6d909f09d80b72a439a171229b8ab184",
+    "suites": {
+      "src/renderer/components/common/ProviderModelMenu/parts/buildItems.test.ts": {
+        "digest": "6f7ba6bac732342619ff5fb37e3b8df91d3c512fec67408b5d8d8217cbd4f472",
+        "cases": [1]
+      }
+    }
+  },
+  "thread-execution": {
+    "complete": true,
+    "features": ["fixture:thread-config-execution-environment"],
+    "implementation": [
+      "packages/state/format.blood",
+      "packages/state/selection.blood",
+      "packages/state/chat.blood",
+      "packages/protocol/preferences.blood"
+    ],
+    "checks": [
+      "packages/protocol/preferences_tests.blood#thread-config-execution-environment:",
+      "packages/state/selection_tests.blood#composer preferences project"
+    ],
+    "inputHash": "0a32a1dd664b42c388d0867d6a4857fd50696f44e2c8b437e1dcf6433ca7dbd2"
+  },
+  "runtime-choice": {
+    "complete": false,
+    "features": [
+      "http:thread-runtime-command",
+      "http:thread-runtime-procedure",
+      "http:thread-runtime-start",
+      "http:thread-start-existing",
+      "http:thread-command",
+      "http:thread-send"
+    ],
+    "implementation": [
+      "packages/state/calls.blood",
+      "packages/state/launch.blood",
+      "packages/state/selection.blood",
+      "packages/state/chat.blood",
+      "packages/state/connection.blood"
+    ],
+    "checks": [
+      "packages/state/selection_tests.blood#provider handoff uses a fresh",
+      "packages/state/selection_tests.blood#runtime variants and crew bindings",
+      "packages/state/selection_tests.blood#edited selections follow host"
+    ]
   }
 }

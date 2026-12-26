@@ -7,6 +7,7 @@ pub struct Editor {
     pub key: str = ""
     pub doc: hero.TextAreaState = hero.TextAreaState.new("")
     pub selection: state.Selection = state.Selection {}
+    pub blocked: bool = false
     pub invalid: bool = false
 }
 
@@ -75,6 +76,7 @@ pub fn Model.draft(mut s: Model, project: str) {
     s.title = "New thread"
     s.selected_project = project.clone()
     s.composer.switch("draft:$project")
+    s.restore_draft()
     s.refresh_repository()
     if !s.connection.timeline.thread.is_empty() && (try s.connection.select_thread("")).is_err() {
         s.composer.current.invalid = true
@@ -124,7 +126,7 @@ pub fn Model.can_edit(s: Model) -> bool {
 }
 
 pub fn Model.can_submit(s: Model) -> bool {
-    if !s.can_edit() || s.connection.phase != .Live || s.connection.sending ||
+    if !s.can_edit() || s.composer.current.blocked || s.connection.phase != .Live || s.connection.sending ||
         s.composer.current.doc.value().trim_view().is_empty() { return false }
     if s.page == .Conversation { return s.connection.permits("thread-send") && !s.connection.timeline.loading }
     s.connection.permits("thread-command") && s.project_index().is_some() &&
@@ -139,14 +141,9 @@ pub fn Model.send(mut s: Model) {
         let .Some(slot) = s.connection.resolve(s.composer.current.selection) else { return }
         let .Some(resolved) = s.connection.selection(slot) else { return }
         let selection = s.composer.current.selection
-        s.connection.start_thread(state.Draft {
-            project: s.selected_project.clone(), provider: resolved.provider.clone()
-            model: resolved.model.clone(), runtime: resolved.runtime.clone()
-            environment: resolved.environment.clone(), distro: resolved.distro.clone(), presentation: resolved.presentation.clone()
-            prompt: text.clone(), mode: selection.mode.clone()
-            effort: if selection.effort.is_empty() { resolved.effort.clone() } else { selection.effort.clone() }
-        })
-    } else { s.connection.send_prompt(text) }
+        let launch = selection.draft(resolved,s.selected_project,text)
+        s.connection.start_thread(launch)
+    } else { s.connection.send_selection(text, s.composer.current.selection) }
     s.composer.current.invalid = !sent
     if sent {
         s.composer.pending = .Some(Submission {
@@ -207,6 +204,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.selected_project = rows[i].id.clone()
         s.composer.switch("draft:${s.selected_project}")
     }
+    if s.page == .Start || s.page == .Draft { s.restore_draft() }
     if s.page == .Conversation || s.page == .Draft || s.page == .Start || s.git.visible { s.refresh_repository() }
     if s.page == .Conversation {
         s.update_hint()
@@ -222,10 +220,14 @@ pub fn Model.reconcile(mut s: Model) {
             }
         }
         for row in s.connection.workspace.threads {
-            if row.id == s.connection.timeline.thread && !row.title.is_empty() && row.title != s.title {
-                s.title = row.title.clone()
-                break
+            if row.id != s.connection.timeline.thread { continue }
+            if !row.title.is_empty() && row.title != s.title { s.title = row.title.clone() }
+            if s.composer.current.selection.edits == 0 && (s.composer.current.selection.saved != row.config ||
+                s.composer.current.selection.provider != row.provider) {
+                s.composer.current.selection = row.selection()
+                s.composer.hint = ""
             }
+            break
         }
     }
 }

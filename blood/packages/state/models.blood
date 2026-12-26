@@ -45,7 +45,7 @@ priv fn resolve_choices(row: std.json.Cursor, kind: str) -> Vec<ModelOption> fai
     let choices: Vec<ModelOption> = []
     let .Some(models) = row.opt_field("models")? else { return move choices }
     let defaults = strings(row, "efforts")?
-    let fast = strings(row, "fastModels")?
+    let fast = if row.str_or("fastDisabledReason","")?.is_empty() { strings(row, "fastModels")? } else { Vec.new<str>() }
     let thinking = strings(row, "thinkingModels")?
     let workflow = strings(row, "workflowModels")?
     let fallback = row.str_or("defaultEffort", "")?

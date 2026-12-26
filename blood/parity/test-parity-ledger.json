@@ -5472,9 +5472,11 @@
         "excludes defaultHiddenModels from shortcut sections until unhidden",
         "orders declared sub-providers before ungrouped models without duplicating the Models divider"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["host-order"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/common/ProviderModelMenu/parts/crewPickerItems.test.ts",
@@ -16271,9 +16273,22 @@
         "keeps the ordinary projection for a model outside a family",
         "keeps the ordinary projection for a supported model's saved carriers"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["composer-preferences"],
+        "19": ["composer-preferences"],
+        "20": ["composer-preferences"],
+        "21": ["composer-preferences"],
+        "22": ["composer-preferences"],
+        "23": ["composer-preferences"],
+        "24": ["composer-preferences"],
+        "25": ["composer-preferences"],
+        "26": ["composer-preferences"],
+        "27": ["composer-preferences"],
+        "28": ["composer-preferences"],
+        "29": ["composer-preferences"]
+      },
+      "verifiedCases": 12,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/threadErrorState.test.ts",

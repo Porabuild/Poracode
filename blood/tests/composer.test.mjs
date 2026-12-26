@@ -98,3 +98,61 @@ await test("Wasm composer keeps IME input, uses desktop Enter and compact tap, r
     { seedAgent: true },
   );
 });
+await test("device model preferences restore on a fresh page and carry the selected model and read-only policy to the host", async () => {
+  await standalone(
+    async ({ pair }) => {
+      const browser = await chromium.launch();
+      try {
+        const page = await browser.newPage({
+          viewport: { width: 1440, height: 900 },
+          serviceWorkers: "block",
+        });
+        page.setDefaultTimeout(7500);
+        const statuses = page.waitForResponse(
+          (r) => new URL(r.url()).pathname === "/api/agent-statuses" && r.ok(),
+        );
+        await page.goto(pair());
+        const source = await (await statuses).json();
+        const agent = source.windows.find((e) => e.installed && e.capabilities.models.length >= 2);
+        assert.ok(agent);
+        const model = agent.capabilities.models[1].id;
+        const preferences = {
+          providerConfigs: { [agent.kind]: { model, mode: "plan", approvalPolicy: "read-only" } },
+          providerModelPreferences: { [agent.kind]: { [model]: { fast: false } } },
+          agentSettings: { [agent.kind]: { privateToken: "local-only-private" } },
+        };
+        await page.evaluate(
+          (data) => localStorage.setItem("poracode-shared-settings", JSON.stringify(data)),
+          preferences,
+        );
+        await page.goto("about:blank");
+        const ready = page.waitForResponse(
+          (r) => new URL(r.url()).pathname === "/api/settings" && r.ok(),
+        );
+        await page.goto(pair());
+        await ready;
+        await button(page, "New thread").focus();
+        await page.keyboard.press("Enter");
+        const prompt = page.getByRole("textbox", { name: "Send a message..." });
+        await prompt.fill("Preserve my choices");
+        const request = page.waitForRequest((r) => new URL(r.url()).pathname.endsWith("/command"));
+        await prompt.press("Enter");
+        const submitted = await request;
+        assert.ok(!submitted.postData().includes("local-only-private"));
+        const data = submitted.postDataJSON();
+        assert.equal(data.config.model, model);
+        assert.equal(data.config.approvalPolicy, "read-only");
+        assert.notEqual(data.config.mode, "plan");
+        assert.equal(data.agentKind, agent.kind);
+        const response = await submitted.response();
+        assert.ok(!response.ok());
+        assert.match(await response.text(), /mock QA session|Agent launch refused/iu);
+        await page.getByRole("textbox", { disabled: false }).first().waitFor();
+        assert.equal(await prompt.inputValue(), "Preserve my choices");
+      } finally {
+        await browser.close();
+      }
+    },
+    { seedAgent: true },
+  );
+});

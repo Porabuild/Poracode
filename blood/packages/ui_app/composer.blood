@@ -163,7 +163,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
     let sending = s.connection.sending && s.connection.sending_to == s.connection.timeline.thread
     v.col("compose", ui.Box { w: .Fixed(width), gap: if small { 14.0 } else { 6.0 } }) { mut v =>
         if draft { project_choice(s, mut v, small) }
-        if s.composer.current.invalid {
+        if s.composer.current.invalid || s.composer.current.blocked {
             hero.field_error(mut v, "error", s.catalog.text("Could not open this thread. Try again."), t)
         }
         v.col("card", ui.Box { style: v.style(panel), pad: ui.Insets { left: 2.0, right: 2.0, top: 2.0, bottom: if small { 8.0 } else { 11.0 } } }) { mut v =>

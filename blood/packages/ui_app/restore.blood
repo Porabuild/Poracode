@@ -1,0 +1,85 @@
+namespace ui_app
+
+priv fn selected_context(s: Model) -> view str from { s } {
+    if s.project_index() is .Some(i) { return s.connection.workspace.projects[i].last_draft }
+    ""
+}
+
+pub fn Model.choose_model(mut s: Model, slot: state.Slot) -> bool {
+    let source = if s.page == .Conversation { "" } else { selected_context(s).to_owned() }
+    let choice: Option<state.Selection> = try s.connection.restore_selection(slot, source,s.preferences)
+    let .Some(selected) = choice else { return false }
+    let current = s.composer.current.selection
+    let retained = current.provider == selected.provider && current.runtime == selected.runtime && current.model == selected.model &&
+        current.environment == selected.environment && current.distro == selected.distro && current.presentation == selected.presentation
+    if !retained {
+        let changed = move selected
+        changed.edits = state.EDIT_MODEL
+        s.composer.current.selection = move changed
+    }
+    s.composer.current.blocked = false
+    true
+}
+
+pub fn Model.restore_draft(mut s: Model) {
+    if s.connection.picker.is_empty() || !s.composer.current.selection.provider.is_empty() ||
+        s.composer.current.selection.edits != 0 { return }
+    let .Some(index) = s.project_index() else { return }
+    let project = s.connection.workspace.projects[index]
+    let saved = std.json.Cursor.new(if project.last_draft.is_empty() { "{}" } else { project.last_draft })
+    let preferred = saved.str_or("agentKind","") ?? ""
+    let model = saved.str_or("model","") ?? ""
+    let surface = saved.str_or("runtimeVariant","") ?? ""
+    let parsed: Option<str> = try protocol.execution_distro(saved)
+    let .Some(distro) = parsed else {
+        s.composer.current.blocked = true
+        return
+    }
+    let where = std.json.Cursor.new(project.location)
+    let project_distro = where.str_or("distro","") ?? ""
+    let expected = if project_distro.is_empty() { distro.clone() } else { project_distro.clone() }
+    let desired = s.composer.current.selection.presentation
+    let eligible: Option<state.Slot> = .None
+    let owner: Option<state.Slot> = .None
+    let chosen: Option<state.Slot> = .None
+    let inspected = s.connection.providers.len()
+    let target = ""
+    for key in s.connection.picker {
+        let agent = s.connection.providers[key.provider]
+        let entry = agent.surfaces[key.surface]
+        if entry.presentation != desired { continue }
+        if expected.is_empty() && agent.environment == "wsl" { continue }
+        if !expected.is_empty() && (agent.environment != "wsl" || (!agent.distro.is_empty() && agent.distro != expected)) { continue }
+        if eligible.is_none() { eligible = .Some(key) }
+        if !preferred.is_empty() && preferred != agent.kind { continue }
+        if preferred.is_empty() && eligible is .Some(first) && first.provider != key.provider { continue }
+        if !surface.is_empty() && surface != entry.runtime { continue }
+        if owner.is_none() { owner = .Some(key) }
+        if inspected != key.provider {
+            inspected = key.provider
+            let preset = protocol.provider_preset(s.preferences,agent.kind) ?? ""
+            target = std.json.Cursor.new(preset).str_or("model","") ?? ""
+        }
+        if !preferred.is_empty() && !model.trim_view().is_empty() {
+            if entry.choices[key.choice].ids.contains(model) { chosen = .Some(key); break }
+            continue
+        }
+        if !target.is_empty() && entry.choices[key.choice].ids.contains(target) {
+            chosen = .Some(key)
+            break
+        }
+    }
+    if chosen.is_none() { chosen = owner }
+    if chosen.is_none() {
+        if !surface.is_empty() || !distro.is_empty() { s.composer.current.blocked = true; return }
+        chosen = eligible
+    }
+    if chosen is .Some(key) {
+        let config: Option<state.Selection> = try s.connection.restore_selection(key,project.last_draft,s.preferences)
+        if config is .Some(value) {
+            s.composer.current.blocked = false
+            s.composer.current.selection = move value
+        }
+        else { s.composer.current.blocked = true }
+    } else { s.composer.current.blocked = true }
+}

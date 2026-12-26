@@ -28,7 +28,8 @@ pub fn Connection.call(mut s: Connection, name: str, payload: str) -> u64
         let id = protocol.required(std.json.Cursor.new(payload), "threadId")?
         "thread-start:$id"
     } else { "" }
-    s.enqueue("procedure-call", Command { body: move body, id: move command })?
+    let special = (name == "startThread" || name == "ensureThreadRunning") && explicit_runtime(payload)
+    s.enqueue(if special { "thread-runtime-procedure" } else { "procedure-call" }, Command { body: move body, id: move command })?
     let token = s.next_id
     s.jobs.push(Receipt { token, serial: token, name: name.clone() })
     token

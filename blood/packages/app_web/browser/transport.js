@@ -89,6 +89,11 @@ export function bridge(exports, handle, guard, reserve) {
     copied(serial, ok) {
       guard(() => exports.poracode_copied(handle, serial, ok));
     },
+    preferences(text) {
+      return transfer(encoder.encode(text), (ptr, n) =>
+        exports.poracode_preferences(handle, ptr, n),
+      );
+    },
     preferred() {
       const input = encoder.encode(JSON.stringify(navigator.languages));
       return guard(() => {
@@ -358,6 +363,17 @@ export async function transport(port, redraw, options) {
   }
   const initial = options.appearance();
   port.appearance(initial.dark, initial.wrap, initial.fontSize);
+  function preferences() {
+    try {
+      const data = JSON.parse(localStorage.getItem("poracode-shared-settings") ?? "{}");
+      const { providerConfigs, providerModelPreferences } = data;
+      port.preferences(JSON.stringify({ providerConfigs, providerModelPreferences }));
+    } catch {
+      // The client may have no storage or be reading an incomplete profile.
+      port.preferences("{}");
+    }
+  }
+  preferences();
   const storageKey = "poracode.browser.keybindings.v1";
   try {
     const stored = localStorage.getItem(storageKey);
@@ -389,6 +405,7 @@ export async function transport(port, redraw, options) {
   }
   options.system.addEventListener("change", appearance);
   window.addEventListener("storage", appearance);
+  window.addEventListener("storage", preferences);
   document.addEventListener("visibilitychange", visibility);
   window.addEventListener("keydown", keydown, true);
   window.addEventListener("paste", paste);
@@ -424,6 +441,7 @@ export async function transport(port, redraw, options) {
       closed = true;
       options.system.removeEventListener("change", appearance);
       window.removeEventListener("storage", appearance);
+      window.removeEventListener("storage", preferences);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("keydown", keydown, true);
       window.removeEventListener("paste", paste);

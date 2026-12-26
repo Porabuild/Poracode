@@ -89,6 +89,11 @@ pub fn serve(mut model: ui_app.Model, p: Paths) -> u8
     defer { let _ = request(mut channel, "4", "dispose", "{}") ?? "" }
     if lease.try_wait()?.is_some() || backend.try_wait()?.is_some() { fail .Admission }
     publish(p, generation, "ready")?
+    let preferences = request(mut channel,"5","call-service","{\"name\":\"getSharedSettings\",\"payload\":{}}")?
+    model.preferences = protocol.composer_preferences(preferences) ?? "{}"
+    let local = std.json.Cursor.new(preferences)
+    model.code_wrap = local.bool_or("codeWordWrap",false) ?? false
+    model.chat_size = std.f32.clamp((local.u64_or("guiChatFontSize",13) ?? 13u64).to_f32(),8.0,20.0)
     let begun = try model.connection.start(move link, "desktop")
     if begun.is_err() { fail .Bootstrap }
     run_workspace(mut model, lease.pid(), backend.pid())?

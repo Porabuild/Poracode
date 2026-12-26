@@ -1,0 +1,101 @@
+namespace protocol
+
+/// Restore only the selected descriptor's saved context. Missing optional
+/// members remain absent. In particular, false and "" can be deliberate
+/// carriers of an exact model-family binding.
+pub struct SavedConfig {
+    pub kind: str
+    pub project: str = ""
+    pub provider: str = ""
+    pub preferences: str = ""
+    pub capabilities: str = ""
+}
+
+pub fn saved_config(input: SavedConfig) -> str fails { std.json.Bad, Rejection } {
+    let SavedConfig { kind, project, provider, preferences, capabilities } = input
+    let own = std.json.Cursor.new(if project.is_empty() { "{}" } else { project })
+    let preset = std.json.Cursor.new(if provider.is_empty() { "{}" } else { provider })
+    let personal = std.json.Cursor.new(if preferences.is_empty() { "{}" } else { preferences })
+    let use_project = own.str_or("agentKind","")? == kind && !trim_js(own.str_or("model","")?).is_empty()
+    if !use_project && provider.is_empty() { return "" }
+    let base = if use_project { own } else { preset }
+    let model = required(base,"model")?
+    let family = model_family(capabilities,model)?
+    let by_id = personal.opt_field(model)?
+    let compatible = preset.str_or("model","")? == model
+    let context = preset.str_or("contextSize","")?
+    let inherit = use_project && !context.is_empty() &&
+        (if family { base.get_field("contextSize")?.is_none() } else { base.str_or("contextSize","")?.is_empty() })
+    let effort = ""
+    let fast = ""
+    if !family {
+        if by_id is .Some(per_model) {
+            effort = field_json(per_model,"effort")?
+            fast = field_json(per_model,"fast")?
+        } else if compatible {
+            if !preset.str_or("effort","")?.is_empty() { effort = field_json(preset,"effort")? }
+            fast = field_json(preset,"fast")?
+        }
+    }
+    let out = "{"
+    let fields = base
+    while fields.next_field()? is .Some(entry) {
+        let key = entry.key_str()?
+        if key == "contextSize" && inherit { continue }
+        if !family && key == "effort" && (use_project || !effort.is_empty()) { continue }
+        if !family && key == "fast" && (use_project || !fast.is_empty()) { continue }
+        if key == "mode" && entry.value.as_str()? == "plan" { append_pair(mut out,key,"\"agent\""); continue }
+        append_pair(mut out,key,wire_value(entry.value)?)
+    }
+    if inherit { append_pair(mut out,"contextSize",std.json.encode(context)) }
+    if !effort.is_empty() { append_pair(mut out,"effort",effort) }
+    if !fast.is_empty() { append_pair(mut out,"fast",fast) }
+    out.push("}")
+    move out
+}
+
+pub fn model_family(capabilities: str, id: str) -> bool fails { std.json.Bad } {
+    if capabilities.is_empty() || id.is_empty() { return false }
+    let .Some(rows) = std.json.Cursor.new(capabilities).opt_field("modelFamilies")? else { return false }
+    let list = rows
+    while list.next_elem()? is .Some(entry) {
+        let members = entry.field("members")?
+        while members.next_elem()? is .Some(member) {
+            if member.str_or("model","")? == id { return true }
+        }
+    }
+    false
+}
+
+pub fn execution_distro(input: std.json.Cursor) -> str fails { std.json.Bad, Rejection } {
+    let .Some(env) = input.get_field("executionEnvironment")? else { return "" }
+    if required(env,"kind")? != "wsl" { fail .Invalid }
+    required(env,"distro")?
+}
+
+pub fn model_preference(raw: str, kind: str) -> str fails { std.json.Bad } {
+    if raw.is_empty() { return "" }
+    let .Some(catalog) = std.json.Cursor.new(raw).opt_field("providerModelPreferences")? else { return "" }
+    field_json(catalog,kind)?
+}
+
+pub fn provider_preset(raw: str, kind: str) -> str fails { std.json.Bad } {
+    if raw.is_empty() { return "" }
+    let .Some(catalog) = std.json.Cursor.new(raw).opt_field("providerConfigs")? else { return "" }
+    field_json(catalog,kind)?
+}
+
+/// Keep the two device preference maps isolated from the remote settings
+/// envelope. Discard plugin settings, telemetry and any unknown top-level data.
+pub fn composer_preferences(raw: str) -> str fails { std.json.Bad, Rejection } {
+    if raw.len() > 16777216 { fail .Limit }
+    let source = std.json.Cursor.new(raw)
+    let out = "{"
+    for key in ["providerConfigs", "providerModelPreferences"] {
+        let .Some(value) = source.opt_field(key)? else { continue }
+        if !(value.kind()? is .Object) { fail .Invalid }
+        append_pair(mut out,key,wire_value(value)?)
+    }
+    out.push("}")
+    move out
+}

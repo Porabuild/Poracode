@@ -161,9 +161,7 @@ priv fn effective_hidden(group: ModelGroup, agent: Agent, saved: std.json.Cursor
 pub fn visibility(providers: Vec<Agent>, order: Vec<str>, saved: std.json.Cursor)
     -> Visibility fails { std.json.Bad } {
     let result = Visibility {}
-    let ranks: Vec<u64> = []
-    for i in 0..providers.len() { ranks.push(i) }
-    ranks.sort_by_key { i => order.index_of(providers[i].kind) ?? order.len() }
+    let ranks = ordered_agents(providers,order)
     for i in ranks {
         let group = build_group(providers[i], i)
         if group.surfaces.is_empty() { continue }

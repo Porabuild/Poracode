@@ -76,6 +76,7 @@ pub struct Model {
     pub add_project: bool = false
     pub composer: Composer = Composer {}
     pub selected_project: str = ""
+    pub preferences: str = ""
     pub terminal_open: bool = false
     pub folder: str = ""
     pub link: str = ""
@@ -224,8 +225,7 @@ impl ui.App<Msg> for Model {
             .Show(menu) => { s.composer.menu = menu; s.composer.filter = "" }
             .Search(filter) => s.composer.filter = std.text.lower(filter)
             .Choose(slot) => {
-                if s.connection.selection(slot) is .Some(selected) {
-                    s.composer.current.selection = move selected
+                if s.choose_model(slot) {
                     s.composer.hint = ""
                     if s.page == .Conversation { s.update_hint() }
                     s.composer.menu = .Closed
@@ -239,10 +239,16 @@ impl ui.App<Msg> for Model {
                 if s.connection.resolve(s.composer.current.selection) is .Some(slot) {
                     let surface = s.connection.providers[slot.provider].surfaces[slot.surface]
                     if s.composer.menu == .Mode {
-                        if index < surface.modes.len() { s.composer.current.selection.mode = surface.modes[index].clone() }
+                        if index < surface.modes.len() {
+                            s.composer.current.selection.mode = surface.modes[index].clone()
+                            s.composer.current.selection.edits = s.composer.current.selection.edits | state.EDIT_MODE
+                        }
                     } else {
                         let values = surface.choices[slot.choice].efforts
-                        if index < values.len() { s.composer.current.selection.effort = values[index].clone() }
+                        if index < values.len() {
+                            s.composer.current.selection.effort = values[index].clone()
+                            s.composer.current.selection.edits = s.composer.current.selection.edits | state.EDIT_EFFORT
+                        }
                     }
                 }
                 s.composer.menu = .Closed

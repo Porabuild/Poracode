@@ -12,6 +12,7 @@ pub fn Connection.install_contract(mut s: Connection, value: str) -> bool {
 
 pub fn Connection.project_command(s: Connection, operation: str, source: str) -> str fails { protocol.Rejection } {
     if source.is_empty() { return "" }
+    if !check_runtime(s,operation,source) { fail .Version }
     if operation == "settings-write" && s.contract.is_none() { fail .Version }
     if s.contract is .Some(graph) {
         if operation == "procedure-call" || operation == "thread-runtime-procedure" {

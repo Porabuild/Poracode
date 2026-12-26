@@ -11,6 +11,10 @@ pub struct Draft {
     pub prompt: str
     pub effort: str = ""
     pub mode: str = ""
+    pub saved: str = ""
+    pub context: Option<str> = .None
+    pub fast: Option<bool> = .None
+    pub thinking: Option<bool> = .None
 }
 
 pub fn Connection.follow(mut s: Connection, id: str) fails { protocol.Rejection } {
@@ -115,7 +119,13 @@ pub fn start_body(d: Draft, message_id: str) -> str fails { protocol.Rejection }
     if !d.runtime.is_empty() { config.push(",\"runtimeVariant\":${std.json.encode(d.runtime)}") }
     if !d.effort.is_empty() { config.push(",\"effort\":${std.json.encode(d.effort)}") }
     if !d.mode.is_empty() { config.push(",\"mode\":${std.json.encode(d.mode)}") }
+    optional_controls(d,mut config)
     config.push("}")
+    if !d.saved.is_empty() {
+        let safe: Option<str> = try launch_config(d.saved,config)
+        let .Some(restored) = safe else { fail .Invalid }
+        config = move restored
+    }
     let prompt = std.json.encode(d.prompt)
     let project = std.json.encode(d.project)
     let provider = std.json.encode(d.provider)
@@ -129,7 +139,9 @@ pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
         if agent.kind != draft.provider || (!draft.environment.is_empty() && agent.environment != draft.environment) || agent.distro != draft.distro { continue }
         let available = for surface in agent.surfaces {
             if surface.installed && surface.presentation == draft.presentation && surface.runtime == draft.runtime &&
-                surface.supports(draft.model) && (draft.effort.is_empty() || surface.choices.any { m => m.ids.contains(draft.model) && m.efforts.contains(draft.effort) }) &&
+                surface.supports(draft.model) && (draft.effort.is_empty() || surface.choices.any { m =>
+                    m.ids.contains(draft.model) && (m.efforts.contains(draft.effort) || m.family)
+                }) &&
                 (draft.mode.is_empty() || surface.modes.contains(draft.mode)) { break true }
         } else { false }
         if available { break true }
@@ -139,11 +151,22 @@ pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
     let message = s.identity("message")
     let request: Option<str> = try start_body(draft, message)
     let .Some(encoded) = request else { return false }
+    let explicit = explicit_runtime(encoded)
+    if explicit && !s.supports_runtime() { return false }
+    let operation = if explicit { "thread-runtime-command" } else { "thread-command" }
+    let .Some(route) = protocol.route(operation) else { return false }
     let body = Command {
-        path: "/api/threads/${protocol.encode_param(id)}/command"
+        path: route.path.replace("{threadId}",protocol.encode_param(id))
         id: "thread-start:$id", body: move encoded
     }
-    if (try s.follow(id)).is_err() || (try s.enqueue("thread-command", body)).is_err() { return false }
+    // Reserve both effects transactionally. A refused start must not
+    // redirect the previous thread's subscription.
+    if s.socket == 0 { return false }
+    if (try s.enqueue(operation, body)).is_err() { return false }
+    if (try s.follow(id)).is_err() {
+        s.queue.truncate(s.queue.len() - 1)
+        return false
+    }
     s.history_read = 0
     s.backlog.clear()
     s.timeline = Timeline.new(id, s.nonce)
@@ -156,20 +179,34 @@ pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
 }
 
 pub fn Connection.send_prompt(mut s: Connection, prompt: str) -> bool {
+    s.send_selection(prompt,Selection {})
+}
+
+pub fn Connection.send_selection(mut s: Connection, prompt: str, choice: Selection) -> bool {
+    if choice.edits != 0 && !s.active_model(choice) { return false }
     if prompt.trim().is_empty() || s.phase != .Live || s.sending || !s.permits("thread-send") { return false }
     let id = s.timeline.thread.clone()
     let message = s.identity("message")
     let config = ""
+    let divider = ""
     for row in s.workspace.threads {
         if row.id == id {
-            config = row.config.clone()
+            if choice.edits != 0 && row.provider != choice.provider {
+                return s.handoff(row.clone(), choice, prompt)
+            }
+            let checked: Option<str> = try edited_config(row,choice)
+            let .Some(data) = checked else { return false }
+            config = move data
+            if choice.edits != 0 && (std.json.Cursor.new(row.config).str_or("model","") ?? "") != choice.model {
+                divider = ",\"modelSwitchItemId\":${std.json.encode(s.identity("model-switch"))}"
+            }
             break
         }
     }
     if id.is_empty() || config.is_empty() { return false }
     let body = Command {
         path: "/api/threads/${protocol.encode_param(id)}/send", id: message.clone()
-        body: "{\"config\":$config,\"prompt\":${std.json.encode(prompt)},\"userMessageItemId\":${std.json.encode(message)}}"
+        body: "{\"config\":$config,\"prompt\":${std.json.encode(prompt)},\"userMessageItemId\":${std.json.encode(message)}$divider}"
     }
     if (try s.enqueue("thread-send", body)).is_err() { return false }
     s.sending_to = id.clone()

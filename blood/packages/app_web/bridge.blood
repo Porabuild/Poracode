@@ -154,3 +154,15 @@ pub fn appearance(handle: u64, bits: u32) -> bool {
     s.surface.win.invalidate()
     true
 }
+
+@export("poracode_preferences")
+pub fn local_preferences(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 4194304 { return false }
+    let source = std.text.from_utf8_slice(bytes) ?? ""
+    let prefs: Option<str> = try protocol.composer_preferences(source)
+    let .Some(data) = prefs else { return false }
+    s.model.preferences = move data
+    true
+}

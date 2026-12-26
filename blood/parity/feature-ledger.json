@@ -575,8 +575,8 @@
     {
       "id": "fixture:client-composer-preferences",
       "digest": "30e405106f2a7927e468433d9fb6f503e307d5442ca182a436eb3e859a0c2b4d",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["composer-preferences"]
     },
     {
       "id": "fixture:client-custom-themes",
@@ -623,8 +623,8 @@
     {
       "id": "fixture:client-provider-order",
       "digest": "285225f4dee20dd52ed7978ab11bc83e6d909f09d80b72a439a171229b8ab184",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["host-order"]
     },
     {
       "id": "fixture:client-resolved-tool-body",
@@ -893,8 +893,8 @@
     {
       "id": "fixture:thread-config-execution-environment",
       "digest": "0a32a1dd664b42c388d0867d6a4857fd50696f44e2c8b437e1dcf6433ca7dbd2",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["thread-execution"]
     },
     {
       "id": "fixture:thread-follow-up-queue-envelope",
@@ -1773,7 +1773,7 @@
       "method": "POST",
       "path": "/api/threads/{threadId}/command",
       "status": "partial",
-      "proofs": ["chat"]
+      "proofs": ["chat", "runtime-choice"]
     },
     {
       "id": "http:thread-goal",
@@ -1849,8 +1849,8 @@
       "id": "http:thread-runtime-command",
       "method": "POST",
       "path": "/api/v1/thread-runtime/{threadId}/command",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["runtime-choice"]
     },
     {
       "id": "http:thread-runtime-gap",
@@ -1870,15 +1870,15 @@
       "id": "http:thread-runtime-procedure",
       "method": "POST",
       "path": "/api/v1/thread-runtime/procedure",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["runtime-choice"]
     },
     {
       "id": "http:thread-runtime-start",
       "method": "POST",
       "path": "/api/v1/thread-runtime/start",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["runtime-choice"]
     },
     {
       "id": "http:thread-runtime-truncate",
@@ -1892,14 +1892,14 @@
       "method": "POST",
       "path": "/api/threads/{threadId}/send",
       "status": "partial",
-      "proofs": ["chat"]
+      "proofs": ["chat", "runtime-choice"]
     },
     {
       "id": "http:thread-start-existing",
       "method": "POST",
       "path": "/api/threads/start",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["runtime-choice"]
     },
     {
       "id": "http:thread-steer-clear",

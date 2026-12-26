@@ -237,7 +237,8 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             s.mirror.failed = true
             return
         }
-        if op == "thread-send" || op == "thread-command" {
+        if op == "thread-send" || op == "thread-command" || op == "thread-runtime-command" ||
+            op == "thread-start-existing" || op == "thread-runtime-start" {
             s.sending = false
             s.send_failed = true
             return
@@ -341,13 +342,24 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             if op == "terminal-close" { s.close_received(path)? }
         }
         "thread-history" => s.publish_history(serial, data)?
-        "thread-command" | "thread-send" => {
+        "thread-runtime-start" | "thread-start-existing" => {
+            s.sending = false
+            s.send_failed = (std.json.Cursor.new(data).str_or("threadId","") ?? "") != s.sending_to
+            if !s.send_failed {
+                s.pending_prompt = ""
+                if s.sending_to == s.timeline.thread && s.socket != 0 {
+                    let id = s.timeline.thread.clone()
+                    s.read_thread(id)?
+                }
+            }
+        }
+        "thread-command" | "thread-runtime-command" | "thread-send" => {
             s.sending = false
             s.send_failed = !std.json.Cursor.new(data).field("ok")?.as_bool()?
             if !s.send_failed {
                 s.pending_prompt = ""
                 s.starting = false
-                if op == "thread-command" && s.sending_to == s.timeline.thread && s.socket != 0 {
+                if op != "thread-send" && s.sending_to == s.timeline.thread && s.socket != 0 {
                     let id = s.timeline.thread.clone()
                     s.read_thread(id)?
                 }

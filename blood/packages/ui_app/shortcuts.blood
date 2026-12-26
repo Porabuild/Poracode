@@ -174,9 +174,11 @@ pub fn Model.cycle(mut s: Model, kind: Menu) {
         let current = s.composer.current.selection.effort
         let now = if current.is_empty() { model.preferred.clone() } else { current.clone() }
         let at = model.efforts.index_of(now) ?? (model.efforts.len() - 1)
+        s.composer.current.selection.edits = s.composer.current.selection.edits | state.EDIT_EFFORT
         s.composer.current.selection.effort = model.efforts[(at + 1) % model.efforts.len()].clone()
     } else if kind == .Mode && !surface.modes.is_empty() {
         let at = surface.modes.index_of(s.composer.current.selection.mode) ?? (surface.modes.len() - 1)
+        s.composer.current.selection.edits = s.composer.current.selection.edits | state.EDIT_MODE
         s.composer.current.selection.mode = surface.modes[(at + 1) % surface.modes.len()].clone()
     }
 }
