@@ -1264,11 +1264,6 @@ msgstr "7 ngày"
 msgid "A candidate is no longer on its experiment branch."
 msgstr "Một ứng viên không còn ở nhánh thử nghiệm của mình."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "A delete never waits on a model. Text is saved first, then read later."
-msgstr "Xóa không chờ mô hình. Văn bản được lưu trước, rồi đọc sau."
-
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "A device failed to start."
 msgstr "Không thể khởi động thiết bị."
@@ -1533,6 +1528,10 @@ msgstr "Hoạt động {activeDays} trong {totalDays} ngày qua"
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Active forwards"
 msgstr "Chuyển tiếp đang hoạt động"
+
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Active providers included in auto-refresh."
+msgstr "Các nhà cung cấp đang hoạt động được đưa vào làm mới tự động."
 
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "Active today"
@@ -1902,14 +1901,19 @@ msgstr "Được thêm sau và giữ nguyên: {names}"
 msgid "Added pull request #{0} to the merge queue."
 msgstr "Đã thêm pull request #{0} vào hàng đợi hợp nhất."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Additional arguments passed to each new Terminal-panel shell. Quote values containing spaces."
-msgstr "Các đối số bổ sung được truyền cho mỗi shell mới của bảng terminal. Hãy đặt giá trị có khoảng trắng trong dấu ngoặc kép."
-
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Adds this pull request to the merge queue so checks run against the latest base branch before merging."
 msgstr "Thêm pull request này vào hàng đợi hợp nhất để các kiểm tra chạy trên nhánh cơ sở mới nhất trước khi hợp nhất."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Adjust border and divider contrast across the interface."
+msgstr "Điều chỉnh độ tương phản của đường viền và đường phân cách trên toàn giao diện."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Adjust spacing across panels and settings without resizing text."
+msgstr "Điều chỉnh khoảng cách giữa các bảng và mục cài đặt mà không thay đổi cỡ chữ."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "Adjust your project filter."
@@ -1936,10 +1940,6 @@ msgstr "Nâng cao"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Advanced settings"
 msgstr "Cài đặt nâng cao"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Advertise a custom base URL, e.g. a reverse proxy or tunnel. Leave empty for automatic."
-msgstr "Công bố một URL cơ sở tùy chỉnh, ví dụ một reverse proxy hoặc tunnel. Để trống để dùng tự động."
 
 #: src/renderer/views/AutomationsView/editor/EndDateRow.tsx
 msgid "After a date"
@@ -1972,10 +1972,6 @@ msgstr "Tác nhân"
 msgid "Agent ({subagent}): {description}"
 msgstr "Tác nhân ({subagent}): {description}"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Agent chat (ACP / markdown). Command rows use this size minus 1 px; tool and plan lines minus 2 px."
-msgstr "Trò chuyện tác nhân (ACP / markdown). Các hàng lệnh dùng kích thước này trừ 1 px; dòng công cụ và dòng kế hoạch trừ 2 px."
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Agent default"
 msgstr "Mặc định của tác nhân"
@@ -2001,6 +1997,10 @@ msgstr "Điều hướng tác nhân"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Agent not found"
 msgstr "Không tìm thấy tác nhân"
+
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Agent permissions"
+msgstr "Quyền của tác nhân"
 
 #: src/renderer/components/providers/settings/localAgentProfiles.ts
 msgid "Agent profile not found."
@@ -2099,10 +2099,6 @@ msgstr "Tác nhân, skill, MCP, plugin, mức sử dụng và hơn thế"
 msgid "Ahead and behind counts may be out of date."
 msgstr "Số lượng commit đi trước và tụt sau có thể đã cũ."
 
-#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
-msgid "AI agent orchestrator — manage coding agents via Terminal and Native ACP."
-msgstr "Trình điều phối tác nhân AI - quản lý các tác nhân mã hóa thông qua Terminal và Native ACP."
-
 #: src/renderer/views/AutomationsView/results/RunDetail.tsx
 msgid "AI completion check"
 msgstr "Kiểm tra hoàn tất bằng AI"
@@ -2131,6 +2127,11 @@ msgstr "Nhà cung cấp AI"
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "AI stop condition"
 msgstr "Điều kiện dừng của AI"
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Alert when a thread status changes."
+msgstr "Thông báo khi trạng thái luồng thay đổi."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Alerts when threads need you"
@@ -2272,14 +2273,18 @@ msgstr "Cho phép"
 msgid "Allow agents to read/write cookies and storage"
 msgstr "Cho phép tác nhân đọc/ghi cookie và bộ nhớ lưu trữ"
 
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+msgid "Allow browser notifications in the background."
+msgstr "Cho phép thông báo trình duyệt khi chạy nền."
+
 #: src/renderer/components/common/QrScanner.tsx
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "Cho phép trang này truy cập camera trong cài đặt trình duyệt rồi thử lại, hoặc dán liên kết ghép nối thay thế."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
-msgstr "Cho phép kết nối trên mạng cục bộ. Người khác trên mạng có thể đọc kết nối HTTP. Chỉ dùng trên mạng đáng tin cậy hoặc cấu hình HTTPS."
+msgid "Allow connections on your LAN (HTTP unless TLS or Tailscale is configured)."
+msgstr "Cho phép kết nối trong mạng LAN của bạn (HTTP trừ khi đã cấu hình TLS hoặc Tailscale)."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -2295,7 +2300,6 @@ msgid "Allow replacing conflicting managed skills"
 msgstr "Cho phép thay thế các skill được quản lý đang xung đột"
 
 #: src/renderer/pwa/push/WebPushPermissionPrompt.tsx
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "Allow the browser to show notifications while the app is in the background."
 msgstr "Cho phép trình duyệt hiển thị thông báo khi ứng dụng ở nền."
 
@@ -2366,6 +2370,10 @@ msgstr "Người điều tra tìm nguyên nhân gốc, người sửa lỗi đư
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "An MCP server with this name already exists."
 msgstr "Máy chủ MCP có tên này đã tồn tại."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "and verified alignment across light and dark themes."
+msgstr "và đã kiểm tra căn chỉnh trên cả giao diện sáng và tối."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Another automation is already using this conversation."
@@ -2464,9 +2472,17 @@ msgstr "ID gói ứng dụng"
 msgid "Appearance"
 msgstr "Giao diện"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AppearanceColorSchemeCards.tsx
 msgid "Appearance mode"
 msgstr "Chế độ giao diện"
+
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Applies only to this device."
+msgstr "Chỉ áp dụng cho thiết bị này."
 
 #: src/renderer/components/common/ProviderModelMenu/ModelConfigurationPanel.tsx
 msgid "Applies to both models"
@@ -2476,10 +2492,6 @@ msgstr "Áp dụng cho cả hai mô hình"
 msgid "Apply"
 msgstr "Áp dụng"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Apply a translucent tint to the sidebar."
-msgstr "Áp dụng lớp màu trong suốt cho thanh bên."
-
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Apply patch tool"
 msgstr "Công cụ apply_patch"
@@ -2487,6 +2499,10 @@ msgstr "Công cụ apply_patch"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Apply provider preset"
 msgstr "Áp dụng cấu hình nhà cung cấp"
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Apply this machine's provider order everywhere."
+msgstr "Áp dụng thứ tự nhà cung cấp của máy này ở mọi nơi."
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -2631,6 +2647,11 @@ msgstr "Hỏi về pull request này"
 msgid "Ask agent"
 msgstr "Hỏi tác nhân"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Ask agents to use Poracode memory instead of their own."
+msgstr "Yêu cầu tác nhân dùng bộ nhớ Poracode thay vì bộ nhớ riêng của chúng."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Ask each time"
 msgstr "Hỏi mỗi lần"
@@ -2650,11 +2671,6 @@ msgstr "Không thể hỏi: không có tác nhân nào có thể bắt đầu cu
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Ask Question"
 msgstr "Đặt câu hỏi"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Ask sessions not to write a separate provider memory on top of this one."
-msgstr "Nhờ phiên không ghi thêm bộ nhớ riêng của nhà cung cấp lên trên bộ nhớ này."
 
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Assistant"
@@ -2840,9 +2856,9 @@ msgid "Automatic uses DeepSeek server-side search on DeepSeek models and DeepSee
 msgstr "Tự động dùng tìm kiếm phía máy chủ DeepSeek trên các mô hình DeepSeek và DeepSeek Search API trên các mô hình khác."
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Automatically show the terminal panel when running commands or creating worktrees."
-msgstr "Tự động hiển thị bảng terminal khi chạy lệnh hoặc tạo cây làm việc."
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Automatically mark worktree threads done when their PR merges."
+msgstr "Tự động đánh dấu hoàn tất các luồng Cây làm việc khi PR tương ứng được gộp."
 
 #: src/renderer/components/plugins/pluginCategories.ts
 #: src/renderer/components/plugins/pluginCopy.ts
@@ -2997,6 +3013,11 @@ msgstr "Tiến trình nền không chạy"
 msgid "Background process restarted"
 msgstr "Tiến trình nền đã được khởi động lại"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Background refresh interval in minutes (0 = manual, min 2)."
+msgstr "Chu kỳ làm mới nền tính bằng phút (0 = thủ công, tối thiểu 2)."
+
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 msgid "Background task"
@@ -3036,13 +3057,13 @@ msgstr "Thư mục gốc"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Base font size for agent terminals. Auto-shrinks in narrow or short panes."
-msgstr "Kích thước phông chữ cơ sở cho thiết bị đầu cuối của tác nhân. Tự động thu nhỏ trong các ô hẹp hoặc ngắn."
+msgid "Base font size for agent terminals."
+msgstr "Cỡ chữ cơ sở cho terminal của tác nhân."
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Base font size for the terminal panel. Auto-shrinks in narrow or short panes."
-msgstr "Kích thước phông chữ cơ bản cho bảng điều khiển thiết bị đầu cuối. Tự động thu nhỏ trong các ô hẹp hoặc ngắn."
+msgid "Base font size for the terminal panel."
+msgstr "Cỡ chữ cơ sở cho bảng terminal."
 
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
 msgid "Base URL"
@@ -3102,8 +3123,8 @@ msgid "Block edits or overwrites on files the session has not read yet, and reje
 msgstr "Chặn chỉnh sửa hoặc ghi đè tệp mà phiên chưa đọc và từ chối chỉnh sửa lỗi thời sau khi có thay đổi từ bên ngoài."
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "Blocked by the browser. Allow notifications for this site in the browser settings to get alerts while the app is in the background."
-msgstr "Bị trình duyệt chặn. Hãy cho phép thông báo cho trang web này trong cài đặt trình duyệt để nhận cảnh báo khi ứng dụng ở nền."
+msgid "Blocked in browser settings. Allow notifications for this site for background alerts."
+msgstr "Đã bị chặn trong cài đặt trình duyệt. Hãy cho phép thông báo cho trang này để nhận cảnh báo nền."
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "blocked:"
@@ -3134,21 +3155,6 @@ msgstr "Viền"
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Bottom"
 msgstr "Dưới cùng"
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many agent sessions can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "Giới hạn số phiên tác nhân có thể chạy đồng thời trên máy chủ này. Đếm khe thực thi logic, không phải tiến trình hệ điều hành hay bộ nhớ. 0 = không giới hạn."
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many short-lived generation helpers (thread titles, commit messages, conflict resolution) can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "Giới hạn số trợ lý tạo ngắn hạn (tiêu đề luồng, thông báo commit, giải quyết xung đột) có thể chạy đồng thời trên máy chủ này. Đếm khe thực thi logic, không phải tiến trình hệ điều hành hay bộ nhớ. 0 = không giới hạn."
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many terminal shells can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "Giới hạn số shell terminal có thể chạy đồng thời trên máy chủ này. Đếm khe thực thi logic, không phải tiến trình hệ điều hành hay bộ nhớ. 0 = không giới hạn."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
@@ -3203,10 +3209,6 @@ msgstr "Đưa về cửa sổ chính"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserDockSlot.tsx
 msgid "Bring back to panel"
 msgstr "Đưa về bảng điều khiển"
-
-#: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
-msgstr "Đưa các cuộc trò chuyện bắt đầu trong CLI tác nhân vào Poracode. Bản ghi chỉ được đọc và mỗi luồng được nhập sẽ tiếp tục phiên nhà cung cấp gốc."
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -3329,6 +3331,10 @@ msgstr "Đã đạt đến giới hạn ngân sách"
 msgid "Bug"
 msgstr "Lỗi"
 
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+msgid "Build"
+msgstr "Bản dựng"
+
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "Builder"
 msgstr "Người xây dựng"
@@ -3363,8 +3369,8 @@ msgstr "Thứ tự tích hợp"
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Built-in runs on this device. Hex uses a native engine on the connected host."
-msgstr "Tùy chọn tích hợp chạy trên thiết bị này. Hex sử dụng công cụ gốc trên máy chủ được kết nối."
+msgid "Built-in runs locally; Hex runs on the connected host."
+msgstr "Bản tích hợp chạy cục bộ; Hex chạy trên máy chủ đã kết nối."
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Built-in servers are managed by Poracode. They can be disabled globally but cannot be edited or removed."
@@ -3584,13 +3590,13 @@ msgstr "Không thể chuyển nhánh — trước tiên hãy commit hoặc stash
 msgid "Capabilities"
 msgstr "Tính năng"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+msgid "Capture & Dream"
+msgstr "Thu thập & Dream"
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Capture and view controls"
 msgstr "Điều khiển chụp và xem"
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Capture audio from this device."
-msgstr "Ghi lại âm thanh từ thiết bị này."
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -3605,6 +3611,10 @@ msgstr "Ghi chú mới sau khi lượt kết thúc."
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "carousel"
 msgstr "băng chuyền"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+msgid "Catalog"
+msgstr "Danh mục"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Categories"
@@ -3779,11 +3789,6 @@ msgstr "Trò chuyện"
 msgid "Chat Commands"
 msgstr "Lệnh trò chuyện"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Chat links open in the review view when the repository is in your workspace."
-msgstr "Liên kết trong cuộc trò chuyện mở chế độ xem xét nếu kho mã nằm trong không gian làm việc của bạn."
-
 #: src/renderer/commands/registry.ts
 msgid "Chat pinned to top"
 msgstr "Đã ghim cuộc trò chuyện lên đầu"
@@ -3791,6 +3796,11 @@ msgstr "Đã ghim cuộc trò chuyện lên đầu"
 #: src/renderer/commands/registry.ts
 msgid "Chat unpinned"
 msgstr "Đã bỏ ghim cuộc trò chuyện"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Chat width"
+msgstr "Độ rộng khung trò chuyện"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -4040,10 +4050,6 @@ msgstr "Chọn ngày kết thúc sau lần chạy tiếp theo."
 msgid "Choose an image inside the project folder."
 msgstr "Chọn một ảnh bên trong thư mục dự án."
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-msgid "Choose and order pages from Settings and other sidebar shortcuts."
-msgstr "Chọn và sắp xếp các trang Cài đặt cùng những lối tắt khác trên thanh bên."
-
 #: src/renderer/actions/experimentActions.ts
 msgid "Choose at least two candidates and enter a prompt."
 msgstr "Chọn ít nhất hai ứng viên và nhập lời nhắc."
@@ -4064,15 +4070,6 @@ msgstr "Chọn tải HTTP trực tiếp từ máy này hoặc dùng DeepSeek Fet
 msgid "Choose file…"
 msgstr "Chọn tệp…"
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose how Poracode performs manual merges and automatic PR merges."
-msgstr "Chọn cách Poracode thực hiện hợp nhất thủ công và tự động cho PR."
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Choose how you record and where your speech is transcribed."
-msgstr "Chọn cách bạn ghi âm và nơi chép lời nói của bạn."
-
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Choose import destination"
 msgstr "Chọn đích nhập"
@@ -4090,18 +4087,9 @@ msgstr "Chọn dự án"
 msgid "Choose repositories"
 msgstr "Chọn kho lưu trữ"
 
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Choose shells for the Terminal panel and Poracode's internal commands."
-msgstr "Chọn shell cho bảng terminal và các lệnh nội bộ của Poracode."
-
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Choose SSH identity file"
 msgstr "Chọn tệp danh tính SSH"
-
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose the display language for Poracode's interface."
-msgstr "Chọn ngôn ngữ hiển thị cho giao diện của Poracode."
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Choose the host or environment whose accounts you want to view."
@@ -4123,11 +4111,6 @@ msgstr "Chọn tối đa 5 tệp được hỗ trợ, mỗi tệp 10 MB."
 msgid "Choose what happens after a scheduled time was missed."
 msgstr "Chọn hành động khi bỏ lỡ thời điểm đã lên lịch."
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose what Poracode does for new pull requests: nothing, fix merge blockers, or fix and merge."
-msgstr "Chọn việc Poracode sẽ làm với pull request mới: không làm gì, khắc phục các trở ngại hợp nhất, hoặc khắc phục rồi hợp nhất."
-
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
 msgid "Choose what the desktop app sends."
 msgstr "Chọn nội dung ứng dụng máy tính gửi đi."
@@ -4136,14 +4119,9 @@ msgstr "Chọn nội dung ứng dụng máy tính gửi đi."
 msgid "Choose where new sessions start. Use /handoff in chat to transfer an existing session."
 msgstr "Chọn nơi bắt đầu các phiên mới. Dùng /handoff trong cuộc trò chuyện để chuyển một phiên hiện có."
 
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Choose whether chat messages sent while an agent is working steer the current response or queue for the next response. {followUpShortcut} uses the opposite action."
-msgstr "Chọn xem các tin nhắn trò chuyện được gửi khi tác nhân đang làm việc sẽ điều hướng phản hồi hiện tại hay được xếp hàng cho phản hồi tiếp theo. {followUpShortcut} sử dụng hành động ngược lại."
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
-msgstr "Chọn xem các liên kết từ Poracode và cửa sổ bật lên của trình duyệt vẫn ở trong Poracode hay mở bên ngoài."
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
+msgid "Choose which models appear in the model picker."
+msgstr "Chọn các mô hình hiển thị trong bộ chọn mô hình."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose which projects appear in your sidebar."
@@ -4154,6 +4132,7 @@ msgstr "Chọn dự án hiển thị trên thanh bên."
 msgid "Choose which providers show usage rings in the sidebar."
 msgstr "Chọn nhà cung cấp nào hiển thị vòng sử dụng trong thanh bên."
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Choose which shortcuts appear in the sidebar footer."
 msgstr "Chọn các lối tắt xuất hiện ở chân thanh bên."
@@ -4289,6 +4268,7 @@ msgstr "Xóa bộ lọc lượt chạy"
 #: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SidebarUsageVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Clear search"
@@ -4637,6 +4617,11 @@ msgstr "Cmd+Enter"
 msgid "Code copied. "
 msgstr "Đã sao chép mã."
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Code font"
+msgstr "Phông chữ mã nguồn"
+
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Code mode (PTC)"
 msgstr "Chế độ mã (PTC)"
@@ -4786,12 +4771,21 @@ msgstr "Thu gọn cảnh báo"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Color scheme"
+msgstr "Bảng màu"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Colorful project badges"
 msgstr "Huy hiệu dự án nhiều màu"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "Gộp với {name} ({machines})"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Comfortable"
+msgstr "Thoải mái"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/thread/backgroundTaskPresentation.ts
@@ -4952,6 +4946,10 @@ msgstr "Giao tiếp"
 msgid "Community"
 msgstr "Cộng đồng"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Compact"
+msgstr "Gọn"
+
 #: src/renderer/components/providers/muse/index.tsx
 msgid "Compact the conversation context"
 msgstr "Nén ngữ cảnh cuộc trò chuyện"
@@ -5060,6 +5058,25 @@ msgstr "Đã bật Sử dụng máy tính — tác nhân điều khiển ứng d
 #: src/renderer/components/composer/AttachmentBar.tsx
 msgid "Computer Use enabled — the agent drives desktop apps in the background; it only takes over the mouse and keyboard when a step explicitly needs the foreground or when a system-approved desktop portal requires it"
 msgstr "Đã bật Sử dụng máy tính — tác nhân điều khiển ứng dụng máy tính ở chế độ nền; tác nhân chỉ chiếm quyền chuột và bàn phím khi một bước yêu cầu rõ ràng chế độ tiền cảnh hoặc khi cổng máy tính được hệ thống phê duyệt yêu cầu"
+
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Concurrency limits"
+msgstr "Giới hạn đồng thời"
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent agent sessions on this host (0 = unlimited)."
+msgstr "Số phiên tác nhân chạy đồng thời trên máy chủ này (0 = không giới hạn)."
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent terminal shells on this host (0 = unlimited)."
+msgstr "Số shell terminal chạy đồng thời trên máy chủ này (0 = không giới hạn)."
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent title, commit, and conflict helpers (0 = unlimited)."
+msgstr "Số trình hỗ trợ tiêu đề, commit và xung đột chạy đồng thời (0 = không giới hạn)."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Confidence"
@@ -5376,6 +5393,11 @@ msgstr "Tiếp tục với lịch sử không đầy đủ"
 msgid "Continuing will keep the remaining history and mark this episode acknowledged; it does not restore the missing content."
 msgstr "Tiếp tục sẽ giữ lại phần lịch sử còn lại và đánh dấu tập này là đã xác nhận; nội dung bị thiếu không được khôi phục."
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Contrast"
+msgstr "Độ tương phản"
+
 #: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
 msgid "Contributor mode"
 msgstr "Chế độ cộng tác viên"
@@ -5405,8 +5427,8 @@ msgid "Control the desktop."
 msgstr "Điều khiển máy tính."
 
 #: src/renderer/views/SettingsOverlay/parts/SearchSettings.tsx
-msgid "Control which files appear in the @file mention search. Per-project overrides live in each project's settings."
-msgstr "Kiểm soát những tập tin nào xuất hiện trong tìm kiếm đề cập đến @file. Ghi đè cho mỗi dự án trực tiếp trong cài đặt của từng dự án."
+msgid "Control which files appear in @file search. Projects can override these."
+msgstr "Kiểm soát các tệp hiển thị trong tìm kiếm @file. Từng dự án có thể ghi đè thiết lập này."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Conversation"
@@ -5984,8 +6006,8 @@ msgid "Create new branch..."
 msgstr "Tạo nhánh mới..."
 
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-msgid "Create one from a template, then pick it under Poracode in the model picker."
-msgstr "Tạo một nhóm từ mẫu, sau đó chọn nó trong Poracode ở trình chọn mô hình."
+msgid "Create one from a template to use it in the model picker."
+msgstr "Tạo từ mẫu để sử dụng trong bộ chọn mô hình."
 
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/thread/useThreadChangesQuickActions.tsx
@@ -6296,6 +6318,10 @@ msgstr "Tùy chỉnh"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "Khoảng thời gian tự động làm mới tùy chỉnh theo phút. Xóa để dùng mặc định."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Custom base URL for a reverse proxy or tunnel."
+msgstr "URL cơ sở tùy chỉnh cho reverse proxy hoặc tunnel."
+
 #: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
@@ -6407,6 +6433,11 @@ msgstr "Ngày và giờ"
 msgid "Days"
 msgstr "Ngày"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Days before archiving untouched done threads on launch (0 disables)."
+msgstr "Số ngày trước khi lưu trữ các luồng đã hoàn tất không chỉnh sửa khi khởi chạy (0 để tắt)."
+
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Debug crew"
 msgstr "Nhóm gỡ lỗi"
@@ -6468,6 +6499,11 @@ msgstr "Mặc định"
 msgid "Default auto-refresh (minutes)"
 msgstr "Tự động làm mới mặc định (phút)"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Default automation for new pull requests."
+msgstr "Tự động hóa mặc định cho pull request mới."
+
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Default coding agent"
 msgstr "Tác nhân lập trình mặc định"
@@ -6507,6 +6543,11 @@ msgstr "Thời gian chờ mặc định cho lệnh shell (5–600 giây, mặc �
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeBaseBranch.tsx
 msgid "Default worktree base"
 msgstr "Nhánh gốc mặc định của cây làm việc"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Delay after a turn finishes before capturing notes."
+msgstr "Độ trễ sau khi kết thúc một lượt trước khi thu thập ghi chú."
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Delegate focused work to other installed agents and coordinate the results."
@@ -6795,6 +6836,11 @@ msgstr "Cài đặt máy tính"
 msgid "Destination"
 msgstr "Đích"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Destination for browser picks when the CLI composer is expanded."
+msgstr "Đích đến cho lựa chọn từ trình duyệt khi Composer CLI đang mở rộng."
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Detach"
 msgstr "Ngắt kết nối"
@@ -6862,8 +6908,8 @@ msgid "Development"
 msgstr "Phát triển"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
-msgid "Development-only overrides. Only visible in the PORACODE DEV build."
-msgstr "Ghi đè chỉ dành cho phát triển. Chỉ hiển thị trong bản dựng PORACODE DEV."
+msgid "Development-only overrides."
+msgstr "Các ghi đè chỉ dành cho phát triển."
 
 #: src/renderer/components/devices/useDeviceLivePreview.ts
 msgid "Device access expired. Attach again."
@@ -6910,11 +6956,6 @@ msgstr "Cỡ chữ thiết bị"
 msgid "Device tooling is unavailable."
 msgstr "Công cụ thiết bị không khả dụng."
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Device used by the composer voice input button."
-msgstr "Thiết bị được dùng cho nút nhập giọng nói của khung soạn thảo."
-
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Device workspace"
 msgstr "Không gian thiết bị"
@@ -6932,10 +6973,6 @@ msgstr "Thiết bị"
 #: src/renderer/utils/projectIcons.ts
 msgid "Devices & tools"
 msgstr "Thiết bị và công cụ"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Devices can pair while this desktop is reachable on your local network. Connections use HTTP unless TLS is configured; use only on trusted networks."
-msgstr "Thiết bị có thể ghép nối khi máy tính này truy cập được trên mạng cục bộ của bạn. Kết nối dùng HTTP trừ khi đã cấu hình TLS; chỉ dùng trên mạng đáng tin cậy."
 
 #: src/renderer/components/providers/devin/manifest.ts
 msgid "Devin"
@@ -6985,6 +7022,10 @@ msgstr "Devin đề xuất một lệnh đã sửa; bạn xem xét nó trước 
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Dictate prompts instead of typing them"
 msgstr "Đọc prompt thay vì gõ"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+msgid "Dictation preview"
+msgstr "Xem trước đọc chính tả"
 
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -7224,6 +7265,7 @@ msgstr "Đã loại bỏ"
 msgid "dismissed review"
 msgstr "đánh giá bị loại bỏ"
 
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Display"
 msgstr "Hiển thị"
@@ -7242,8 +7284,13 @@ msgid "Display name in the sidebar."
 msgstr "Hiển thị tên ở thanh bên."
 
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Display preferences follow this app's settings, independently of the selected usage host."
-msgstr "Tùy chọn hiển thị tuân theo cài đặt của ứng dụng này, độc lập với máy chủ sử dụng đã chọn."
+msgid "Display preferences apply only to this device."
+msgstr "Tùy chọn hiển thị chỉ áp dụng cho thiết bị này."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Display quotas as amount used or remaining."
+msgstr "Hiển thị hạn mức theo lượng đã dùng hoặc còn lại."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PanelDock/BottomDockDropStrip.tsx
 msgid "Dock left"
@@ -7318,11 +7365,6 @@ msgstr "Xong ({doneCount})"
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
 msgid "Done ({remainingSeconds}s)"
 msgstr "Xong ({remainingSeconds} giây)"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Done, archive, unload, and delete still capture immediately when allowed."
-msgstr "Xong, lưu trữ, dỡ và xóa vẫn ghi ngay khi được phép."
 
 #: src/renderer/components/thread/ChatPane/parts/items/InlineFilePathChip.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -7497,8 +7539,8 @@ msgstr "Thả vào đây để đính kèm"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Drops incoming hook envelopes on the supervisor so agents fall back to L2 (OSC 9;4 progress) without touching install or iTerm2 notifications. Takes effect on the next hook event — no restart needed."
-msgstr "Loại bỏ các gói hook đến tại trình giám sát để các tác nhân quay về L2 (tiến trình OSC 9;4) mà không động đến cài đặt hay thông báo iTerm2. Có hiệu lực ở sự kiện hook tiếp theo — không cần khởi động lại."
+msgid "Drop L1 hook envelopes so agents fall back to L2 (OSC 9;4) without restarting."
+msgstr "Bỏ qua gói hook L1 để tác nhân chuyển về L2 (OSC 9;4) mà không cần khởi động lại."
 
 #. placeholder {0}: crew.name
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
@@ -7744,11 +7786,6 @@ msgstr "Bật lại tự động hóa"
 msgid "Enable experimental tools for searching and tracing prior Harness sessions in the same workspace."
 msgstr "Bật công cụ thử nghiệm để tìm kiếm và truy vết các phiên Harness trước đó trong cùng không gian làm việc."
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Enable language server support for type checking, completions, and diagnostics. Requires a language server installed."
-msgstr "Bật hỗ trợ máy chủ ngôn ngữ để kiểm tra loại, hoàn thành và chẩn đoán. Yêu cầu cài đặt máy chủ ngôn ngữ."
-
 #: src/renderer/components/composer/voiceError.ts
 msgid "Enable microphone access in your system settings, then try again."
 msgstr "Bật quyền truy cập micrô trong cài đặt hệ thống của bạn, sau đó thử lại."
@@ -7800,10 +7837,6 @@ msgstr "Các máy chủ MCP đã bật vẫn hoạt động cho các luồng m�
 #: src/renderer/components/composer/ComposerAddMenu.tsx
 msgid "Enabled plugins stay on for new threads"
 msgstr "Các plugin đã bật vẫn hoạt động cho các luồng mới"
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-msgid "Enables <0>cookies</0> and <1>storage</1>. Cookies can contain session tokens and storage often holds auth state — only enable when you trust both the agent and the sites it visits."
-msgstr "Bật <0>cookie</0> và <1>bộ nhớ</1>. Cookie có thể chứa mã thông báo phiên và bộ lưu trữ thường giữ trạng thái xác thực — chỉ bật khi bạn tin cậy cả tác nhân và các trang web mà nó truy cập."
 
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "End voice chat"
@@ -8027,6 +8060,11 @@ msgstr "Lỗi"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "Dự kiến xong {endTimeText} (còn ~{remainingText})"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Estimate cost from local logs at public API rates."
+msgstr "Ước tính chi phí từ nhật ký cục bộ theo giá API công khai."
+
 #: src/renderer/components/thread/ThreadSpendDetails.tsx
 msgid "Estimated at list prices."
 msgstr "Ước tính theo giá niêm yết."
@@ -8098,10 +8136,6 @@ msgstr "Mỗi giờ vào phút thứ {0}"
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Exact match"
 msgstr "Khớp chính xác"
-
-#: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
-msgid "Exactly what is collected, and how to turn it off."
-msgstr "Chính xác những gì được thu thập và cách tắt."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 msgid "Exclude from sync"
@@ -8211,10 +8245,6 @@ msgstr "Mở rộng đa phương tiện"
 msgid "Expand thread info"
 msgstr "Mở rộng thông tin luồng"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "Expand to review or revoke access."
-msgstr "Mở rộng để xem xét hoặc thu hồi quyền truy cập."
-
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "Expand todo dock"
 msgstr "Mở rộng dock việc cần làm"
@@ -8233,6 +8263,11 @@ msgstr "Mở rộng cảnh báo"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Expected branch {branch} at {expected}, but found {actual}"
 msgstr "Dự kiến nhánh {branch} tại {expected}, nhưng tìm thấy {actual}"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Expected language for voice dictation."
+msgstr "Ngôn ngữ dự kiến cho đọc chính tả bằng giọng nói."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Expected source worktree branch {expected}, but found {actual}"
@@ -8353,6 +8388,10 @@ msgstr "Xuất máy chủ MCP không kèm thông tin bí mật"
 msgid "Export theme"
 msgstr "Xuất giao diện"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Expose remote access over HTTPS via tailscale serve."
+msgstr "Mở truy cập từ xa qua HTTPS bằng tailscale serve."
+
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Expose the apply_patch file-editing tool alongside edit."
 msgstr "Hiển thị công cụ chỉnh sửa tệp apply_patch cùng với edit."
@@ -8369,6 +8408,11 @@ msgstr "Bên ngoài"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "External provider"
 msgstr "Nhà cung cấp bên ngoài"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Extra flags passed to new terminal shells."
+msgstr "Các cờ bổ sung truyền cho shell terminal mới."
 
 #: src/renderer/components/common/effortLabel.ts
 msgid "Extra High"
@@ -8510,11 +8554,6 @@ msgstr "Chế độ nhanh đạt {percent}% lượt tuần này (trước đó {
 msgid "Fastest (Whisper tiny)"
 msgstr "Nhanh nhất (Whisper tiny)"
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Fastest uses Whisper tiny; Better uses Whisper base."
-msgstr "Nhanh nhất dùng Whisper tiny; Tốt hơn dùng Whisper base."
-
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentRankedRow.tsx
 msgid "Favorite"
 msgstr "Yêu thích"
@@ -8645,11 +8684,6 @@ msgstr "Tập tin cho {projectName}"
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "Files go back in these repositories. Commits stay."
 msgstr "Các tệp được khôi phục trong những kho lưu trữ này. Các commit được giữ lại."
-
-#: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Files matching these globs are hidden from the @file mention search."
-msgstr "Các tệp khớp với các mẫu glob này sẽ bị ẩn khỏi tìm kiếm @file."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserDownloadsPage.tsx
 msgid "Files you download appear here"
@@ -8954,11 +8988,6 @@ msgstr "Đường dẫn thư mục trên máy chủ"
 msgid "Folder stays"
 msgstr "Thư mục được giữ lại"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Folder that holds all worktrees. Tip: a Dev Drive here speeds up builds."
-msgstr "Thư mục chứa tất cả các cây làm việc. Mẹo: một Dev Drive ở đây sẽ tăng tốc các bản dựng."
-
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeLocation.tsx
 msgid "Folder that holds this project's worktrees. Reset to use the global setting."
 msgstr "Thư mục chứa các cây làm việc của dự án này. Đặt lại để dùng thiết lập toàn cục."
@@ -8977,6 +9006,11 @@ msgstr "Không thể gập trên máy chủ này."
 msgid "Follow {0}"
 msgstr "Theo dõi {0}"
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Follow the focused thread's project and worktree."
+msgstr "Theo dõi dự án và Cây làm việc của luồng đang chọn."
+
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 msgid "follow-up"
 msgstr "tiếp tục"
@@ -8994,13 +9028,15 @@ msgstr "Cách xử lý tin nhắn tiếp theo"
 msgid "Follow-up in the same session"
 msgstr "Tiếp tục trong cùng phiên"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Font for agent terminals and the terminal panel. Missing fonts use the default."
-msgstr "Phông chữ cho terminal của tác nhân và bảng terminal. Nếu thiếu phông chữ, phông chữ mặc định sẽ được dùng."
+msgid "Font family and base text size for chat messages."
+msgstr "Họ phông chữ và cỡ chữ cơ sở cho tin nhắn trò chuyện."
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.tsx
-msgid "Font for agent terminals and the terminal panel. Type a family or choose an installed font. Missing fonts use the default."
-msgstr "Phông chữ cho terminal của tác nhân và bảng terminal. Nhập họ phông hoặc chọn phông đã cài đặt. Phông không có sẵn sẽ dùng phông mặc định."
+msgid "Font family for agent and panel terminals."
+msgstr "Họ phông chữ cho terminal của tác nhân và bảng terminal."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Fonts and scrolling"
@@ -9124,16 +9160,20 @@ msgid "From this project"
 msgstr "Từ dự án này"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Frost the sidebar with the system blur material (vibrancy), echoing recent macOS. Falls back to a translucent tint where unsupported."
-msgstr "Làm mờ thanh bên bằng hiệu ứng làm mờ của hệ thống (vibrancy), gợi nhớ macOS gần đây. Sẽ dùng lớp màu mờ trong suốt nếu không được hỗ trợ."
+msgid "Frost the sidebar with macOS vibrancy."
+msgstr "Làm mờ thanh bên bằng hiệu ứng vibrancy của macOS."
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Frosting of the {appearance}-mode sidebar over the system blur. Higher holds the theme color; lower shows more of what's behind."
-msgstr "Độ mờ của thanh bên ở chế độ {appearance} trên nền làm mờ hệ thống. Cao hơn giữ màu chủ đề; thấp hơn để lộ nhiều hơn phần phía sau."
+msgid "Frost the sidebar with system blur."
+msgstr "Làm mờ thanh bên bằng hiệu ứng làm mờ của hệ thống."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Frozen worktree source is not a local branch: {branch}"
 msgstr "Nguồn cây làm việc đã đóng băng không phải là nhánh cục bộ: {branch}"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Full"
+msgstr "Toàn màn hình"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Full configuration"
@@ -9154,6 +9194,14 @@ msgstr "fx"
 #: src/renderer/utils/projectIcons.ts
 msgid "Games & fun"
 msgstr "Trò chơi và giải trí"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Geist (Default)"
+msgstr "Geist (Mặc định)"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Geist Mono (Default)"
+msgstr "Geist Mono (Mặc định)"
 
 #: src/renderer/components/providers/gemini/manifest.ts
 msgid "Gemini"
@@ -9202,6 +9250,7 @@ msgstr "Gemini chạy hồ sơ này với GEMINI_CLI_HOME trỏ tới thư mục
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "General"
@@ -9380,6 +9429,16 @@ msgstr "Toàn cục (Windows)"
 msgid "Global folder"
 msgstr "Thư mục toàn cục"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
+msgid "Global folder for worktrees (a Dev Drive speeds up builds)."
+msgstr "Thư mục toàn cục cho Cây làm việc (Dev Drive giúp tăng tốc bản dựng)."
+
+#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Global MCP servers added to supported agents."
+msgstr "Các máy chủ MCP toàn cục được thêm vào những tác nhân được hỗ trợ."
+
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "global npm"
 msgstr "npm toàn cục"
@@ -9387,6 +9446,11 @@ msgstr "npm toàn cục"
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "global pnpm"
 msgstr "pnpm toàn cục"
+
+#: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Globs hidden from @file search."
+msgstr "Các mẫu glob bị ẩn khỏi tìm kiếm @file."
 
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Go back in navigation history"
@@ -9435,6 +9499,14 @@ msgstr "Quyền đã cấp"
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Granted scopes"
 msgstr "Quyền đã cấp"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Grants full operator access."
+msgstr "Cấp toàn quyền vận hành."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Grants read-only viewer access."
+msgstr "Cấp quyền xem chỉ đọc."
 
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
@@ -9516,14 +9588,14 @@ msgid "Group projects into workspaces, like work and side projects"
 msgstr "Nhóm dự án vào không gian làm việc, như công việc và dự án cá nhân"
 
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
-msgid "Group projects so the sidebar, schedules, and pull requests only show one set at a time. Switch between them at the bottom of the sidebar."
-msgstr "Nhóm các dự án để thanh bên, lịch biểu và pull request chỉ hiển thị một nhóm mỗi lần. Chuyển giữa chúng ở cuối thanh bên."
+msgid "Group projects to filter the sidebar, automations, and pull requests."
+msgstr "Nhóm dự án để lọc thanh bên, tự động hóa và pull request."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/sortMode.ts
 msgid "Grouped by project"
 msgstr "Nhóm theo dự án"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "GUI chat font size"
 msgstr "Kích thước phông chữ trò chuyện GUI"
@@ -9694,11 +9766,6 @@ msgstr "Mô hình giọng nói Hex"
 msgid "Hidden"
 msgstr "Đã ẩn"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Hidden resumable threads are swept every 5 minutes and unloaded after this idle age."
-msgstr "Các chủ đề tiếp tục ẩn sẽ được quét 5 phút một lần và được dỡ bỏ sau độ tuổi nhàn rỗi này."
-
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
 #: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
@@ -9758,10 +9825,6 @@ msgstr "Ẩn máy chủ MCP từ {providerLabel}"
 msgid "Hide model"
 msgstr "Ẩn mô hình"
 
-#: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
-msgid "Hide models you don't use from the model picker across every provider."
-msgstr "Ẩn các mô hình bạn không sử dụng khỏi bộ chọn mô hình trên mọi nhà cung cấp."
-
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Hide panel"
 msgstr "Ẩn bảng điều khiển"
@@ -9800,6 +9863,10 @@ msgstr "Ẩn tác vụ; chúng vẫn tiếp tục chạy"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Hide this"
 msgstr "Ẩn mục này"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Hide thread titles in push notifications."
+msgstr "Ẩn tiêu đề luồng trong thông báo đẩy."
 
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -9925,9 +9992,18 @@ msgstr "Giờ"
 msgid "How crews work"
 msgstr "Cách hoạt động của nhóm"
 
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "How messages sent mid-turn behave. {followUpShortcut} uses the opposite action."
+msgstr "Cách xử lý tin nhắn gửi giữa lượt. {followUpShortcut} thực hiện hành động ngược lại."
+
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "How moving works"
 msgstr "Cách hoạt động của việc chuyển"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "How often to consolidate captured notes."
+msgstr "Tần suất hợp nhất các ghi chú đã thu thập."
 
 #: src/renderer/components/thread/ChatPane/parts/items/HtmlVisual.tsx
 msgid "HTML preview"
@@ -9940,6 +10016,10 @@ msgstr "Mã nguồn HTML"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "HTTP (streamable)"
 msgstr "HTTP (hỗ trợ truyền phát)"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "HTTPS & URL"
+msgstr "HTTPS & URL"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 msgid "https://example.com"
@@ -10096,6 +10176,10 @@ msgstr "Nhập cookie và mật khẩu"
 #: src/renderer/components/skills/SkillImportModal.tsx
 msgid "Import destination"
 msgstr "Đích nhập"
+
+#: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
+msgid "Import existing CLI conversations as Poracode threads."
+msgstr "Nhập các cuộc hội thoại CLI hiện có thành luồng Poracode."
 
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Import external agent MCP servers"
@@ -10332,6 +10416,11 @@ msgid "Input controls"
 msgstr "Điều khiển nhập liệu"
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Input device for voice dictation."
+msgstr "Thiết bị đầu vào cho đọc chính tả bằng giọng nói."
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Input level"
 msgstr "Mức đầu vào"
 
@@ -10467,10 +10556,6 @@ msgstr "Cài đặt các skill được quản lý vào {0}."
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
 msgstr "Cài Meta idb và idb_companion trên máy chủ này để nhập liệu và kiểm tra trợ năng iOS."
-
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
-msgid "Install native providers first; use ACP for additional protocol agents."
-msgstr "Cài đặt nhà cung cấp gốc trước; sử dụng ACP cho các tác nhân giao thức bổ sung."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install OpenCode to manage its plugins."
@@ -10616,6 +10701,20 @@ msgstr "Xem trước thiết bị có thể tương tác. Tab chuyển đến đ
 msgid "Interactive rendering is unavailable. Showing source only."
 msgstr "Không thể hiển thị tương tác. Chỉ hiển thị mã nguồn."
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Interface"
+msgstr "Giao diện"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Interface & chat font"
+msgstr "Phông chữ giao diện & trò chuyện"
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Interface display language."
+msgstr "Ngôn ngữ hiển thị giao diện."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Internal commands and agents"
@@ -10738,29 +10837,20 @@ msgstr "Tiếp tục vẽ"
 msgid "Keep me on track"
 msgstr "Giúp tôi đi đúng hướng"
 
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Keep one provider order everywhere. Turn off to arrange per machine."
-msgstr "Giữ một thứ tự nhà cung cấp cho mọi nơi. Tắt để sắp xếp theo từng máy."
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Keep running in the system tray when closing the window."
+msgstr "Tiếp tục chạy trong khay hệ thống khi đóng cửa sổ."
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep Poracode in the system tray when it launches at startup."
-msgstr "Giữ Poracode trong khay hệ thống khi ứng dụng khởi chạy cùng Windows."
+msgid "Keep the display awake while selected conditions are active."
+msgstr "Giữ màn hình luôn bật khi các điều kiện đã chọn đang hoạt động."
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep the display on while any selected condition applies, so the screen does not lock from inactivity. Manual locking, closing the lid, and enforced lock policies still apply."
-msgstr "Giữ màn hình bật khi bất kỳ điều kiện đã chọn nào được đáp ứng để màn hình không bị khóa do không hoạt động. Khóa thủ công, gập nắp máy và các chính sách khóa bắt buộc vẫn được áp dụng."
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Keep the same microphone button. Choose the engine behind it."
-msgstr "Giữ nguyên nút micrô. Chọn động cơ đằng sau nó."
-
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep the system awake while any selected condition applies. Working includes Computer Use threads. The display can still turn off."
-msgstr "Giữ hệ thống thức khi bất kỳ điều kiện đã chọn nào được đáp ứng. “Đang làm việc” bao gồm cả các luồng Sử dụng máy tính. Màn hình vẫn có thể tắt."
+msgid "Keep the system awake while selected conditions are active."
+msgstr "Giữ hệ thống không ngủ khi các điều kiện đã chọn đang hoạt động."
 
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 msgid "Keep waiting"
@@ -10817,13 +10907,13 @@ msgstr "Ngôn ngữ"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Language for AI-generated commit messages and pull request summaries. Thread titles always follow the app language."
-msgstr "Ngôn ngữ cho thông điệp commit và tóm tắt pull request do AI tạo. Tiêu đề chủ đề luôn theo ngôn ngữ ứng dụng."
+msgid "Language for AI-generated commits and pull requests."
+msgstr "Ngôn ngữ cho commit và pull request do AI tạo."
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Language the speech model should expect when transcribing composer dictation."
-msgstr "Ngôn ngữ mà mô hình giọng nói cần dùng khi phiên âm lời đọc trong trình soạn thảo."
+msgid "Language server completions, types, and diagnostics."
+msgstr "Gợi ý hoàn thành, kiểu dữ liệu và chẩn đoán từ máy chủ ngôn ngữ."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Language, home scope, and shortcuts"
@@ -10936,8 +11026,8 @@ msgstr "Khởi chạy khi khởi động"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Launch Poracode automatically when you sign in to Windows."
-msgstr "Tự động khởi chạy Poracode khi bạn đăng nhập vào Windows."
+msgid "Launch directly into the system tray."
+msgstr "Khởi chạy trực tiếp vào khay hệ thống."
 
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 msgid "Launch thread"
@@ -11016,6 +11106,14 @@ msgstr "ID kết nối cũ"
 msgid "Less"
 msgstr "Ít"
 
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Let agents read and write <0>cookies</0> and <1>storage</1> (may expose session tokens)."
+msgstr "Cho phép tác nhân đọc và ghi <0>cookies</0> và <1>storage</1> (có thể làm lộ mã phiên)."
+
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Let agents run JavaScript via <0>eval</0> in the embedded browser."
+msgstr "Cho phép tác nhân chạy JavaScript qua <0>eval</0> trong trình duyệt nhúng."
+
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Let agents use desktop apps in the background with Computer Use"
 msgstr "Để tác nhân dùng ứng dụng máy tính ở chế độ nền với Computer Use"
@@ -11035,10 +11133,6 @@ msgstr "Để AI đánh giá so sánh các thay đổi của ứng viên."
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Let several agents split one task with a crew"
 msgstr "Để nhiều tác nhân chia nhau một tác vụ theo nhóm"
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-msgid "Lets agents call <0>eval</0> to run arbitrary JavaScript inside the embedded page. Off by default — turn on only when you trust the loaded sites and the agent."
-msgstr "Cho phép các tác nhân gọi <0>eval</0> để chạy JavaScript tùy ý bên trong trang được nhúng. Tắt theo mặc định — chỉ bật khi bạn tin cậy các trang web đã tải và tác nhân."
 
 #. About page label: software license row
 #. Link to the license file
@@ -11121,6 +11215,11 @@ msgstr "Pull request đã liên kết #{0}"
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Linked pull request stack."
 msgstr "Đã liên kết ngăn xếp pull request."
+
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Links"
+msgstr "Liên kết"
 
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Linux"
@@ -11458,10 +11557,6 @@ msgstr "Sử dụng máy tính khi đã khóa được thiết lập trong Porac
 msgid "Locked Computer Use is unavailable in development builds."
 msgstr "Sử dụng máy tính khi đã khóa không khả dụng trong bản dựng phát triển."
 
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Locking keeps this machine's order and applies it everywhere."
-msgstr "Khóa sẽ giữ thứ tự của máy này và áp dụng cho mọi nơi."
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Log in to Tailscale to enable HTTPS access through MagicDNS."
 msgstr "Đăng nhập vào Tailscale để bật quyền truy cập HTTPS qua MagicDNS."
@@ -11592,10 +11687,6 @@ msgstr "Mô hình chính"
 msgid "Make Poracode yours with a custom theme"
 msgstr "Biến Poracode thành của riêng bạn với chủ đề tùy chỉnh"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Make the sidebar translucent — the system blur material on Windows 11, a translucent tint elsewhere."
-msgstr "Làm thanh bên trong suốt — hiệu ứng làm mờ của hệ thống trên Windows 11, lớp màu mờ trong suốt ở nơi khác."
-
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Manage"
@@ -11633,11 +11724,6 @@ msgstr "Quản lý các skill dùng chung trong phạm vi toàn cục và dự �
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Manage the Devin account used by this profile."
 msgstr "Quản lý tài khoản Devin được dùng cho hồ sơ này."
-
-#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Manage the MCP server configurations Poracode adds when starting supported agents. Workspace servers can be configured in each project's settings."
-msgstr "Quản lý cấu hình máy chủ MCP mà Poracode thêm khi khởi động các tác nhân được hỗ trợ. Máy chủ trong không gian làm việc có thể được cấu hình trong phần cài đặt của từng dự án."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Manage this project's plugins from a Poracode client on its host."
@@ -11781,7 +11867,6 @@ msgstr "Theo ngôn ngữ ứng dụng"
 msgid "Match case"
 msgstr "Phân biệt chữ hoa/thường"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Match your system, or force light or dark."
 msgstr "Theo hệ thống của bạn, hoặc buộc dùng giao diện sáng hoặc tối."
@@ -11884,6 +11969,11 @@ msgstr "Thời gian chờ thử lại tối đa phải ít nhất bằng thời 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Maximum selections: {0}"
 msgstr "Số lựa chọn tối đa: {0}"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Maximum width of the chat and composer column."
+msgstr "Độ rộng tối đa của cột trò chuyện và Composer."
 
 #. placeholder {0}: property.maximum
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
@@ -12052,11 +12142,6 @@ msgstr "Hợp nhất {layerCount} pull request?"
 msgid "Merge & Remove"
 msgstr "Hợp nhất & Xóa"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Merge and retire notes. Skipped when nothing new was captured."
-msgstr "Gộp và loại ghi chú. Bỏ qua khi không có gì mới."
-
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
@@ -12201,6 +12286,11 @@ msgstr "Không thể tải các tin nhắn."
 msgid "Messages sent"
 msgstr "Tin nhắn đã gửi"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Method used for manual and automatic PR merges."
+msgstr "Phương thức dùng cho gộp PR thủ công và tự động."
+
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -12301,6 +12391,11 @@ msgstr "phút"
 msgid "Minutes"
 msgstr "Phút"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Minutes before unloading hidden idle threads (0 disables)."
+msgstr "Số phút trước khi giải phóng các luồng ẩn không hoạt động (0 để tắt)."
+
 #: src/renderer/views/AutomationsView/detail/AutomationDetail.tsx
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Missed runs"
@@ -12315,8 +12410,6 @@ msgid "Mobile push notifications"
 msgstr "Thông báo đẩy trên di động"
 
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Mode"
 msgstr "Chế độ"
 
@@ -12387,6 +12480,16 @@ msgstr "Mô hình đã được chuyển từ {fromModel} sang {toModel}."
 msgid "Model surface"
 msgstr "Bề mặt mô hình"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Model that extracts notes from finished turns."
+msgstr "Mô hình trích xuất ghi chú từ các lượt đã hoàn tất."
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Model that merges and consolidates notes."
+msgstr "Mô hình gộp và hợp nhất ghi chú."
+
 #: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
 msgid "Model usage"
 msgstr "Mức dùng mô hình"
@@ -12399,10 +12502,6 @@ msgstr "Mức dùng mô hình"
 #: src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.ts
 msgid "Models"
 msgstr "Mô hình"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Models available on the connected host for the selected language."
-msgstr "Các mô hình khả dụng trên máy chủ được kết nối cho ngôn ngữ đã chọn."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
@@ -12420,6 +12519,11 @@ msgstr "Giám sát"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Monitoring"
 msgstr "Giám sát"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Monospace font for code blocks, inline code, and diffs."
+msgstr "Phông chữ đơn cách cho khối mã, mã nội tuyến và diff."
 
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
@@ -13859,6 +13963,11 @@ msgid "Notify for L2 CLI threads"
 msgstr "Thông báo về các luồng L2 CLI"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Notify from terminal OSC fallback when no CLI hook plugin is installed."
+msgstr "Thông báo qua cơ chế dự phòng OSC của terminal khi chưa cài plugin hook CLI."
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "Notify me about"
 msgstr "Thông báo cho tôi về"
 
@@ -14028,6 +14137,11 @@ msgstr "Một lần vào {0}"
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Once per day"
 msgstr "Mỗi ngày một lần"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
+msgid "One global folder, or nested inside each project at .poracode/worktrees."
+msgstr "Một thư mục toàn cục, hoặc lồng trong từng dự án tại .poracode/worktrees."
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "One Header: value pair per line"
@@ -14357,6 +14471,11 @@ msgstr "Mở liên kết"
 msgid "Open links in"
 msgstr "Mở liên kết trong"
 
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Open links inside Poracode or in your system browser."
+msgstr "Mở liên kết trong Poracode hoặc bằng trình duyệt hệ thống."
+
 #: src/renderer/commands/composerCommands.ts
 msgid "Open model picker"
 msgstr "Mở bộ chọn mô hình"
@@ -14388,6 +14507,11 @@ msgstr "Mở trên máy chủ nguồn"
 msgid "Open page"
 msgstr "Mở trang"
 
+#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Open per-project MCP overrides."
+msgstr "Mở thiết lập ghi đè MCP theo từng dự án."
+
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Open picture-in-picture"
 msgstr "Mở hình trong hình"
@@ -14406,6 +14530,11 @@ msgstr "Mở PR #{0}"
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 msgid "Open PR #{prNumber}: {prStatusLabel}"
 msgstr "Mở PR #{prNumber}: {prStatusLabel}"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Open PR links in Poracode when the repo is in your workspace."
+msgstr "Mở liên kết PR trong Poracode khi kho lưu trữ nằm trong không gian làm việc của bạn."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
@@ -14506,6 +14635,16 @@ msgstr "Mở bộ chọn nỗ lực"
 msgid "Open the model picker"
 msgstr "Mở bộ chọn mô hình"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Open the PR dialog or auto-generate and create in one click."
+msgstr "Mở hộp thoại PR hoặc tự động tạo nội dung và tạo PR chỉ với một cú nhấp."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Open the terminal panel when running commands or creating worktrees."
+msgstr "Mở bảng terminal khi chạy lệnh hoặc tạo Cây làm việc."
+
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEntryRow.tsx
 msgid "Open thread in summary"
 msgstr "Mở luồng trong phần tóm tắt"
@@ -14600,10 +14739,6 @@ msgstr "Hook trạng thái tùy chọn. Các hook đã cài đặt sẽ tự đ�
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Optional: copy selected user MCP servers into this CLI's native configuration for all its sessions. Commands, arguments, and credentials are copied only when you click Install. Changes are not synced automatically."
 msgstr "Tùy chọn: sao chép các máy chủ MCP của người dùng đã chọn vào cấu hình gốc của CLI này cho mọi phiên. Lệnh, đối số và thông tin xác thực chỉ được sao chép khi bạn nhấp Cài đặt. Các thay đổi không được đồng bộ tự động."
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Optional. Enabling this runs tailscale serve for the remote access port, then new pairing codes use your tailnet's HTTPS MagicDNS URL. Leave it off to use the LAN address or Public URL below."
-msgstr "Tùy chọn. Khi bật, tailscale serve sẽ chạy cho cổng truy cập từ xa, sau đó các mã ghép đôi mới dùng URL HTTPS MagicDNS của tailnet của bạn. Để tắt nếu muốn dùng địa chỉ LAN hoặc URL công khai bên dưới."
 
 #: src/renderer/components/common/BranchSelector/parts/BranchFooterActions.tsx
 #: src/renderer/components/common/EffortContextMenu/EffortContextMenu.tsx
@@ -14844,6 +14979,10 @@ msgstr "Chế độ bảng màu"
 msgid "Panel"
 msgstr "bảng điều khiển"
 
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Panel & behavior"
+msgstr "Bảng điều khiển & hành vi"
+
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Panels and overlays"
 msgstr "Bảng điều khiển và lớp phủ"
@@ -15079,11 +15218,6 @@ msgstr "sự cho phép"
 msgid "Permission"
 msgstr "Quyền"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Permission pickers show every agent mode instead of only Auto and Trusted."
-msgstr "Bộ chọn quyền hiển thị mọi chế độ của tác nhân thay vì chỉ Tự động và Tin cậy hoàn toàn."
-
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Persona (optional)"
 msgstr "Persona (tùy chọn)"
@@ -15222,8 +15356,8 @@ msgstr "Nền tảng (tùy chọn)"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Play a sound when a notification is shown."
-msgstr "Phát âm thanh khi thông báo được hiển thị."
+msgid "Play a chime with notifications."
+msgstr "Phát âm báo kèm thông báo."
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -15301,11 +15435,6 @@ msgstr "Hướng vào mã QR trong Cài đặt → Truy cập từ xa"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Point this profile at a non-Anthropic provider (z.ai, …) with custom env vars, model names, and effort levels."
 msgstr "Trỏ hồ sơ này tới nhà cung cấp ngoài Anthropic (z.ai, …) với biến môi trường, tên mô hình và mức nỗ lực tùy chỉnh."
-
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Popular editor themes adapted to Poracode. Each follows the light or dark mode above."
-msgstr "Các chủ đề biên tập phổ biến được điều chỉnh cho phù hợp với Poracode. Mỗi cái đều theo chế độ sáng hoặc tối ở trên."
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/plugins/pluginCopy.ts
@@ -15401,10 +15530,6 @@ msgstr "Poracode trên X"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Poracode only"
 msgstr "Chỉ Poracode"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-msgid "Poracode remembers preferences and corrections across providers. Capture runs after a turn finishes. A daily pass merges them. Skills learned from repeated work stay as suggestions until you approve them."
-msgstr "Poracode nhớ sở thích và chỉnh sửa giữa các nhà cung cấp. Việc ghi bắt đầu khi lượt kết thúc. Một lượt mỗi ngày sẽ gộp chúng. Kỹ năng học từ công việc lặp lại vẫn là gợi ý cho đến khi bạn duyệt."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Poracode SSH runtime manifest is missing or invalid: {path}"
@@ -16138,8 +16263,8 @@ msgid "Push failed: {detail}"
 msgstr "Push không thành công: {detail}"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Push updates to paired mobile devices when threads finish or need you, even when the app is closed."
-msgstr "Đẩy các cập nhật đến những thiết bị di động đã ghép nối khi luồng hoàn tất hoặc cần bạn, ngay cả khi ứng dụng đã đóng."
+msgid "Push notifications"
+msgstr "Thông báo đẩy"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ActionPhaseLabel.tsx
 msgid "Pushing…"
@@ -16238,6 +16363,10 @@ msgstr "Đã đạt hạn ngạch"
 msgid "Quotas"
 msgstr "Hạn mức"
 
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+msgid "Quotas collected on the selected host."
+msgstr "Hạn mức được thu thập trên máy chủ đã chọn."
+
 #: src/renderer/components/providers/qwen/manifest.ts
 msgid "Qwen Code"
 msgstr "Qwen Code"
@@ -16300,6 +16429,10 @@ msgstr "Chạy lại tất cả công việc"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "Re-run failed jobs"
 msgstr "Chạy lại các công việc thất bại"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Reachable on your local network over HTTP. Use only on trusted networks."
+msgstr "Có thể truy cập trong mạng cục bộ qua HTTP. Chỉ dùng trên mạng đáng tin cậy."
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Read and drive Poracode itself: threads, terminal panes, git, pull requests, and schedules."
@@ -16459,11 +16592,6 @@ msgstr "Đang kết nối lại với thiết bị…"
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 msgid "Reconnecting to the server…"
 msgstr "Đang kết nối lại với máy chủ…"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Reconstructed from local logs at public API rates — it does not reflect your real bill on subscription plans."
-msgstr "Được tính lại từ nhật ký cục bộ theo mức giá API công khai — không phản ánh hóa đơn thực tế của bạn với các gói đăng ký."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Recorded token categories"
@@ -16650,6 +16778,10 @@ msgstr "Tải lại trang thanh toán ở chế độ nền 30 phút một lần
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Remaining"
 msgstr "Còn lại"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+msgid "Remember preferences and corrections across providers."
+msgstr "Ghi nhớ tùy chọn và chỉnh sửa trên mọi nhà cung cấp."
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -17122,11 +17254,6 @@ msgstr "Sửa chữa"
 msgid "Repeat"
 msgstr "Lặp lại"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Repeated workflows appear in Settings → Skills for you to edit and approve."
-msgstr "Quy trình lặp lại hiện trong Cài đặt → Kỹ năng để bạn sửa và duyệt."
-
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Replace redacted values in the file before importing."
 msgstr "Thay thế các giá trị bị che trong tệp trước khi nhập."
@@ -17258,6 +17385,10 @@ msgstr "Đặt lại danh sách kiểm tra"
 #: src/renderer/components/providers/settings/ProviderContextWindowSettings.tsx
 msgid "Reset context windows"
 msgstr "Đặt lại cửa sổ ngữ cảnh"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Reset contrast to default"
+msgstr "Đặt lại độ tương phản về mặc định"
 
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 msgid "Reset inputs"
@@ -17424,6 +17555,10 @@ msgstr "Khôi phục trình duyệt"
 #: src/renderer/views/SettingsOverlay/parts/WorktreeBaseFolderField.tsx
 msgid "Restore default worktree base folder"
 msgstr "Khôi phục thư mục gốc mặc định của cây làm việc"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Restore defaults"
+msgstr "Khôi phục mặc định"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Restore or delete"
@@ -17617,6 +17752,11 @@ msgstr "Trở về cuộc trò chuyện"
 msgid "Reusable guidance delivered across supported agents."
 msgstr "Hướng dẫn tái sử dụng được cung cấp cho mọi agent được hỗ trợ."
 
+#: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Reusable teams of a lead model and helper roles."
+msgstr "Các nhóm tái sử dụng gồm mô hình chính và các vai trò hỗ trợ."
+
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
@@ -17754,6 +17894,10 @@ msgstr "Xem lại công việc gần đây của tôi và tóm tắt các ưu ti
 #: src/renderer/components/providers/codex/index.tsx
 msgid "Review on request"
 msgstr "Đánh giá theo yêu cầu"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Review or revoke paired sessions."
+msgstr "Xem lại hoặc thu hồi các phiên đã ghép nối."
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/ThreadRuntimeRequestPanel.tsx
@@ -18235,11 +18379,6 @@ msgstr "Thông tin đăng nhập đã lưu được dùng chung cho tất cả c
 msgid "Saved crews for the model picker"
 msgstr "Nhóm đã lưu cho bộ chọn mô hình"
 
-#: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Saved crews: a lead and the helpers it hands work to. Pick one under Poracode in any model picker."
-msgstr "Nhóm đã lưu gồm một trưởng nhóm và các trợ lý nhận việc được bàn giao. Hãy chọn trong Poracode ở bất kỳ bộ chọn mô hình nào."
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 msgid "Saved endpoint"
 msgstr "Điểm cuối đã lưu"
@@ -18251,14 +18390,6 @@ msgstr "Phông chữ đã lưu"
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Saved messages, including archived chats"
 msgstr "Tin nhắn đã lưu, bao gồm cả cuộc trò chuyện đã lưu trữ"
-
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Saved on this app and unaffected when you switch hosts."
-msgstr "Được lưu trên ứng dụng này và không thay đổi khi bạn chuyển máy chủ."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordRow.tsx
 msgid "Saved password actions"
@@ -18359,11 +18490,6 @@ msgstr "Tập lệnh"
 msgid "Scroll"
 msgstr "Cuộn"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Scroll speed multiplier for the terminal scrollback buffer."
-msgstr "Hệ số nhân tốc độ cuộn cho bộ đệm cuộn ngược đầu cuối."
-
 #: src/renderer/components/terminal/XTermSurface.tsx
 #: src/renderer/components/thread/ChatPane/ChatScrollControls.tsx
 msgid "Scroll to bottom"
@@ -18377,6 +18503,11 @@ msgstr "Cuộn đến lời nhắc: {preview}"
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 msgid "Scrollable code block"
 msgstr "Khối mã có thể cuộn"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Scrollback wheel speed multiplier."
+msgstr "Hệ số tốc độ cuộn lịch sử bằng con lăn chuột."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "SDK"
@@ -18828,14 +18959,14 @@ msgstr "Gửi sự kiện sử dụng và ID cài đặt ngẫu nhiên đến Po
 msgid "Send feedback"
 msgstr "Gửi phản hồi"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Send generic text instead of conversation titles through Apple's push service."
-msgstr "Gửi văn bản chung chung thay vì tiêu đề cuộc trò chuyện qua dịch vụ đẩy của Apple."
-
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 msgid "Send message"
 msgstr "Gửi tin nhắn"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Send push alerts to paired mobile devices when threads finish or need input."
+msgstr "Gửi thông báo đẩy tới thiết bị di động đã ghép nối khi luồng hoàn tất hoặc cần phản hồi."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -18910,11 +19041,6 @@ msgstr "Mặc định của máy chủ"
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 msgid "Server offline — this conversation may be out of date."
 msgstr "Máy chủ ngoại tuyến — cuộc trò chuyện này có thể đã cũ."
-
-#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Servers in a project's settings apply only to that project and override global servers with the same name. To move a global server, edit it and change its scope."
-msgstr "Máy chủ trong cài đặt của dự án chỉ áp dụng cho dự án đó và ghi đè máy chủ toàn cục có cùng tên. Để di chuyển một máy chủ toàn cục, hãy chỉnh sửa và thay đổi phạm vi của nó."
 
 #: src/renderer/components/plugins/PluginDetail.tsx
 msgid "Servers this plugin declares in mcp.json. Poracode passes them to every supported agent."
@@ -19043,8 +19169,8 @@ msgstr "Chia sẻ"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Share global and linked-project notes with paired computers and WSL. Unlinked folders stay separate."
-msgstr "Chia sẻ ghi chú chung và ghi chú dự án đã liên kết với các máy đã ghép nối và WSL. Thư mục chưa liên kết vẫn tách riêng."
+msgid "Share global and linked-project memories with paired hosts and WSL."
+msgstr "Chia sẻ bộ nhớ toàn cục và dự án liên kết với máy chủ đã ghép nối và WSL."
 
 #: src/renderer/views/ProfileOverlay/parts/ShareDialog.tsx
 msgid "Share your activity"
@@ -19053,6 +19179,14 @@ msgstr "Chia sẻ hoạt động của bạn"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Shared"
 msgstr "Dùng chung"
+
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Shared across sessions on this host."
+msgstr "Dùng chung giữa các phiên trên máy chủ này."
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Shared login owner"
@@ -19093,6 +19227,16 @@ msgstr "Lệnh shell"
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Shell command timeout (seconds)"
 msgstr "Thời gian chờ lệnh shell (giây)"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Shell for agents, installs, and internal commands."
+msgstr "Shell cho tác nhân, cài đặt và lệnh nội bộ."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Shell for interactive terminal sessions."
+msgstr "Shell cho phiên terminal tương tác."
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Ship crew"
@@ -19208,6 +19352,11 @@ msgstr "Hiện dock trong bảng bên phải"
 msgid "Show estimated cost"
 msgstr "Hiển thị chi phí ước tính"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Show every provider permission mode, not just Auto and Trusted."
+msgstr "Hiển thị mọi chế độ quyền của nhà cung cấp, không chỉ Tự động và Tin cậy hoàn toàn."
+
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailChecks.tsx
 msgid "Show fewer"
@@ -19243,6 +19392,7 @@ msgstr "Hiện bàn phím"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThemeGallery.tsx
 msgid "Show less"
 msgstr "Hiển thị ít hơn"
 
@@ -19271,6 +19421,7 @@ msgstr "Hiện gợi ý mô hình"
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThemeGallery.tsx
 msgid "Show more"
 msgstr "Hiển thị thêm"
 
@@ -19278,11 +19429,6 @@ msgstr "Hiển thị thêm"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Show notifications"
 msgstr "Hiển thị thông báo"
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Show notifications when thread status changes."
-msgstr "Hiển thị thông báo khi trạng thái luồng thay đổi."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -19342,13 +19488,8 @@ msgstr "Hiện công cụ luồng"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Show updates, tips, and community links below the new-thread composer."
-msgstr "Hiển thị cập nhật, mẹo và liên kết cộng đồng bên dưới ô soạn luồng mới."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
-msgstr "Hiển thị mức sử dụng theo lượng đã dùng (0% đến 100%) hoặc lượng còn lại (100% đến 0%)."
+msgid "Show updates and tips below the new-thread composer."
+msgstr "Hiển thị cập nhật và mẹo bên dưới khung soạn thảo luồng mới."
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -19842,6 +19983,10 @@ msgstr "Nguồn"
 msgid "Space separated; use quotes around spaces"
 msgstr "Tách bằng dấu cách; đặt giá trị chứa dấu cách trong dấu ngoặc kép"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Spacious"
+msgstr "Rộng rãi"
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Specific persona"
 msgstr "Persona cụ thể"
@@ -19979,6 +20124,10 @@ msgstr "Đã stage"
 msgid "Staged ({0})"
 msgstr "Đã stage ({0})"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Standard"
+msgstr "Tiêu chuẩn"
+
 #: src/renderer/components/newsLine/useNewsLineItems.tsx
 msgid "Star on GitHub"
 msgstr "Gắn sao trên GitHub"
@@ -20015,6 +20164,11 @@ msgstr "Bắt đầu một chủ đề mới từ việc cần làm này"
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "Start a thread in this worktree"
 msgstr "Bắt đầu một luồng trong cây làm việc này"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Start collapsed in terminal threads and route browser picks directly to the terminal."
+msgstr "Khởi chạy ở trạng thái thu gọn trong luồng terminal và gửi trực tiếp lựa chọn từ trình duyệt vào terminal."
 
 #: src/renderer/components/devices/DeviceListItem.tsx
 msgid "Start device"
@@ -20054,6 +20208,11 @@ msgstr "Khởi động thu nhỏ"
 msgid "Start Poracode to chat in your browser."
 msgstr "Khởi động Poracode để trò chuyện trong trình duyệt."
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Start Poracode when signing in to Windows."
+msgstr "Khởi chạy Poracode khi đăng nhập Windows."
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Start Tailscale"
 msgstr "Khởi động Tailscale"
@@ -20061,11 +20220,6 @@ msgstr "Khởi động Tailscale"
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Start Tailscale to enable HTTPS access through MagicDNS."
 msgstr "Khởi động Tailscale để bật quyền truy cập HTTPS qua MagicDNS."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Start the composer collapsed in terminal-native threads. A collapsed composer routes browser element picks straight to the terminal."
-msgstr "Bắt đầu với trình soạn thảo được thu gọn trong các luồng gốc của thiết bị đầu cuối. Một trình soạn thảo đã thu gọn sẽ chuyển các phần tử trình duyệt được chọn thẳng đến thiết bị đầu cuối."
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
@@ -20292,14 +20446,6 @@ msgstr "Lưu dưới dạng bí mật (mã hóa khi lưu trữ)"
 msgid "Stored in a newer Poracode format — kept, but disabled"
 msgstr "Được lưu ở định dạng Poracode mới hơn — đã giữ lại nhưng bị tắt"
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Stored on the selected host and shared across its sessions."
-msgstr "Được lưu trên máy chủ đã chọn và dùng chung cho các phiên của máy chủ đó."
-
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Stored on this device; the desktop keeps its own values."
 msgstr "Được lưu trên thiết bị này; máy tính để bàn giữ các giá trị riêng."
@@ -20373,6 +20519,11 @@ msgstr "Gửi đánh giá"
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Succeeded"
 msgstr "Thành công"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Suggest reusable skills from repeated workflows."
+msgstr "Gợi ý các Skill có thể tái sử dụng từ những quy trình lặp lại."
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -20622,6 +20773,7 @@ msgstr "Đang đồng bộ…"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/i18n/locales.ts
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "System"
 msgstr "Hệ thống"
@@ -20637,6 +20789,14 @@ msgstr "Mặc định hệ thống"
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "System notifications"
 msgstr "Thông báo hệ thống"
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+msgid "System notifications aren't supported in this browser; in-app toasts still work."
+msgstr "Trình duyệt này không hỗ trợ thông báo hệ thống; thông báo nhanh trong ứng dụng vẫn hoạt động."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "System UI"
+msgstr "UI hệ thống"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Tailscale"
@@ -21014,11 +21174,6 @@ msgstr "Các ứng viên chưa thực hiện thay đổi nào."
 msgid "The changes are too large to move ({size}). Commit or ignore large files first."
 msgstr "Các thay đổi quá lớn để chuyển ({size}). Hãy commit hoặc bỏ qua các tệp lớn trước."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "The cheapest model from the highest-rated provider reads a finished turn. You can choose any model."
-msgstr "Mô hình rẻ nhất của nhà cung cấp được đánh giá cao nhất đọc lượt đã kết thúc. Bạn có thể chọn bất kỳ mô hình nào."
-
 #: src/renderer/components/thread/ChatPane/parts/MessageList.tsx
 msgid "The checkpoint could not be restored."
 msgstr "Không thể khôi phục điểm kiểm tra."
@@ -21064,18 +21219,13 @@ msgstr "Tài khoản GitHub hiện tại không thể truy cập {repository} ho
 msgid "The custom theme limit has been reached. Delete a theme before adding another."
 msgstr "Đã đạt giới hạn giao diện tùy chỉnh. Hãy xóa một giao diện trước khi thêm giao diện khác."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "The default background refresh cadence. Providers may use a slower default unless an interval is set below. Set to 0 to turn off (manual only). The minimum interval is 2 minutes."
-msgstr "Khoảng thời gian làm mới nền mặc định. Nhà cung cấp có thể dùng khoảng mặc định dài hơn nếu không đặt khoảng thời gian bên dưới. Đặt thành 0 để tắt làm mới tự động (chỉ thủ công). Khoảng thời gian tối thiểu là 2 phút."
-
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "The description changed since you started editing. Reload and reapply your edit."
 msgstr "Mô tả đã thay đổi kể từ khi bạn bắt đầu chỉnh sửa. Hãy tải lại và áp dụng lại chỉnh sửa của bạn."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "The desktop server is still coming online."
-msgstr "Máy chủ trên máy tính vẫn đang khởi động."
+msgid "The desktop server is coming online."
+msgstr "Máy chủ máy tính để bàn đang khởi động."
 
 #: src/renderer/state/managedRootCatalog/rootCatalogAdapter.ts
 msgid "The desktop's own catalog read failed."
@@ -21585,11 +21735,6 @@ msgstr "Cấu hình đã lưu không hợp lệ. Lưu bên dưới sẽ thay th�
 msgid "The stored configuration is invalid. The stored values are kept; saving below replaces them with what this form holds."
 msgstr "Cấu hình đã lưu không hợp lệ. Các giá trị đã lưu được giữ lại; lưu bên dưới sẽ thay thế chúng bằng nội dung của biểu mẫu này."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "The strongest model from the highest-rated provider merges notes. You can choose any model."
-msgstr "Mô hình mạnh nhất của nhà cung cấp được đánh giá cao nhất gộp các ghi chú. Bạn có thể chọn bất kỳ mô hình nào."
-
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "The sub-agent settings need Codex 0.145 or newer. They are ignored until Codex is updated."
 msgstr "Cài đặt tác nhân phụ cần Codex 0.145 trở lên. Chúng bị bỏ qua cho đến khi Codex được cập nhật."
@@ -21752,10 +21897,6 @@ msgstr "Nhánh này đã được checkout trong kho lưu trữ"
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "This branch is behind {0}."
 msgstr "Nhánh này nằm sau {0}."
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "This browser does not support system notifications here; you will still see in-app toasts."
-msgstr "Trình duyệt này không hỗ trợ thông báo hệ thống ở đây; bạn vẫn sẽ thấy thông báo trong ứng dụng."
 
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
@@ -22034,14 +22175,6 @@ msgstr "Không thể tải pull request này."
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "This pull request has no head branch to check out"
 msgstr "Pull request này không có nhánh head để checkout"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "This QR grants full operator access."
-msgstr "Mã QR này cấp quyền vận hành đầy đủ."
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "This QR grants read-only viewer access."
-msgstr "Mã QR này cấp quyền xem chỉ đọc."
 
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
 #: src/renderer/i18n/sharedMessages.ts
@@ -22366,11 +22499,6 @@ msgstr "Luồng có thể làm việc trong mọi thư mục bạn thêm."
 msgid "Threads in WSL projects can't move to another machine yet."
 msgstr "Chưa thể chuyển các luồng trong dự án WSL sang máy khác."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Threads marked done that have not been touched for this many days are archived automatically on app launch. Set to 0 to disable."
-msgstr "Các luồng được đánh dấu hoàn thành mà không được động đến trong số ngày này sẽ tự động được lưu trữ khi khởi chạy ứng dụng. Đặt thành 0 để tắt."
-
 #: src/renderer/components/providers/grok/profileSettings.tsx
 msgid "Threads that use {profileName} will no longer find their agent."
 msgstr "Các luồng dùng {profileName} sẽ không còn tìm thấy tác nhân của mình."
@@ -22423,6 +22551,15 @@ msgstr "Thời gian chờ (ms)"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Timeout must be a positive whole number."
 msgstr "Thời gian chờ phải là số nguyên dương."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Tint default project badges instead of using neutral tiles."
+msgstr "Tô màu huy hiệu dự án mặc định thay vì dùng ô màu trung tính."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Tint opacity over the {appearance}-mode sidebar blur."
+msgstr "Độ mờ lớp phủ màu trên nền làm mờ thanh bên ở chế độ {appearance}."
 
 #: src/renderer/components/common/FeedbackDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
@@ -22593,8 +22730,8 @@ msgid "Track {label} usage"
 msgstr "Theo dõi mức sử dụng {label}"
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Track per-provider session, weekly, and monthly usage. Windows are reported by each provider; estimated cost is reconstructed from local logs."
-msgstr "Theo dõi mức sử dụng theo phiên, hàng tuần và hàng tháng cho mỗi nhà cung cấp. Các khoảng thời gian (windows) do từng nhà cung cấp báo cáo; chi phí ước tính được tái dựng từ các bản ghi cục bộ."
+msgid "Track provider quotas and estimated local cost."
+msgstr "Theo dõi hạn mức nhà cung cấp và chi phí cục bộ ước tính."
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Tracked providers"
@@ -22604,9 +22741,18 @@ msgstr "Nhà cung cấp đang theo dõi"
 msgid "Tracking and display"
 msgstr "Theo dõi và hiển thị"
 
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Trade speed for transcription accuracy."
+msgstr "Đánh đổi tốc độ để tăng độ chính xác khi chuyển giọng nói thành văn bản."
+
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Transcribing voice"
 msgstr "Phiên âm giọng nói"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+msgid "Transcript preview appears here."
+msgstr "Bản xem trước lời chép sẽ xuất hiện tại đây."
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Transcription"
@@ -22621,6 +22767,10 @@ msgstr "Công cụ phiên mã"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Translucent sidebar"
 msgstr "Thanh bên trong suốt"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Translucent tint on the sidebar."
+msgstr "Lớp phủ màu bán trong suốt trên thanh bên."
 
 #: src/renderer/utils/projectIcons.ts
 msgid "Travel & places"
@@ -22671,6 +22821,11 @@ msgstr "Dùng thử"
 msgid "Try now"
 msgstr "Dùng thử"
 
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Try your current engine and model."
+msgstr "Thử công cụ và mô hình hiện tại của bạn."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Turn installed plugins on or off for threads in this project. A thread's own plugin choices still win; running threads apply changes on their next launch."
 msgstr "Bật hoặc tắt plugin đã cài đặt cho các luồng trong dự án này. Lựa chọn plugin riêng của luồng vẫn được ưu tiên; các luồng đang chạy sẽ áp dụng thay đổi ở lần khởi chạy tiếp theo."
@@ -22687,10 +22842,6 @@ msgstr "Bật quyền truy cập từ xa để hiển thị mã ghép nối."
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Turn on tracking to monitor quotas and cost."
 msgstr "Bật theo dõi để giám sát hạn mức và chi phí."
-
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Turn tracking on or off per provider. Disabled providers are skipped by the auto-refresh."
-msgstr "Bật hoặc tắt theo dõi cho mỗi nhà cung cấp. Tính năng tự động làm mới sẽ bỏ qua các nhà cung cấp bị vô hiệu hóa."
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Two independent read-only reviews of a change, and a sidekick applies the fixes."
@@ -22721,9 +22872,18 @@ msgstr "Nhập để tìm kiếm tệp"
 msgid "Type your answer…"
 msgstr "Nhập câu trả lời…"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Typography"
+msgstr "Kiểu chữ"
+
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "UI"
 msgstr "Giao diện"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "UI density"
+msgstr "Mật độ UI"
 
 #: src/renderer/components/composer/ImageLightboxActions.tsx
 msgid "Unable to attach image."
@@ -23201,6 +23361,10 @@ msgstr "Gỡ cài đặt"
 msgid "Uninstall {name}"
 msgstr "Gỡ cài đặt {name}"
 
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+msgid "Universal AI agent orchestrator."
+msgstr "Trình điều phối tác nhân AI đa năng."
+
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/components/thread/threadContextUsage.ts
 #: src/renderer/utils/prStatus.ts
@@ -23481,11 +23645,6 @@ msgstr "Cập nhật máy chủ từ xa để sử dụng cuộc trò chuyện p
 msgid "Update the remote server first."
 msgstr "Hãy cập nhật máy chủ từ xa trước."
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Update the right panel to follow the focused thread's project and worktree. Turn off to keep the panel detached."
-msgstr "Cập nhật bảng phải theo dự án và cây làm việc của luồng đang được chọn. Tắt để giữ bảng độc lập."
-
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Update this host to configure Windows shells remotely."
 msgstr "Cập nhật máy chủ này để cấu hình shell Windows từ xa."
@@ -23534,6 +23693,10 @@ msgstr "Đã cập nhật {0}"
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Updated {formattedUpdatedAt}"
 msgstr "Đã cập nhật {formattedUpdatedAt}"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Updated the layout tokens in"
+msgstr "Đã cập nhật token bố cục trong"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
@@ -23647,10 +23810,6 @@ msgstr "Mức sử dụng"
 msgid "Usage host"
 msgstr "Máy chủ thu thập mức sử dụng"
 
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-msgid "Usage is collected on the selected host. Accounts and quotas are shown separately for each host."
-msgstr "Mức sử dụng được thu thập trên máy chủ đã chọn. Tài khoản và hạn mức được hiển thị riêng cho từng máy chủ."
-
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Usage not supported"
 msgstr "Không hỗ trợ theo dõi mức sử dụng"
@@ -23761,11 +23920,6 @@ msgstr "Sử dụng phiên được phát hiện?"
 msgid "Use Devin's main account"
 msgstr "Dùng tài khoản chính của Devin"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Use distinct colors for default project letter badges instead of neutral tiles."
-msgstr "Dùng màu sắc riêng cho huy hiệu chữ cái mặc định của dự án thay cho ô trung tính."
-
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"
 msgstr "Dùng cài đặt toàn cục (tắt)"
@@ -23805,15 +23959,19 @@ msgstr "Dùng bộ nhớ"
 msgid "Use model"
 msgstr "Dùng mô hình"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Use on devices connected to the same network."
+msgstr "Dùng trên các thiết bị kết nối cùng mạng."
+
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/components/repositories/SharedBranchList.tsx
 msgid "Use one branch"
 msgstr "Dùng một nhánh"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Use one global folder, or nest worktrees inside each project at .poracode/worktrees."
-msgstr "Dùng một thư mục toàn cục, hoặc lồng các cây làm việc bên trong mỗi dự án tại .poracode/worktrees."
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Use one provider order across all machines."
+msgstr "Dùng chung một thứ tự nhà cung cấp trên mọi máy."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 msgid "Use OpenCode’s CLI to update terminal-only packages."
@@ -23843,11 +24001,6 @@ msgstr "Dùng địa chỉ mà máy chủ mong đợi."
 msgid "Use the ID of a persona available in your Devin cloud organization."
 msgstr "Dùng ID của một persona có sẵn trong tổ chức đám mây Devin của bạn."
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Use the microphone to try your selected engine and model."
-msgstr "Sử dụng micrô để thử động cơ và kiểu máy bạn đã chọn."
-
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 msgid "Use this account for usage tracking, or change users in the browser before continuing."
 msgstr "Sử dụng tài khoản này để theo dõi việc sử dụng hoặc thay đổi người dùng trong trình duyệt trước khi tiếp tục."
@@ -23856,10 +24009,6 @@ msgstr "Sử dụng tài khoản này để theo dõi việc sử dụng hoặc 
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 msgid "Use this folder"
 msgstr "Sử dụng thư mục này"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "Use this link on devices connected to the same network."
-msgstr "Dùng liên kết này trên các thiết bị kết nối cùng mạng."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Use this value everywhere"
@@ -23890,16 +24039,6 @@ msgstr "Đã dùng"
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Used by {conflict}"
 msgstr "Đã được dùng bởi {conflict}"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Used for agents, authentication, installs, and Poracode's internal commands."
-msgstr "Dùng cho tác nhân, xác thực, cài đặt và các lệnh nội bộ của Poracode."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Used for new interactive Terminal-panel sessions."
-msgstr "Dùng cho các phiên tương tác mới trong bảng terminal."
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "user@host"
@@ -24303,14 +24442,13 @@ msgstr "Đánh giá hằng tuần"
 msgid "What happened?"
 msgstr "Điều gì đã xảy ra?"
 
+#: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
+msgid "What is collected and how to opt out."
+msgstr "Những gì được thu thập và cách từ chối."
+
 #: src/renderer/components/providers/devin/sessionReviseForm.tsx
 msgid "What should change? (optional)"
 msgstr "Cần thay đổi gì? (tùy chọn)"
-
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "What the Create PR button does by default: open a dialog to edit the title and description first, or auto-generate them and create the PR in one click. You can also switch this from the button's menu."
-msgstr "Chức năng của nút Tạo PR theo mặc định: mở hộp thoại để chỉnh sửa tiêu đề và mô tả trước hoặc tự động tạo chúng và tạo PR chỉ bằng một cú nhấp chuột. Bạn cũng có thể chuyển đổi điều này từ menu của nút."
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "What this server provides"
@@ -24332,10 +24470,6 @@ msgstr "Những gì bạn vẽ trên trang này sẽ bị mất."
 msgid "What's New"
 msgstr "Có gì mới"
 
-#: src/renderer/views/SettingsOverlay/parts/ChangelogSettings.tsx
-msgid "What's new in Poracode, newest first."
-msgstr "Có gì mới trong Poracode, mới nhất trước."
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When a thread is deleted"
@@ -24345,15 +24479,6 @@ msgstr "Khi một chuỗi bị xóa"
 msgid "When enabled, search respects <0>.gitignore</0> entries."
 msgstr "Khi được bật, tìm kiếm sẽ tôn trọng các mục nhập <0>.gitignore</0>."
 
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "When links open in a Poracode browser tab, choose where the browser is revealed."
-msgstr "Khi các liên kết mở trong tab trình duyệt Poracode, hãy chọn nơi trình duyệt được hiển thị."
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "When off, suppress notifications from terminal threads whose status comes from the OSC fallback (no CLI hook plugin)."
-msgstr "Khi tắt, hãy chặn thông báo từ các luồng đầu cuối có trạng thái đến từ dự phòng OSC (không có plugin hook CLI)."
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When to capture"
@@ -24361,33 +24486,25 @@ msgstr "Khi nào ghi lại"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "When to display in-app toasts for visible threads."
-msgstr "Thời điểm hiển thị thông báo nhanh (toast) trong ứng dụng cho các luồng đang hiển thị."
+msgid "When to display in-app toasts."
+msgstr "Thời điểm hiển thị thông báo nhanh trong ứng dụng."
 
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "When to use"
 msgstr "Khi nào sử dụng"
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "When you close the window, keep Poracode running in the system tray. Disable to quit on close."
-msgstr "Khi bạn đóng cửa sổ, hãy giữ Poracode chạy trong khay hệ thống. Tắt để thoát khi đóng."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Where a browser element-picker selection goes in terminal-native threads. A collapsed composer always routes to the terminal."
-msgstr "Nơi lựa chọn từ bộ chọn phần tử trình duyệt được đưa vào các luồng gốc của thiết bị đầu cuối. Trình soạn thảo đang thu gọn luôn định tuyến tới thiết bị đầu cuối."
-
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Where do you want to begin?"
 msgstr "Bạn muốn bắt đầu từ đâu?"
 
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Where picked page elements and canvas prompts go in terminal-native threads. A collapsed composer always routes to the terminal."
-msgstr "Nơi các phần tử trang đã chọn và lời nhắc trên khung vẽ được đưa vào các luồng gốc của thiết bị đầu cuối. Trình soạn thảo đang thu gọn luôn định tuyến tới thiết bị đầu cuối."
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Where in-app browser tabs open."
+msgstr "Vị trí mở các tab trình duyệt trong ứng dụng."
 
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Where Poracode creates git worktrees for new branches. Changes apply to worktrees created from now on; existing worktrees stay where they are."
-msgstr "Nơi Poracode tạo các cây làm việc git cho các nhánh mới. Các thay đổi áp dụng cho các cây làm việc được tạo từ giờ trở đi; các cây làm việc hiện có vẫn giữ nguyên vị trí."
+msgid "Where new git worktrees are created. Existing worktrees stay where they are."
+msgstr "Vị trí tạo Cây làm việc git mới. Các Cây làm việc hiện có vẫn giữ nguyên vị trí."
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Where the run's conversation is created."
@@ -24398,6 +24515,11 @@ msgstr "Nơi cuộc trò chuyện của lần chạy được tạo."
 msgid "Where the terminal panel appears."
 msgstr "Nơi bảng điều khiển đầu cuối xuất hiện."
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Whether to save notes from deleted threads."
+msgstr "Có lưu ghi chú từ các luồng đã xóa hay không."
+
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 msgid "Whisper with broad multilingual support."
 msgstr "Whisper với sự hỗ trợ đa ngôn ngữ rộng rãi."
@@ -24405,6 +24527,10 @@ msgstr "Whisper với sự hỗ trợ đa ngôn ngữ rộng rãi."
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "White"
 msgstr "Trắng"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Wide"
+msgstr "Rộng"
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Will run in this environment:"
@@ -24427,6 +24553,11 @@ msgstr "Shell Windows"
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Winner merged."
 msgstr "Đã hợp nhất ứng viên thắng."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Word wrap"
+msgstr "Tự động xuống dòng"
 
 #: src/renderer/components/providers/composerControlBuilders.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
@@ -24546,6 +24677,10 @@ msgstr "Dùng được với URL HTTPS và SSH từ mọi máy chủ Git."
 msgid "Workspace"
 msgstr "Không gian làm việc"
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+msgid "Workspace & interface"
+msgstr "Không gian làm việc & giao diện"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/McpSection.tsx
 msgid "Workspace MCP servers override user servers with the same name and are added only when agents start in this project."
 msgstr "Máy chủ MCP trong không gian làm việc sẽ ghi đè máy chủ người dùng có cùng tên và chỉ được thêm khi tác nhân khởi động trong dự án này."
@@ -24606,11 +24741,6 @@ msgstr "Thư mục gốc của cây làm việc cho các dự án WSL (một đ�
 msgid "Worktree storage location"
 msgstr "Vị trí lưu trữ cây làm việc"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Worktree threads are marked done as soon as Poracode sees their pull request merge. Threads mid-turn wait until the turn finishes."
-msgstr "Các luồng worktree được đánh dấu xong ngay khi Poracode thấy pull request của chúng được hợp nhất. Luồng đang giữa lượt sẽ chờ đến khi lượt kết thúc."
-
 #. placeholder {0}: props.projectName
 #. placeholder {0}: props.worktreeBranch
 #. placeholder {0}: thread.worktreeBranch ?? thread.title
@@ -24641,6 +24771,11 @@ msgstr "Cây làm việc"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Wrap lines"
 msgstr "Ngắt dòng tự động"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Wrap long lines in code blocks and diffs."
+msgstr "Tự động xuống dòng dài trong khối mã và diff."
 
 #: src/renderer/views/AutomationsView/hooks/useAutomationPresets.ts
 msgid "Wrap up progress, open items, and risks."
@@ -24834,10 +24969,6 @@ msgstr "Bạn được yêu cầu đánh giá"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Your stashed local changes were re-applied."
 msgstr "Các thay đổi cục bộ trong stash của bạn đã được áp dụng lại."
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Your test transcript will appear here. It is not sent to a conversation."
-msgstr "Bảng điểm bài kiểm tra của bạn sẽ xuất hiện ở đây. Nó không được gửi đến một cuộc trò chuyện."
 
 #: src/renderer/components/providers/settings/ClaudeProfileSettingsModel.ts
 msgid "z.ai"

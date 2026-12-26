@@ -28,6 +28,7 @@ import { EditProfileDialog } from "@/renderer/views/ProfileOverlay/parts/EditPro
 import { ShareDialog } from "@/renderer/views/ProfileOverlay/parts/ShareDialog";
 import { formatCompact } from "@/renderer/views/ProfileOverlay/format";
 import { CostHistory } from "@/renderer/views/ProfileOverlay/parts/CostHistory";
+import { SETTINGS_PAGE_MAX_WIDTH_CLASS } from "./SettingsForm";
 
 /** Token-weighted bars show compact counts (e.g. "2.8M"); spread when by-tokens. */
 const tokenFormat = { formatValue: formatCompact };
@@ -162,7 +163,7 @@ export function ProfileSettings() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-[1080px] pb-8">
+    <div className={`mx-auto w-full ${SETTINGS_PAGE_MAX_WIDTH_CLASS} pb-8`}>
       <div className="flex flex-col gap-6">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] pb-3">
           <div className="flex flex-wrap items-center gap-2">

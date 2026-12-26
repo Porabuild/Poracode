@@ -1,58 +1,15 @@
-import { useEffect, useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Button } from "@/renderer/components/common";
-import { hasClientCapability } from "@/renderer/clientRuntime";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import {
-  listInstalledFontFamilies,
-  queryInstalledFontPermission,
-  supportsInstalledFonts,
-} from "@/renderer/components/terminal/terminalFonts";
 import { TerminalFontPicker } from "./TerminalFontPicker";
 import { SettingRow } from "./SettingsForm";
+import { useInstalledFonts } from "./useInstalledFonts";
 
 export function TerminalFontSetting() {
   const { t } = useLingui();
   const family = useSharedSettings((state) => state.terminalFontFamily);
   const setFamily = useSharedSettings((state) => state.setTerminalFontFamily);
-  const supported = supportsInstalledFonts();
-  // Desktop permission is app-owned. Browsers must request access from a gesture.
-  const native = hasClientCapability("nativeShell");
-  const [families, setFamilies] = useState<string[]>([]);
-  const [status, setStatus] = useState<"idle" | "loading" | "ready" | "failed">(() =>
-    supported && native ? "loading" : "idle",
-  );
-
-  useEffect(() => {
-    if (!supported) return;
-    let cancelled = false;
-    void (async () => {
-      const canEnumerate = native || (await queryInstalledFontPermission()) === "granted";
-      if (!canEnumerate || cancelled) return;
-      setStatus("loading");
-      try {
-        const fonts = await listInstalledFontFamilies();
-        if (cancelled) return;
-        setFamilies(fonts);
-        setStatus("ready");
-      } catch {
-        if (!cancelled) setStatus("failed");
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [supported, native]);
-
-  const loadFonts = async () => {
-    setStatus("loading");
-    try {
-      setFamilies(await listInstalledFontFamilies());
-      setStatus("ready");
-    } catch {
-      setStatus("failed");
-    }
-  };
+  const { families, status, supported, loadFonts } = useInstalledFonts();
   const savedNotListed = family && !families.includes(family);
   // Compare common case variants without locale tailoring or normalizing the saved spelling.
   const savedMissing =
@@ -79,12 +36,7 @@ export function TerminalFontSetting() {
     <SettingRow
       anchorId="terminal.terminalFontFamily"
       title={t`Terminal font face`}
-      description={
-        <Trans>
-          Font for agent terminals and the terminal panel. Type a family or choose an installed
-          font. Missing fonts use the default.
-        </Trans>
-      }
+      description={<Trans>Font family for agent and panel terminals.</Trans>}
     >
       <div className="flex max-w-full flex-col items-end gap-2">
         <TerminalFontPicker value={family} options={options} onChange={setFamily} />

@@ -411,6 +411,53 @@ describe("shared settings defaults", () => {
     );
   });
 
+  it("defaults absent or invalid appearance customization settings while preserving valid values", () => {
+    const empty = normalizeSharedSettings({});
+    expect(empty.chatWidth).toBe("standard");
+    expect(empty.uiDensity).toBe("comfortable");
+    expect(empty.interfaceContrast).toBe(100);
+    expect(empty.uiFontFamily).toBe("");
+    expect(empty.codeFontFamily).toBe("");
+    expect(empty.codeWordWrap).toBe(false);
+
+    const invalid = normalizeSharedSettings({
+      chatWidth: "ultra",
+      uiDensity: "tiny",
+      interfaceContrast: 250,
+      uiFontFamily: "Bad\u0007Font",
+      codeFontFamily: "Bad\nFont",
+      codeWordWrap: "yes",
+    });
+    expect(invalid.chatWidth).toBe("standard");
+    expect(invalid.uiDensity).toBe("comfortable");
+    expect(invalid.interfaceContrast).toBe(100);
+    expect(invalid.uiFontFamily).toBe("");
+    expect(invalid.codeFontFamily).toBe("");
+    expect(invalid.codeWordWrap).toBe(false);
+
+    const c1Control = normalizeSharedSettings({
+      uiFontFamily: "Inter\u0085",
+      codeFontFamily: "Mono\u009f",
+    });
+    expect(c1Control.uiFontFamily).toBe("");
+    expect(c1Control.codeFontFamily).toBe("");
+
+    const valid = normalizeSharedSettings({
+      chatWidth: "wide",
+      uiDensity: "compact",
+      interfaceContrast: 120,
+      uiFontFamily: "Inter",
+      codeFontFamily: "JetBrains Mono",
+      codeWordWrap: true,
+    });
+    expect(valid.chatWidth).toBe("wide");
+    expect(valid.uiDensity).toBe("compact");
+    expect(valid.interfaceContrast).toBe(120);
+    expect(valid.uiFontFamily).toBe("Inter");
+    expect(valid.codeFontFamily).toBe("JetBrains Mono");
+    expect(valid.codeWordWrap).toBe(true);
+  });
+
   it("normalizes legacy chrome_-prefixed disabled MCP tools once at load", () => {
     const normalized = normalizeSharedSettings({
       disabledBuiltInMcpTools: {

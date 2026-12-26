@@ -5,6 +5,8 @@ import { RefreshCw, Sparkles } from "lucide-react";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { Button } from "@/renderer/components/common";
+import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { buildProviderModelMenuProviders } from "@/renderer/components/thread/buildModelPickerControls";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { useAppStore } from "@/renderer/state/appStore";
@@ -29,7 +31,7 @@ import {
 import { friendlyError } from "@/shared/messages";
 import { MemoryCatalogDialog } from "./MemoryCatalogDialog";
 import { MemorySettingsFields } from "./MemorySettingsFields";
-import { SettingsPage } from "./SettingsForm";
+import { SettingsPage, SettingsSection } from "./SettingsForm";
 import { useScopedHostSettings, type SettingsHostTarget } from "./useScopedHostSettings";
 
 type MemorySettingsProps = SettingsHostTarget & {
@@ -273,13 +275,7 @@ function MemorySettingsView(
   return (
     <SettingsPage
       title={t`Memory`}
-      description={
-        <Trans>
-          Poracode remembers preferences and corrections across providers. Capture runs after a turn
-          finishes. A daily pass merges them. Skills learned from repeated work stay as suggestions
-          until you approve them.
-        </Trans>
-      }
+      description={<Trans>Remember preferences and corrections across providers.</Trans>}
     >
       {props.onOpenGlobalSettings ? (
         !remote || (props.remoteSession && connectionKey) ? (
@@ -315,198 +311,202 @@ function MemorySettingsView(
         />
       )}
       {!canManage ? (
-        <p className="text-xs text-muted">
+        <InlineAlert tone="info">
           <Trans>Memory catalog management is unavailable on this connection.</Trans>
-        </p>
+        </InlineAlert>
       ) : (
-        <section className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <Button size="sm" variant="secondary" onPress={() => setCatalogOpen(true)}>
-              <Trans>Manage memories</Trans>
-            </Button>
-            {isLocalActions ? (
-              <div className="flex flex-wrap items-center gap-2">
-                {status?.lastDreamRunId ? (
+        <SettingsSection title={t`Catalog`}>
+          <ContentSurface className="space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Button size="sm" variant="secondary" onPress={() => setCatalogOpen(true)}>
+                <Trans>Manage memories</Trans>
+              </Button>
+              {isLocalActions ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {status?.lastDreamRunId ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      isPending={undoing}
+                      isDisabled={undoing || dreaming}
+                      onPress={() => {
+                        const runId = status.lastDreamRunId;
+                        if (!runId) return;
+                        setUndoing(true);
+                        setStatusError(false);
+                        setNotice(null);
+                        void readBridge()
+                          .memoryCommand({ action: "undo", runId })
+                          .then(() => {
+                            syncAfterChange();
+                            setNotice({ kind: "info", text: t`Undid the last Dream run.` });
+                            refreshStatusBestEffort();
+                          })
+                          .catch((err: unknown) =>
+                            setNotice({
+                              kind: "error",
+                              text: t`Couldn't undo the last Dream run: ${friendlyError(err)}`,
+                            }),
+                          )
+                          .finally(() => setUndoing(false));
+                      }}
+                    >
+                      {undoing ? <PixelLoader size="xs" aria-hidden="true" /> : null}
+                      {undoing ? <Trans>Undoing…</Trans> : <Trans>Undo</Trans>}
+                    </Button>
+                  ) : null}
                   <Button
                     size="sm"
                     variant="ghost"
-                    isPending={undoing}
-                    isDisabled={undoing || dreaming}
+                    isPending={syncing}
+                    isDisabled={childDisabled || !memory?.syncEnabled || syncing}
                     onPress={() => {
-                      const runId = status.lastDreamRunId;
-                      if (!runId) return;
-                      setUndoing(true);
                       setStatusError(false);
                       setNotice(null);
-                      void readBridge()
-                        .memoryCommand({ action: "undo", runId })
-                        .then(() => {
-                          syncAfterChange();
-                          setNotice({ kind: "info", text: t`Undid the last Dream run.` });
+                      void syncMemoryAcrossEnvironmentsDetailed({ force: true })
+                        .then((details) => {
+                          const skippedList = details.skippedDisabledHosts.join(", ");
+                          const failedList = details.failedHosts
+                            .map((host) => host.label)
+                            .join(", ");
+                          if (details.onlineHosts === 0) {
+                            setNotice({
+                              kind: "info",
+                              text: t`No online paired hosts to sync with.`,
+                            });
+                          } else if (
+                            details.syncedHosts === 0 &&
+                            details.skippedDisabledHosts.length > 0
+                          ) {
+                            setNotice({
+                              kind: "warning",
+                              text: t`Skipped ${skippedList} — memory or sync is turned off there.`,
+                            });
+                          } else if (details.syncedHosts > 0) {
+                            const count = details.syncedHosts;
+                            const parts = [
+                              details.changed
+                                ? count === 1
+                                  ? t`Synced with 1 host; memories updated.`
+                                  : t`Synced with ${count} hosts; memories updated.`
+                                : count === 1
+                                  ? t`Up to date with 1 host.`
+                                  : t`Up to date across ${count} hosts.`,
+                            ];
+                            if (skippedList) {
+                              parts.push(t`Skipped ${skippedList} (memory or sync off).`);
+                            }
+                            if (failedList) {
+                              parts.push(t`Failed: ${failedList}.`);
+                            }
+                            setNotice({
+                              kind: skippedList || failedList ? "warning" : "success",
+                              text: parts.join(" "),
+                            });
+                          }
                           refreshStatusBestEffort();
                         })
                         .catch((err: unknown) =>
                           setNotice({
                             kind: "error",
-                            text: t`Couldn't undo the last Dream run: ${friendlyError(err)}`,
+                            text: t`Couldn't sync memories: ${friendlyError(err)}`,
                           }),
-                        )
-                        .finally(() => setUndoing(false));
+                        );
                     }}
                   >
-                    {undoing ? <PixelLoader size="xs" aria-hidden="true" /> : null}
-                    {undoing ? <Trans>Undoing…</Trans> : <Trans>Undo</Trans>}
+                    <RefreshCw
+                      className={`size-3.5 ${syncing ? "animate-spin" : ""}`}
+                      aria-hidden="true"
+                    />
+                    {syncing ? <Trans>Syncing…</Trans> : <Trans>Sync now</Trans>}
                   </Button>
-                ) : null}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  isPending={syncing}
-                  isDisabled={childDisabled || !memory?.syncEnabled || syncing}
-                  onPress={() => {
-                    setStatusError(false);
-                    setNotice(null);
-                    void syncMemoryAcrossEnvironmentsDetailed({ force: true })
-                      .then((details) => {
-                        const skippedList = details.skippedDisabledHosts.join(", ");
-                        const failedList = details.failedHosts.map((host) => host.label).join(", ");
-                        if (details.onlineHosts === 0) {
+                  <Button
+                    size="sm"
+                    variant="tertiary"
+                    isPending={dreaming}
+                    isDisabled={childDisabled || dreaming || undoing}
+                    onPress={() => {
+                      setDreaming(true);
+                      setStatusError(false);
+                      setNotice(null);
+                      void readBridge()
+                        .memoryCommand({ action: "dream" })
+                        .then((raw) => {
+                          const report =
+                            raw && typeof raw === "object" && "report" in raw
+                              ? (raw as { report?: unknown }).report
+                              : undefined;
+                          syncAfterChange();
                           setNotice({
-                            kind: "info",
-                            text: t`No online paired hosts to sync with.`,
+                            kind: "success",
+                            text:
+                              typeof report === "string" && report.length > 0
+                                ? t`Dream finished: ${report}`
+                                : t`Dream finished.`,
                           });
-                        } else if (
-                          details.syncedHosts === 0 &&
-                          details.skippedDisabledHosts.length > 0
-                        ) {
+                          refreshStatusBestEffort();
+                        })
+                        .catch((err: unknown) =>
                           setNotice({
-                            kind: "warning",
-                            text: t`Skipped ${skippedList} — memory or sync is turned off there.`,
-                          });
-                        } else if (details.syncedHosts > 0) {
-                          const count = details.syncedHosts;
-                          const parts = [
-                            details.changed
-                              ? count === 1
-                                ? t`Synced with 1 host; memories updated.`
-                                : t`Synced with ${count} hosts; memories updated.`
-                              : count === 1
-                                ? t`Up to date with 1 host.`
-                                : t`Up to date across ${count} hosts.`,
-                          ];
-                          if (skippedList) {
-                            parts.push(t`Skipped ${skippedList} (memory or sync off).`);
-                          }
-                          if (failedList) {
-                            parts.push(t`Failed: ${failedList}.`);
-                          }
-                          setNotice({
-                            kind: skippedList || failedList ? "warning" : "success",
-                            text: parts.join(" "),
-                          });
-                        }
-                        refreshStatusBestEffort();
-                      })
-                      .catch((err: unknown) =>
-                        setNotice({
-                          kind: "error",
-                          text: t`Couldn't sync memories: ${friendlyError(err)}`,
-                        }),
-                      );
-                  }}
-                >
-                  <RefreshCw
-                    className={`size-3.5 ${syncing ? "animate-spin" : ""}`}
-                    aria-hidden="true"
-                  />
-                  {syncing ? <Trans>Syncing…</Trans> : <Trans>Sync now</Trans>}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="tertiary"
-                  isPending={dreaming}
-                  isDisabled={childDisabled || dreaming || undoing}
-                  onPress={() => {
-                    setDreaming(true);
-                    setStatusError(false);
-                    setNotice(null);
-                    void readBridge()
-                      .memoryCommand({ action: "dream" })
-                      .then((raw) => {
-                        const report =
-                          raw && typeof raw === "object" && "report" in raw
-                            ? (raw as { report?: unknown }).report
-                            : undefined;
-                        syncAfterChange();
-                        setNotice({
-                          kind: "success",
-                          text:
-                            typeof report === "string" && report.length > 0
-                              ? t`Dream finished: ${report}`
-                              : t`Dream finished.`,
-                        });
-                        refreshStatusBestEffort();
-                      })
-                      .catch((err: unknown) =>
-                        setNotice({
-                          kind: "error",
-                          text: t`Dream failed: ${friendlyError(err)}`,
-                        }),
-                      )
-                      .finally(() => setDreaming(false));
-                  }}
-                >
-                  {dreaming ? (
-                    <PixelLoader size="xs" aria-hidden="true" />
-                  ) : (
-                    <Sparkles className="size-3.5" aria-hidden="true" />
-                  )}
-                  {dreaming ? <Trans>Dreaming…</Trans> : <Trans>Dream now</Trans>}
-                </Button>
-              </div>
-            ) : null}
-          </div>
-          {activeProgressText ? (
-            <div role="status" aria-live="polite" className="space-y-1.5 pt-0.5">
-              <div className="flex items-center gap-2 text-xs text-muted">
-                <PixelLoader size="xs" aria-hidden="true" />
-                <span>{activeProgressText}</span>
-              </div>
-              {syncProgressFraction !== null ? (
-                <div className="h-1 w-full max-w-xs overflow-hidden rounded-full bg-default">
-                  <div
-                    className="h-full rounded-full bg-accent transition-[width] duration-200"
-                    style={{ width: `${Math.round(syncProgressFraction * 100)}%` }}
-                  />
+                            kind: "error",
+                            text: t`Dream failed: ${friendlyError(err)}`,
+                          }),
+                        )
+                        .finally(() => setDreaming(false));
+                    }}
+                  >
+                    {dreaming ? (
+                      <PixelLoader size="xs" aria-hidden="true" />
+                    ) : (
+                      <Sparkles className="size-3.5" aria-hidden="true" />
+                    )}
+                    {dreaming ? <Trans>Dreaming…</Trans> : <Trans>Dream now</Trans>}
+                  </Button>
                 </div>
               ) : null}
             </div>
-          ) : null}
-          {isLocalActions && !activeProgressText && notice ? (
-            <p
-              role={notice.kind === "error" ? "alert" : "status"}
-              className={`text-xs ${
-                notice.kind === "error"
-                  ? "text-danger"
-                  : notice.kind === "warning"
-                    ? "text-warning"
-                    : "text-muted"
-              }`}
-            >
-              {notice.text}
-            </p>
-          ) : null}
-          {status ? (
-            <p className="text-xs text-muted">
-              {t`${status.entryCount} memories · ${status.pendingCandidates} waiting · ${status.suggestionCount} skill suggestions`}
-              {status.lastDreamSummary ? ` · ${status.lastDreamSummary}` : ""}
-            </p>
-          ) : null}
-          {statusError ? (
-            <p className="text-xs text-danger">
-              <Trans>Couldn't load memory.</Trans>
-            </p>
-          ) : null}
+            {activeProgressText ? (
+              <div role="status" aria-live="polite" className="space-y-1.5 pt-0.5">
+                <div className="flex items-center gap-2 text-xs text-muted">
+                  <PixelLoader size="xs" aria-hidden="true" />
+                  <span>{activeProgressText}</span>
+                </div>
+                {syncProgressFraction !== null ? (
+                  <div className="h-1 w-full max-w-xs overflow-hidden rounded-full bg-default">
+                    <div
+                      className="h-full rounded-full bg-accent transition-[width] duration-200"
+                      style={{ width: `${Math.round(syncProgressFraction * 100)}%` }}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {isLocalActions && !activeProgressText && notice ? (
+              <p
+                role={notice.kind === "error" ? "alert" : "status"}
+                className={`text-xs ${
+                  notice.kind === "error"
+                    ? "text-danger"
+                    : notice.kind === "warning"
+                      ? "text-warning"
+                      : "text-muted"
+                }`}
+              >
+                {notice.text}
+              </p>
+            ) : null}
+            {status ? (
+              <p className="text-xs text-muted">
+                {t`${status.entryCount} memories · ${status.pendingCandidates} waiting · ${status.suggestionCount} skill suggestions`}
+                {status.lastDreamSummary ? ` · ${status.lastDreamSummary}` : ""}
+              </p>
+            ) : null}
+            {statusError ? (
+              <p className="text-xs text-danger">
+                <Trans>Couldn't load memory.</Trans>
+              </p>
+            ) : null}
+          </ContentSurface>
 
           {catalogOpen && (
             <MemoryCatalogDialog
@@ -516,7 +516,7 @@ function MemorySettingsView(
               onClose={() => setCatalogOpen(false)}
             />
           )}
-        </section>
+        </SettingsSection>
       )}
     </SettingsPage>
   );

@@ -1525,7 +1525,7 @@ describe("SettingsOverlay", () => {
     });
 
     expect(
-      screen.getByText(/Keep the system awake while any selected condition applies/),
+      screen.getByText(/Keep the system awake while selected conditions are active/),
     ).toBeInTheDocument();
   });
 

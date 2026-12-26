@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { SETTINGS_PAGE_MAX_WIDTH_CLASS } from "./SettingsForm";
 import { AgentsHeader, type AgentsViewTab } from "./AgentsHeader";
 import {
   AgentsInstalledActions,
@@ -62,7 +63,10 @@ export function AgentsOverviewSettings(props: {
   }, [hasVisitedInstalled, hasVisitedRegistry]);
 
   return (
-    <div ref={pageRef} className="settings-page mx-auto min-h-full max-w-[720px]">
+    <div
+      ref={pageRef}
+      className={`settings-page mx-auto min-h-full ${SETTINGS_PAGE_MAX_WIDTH_CLASS}`}
+    >
       <AgentsHeader
         activeTab={props.activeTab}
         installedCount={installed.installedCount}

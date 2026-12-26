@@ -1,10 +1,13 @@
 import { msg } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import type { MessageDescriptor } from "@lingui/core";
+import type { ThemeMode } from "@/shared/contracts";
 import type { SelectOption } from "@/renderer/components/common";
 import {
   KEEP_AWAKE_CONDITIONS,
+  type ChatWidth,
   type KeepAwakeCondition,
+  type UiDensity,
   type UsageDisplayMode,
 } from "@/shared/settings";
 
@@ -23,7 +26,19 @@ export const themeOptions = [
   { id: "system", label: msg`System` },
   { id: "light", label: msg`Light` },
   { id: "dark", label: msg`Dark` },
-] as const satisfies readonly LocalizedOption[];
+] as const satisfies readonly (LocalizedOption & { id: ThemeMode })[];
+
+export const chatWidthOptions = [
+  { id: "standard", label: msg`Standard` },
+  { id: "wide", label: msg`Wide` },
+  { id: "full", label: msg`Full` },
+] as const satisfies readonly (LocalizedOption & { id: ChatWidth })[];
+
+export const uiDensityOptions = [
+  { id: "compact", label: msg`Compact` },
+  { id: "comfortable", label: msg`Comfortable` },
+  { id: "spacious", label: msg`Spacious` },
+] as const satisfies readonly (LocalizedOption & { id: UiDensity })[];
 
 export const followUpBehaviorOptions = [
   { id: "queue", label: msg`Queue` },

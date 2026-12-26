@@ -368,8 +368,8 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
   const alignClass =
     paneAlign === "right" ? "ml-auto" : paneAlign === "left" ? "mr-auto" : "mx-auto";
   const paddingClass = "px-2";
-  const contentShellClass = `m-thread-content ${alignClass} relative flex min-h-0 w-full max-w-[1040px] flex-1 flex-col ${paddingClass} px-3 pb-2`;
-  const contentBodyClass = `${alignClass} flex min-h-0 w-full max-w-[920px] flex-1 flex-col pt-2`;
+  const contentShellClass = `m-thread-content ${alignClass} relative flex min-h-0 w-full max-w-[var(--poracode-chat-shell-max-width,1040px)] flex-1 flex-col ${paddingClass} px-3 pb-2`;
+  const contentBodyClass = `${alignClass} flex min-h-0 w-full max-w-[var(--poracode-chat-max-width,920px)] flex-1 flex-col pt-2`;
 
   return (
     <PaneVisibility value={!hidden}>
@@ -426,7 +426,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
               <span className={macosTrafficLightGutterClass} aria-hidden />
             ) : null}
             <div
-              className={`${paneCount <= 1 && !renaming ? "poracode-content-over-drag-region--drag" : "poracode-content-over-drag-region"} @container ${alignClass} poracode-thread-header-inner poracode-top-row-drag-inner relative flex min-h-8 w-full max-w-[920px] items-center gap-2`}
+              className={`${paneCount <= 1 && !renaming ? "poracode-content-over-drag-region--drag" : "poracode-content-over-drag-region"} @container ${alignClass} poracode-thread-header-inner poracode-top-row-drag-inner relative flex min-h-8 w-full max-w-[var(--poracode-chat-max-width,920px)] items-center gap-2`}
             >
               <div className="poracode-thread-header-row flex min-h-8 min-w-0 flex-1 items-center gap-1.5 self-stretch py-1">
                 {projectName || isWsl ? (

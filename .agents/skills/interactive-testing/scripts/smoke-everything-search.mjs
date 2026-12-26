@@ -142,7 +142,7 @@ export async function runEverythingSearchScenario({
     await type("Match your system");
     await wait(
       `document.querySelector('#everything-search-results')?.textContent`,
-      (text) => text?.includes("Mode"),
+      (text) => text?.includes("Color scheme"),
       "setting description search",
     );
     await key("Enter");

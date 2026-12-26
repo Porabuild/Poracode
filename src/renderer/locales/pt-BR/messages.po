@@ -1264,11 +1264,6 @@ msgstr "7d"
 msgid "A candidate is no longer on its experiment branch."
 msgstr "Um candidato não está mais na ramificação do experimento."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "A delete never waits on a model. Text is saved first, then read later."
-msgstr "Excluir nunca espera um modelo. O texto é salvo primeiro e lido depois."
-
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "A device failed to start."
 msgstr "Não foi possível iniciar um dispositivo."
@@ -1533,6 +1528,10 @@ msgstr "Ativo em {activeDays} dos últimos {totalDays} dias"
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Active forwards"
 msgstr "Encaminhamentos ativos"
+
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Active providers included in auto-refresh."
+msgstr "Provedores ativos incluídos na atualização automática."
 
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "Active today"
@@ -1902,14 +1901,19 @@ msgstr "Adicionados depois e mantidos como estão: {names}"
 msgid "Added pull request #{0} to the merge queue."
 msgstr "Pull request #{0} adicionado à fila de merge."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Additional arguments passed to each new Terminal-panel shell. Quote values containing spaces."
-msgstr "Argumentos adicionais passados para cada novo shell do painel do terminal. Coloque entre aspas os valores que contêm espaços."
-
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Adds this pull request to the merge queue so checks run against the latest base branch before merging."
 msgstr "Adiciona este pull request à fila de merge para que as verificações rodem contra o branch base mais recente antes do merge."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Adjust border and divider contrast across the interface."
+msgstr "Ajuste o contraste das bordas e divisórias em toda a interface."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Adjust spacing across panels and settings without resizing text."
+msgstr "Ajuste o espaçamento nos painéis e nas configurações sem redimensionar o texto."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "Adjust your project filter."
@@ -1936,10 +1940,6 @@ msgstr "Avançado"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Advanced settings"
 msgstr "Configurações avançadas"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Advertise a custom base URL, e.g. a reverse proxy or tunnel. Leave empty for automatic."
-msgstr "Anuncie uma URL base personalizada, por exemplo, um proxy reverso ou túnel. Deixe em branco para automático."
 
 #: src/renderer/views/AutomationsView/editor/EndDateRow.tsx
 msgid "After a date"
@@ -1972,10 +1972,6 @@ msgstr "Agente"
 msgid "Agent ({subagent}): {description}"
 msgstr "Agente ({subagent}):{description}"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Agent chat (ACP / markdown). Command rows use this size minus 1 px; tool and plan lines minus 2 px."
-msgstr "Bate-papo do agente (ACP / markdown). As linhas de comando usam esse tamanho menos 1 px; linhas de ferramenta e plano menos 2 px."
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Agent default"
 msgstr "Padrão do agente"
@@ -2001,6 +1997,10 @@ msgstr "Navegação de agentes"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Agent not found"
 msgstr "Agente não encontrado"
+
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Agent permissions"
+msgstr "Permissões do agente"
 
 #: src/renderer/components/providers/settings/localAgentProfiles.ts
 msgid "Agent profile not found."
@@ -2099,10 +2099,6 @@ msgstr "Agentes, skills, MCP, plugins, uso e mais"
 msgid "Ahead and behind counts may be out of date."
 msgstr "As contagens de commits à frente e atrás podem estar desatualizadas."
 
-#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
-msgid "AI agent orchestrator — manage coding agents via Terminal and Native ACP."
-msgstr "Orquestrador de agentes de IA — gerencie agentes de codificação via Terminal e ACP nativo."
-
 #: src/renderer/views/AutomationsView/results/RunDetail.tsx
 msgid "AI completion check"
 msgstr "Verificação de conclusão por IA"
@@ -2131,6 +2127,11 @@ msgstr "Provedores de IA"
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "AI stop condition"
 msgstr "Condição de parada por IA"
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Alert when a thread status changes."
+msgstr "Alertar quando o status de um tópico mudar."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Alerts when threads need you"
@@ -2272,14 +2273,18 @@ msgstr "Permitir"
 msgid "Allow agents to read/write cookies and storage"
 msgstr "Permitir que os agentes leiam/escrevam cookies e armazenamento"
 
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+msgid "Allow browser notifications in the background."
+msgstr "Permitir notificações do navegador em segundo plano."
+
 #: src/renderer/components/common/QrScanner.tsx
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "Permita o acesso à câmera para este site nas configurações do navegador e tente novamente, ou cole o link de pareamento em vez disso."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
-msgstr "Permite conexões na rede local. Outras pessoas na rede podem ler conexões HTTP. Use apenas em redes confiáveis ou configure HTTPS."
+msgid "Allow connections on your LAN (HTTP unless TLS or Tailscale is configured)."
+msgstr "Permitir conexões na sua LAN (HTTP, a menos que TLS ou Tailscale esteja configurado)."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -2295,7 +2300,6 @@ msgid "Allow replacing conflicting managed skills"
 msgstr "Permitir a substituição de skills gerenciadas em conflito"
 
 #: src/renderer/pwa/push/WebPushPermissionPrompt.tsx
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "Allow the browser to show notifications while the app is in the background."
 msgstr "Permita que o navegador mostre notificações enquanto o app estiver em segundo plano."
 
@@ -2366,6 +2370,10 @@ msgstr "Um investigador encontra a causa raiz, e um corretor aplica a correção
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "An MCP server with this name already exists."
 msgstr "Já existe um servidor MCP com este nome."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "and verified alignment across light and dark themes."
+msgstr "e alinhamento verificado nos temas claro e escuro."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Another automation is already using this conversation."
@@ -2464,9 +2472,17 @@ msgstr "ID do pacote do app"
 msgid "Appearance"
 msgstr "Aparência"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AppearanceColorSchemeCards.tsx
 msgid "Appearance mode"
 msgstr "Modo de aparência"
+
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Applies only to this device."
+msgstr "Aplica-se apenas a este dispositivo."
 
 #: src/renderer/components/common/ProviderModelMenu/ModelConfigurationPanel.tsx
 msgid "Applies to both models"
@@ -2476,10 +2492,6 @@ msgstr "Aplica-se aos dois modelos"
 msgid "Apply"
 msgstr "Aplicar"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Apply a translucent tint to the sidebar."
-msgstr "Aplica uma tonalidade translúcida à barra lateral."
-
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Apply patch tool"
 msgstr "Ferramenta apply_patch"
@@ -2487,6 +2499,10 @@ msgstr "Ferramenta apply_patch"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Apply provider preset"
 msgstr "Aplicar predefinição de provedor"
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Apply this machine's provider order everywhere."
+msgstr "Aplicar a ordem de provedores desta máquina em todos os lugares."
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -2631,6 +2647,11 @@ msgstr "Perguntar sobre este pull request"
 msgid "Ask agent"
 msgstr "Perguntar ao agente"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Ask agents to use Poracode memory instead of their own."
+msgstr "Pedir aos agentes que usem a memória do Poracode em vez da própria."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Ask each time"
 msgstr "Pergunte sempre"
@@ -2650,11 +2671,6 @@ msgstr "Perguntar indisponível: nenhum agente pode iniciar um chat para este pr
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Ask Question"
 msgstr "Faça uma pergunta"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Ask sessions not to write a separate provider memory on top of this one."
-msgstr "Pedir às sessões que não gravem outra memória do provedor por cima desta."
 
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Assistant"
@@ -2840,9 +2856,9 @@ msgid "Automatic uses DeepSeek server-side search on DeepSeek models and DeepSee
 msgstr "Automático usa a busca no servidor da DeepSeek em modelos DeepSeek e a DeepSeek Search API em outros modelos."
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Automatically show the terminal panel when running commands or creating worktrees."
-msgstr "Mostrar automaticamente o painel do terminal ao executar comandos ou criar árvores de trabalho."
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Automatically mark worktree threads done when their PR merges."
+msgstr "Marcar automaticamente os tópicos da árvore de trabalho como concluídos quando o PR for mesclado."
 
 #: src/renderer/components/plugins/pluginCategories.ts
 #: src/renderer/components/plugins/pluginCopy.ts
@@ -2997,6 +3013,11 @@ msgstr "O processo em segundo plano não está em execução"
 msgid "Background process restarted"
 msgstr "Processo em segundo plano reiniciado"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Background refresh interval in minutes (0 = manual, min 2)."
+msgstr "Intervalo de atualização em segundo plano em minutos (0 = manual, mín. 2)."
+
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 msgid "Background task"
@@ -3036,13 +3057,13 @@ msgstr "Pasta base"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Base font size for agent terminals. Auto-shrinks in narrow or short panes."
-msgstr "Tamanho de fonte base para terminais de agente. Encolhe automaticamente em painéis estreitos ou curtos."
+msgid "Base font size for agent terminals."
+msgstr "Tamanho base da fonte para terminais de agentes."
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Base font size for the terminal panel. Auto-shrinks in narrow or short panes."
-msgstr "Tamanho base da fonte do painel do terminal. Encolhe automaticamente em painéis estreitos ou curtos."
+msgid "Base font size for the terminal panel."
+msgstr "Tamanho base da fonte para o painel do terminal."
 
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
 msgid "Base URL"
@@ -3102,8 +3123,8 @@ msgid "Block edits or overwrites on files the session has not read yet, and reje
 msgstr "Bloqueia edições ou sobrescritas em arquivos ainda não lidos pela sessão e rejeita edições desatualizadas após alterações externas."
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "Blocked by the browser. Allow notifications for this site in the browser settings to get alerts while the app is in the background."
-msgstr "Bloqueado pelo navegador. Permita notificações para este site nas configurações do navegador para receber alertas enquanto o app estiver em segundo plano."
+msgid "Blocked in browser settings. Allow notifications for this site for background alerts."
+msgstr "Bloqueado nas configurações do navegador. Permita notificações para este site para receber alertas em segundo plano."
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "blocked:"
@@ -3134,21 +3155,6 @@ msgstr "Borda"
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Bottom"
 msgstr "Inferior"
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many agent sessions can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "Limita quantas sessões de agente podem ser executadas ao mesmo tempo neste host. Conta slots lógicos de execução, não processos do sistema operacional ou memória. 0 = ilimitado."
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many short-lived generation helpers (thread titles, commit messages, conflict resolution) can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "Limita quantos assistentes de geração de curta duração (títulos de tópicos, mensagens de commit, resolução de conflitos) podem ser executados ao mesmo tempo neste host. Conta slots lógicos de execução, não processos do sistema operacional ou memória. 0 = ilimitado."
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many terminal shells can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "Limita quantos shells de terminal podem ser executados ao mesmo tempo neste host. Conta slots lógicos de execução, não processos do sistema operacional ou memória. 0 = ilimitado."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
@@ -3203,10 +3209,6 @@ msgstr "Trazer de volta para a janela principal"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserDockSlot.tsx
 msgid "Bring back to panel"
 msgstr "Trazer de volta ao painel"
-
-#: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
-msgstr "Traga conversas iniciadas em uma CLI de agente para o Poracode. As transcrições são somente leitura e cada tópico importado continua sua sessão original do provedor."
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -3329,6 +3331,10 @@ msgstr "Limite de orçamento atingido"
 msgid "Bug"
 msgstr "Bug"
 
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+msgid "Build"
+msgstr "Compilação"
+
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "Builder"
 msgstr "Construtor"
@@ -3363,8 +3369,8 @@ msgstr "Ordem integrada"
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Built-in runs on this device. Hex uses a native engine on the connected host."
-msgstr "O mecanismo integrado é executado neste dispositivo. O Hex usa um mecanismo nativo no host conectado."
+msgid "Built-in runs locally; Hex runs on the connected host."
+msgstr "O integrado é executado localmente; o Hex é executado no host conectado."
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Built-in servers are managed by Poracode. They can be disabled globally but cannot be edited or removed."
@@ -3584,13 +3590,13 @@ msgstr "Não é possível alternar entre branches — faça commit ou stash das 
 msgid "Capabilities"
 msgstr "Recursos"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+msgid "Capture & Dream"
+msgstr "Captura e Dream"
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Capture and view controls"
 msgstr "Controles de captura e visualização"
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Capture audio from this device."
-msgstr "Capture áudio deste dispositivo."
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -3605,6 +3611,10 @@ msgstr "Capturar notas novas quando um turno termina."
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "carousel"
 msgstr "carrossel"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+msgid "Catalog"
+msgstr "Catálogo"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Categories"
@@ -3779,11 +3789,6 @@ msgstr "Chat"
 msgid "Chat Commands"
 msgstr "Comandos de bate-papo"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Chat links open in the review view when the repository is in your workspace."
-msgstr "Os links do chat abrem a tela de revisão se o repositório estiver no seu espaço de trabalho."
-
 #: src/renderer/commands/registry.ts
 msgid "Chat pinned to top"
 msgstr "Chat fixado no topo"
@@ -3791,6 +3796,11 @@ msgstr "Chat fixado no topo"
 #: src/renderer/commands/registry.ts
 msgid "Chat unpinned"
 msgstr "Chat desafixado"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Chat width"
+msgstr "Largura do chat"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -4040,10 +4050,6 @@ msgstr "Escolha uma data de término posterior à próxima execução."
 msgid "Choose an image inside the project folder."
 msgstr "Escolha uma imagem dentro da pasta do projeto."
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-msgid "Choose and order pages from Settings and other sidebar shortcuts."
-msgstr "Escolha e ordene páginas das Configurações e outros atalhos da barra lateral."
-
 #: src/renderer/actions/experimentActions.ts
 msgid "Choose at least two candidates and enter a prompt."
 msgstr "Escolha pelo menos dois candidatos e insira um prompt."
@@ -4064,15 +4070,6 @@ msgstr "Escolha busca HTTP direta a partir desta máquina ou DeepSeek Fetch API.
 msgid "Choose file…"
 msgstr "Escolher arquivo…"
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose how Poracode performs manual merges and automatic PR merges."
-msgstr "Escolha como o Poracode realiza mesclagens manuais e automáticas de PRs."
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Choose how you record and where your speech is transcribed."
-msgstr "Escolha como você grava e onde sua fala será transcrita."
-
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Choose import destination"
 msgstr "Escolher destino da importação"
@@ -4090,18 +4087,9 @@ msgstr "Escolher projeto"
 msgid "Choose repositories"
 msgstr "Escolher repositórios"
 
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Choose shells for the Terminal panel and Poracode's internal commands."
-msgstr "Escolha os shells do painel do terminal e dos comandos internos do Poracode."
-
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Choose SSH identity file"
 msgstr "Escolher arquivo de identidade SSH"
-
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose the display language for Poracode's interface."
-msgstr "Escolha o idioma de exibição da interface do Poracode."
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Choose the host or environment whose accounts you want to view."
@@ -4123,11 +4111,6 @@ msgstr "Escolha até 5 arquivos compatíveis de 10 MB cada."
 msgid "Choose what happens after a scheduled time was missed."
 msgstr "Escolha o que acontece quando um horário agendado é perdido."
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose what Poracode does for new pull requests: nothing, fix merge blockers, or fix and merge."
-msgstr "Escolha o que o Poracode faz com novos pull requests: nada, corrigir bloqueios de mesclagem ou corrigir e mesclar."
-
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
 msgid "Choose what the desktop app sends."
 msgstr "Escolha o que o app para desktop envia."
@@ -4136,14 +4119,9 @@ msgstr "Escolha o que o app para desktop envia."
 msgid "Choose where new sessions start. Use /handoff in chat to transfer an existing session."
 msgstr "Escolha onde as novas sessões começam. Use /handoff no chat para transferir uma sessão existente."
 
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Choose whether chat messages sent while an agent is working steer the current response or queue for the next response. {followUpShortcut} uses the opposite action."
-msgstr "Escolha se as mensagens de chat enviadas enquanto um agente está trabalhando direcionam a resposta atual ou entram na fila para a próxima resposta. {followUpShortcut} usa a ação oposta."
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
-msgstr "Escolha se os links do Poracode e os pop-ups do navegador permanecem no Poracode ou abrem externamente."
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
+msgid "Choose which models appear in the model picker."
+msgstr "Escolha quais modelos aparecem no seletor de modelos."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose which projects appear in your sidebar."
@@ -4154,6 +4132,7 @@ msgstr "Escolha quais projetos aparecem na barra lateral."
 msgid "Choose which providers show usage rings in the sidebar."
 msgstr "Escolha quais provedores exibem anéis de uso na barra lateral."
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Choose which shortcuts appear in the sidebar footer."
 msgstr "Escolha quais atalhos aparecem no rodapé da barra lateral."
@@ -4289,6 +4268,7 @@ msgstr "Limpar filtro de execuções"
 #: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SidebarUsageVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Clear search"
@@ -4637,6 +4617,11 @@ msgstr "Cmd+Enter"
 msgid "Code copied. "
 msgstr "Código copiado."
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Code font"
+msgstr "Fonte de código"
+
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Code mode (PTC)"
 msgstr "Modo código (PTC)"
@@ -4786,12 +4771,21 @@ msgstr "Recolher aviso"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Color scheme"
+msgstr "Esquema de cores"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Colorful project badges"
 msgstr "Emblemas de projeto coloridos"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "Combinar com {name} ({machines})"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Comfortable"
+msgstr "Confortável"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/thread/backgroundTaskPresentation.ts
@@ -4952,6 +4946,10 @@ msgstr "Comunicação"
 msgid "Community"
 msgstr "Comunidade"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Compact"
+msgstr "Compacta"
+
 #: src/renderer/components/providers/muse/index.tsx
 msgid "Compact the conversation context"
 msgstr "Compactar o contexto da conversa"
@@ -5060,6 +5058,25 @@ msgstr "O Uso do Computador está ativado — o agente controla aplicativos na �
 #: src/renderer/components/composer/AttachmentBar.tsx
 msgid "Computer Use enabled — the agent drives desktop apps in the background; it only takes over the mouse and keyboard when a step explicitly needs the foreground or when a system-approved desktop portal requires it"
 msgstr "O Uso do Computador está ativado — o agente controla aplicativos da área de trabalho em segundo plano; ele só assume o mouse e o teclado quando uma etapa exige explicitamente o primeiro plano ou quando um portal da área de trabalho aprovado pelo sistema exige"
+
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Concurrency limits"
+msgstr "Limites de concorrência"
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent agent sessions on this host (0 = unlimited)."
+msgstr "Sessões simultâneas de agentes neste host (0 = ilimitado)."
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent terminal shells on this host (0 = unlimited)."
+msgstr "Shells de terminal simultâneos neste host (0 = ilimitado)."
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent title, commit, and conflict helpers (0 = unlimited)."
+msgstr "Auxiliares simultâneos de título, commit e conflito (0 = ilimitado)."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Confidence"
@@ -5376,6 +5393,11 @@ msgstr "Continuar com o histórico incompleto"
 msgid "Continuing will keep the remaining history and mark this episode acknowledged; it does not restore the missing content."
 msgstr "Continuar manterá o histórico restante e marcará este episódio como reconhecido; o conteúdo ausente não é restaurado."
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Contrast"
+msgstr "Contraste"
+
 #: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
 msgid "Contributor mode"
 msgstr "Modo colaborador"
@@ -5405,8 +5427,8 @@ msgid "Control the desktop."
 msgstr "Controla a área de trabalho."
 
 #: src/renderer/views/SettingsOverlay/parts/SearchSettings.tsx
-msgid "Control which files appear in the @file mention search. Per-project overrides live in each project's settings."
-msgstr "Controle quais arquivos aparecem na pesquisa de menção @file. As substituições por projeto estão disponíveis nas configurações de cada projeto."
+msgid "Control which files appear in @file search. Projects can override these."
+msgstr "Controle quais arquivos aparecem na busca @file. Projetos podem substituir estas configurações."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Conversation"
@@ -5984,8 +6006,8 @@ msgid "Create new branch..."
 msgstr "Criar novo branch..."
 
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-msgid "Create one from a template, then pick it under Poracode in the model picker."
-msgstr "Crie uma a partir de um modelo e escolha-a em Poracode no seletor de modelos."
+msgid "Create one from a template to use it in the model picker."
+msgstr "Crie uma a partir de um modelo para usá-la no seletor de modelos."
 
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/thread/useThreadChangesQuickActions.tsx
@@ -6296,6 +6318,10 @@ msgstr "Personalizado"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "Intervalo personalizado de atualização automática em minutos. Limpe para usar o padrão."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Custom base URL for a reverse proxy or tunnel."
+msgstr "URL base personalizada para proxy reverso ou túnel."
+
 #: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
@@ -6407,6 +6433,11 @@ msgstr "Data e hora"
 msgid "Days"
 msgstr "Dias"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Days before archiving untouched done threads on launch (0 disables)."
+msgstr "Dias antes de arquivar tópicos concluídos e inalterados ao iniciar (0 desativa)."
+
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Debug crew"
 msgstr "Equipe de depuração"
@@ -6468,6 +6499,11 @@ msgstr "Padrão"
 msgid "Default auto-refresh (minutes)"
 msgstr "Atualização automática padrão (minutos)"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Default automation for new pull requests."
+msgstr "Automação padrão para novos pull requests."
+
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Default coding agent"
 msgstr "Agente de programação padrão"
@@ -6507,6 +6543,11 @@ msgstr "Tempo limite padrão para comandos de shell (5–600 segundos, padrão d
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeBaseBranch.tsx
 msgid "Default worktree base"
 msgstr "Base padrão das árvores de trabalho"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Delay after a turn finishes before capturing notes."
+msgstr "Atraso após o término de um turno antes de capturar notas."
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Delegate focused work to other installed agents and coordinate the results."
@@ -6795,6 +6836,11 @@ msgstr "Configurações do desktop"
 msgid "Destination"
 msgstr "Destino"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Destination for browser picks when the CLI composer is expanded."
+msgstr "Destino das seleções do navegador quando o compositor da CLI estiver expandido."
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Detach"
 msgstr "Desconectar"
@@ -6862,8 +6908,8 @@ msgid "Development"
 msgstr "Desenvolvimento"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
-msgid "Development-only overrides. Only visible in the PORACODE DEV build."
-msgstr "Substituições apenas de desenvolvimento. Visível apenas na compilação PORACODE DEV."
+msgid "Development-only overrides."
+msgstr "Substituições exclusivas para desenvolvimento."
 
 #: src/renderer/components/devices/useDeviceLivePreview.ts
 msgid "Device access expired. Attach again."
@@ -6910,11 +6956,6 @@ msgstr "Tamanho do texto do dispositivo"
 msgid "Device tooling is unavailable."
 msgstr "As ferramentas de dispositivos estão indisponíveis."
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Device used by the composer voice input button."
-msgstr "Dispositivo usado pelo botão de entrada de voz do compositor."
-
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Device workspace"
 msgstr "Espaço de dispositivos"
@@ -6932,10 +6973,6 @@ msgstr "Dispositivos"
 #: src/renderer/utils/projectIcons.ts
 msgid "Devices & tools"
 msgstr "Dispositivos e ferramentas"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Devices can pair while this desktop is reachable on your local network. Connections use HTTP unless TLS is configured; use only on trusted networks."
-msgstr "Os dispositivos podem ser pareados enquanto este desktop estiver acessível na sua rede local. As conexões usam HTTP, a menos que o TLS esteja configurado; use apenas em redes confiáveis."
 
 #: src/renderer/components/providers/devin/manifest.ts
 msgid "Devin"
@@ -6985,6 +7022,10 @@ msgstr "A Devin propõe um comando revisado; você o revisa antes que algo seja 
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Dictate prompts instead of typing them"
 msgstr "Dite prompts em vez de digitá-los"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+msgid "Dictation preview"
+msgstr "Pré-visualização do ditado"
 
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -7224,6 +7265,7 @@ msgstr "Dispensada"
 msgid "dismissed review"
 msgstr "revisão rejeitada"
 
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Display"
 msgstr "Exibição"
@@ -7242,8 +7284,13 @@ msgid "Display name in the sidebar."
 msgstr "Nome de exibição na barra lateral."
 
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Display preferences follow this app's settings, independently of the selected usage host."
-msgstr "As preferências de exibição seguem as configurações deste aplicativo, independentemente do host de uso selecionado."
+msgid "Display preferences apply only to this device."
+msgstr "As preferências de exibição se aplicam apenas a este dispositivo."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Display quotas as amount used or remaining."
+msgstr "Exibir cotas como quantidade usada ou restante."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PanelDock/BottomDockDropStrip.tsx
 msgid "Dock left"
@@ -7318,11 +7365,6 @@ msgstr "Concluído ({doneCount})"
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
 msgid "Done ({remainingSeconds}s)"
 msgstr "Concluído ({remainingSeconds}s)"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Done, archive, unload, and delete still capture immediately when allowed."
-msgstr "Concluir, arquivar, descarregar e excluir ainda capturam na hora quando permitido."
 
 #: src/renderer/components/thread/ChatPane/parts/items/InlineFilePathChip.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -7497,8 +7539,8 @@ msgstr "Solte aqui para anexar"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Drops incoming hook envelopes on the supervisor so agents fall back to L2 (OSC 9;4 progress) without touching install or iTerm2 notifications. Takes effect on the next hook event — no restart needed."
-msgstr "Descarta envelopes de gancho recebidos no supervisor para que os agentes retornem ao L2 (progresso do OSC 9;4) sem tocar nas notificações de instalação ou do iTerm2. Entra em vigor no próximo evento de gancho — não é necessário reiniciar."
+msgid "Drop L1 hook envelopes so agents fall back to L2 (OSC 9;4) without restarting."
+msgstr "Descartar envelopes de hook L1 para que os agentes recorram a L2 (OSC 9;4) sem reiniciar."
 
 #. placeholder {0}: crew.name
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
@@ -7744,11 +7786,6 @@ msgstr "Ativar a automação novamente"
 msgid "Enable experimental tools for searching and tracing prior Harness sessions in the same workspace."
 msgstr "Ativa ferramentas experimentais para pesquisar e rastrear sessões anteriores do Harness no mesmo espaço de trabalho."
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Enable language server support for type checking, completions, and diagnostics. Requires a language server installed."
-msgstr "Habilite o suporte a language server para verificação de tipos, autocompletar e diagnósticos. Requer um language server instalado."
-
 #: src/renderer/components/composer/voiceError.ts
 msgid "Enable microphone access in your system settings, then try again."
 msgstr "Ative o acesso ao microfone nas configurações do sistema e tente novamente."
@@ -7800,10 +7837,6 @@ msgstr "Os servidores MCP ativados permanecem ativos para novos tópicos"
 #: src/renderer/components/composer/ComposerAddMenu.tsx
 msgid "Enabled plugins stay on for new threads"
 msgstr "Os plugins ativados permanecem ativos para novos tópicos"
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-msgid "Enables <0>cookies</0> and <1>storage</1>. Cookies can contain session tokens and storage often holds auth state — only enable when you trust both the agent and the sites it visits."
-msgstr "Ativa <0>cookies</0> e <1>armazenamento</1>. Os cookies podem conter tokens de sessão e o armazenamento geralmente mantém o estado de autenticação – ativado apenas quando você confia no agente e nos sites que ele visita."
 
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "End voice chat"
@@ -8027,6 +8060,11 @@ msgstr "Erros"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "Término est. {endTimeText} (~{remainingText} restantes)"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Estimate cost from local logs at public API rates."
+msgstr "Estimar o custo a partir dos logs locais pelas tarifas públicas da API."
+
 #: src/renderer/components/thread/ThreadSpendDetails.tsx
 msgid "Estimated at list prices."
 msgstr "Estimado com preços de tabela."
@@ -8098,10 +8136,6 @@ msgstr "A cada hora, aos {0} minutos"
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Exact match"
 msgstr "Correspondência exata"
-
-#: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
-msgid "Exactly what is collected, and how to turn it off."
-msgstr "Exatamente o que é coletado e como desativar."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 msgid "Exclude from sync"
@@ -8211,10 +8245,6 @@ msgstr "Expandir mídia"
 msgid "Expand thread info"
 msgstr "Expandir informações da conversa"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "Expand to review or revoke access."
-msgstr "Expanda para revisar ou revogar o acesso."
-
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "Expand todo dock"
 msgstr "Expandir dock de tarefas"
@@ -8233,6 +8263,11 @@ msgstr "Expandir aviso"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Expected branch {branch} at {expected}, but found {actual}"
 msgstr "Era esperada a branch {branch} em {expected}, mas foi encontrado {actual}"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Expected language for voice dictation."
+msgstr "Idioma esperado para o ditado por voz."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Expected source worktree branch {expected}, but found {actual}"
@@ -8353,6 +8388,10 @@ msgstr "Exportar servidores MCP sem segredos"
 msgid "Export theme"
 msgstr "Exportar tema"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Expose remote access over HTTPS via tailscale serve."
+msgstr "Expor o acesso remoto via HTTPS usando tailscale serve."
+
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Expose the apply_patch file-editing tool alongside edit."
 msgstr "Expõe a ferramenta de edição de arquivos apply_patch junto com edit."
@@ -8369,6 +8408,11 @@ msgstr "Externo"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "External provider"
 msgstr "Provedor externo"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Extra flags passed to new terminal shells."
+msgstr "Flags extras passadas para novos shells de terminal."
 
 #: src/renderer/components/common/effortLabel.ts
 msgid "Extra High"
@@ -8510,11 +8554,6 @@ msgstr "Modo rápido em {percent}% dos turnos esta semana (era {prevPercent}%)"
 msgid "Fastest (Whisper tiny)"
 msgstr "Mais rápido (Whisper tiny)"
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Fastest uses Whisper tiny; Better uses Whisper base."
-msgstr "O mais rápido usa o Whisper tiny; o Melhor usa o Whisper base."
-
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentRankedRow.tsx
 msgid "Favorite"
 msgstr "Favorito"
@@ -8645,11 +8684,6 @@ msgstr "Arquivos para {projectName}"
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "Files go back in these repositories. Commits stay."
 msgstr "Os arquivos são restaurados nestes repositórios. Os commits permanecem."
-
-#: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Files matching these globs are hidden from the @file mention search."
-msgstr "Os arquivos que correspondem a esses globs ficam ocultos na pesquisa de menção @file."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserDownloadsPage.tsx
 msgid "Files you download appear here"
@@ -8954,11 +8988,6 @@ msgstr "Caminho da pasta no servidor"
 msgid "Folder stays"
 msgstr "A pasta permanece"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Folder that holds all worktrees. Tip: a Dev Drive here speeds up builds."
-msgstr "Pasta que contém todas as árvores de trabalho. Dica: um Dev Drive aqui acelera as builds."
-
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeLocation.tsx
 msgid "Folder that holds this project's worktrees. Reset to use the global setting."
 msgstr "Pasta que contém as árvores de trabalho deste projeto. Redefina para usar a configuração global."
@@ -8977,6 +9006,11 @@ msgstr "A dobra não está disponível neste host."
 msgid "Follow {0}"
 msgstr "Seguir {0}"
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Follow the focused thread's project and worktree."
+msgstr "Acompanhar o projeto e a árvore de trabalho do tópico em foco."
+
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 msgid "follow-up"
 msgstr "continuação"
@@ -8994,13 +9028,15 @@ msgstr "Comportamento do acompanhamento"
 msgid "Follow-up in the same session"
 msgstr "Continuação na mesma sessão"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Font for agent terminals and the terminal panel. Missing fonts use the default."
-msgstr "Fonte dos terminais de agentes e do painel de terminal. Fontes ausentes usam a fonte padrão."
+msgid "Font family and base text size for chat messages."
+msgstr "Família de fontes e tamanho base do texto para mensagens de chat."
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.tsx
-msgid "Font for agent terminals and the terminal panel. Type a family or choose an installed font. Missing fonts use the default."
-msgstr "Fonte dos terminais dos agentes e do painel de terminal. Digite uma família ou escolha uma fonte instalada. Fontes ausentes usam a fonte padrão."
+msgid "Font family for agent and panel terminals."
+msgstr "Família de fontes para terminais de agentes e do painel."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Fonts and scrolling"
@@ -9124,16 +9160,20 @@ msgid "From this project"
 msgstr "Deste projeto"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Frost the sidebar with the system blur material (vibrancy), echoing recent macOS. Falls back to a translucent tint where unsupported."
-msgstr "Aplica o efeito fosco à barra lateral com o material de desfoque do sistema (vibrância), à semelhança do macOS recente. Recorre a um tom translúcido onde não houver suporte."
+msgid "Frost the sidebar with macOS vibrancy."
+msgstr "Aplicar efeito fosco à barra lateral com a vibrância do macOS."
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Frosting of the {appearance}-mode sidebar over the system blur. Higher holds the theme color; lower shows more of what's behind."
-msgstr "Efeito fosco da barra lateral no modo {appearance} sobre o desfoque do sistema. Maior mantém a cor do tema; menor mostra mais do que está atrás."
+msgid "Frost the sidebar with system blur."
+msgstr "Aplicar efeito fosco à barra lateral com o desfoque do sistema."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Frozen worktree source is not a local branch: {branch}"
 msgstr "A origem congelada da árvore de trabalho não é uma branch local: {branch}"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Full"
+msgstr "Completa"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Full configuration"
@@ -9154,6 +9194,14 @@ msgstr "fx"
 #: src/renderer/utils/projectIcons.ts
 msgid "Games & fun"
 msgstr "Jogos e diversão"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Geist (Default)"
+msgstr "Geist (Padrão)"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Geist Mono (Default)"
+msgstr "Geist Mono (Padrão)"
 
 #: src/renderer/components/providers/gemini/manifest.ts
 msgid "Gemini"
@@ -9202,6 +9250,7 @@ msgstr "O Gemini executa este perfil com GEMINI_CLI_HOME apontando para o diret�
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "General"
@@ -9380,6 +9429,16 @@ msgstr "Global (Windows)"
 msgid "Global folder"
 msgstr "Pasta global"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
+msgid "Global folder for worktrees (a Dev Drive speeds up builds)."
+msgstr "Pasta global para árvores de trabalho (um Dev Drive acelera compilações)."
+
+#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Global MCP servers added to supported agents."
+msgstr "Servidores MCP globais adicionados aos agentes compatíveis."
+
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "global npm"
 msgstr "npm global"
@@ -9387,6 +9446,11 @@ msgstr "npm global"
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "global pnpm"
 msgstr "pnpm global"
+
+#: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Globs hidden from @file search."
+msgstr "Padrões glob ocultos da busca @file."
 
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Go back in navigation history"
@@ -9435,6 +9499,14 @@ msgstr "Permissões concedidas"
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Granted scopes"
 msgstr "Permissões concedidas"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Grants full operator access."
+msgstr "Concede acesso total de operador."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Grants read-only viewer access."
+msgstr "Concede acesso de visualização somente leitura."
 
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
@@ -9516,14 +9588,14 @@ msgid "Group projects into workspaces, like work and side projects"
 msgstr "Agrupe projetos em espaços de trabalho, como trabalho e projetos pessoais"
 
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
-msgid "Group projects so the sidebar, schedules, and pull requests only show one set at a time. Switch between them at the bottom of the sidebar."
-msgstr "Agrupe projetos para que a barra lateral, os agendamentos e os pull requests mostrem apenas um conjunto por vez. Alterne entre eles na parte inferior da barra lateral."
+msgid "Group projects to filter the sidebar, automations, and pull requests."
+msgstr "Agrupe projetos para filtrar a barra lateral, automações e pull requests."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/sortMode.ts
 msgid "Grouped by project"
 msgstr "Agrupado por projeto"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "GUI chat font size"
 msgstr "Tamanho da fonte do bate-papo da GUI"
@@ -9694,11 +9766,6 @@ msgstr "Modelo de voz do Hex"
 msgid "Hidden"
 msgstr "Oculto"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Hidden resumable threads are swept every 5 minutes and unloaded after this idle age."
-msgstr "Tópicos recuperáveis ocultos são varridos a cada 5 minutos e descarregados após esse período ocioso."
-
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
 #: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
@@ -9758,10 +9825,6 @@ msgstr "Ocultar servidores MCP de {providerLabel}"
 msgid "Hide model"
 msgstr "Ocultar modelo"
 
-#: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
-msgid "Hide models you don't use from the model picker across every provider."
-msgstr "Oculte os modelos que você não usa no seletor de modelos de todos os provedores."
-
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Hide panel"
 msgstr "Ocultar painel"
@@ -9800,6 +9863,10 @@ msgstr "Ocultar tarefas; elas continuam em execução"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Hide this"
 msgstr "Ocultar"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Hide thread titles in push notifications."
+msgstr "Ocultar títulos de tópicos nas notificações push."
 
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -9925,9 +9992,18 @@ msgstr "Horas"
 msgid "How crews work"
 msgstr "Como funcionam as equipes"
 
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "How messages sent mid-turn behave. {followUpShortcut} uses the opposite action."
+msgstr "Como se comportam as mensagens enviadas no meio de um turno. {followUpShortcut} usa a ação oposta."
+
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "How moving works"
 msgstr "Como funciona a transferência"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "How often to consolidate captured notes."
+msgstr "Com que frequência consolidar as notas capturadas."
 
 #: src/renderer/components/thread/ChatPane/parts/items/HtmlVisual.tsx
 msgid "HTML preview"
@@ -9940,6 +10016,10 @@ msgstr "Código-fonte HTML"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "HTTP (streamable)"
 msgstr "HTTP (com streaming)"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "HTTPS & URL"
+msgstr "HTTPS e URL"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 msgid "https://example.com"
@@ -10096,6 +10176,10 @@ msgstr "Importar cookies e senhas"
 #: src/renderer/components/skills/SkillImportModal.tsx
 msgid "Import destination"
 msgstr "Destino da importação"
+
+#: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
+msgid "Import existing CLI conversations as Poracode threads."
+msgstr "Importe conversas existentes da CLI como tópicos do Poracode."
 
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Import external agent MCP servers"
@@ -10332,6 +10416,11 @@ msgid "Input controls"
 msgstr "Controles de entrada"
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Input device for voice dictation."
+msgstr "Dispositivo de entrada para o ditado por voz."
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Input level"
 msgstr "Nível de entrada"
 
@@ -10467,10 +10556,6 @@ msgstr "Instalar skills gerenciadas em {0}."
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
 msgstr "Instale Meta idb e idb_companion neste host para entrada e acessibilidade do iOS."
-
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
-msgid "Install native providers first; use ACP for additional protocol agents."
-msgstr "Instale os provedores nativos primeiro; use ACP para agentes de protocolo adicionais."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install OpenCode to manage its plugins."
@@ -10616,6 +10701,20 @@ msgstr "Prévia interativa do dispositivo. Tab vai para o próximo controle; Esc
 msgid "Interactive rendering is unavailable. Showing source only."
 msgstr "A exibição interativa não está disponível. Exibindo apenas o código-fonte."
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Interface"
+msgstr "Interface"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Interface & chat font"
+msgstr "Fonte da interface e do chat"
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Interface display language."
+msgstr "Idioma de exibição da interface."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Internal commands and agents"
@@ -10738,29 +10837,20 @@ msgstr "Continuar desenhando"
 msgid "Keep me on track"
 msgstr "Mantenha-me no caminho certo"
 
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Keep one provider order everywhere. Turn off to arrange per machine."
-msgstr "Mantenha uma única ordem de provedores em todos os lugares. Desative para organizar por máquina."
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Keep running in the system tray when closing the window."
+msgstr "Continuar em execução na bandeja do sistema ao fechar a janela."
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep Poracode in the system tray when it launches at startup."
-msgstr "Manter o Poracode na bandeja do sistema quando ele for iniciado com o Windows."
+msgid "Keep the display awake while selected conditions are active."
+msgstr "Manter a tela ativa enquanto as condições selecionadas estiverem ativas."
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep the display on while any selected condition applies, so the screen does not lock from inactivity. Manual locking, closing the lid, and enforced lock policies still apply."
-msgstr "Manter a tela ligada enquanto qualquer condição selecionada se aplicar, para que ela não seja bloqueada por inatividade. O bloqueio manual, fechar a tampa e políticas de bloqueio obrigatórias continuam valendo."
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Keep the same microphone button. Choose the engine behind it."
-msgstr "Mantenha o mesmo botão do microfone. Escolha o motor por trás dele."
-
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep the system awake while any selected condition applies. Working includes Computer Use threads. The display can still turn off."
-msgstr "Manter o sistema ativo enquanto qualquer condição selecionada se aplicar. “Trabalhando” inclui tópicos de Uso do computador. A tela ainda pode ser desligada."
+msgid "Keep the system awake while selected conditions are active."
+msgstr "Manter o sistema ativo enquanto as condições selecionadas estiverem ativas."
 
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 msgid "Keep waiting"
@@ -10817,13 +10907,13 @@ msgstr "Idioma"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Language for AI-generated commit messages and pull request summaries. Thread titles always follow the app language."
-msgstr "Idioma das mensagens de commit e dos resumos de pull request gerados por IA. Os títulos dos tópicos sempre seguem o idioma do aplicativo."
+msgid "Language for AI-generated commits and pull requests."
+msgstr "Idioma para commits e pull requests gerados por IA."
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Language the speech model should expect when transcribing composer dictation."
-msgstr "Idioma que o modelo de fala deve esperar ao transcrever o ditado do compositor."
+msgid "Language server completions, types, and diagnostics."
+msgstr "Autocompletar, tipos e diagnósticos do servidor de linguagem."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Language, home scope, and shortcuts"
@@ -10936,8 +11026,8 @@ msgstr "Iniciar com o Windows"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Launch Poracode automatically when you sign in to Windows."
-msgstr "Iniciar o Poracode automaticamente ao entrar no Windows."
+msgid "Launch directly into the system tray."
+msgstr "Iniciar diretamente na bandeja do sistema."
 
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 msgid "Launch thread"
@@ -11016,6 +11106,14 @@ msgstr "ID da conexão legada"
 msgid "Less"
 msgstr "Menos"
 
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Let agents read and write <0>cookies</0> and <1>storage</1> (may expose session tokens)."
+msgstr "Permitir que agentes leiam e gravem <0>cookies</0> e <1>storage</1> (pode expor tokens de sessão)."
+
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Let agents run JavaScript via <0>eval</0> in the embedded browser."
+msgstr "Permitir que agentes executem JavaScript via <0>eval</0> no navegador integrado."
+
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Let agents use desktop apps in the background with Computer Use"
 msgstr "Deixe os agentes usarem apps de desktop em segundo plano com o Computer Use"
@@ -11035,10 +11133,6 @@ msgstr "Permita que um avaliador de IA compare as alterações dos candidatos."
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Let several agents split one task with a crew"
 msgstr "Deixe vários agentes dividirem uma tarefa em equipe"
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-msgid "Lets agents call <0>eval</0> to run arbitrary JavaScript inside the embedded page. Off by default — turn on only when you trust the loaded sites and the agent."
-msgstr "Permite que os agentes chamem <0>eval</0> para executar JavaScript arbitrário dentro da página incorporada. Desativado por padrão – ative somente quando você confiar nos sites carregados e no agente."
 
 #. About page label: software license row
 #. Link to the license file
@@ -11121,6 +11215,11 @@ msgstr "Pull request vinculado #{0}"
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Linked pull request stack."
 msgstr "Pilha de pull requests vinculada."
+
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Links"
+msgstr "Links"
 
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Linux"
@@ -11458,10 +11557,6 @@ msgstr "O Uso do computador bloqueado é configurado no Poracode do Mac em que e
 msgid "Locked Computer Use is unavailable in development builds."
 msgstr "O Uso do computador bloqueado não está disponível em builds de desenvolvimento."
 
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Locking keeps this machine's order and applies it everywhere."
-msgstr "Bloquear mantém a ordem desta máquina e a aplica em todos os lugares."
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Log in to Tailscale to enable HTTPS access through MagicDNS."
 msgstr "Entre no Tailscale para habilitar o acesso HTTPS pelo MagicDNS."
@@ -11592,10 +11687,6 @@ msgstr "Principal"
 msgid "Make Poracode yours with a custom theme"
 msgstr "Deixe o Poracode com a sua cara com um tema personalizado"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Make the sidebar translucent — the system blur material on Windows 11, a translucent tint elsewhere."
-msgstr "Torna a barra lateral translúcida — o material de desfoque do sistema no Windows 11, um tom translúcido nas demais plataformas."
-
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Manage"
@@ -11633,11 +11724,6 @@ msgstr "Gerencie skills compartilhadas nos escopos global e de projeto."
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Manage the Devin account used by this profile."
 msgstr "Gerencie a conta Devin usada por este perfil."
-
-#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Manage the MCP server configurations Poracode adds when starting supported agents. Workspace servers can be configured in each project's settings."
-msgstr "Gerencie as configurações de servidores MCP que o Poracode adiciona ao iniciar agentes compatíveis. Os servidores do espaço de trabalho podem ser configurados nas configurações de cada projeto."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Manage this project's plugins from a Poracode client on its host."
@@ -11781,7 +11867,6 @@ msgstr "Acompanhar o idioma do aplicativo"
 msgid "Match case"
 msgstr "Diferenciar maiúsculas de minúsculas"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Match your system, or force light or dark."
 msgstr "Combine com seu sistema ou force claro ou escuro."
@@ -11884,6 +11969,11 @@ msgstr "A espera máxima deve ser igual ou maior que a inicial."
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Maximum selections: {0}"
 msgstr "Máximo de seleções: {0}"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Maximum width of the chat and composer column."
+msgstr "Largura máxima da coluna do chat e do compositor."
 
 #. placeholder {0}: property.maximum
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
@@ -12052,11 +12142,6 @@ msgstr "Fazer merge de {layerCount} pull requests?"
 msgid "Merge & Remove"
 msgstr "Mesclar e remover"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Merge and retire notes. Skipped when nothing new was captured."
-msgstr "Une e aposenta notas. É ignorado quando nada novo foi capturado."
-
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
@@ -12201,6 +12286,11 @@ msgstr "Não foi possível carregar as mensagens."
 msgid "Messages sent"
 msgstr "Mensagens enviadas"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Method used for manual and automatic PR merges."
+msgstr "Método usado para merges manuais e automáticos de PR."
+
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -12301,6 +12391,11 @@ msgstr "minutos"
 msgid "Minutes"
 msgstr "Minutos"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Minutes before unloading hidden idle threads (0 disables)."
+msgstr "Minutos antes de descarregar tópicos ociosos ocultos (0 desativa)."
+
 #: src/renderer/views/AutomationsView/detail/AutomationDetail.tsx
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Missed runs"
@@ -12315,8 +12410,6 @@ msgid "Mobile push notifications"
 msgstr "Notificações push móveis"
 
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Mode"
 msgstr "Modo"
 
@@ -12387,6 +12480,16 @@ msgstr "Modelo redirecionado de {fromModel} para {toModel}."
 msgid "Model surface"
 msgstr "Superfície do modelo"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Model that extracts notes from finished turns."
+msgstr "Modelo que extrai notas de turnos concluídos."
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Model that merges and consolidates notes."
+msgstr "Modelo que mescla e consolida notas."
+
 #: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
 msgid "Model usage"
 msgstr "Uso de modelos"
@@ -12399,10 +12502,6 @@ msgstr "Uso de modelos"
 #: src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.ts
 msgid "Models"
 msgstr "Modelos"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Models available on the connected host for the selected language."
-msgstr "Modelos disponíveis no host conectado para o idioma selecionado."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
@@ -12420,6 +12519,11 @@ msgstr "Monitor"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Monitoring"
 msgstr "Monitoramento"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Monospace font for code blocks, inline code, and diffs."
+msgstr "Fonte monoespaçada para blocos de código, código em linha e diffs."
 
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
@@ -13859,6 +13963,11 @@ msgid "Notify for L2 CLI threads"
 msgstr "Notificar sobre tópicos CLI L2"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Notify from terminal OSC fallback when no CLI hook plugin is installed."
+msgstr "Notificar pelo fallback OSC do terminal quando nenhum plugin de hook da CLI estiver instalado."
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "Notify me about"
 msgstr "Notificar-me sobre"
 
@@ -14028,6 +14137,11 @@ msgstr "Uma vez em {0}"
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Once per day"
 msgstr "Uma vez por dia"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
+msgid "One global folder, or nested inside each project at .poracode/worktrees."
+msgstr "Uma pasta global, ou aninhada dentro de cada projeto em .poracode/worktrees."
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "One Header: value pair per line"
@@ -14357,6 +14471,11 @@ msgstr "Abrir link"
 msgid "Open links in"
 msgstr "Abrir links em"
 
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Open links inside Poracode or in your system browser."
+msgstr "Abrir links dentro do Poracode ou no navegador do sistema."
+
 #: src/renderer/commands/composerCommands.ts
 msgid "Open model picker"
 msgstr "Abrir seletor de modelo"
@@ -14388,6 +14507,11 @@ msgstr "Abrir no host de origem"
 msgid "Open page"
 msgstr "Abrir página"
 
+#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Open per-project MCP overrides."
+msgstr "Abrir substituições de MCP por projeto."
+
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Open picture-in-picture"
 msgstr "Abrir picture-in-picture"
@@ -14406,6 +14530,11 @@ msgstr "Abrir PR #{0}"
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 msgid "Open PR #{prNumber}: {prStatusLabel}"
 msgstr "Abrir PR #{prNumber}: {prStatusLabel}"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Open PR links in Poracode when the repo is in your workspace."
+msgstr "Abrir links de PR no Poracode quando o repositório estiver no seu espaço de trabalho."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
@@ -14506,6 +14635,16 @@ msgstr "Abra o seletor de esforço"
 msgid "Open the model picker"
 msgstr "Abra o seletor de modelo"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Open the PR dialog or auto-generate and create in one click."
+msgstr "Abrir o diálogo de PR ou gerar e criar automaticamente com um clique."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Open the terminal panel when running commands or creating worktrees."
+msgstr "Abrir o painel do terminal ao executar comandos ou criar árvores de trabalho."
+
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEntryRow.tsx
 msgid "Open thread in summary"
 msgstr "Abrir tópico no resumo"
@@ -14600,10 +14739,6 @@ msgstr "Ganchos de status opcionais. Os ganchos instalados são atualizados auto
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Optional: copy selected user MCP servers into this CLI's native configuration for all its sessions. Commands, arguments, and credentials are copied only when you click Install. Changes are not synced automatically."
 msgstr "Opcional: copie os servidores MCP de usuário selecionados para a configuração nativa desta CLI em todas as sessões. Comandos, argumentos e credenciais só são copiados ao clicar em Instalar. As alterações não são sincronizadas automaticamente."
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Optional. Enabling this runs tailscale serve for the remote access port, then new pairing codes use your tailnet's HTTPS MagicDNS URL. Leave it off to use the LAN address or Public URL below."
-msgstr "Opcional. Ao ativar, o tailscale serve é executado para a porta de acesso remoto; depois, novos códigos de pareamento usam a URL HTTPS MagicDNS do seu tailnet. Deixe desativado para usar o endereço LAN ou a URL pública abaixo."
 
 #: src/renderer/components/common/BranchSelector/parts/BranchFooterActions.tsx
 #: src/renderer/components/common/EffortContextMenu/EffortContextMenu.tsx
@@ -14844,6 +14979,10 @@ msgstr "Modo da paleta"
 msgid "Panel"
 msgstr "Painel"
 
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Panel & behavior"
+msgstr "Painel e comportamento"
+
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Panels and overlays"
 msgstr "Painéis e sobreposições"
@@ -15079,11 +15218,6 @@ msgstr "permissão"
 msgid "Permission"
 msgstr "Permissão"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Permission pickers show every agent mode instead of only Auto and Trusted."
-msgstr "Os seletores de permissão mostram todos os modos do agente em vez de apenas Automático e Confiança total."
-
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Persona (optional)"
 msgstr "Persona (opcional)"
@@ -15222,8 +15356,8 @@ msgstr "Plataforma (opcional)"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Play a sound when a notification is shown."
-msgstr "Reproduzir um som quando uma notificação for exibida."
+msgid "Play a chime with notifications."
+msgstr "Reproduzir um som com as notificações."
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -15301,11 +15435,6 @@ msgstr "Aponte para o QR code em Configurações → Acesso remoto"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Point this profile at a non-Anthropic provider (z.ai, …) with custom env vars, model names, and effort levels."
 msgstr "Aponte este perfil para um provedor não Anthropic (z.ai, …) com variáveis de ambiente, nomes de modelo e níveis de esforço personalizados."
-
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Popular editor themes adapted to Poracode. Each follows the light or dark mode above."
-msgstr "Temas de editores populares adaptados ao Poracode. Cada um segue o modo claro ou escuro acima."
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/plugins/pluginCopy.ts
@@ -15401,10 +15530,6 @@ msgstr "Poracode no X"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Poracode only"
 msgstr "Somente no Poracode"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-msgid "Poracode remembers preferences and corrections across providers. Capture runs after a turn finishes. A daily pass merges them. Skills learned from repeated work stay as suggestions until you approve them."
-msgstr "O Poracode lembra preferências e correções entre provedores. A captura começa quando um turno termina. Uma passagem diária as une. Skills aprendidos de trabalho repetido ficam como sugestões até você aprovar."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Poracode SSH runtime manifest is missing or invalid: {path}"
@@ -16138,8 +16263,8 @@ msgid "Push failed: {detail}"
 msgstr "Falha no envio: {detail}"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Push updates to paired mobile devices when threads finish or need you, even when the app is closed."
-msgstr "Envie atualizações para os dispositivos móveis pareados quando os tópicos terminarem ou precisarem de você, mesmo com o app fechado."
+msgid "Push notifications"
+msgstr "Notificações push"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ActionPhaseLabel.tsx
 msgid "Pushing…"
@@ -16238,6 +16363,10 @@ msgstr "Cota atingida"
 msgid "Quotas"
 msgstr "Cotas"
 
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+msgid "Quotas collected on the selected host."
+msgstr "Cotas coletadas no host selecionado."
+
 #: src/renderer/components/providers/qwen/manifest.ts
 msgid "Qwen Code"
 msgstr "Qwen Code"
@@ -16300,6 +16429,10 @@ msgstr "Executar todas as tarefas novamente"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "Re-run failed jobs"
 msgstr "Executar novamente as tarefas com falha"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Reachable on your local network over HTTP. Use only on trusted networks."
+msgstr "Acessível na sua rede local via HTTP. Use apenas em redes confiáveis."
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Read and drive Poracode itself: threads, terminal panes, git, pull requests, and schedules."
@@ -16459,11 +16592,6 @@ msgstr "Reconectando ao dispositivo…"
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 msgid "Reconnecting to the server…"
 msgstr "Reconectando ao servidor…"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Reconstructed from local logs at public API rates — it does not reflect your real bill on subscription plans."
-msgstr "Reconstruído a partir de logs locais com as tarifas públicas da API — não reflete sua fatura real nos planos de assinatura."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Recorded token categories"
@@ -16650,6 +16778,10 @@ msgstr "Recarregar a página de faturamento em segundo plano a cada 30 minutos d
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Remaining"
 msgstr "Restante"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+msgid "Remember preferences and corrections across providers."
+msgstr "Lembrar preferências e correções entre provedores."
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -17122,11 +17254,6 @@ msgstr "Reparar"
 msgid "Repeat"
 msgstr "Repetir"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Repeated workflows appear in Settings → Skills for you to edit and approve."
-msgstr "Fluxos repetidos aparecem em Ajustes → Skills para você editar e aprovar."
-
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Replace redacted values in the file before importing."
 msgstr "Substitua os valores ocultos no arquivo antes de importar."
@@ -17258,6 +17385,10 @@ msgstr "Redefinir lista de verificação"
 #: src/renderer/components/providers/settings/ProviderContextWindowSettings.tsx
 msgid "Reset context windows"
 msgstr "Redefinir janelas de contexto"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Reset contrast to default"
+msgstr "Redefinir contraste para o padrão"
 
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 msgid "Reset inputs"
@@ -17424,6 +17555,10 @@ msgstr "Restaurar navegador"
 #: src/renderer/views/SettingsOverlay/parts/WorktreeBaseFolderField.tsx
 msgid "Restore default worktree base folder"
 msgstr "Redefinir pasta base da árvore de trabalho para o padrão"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Restore defaults"
+msgstr "Restaurar padrões"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Restore or delete"
@@ -17617,6 +17752,11 @@ msgstr "Voltar à conversa"
 msgid "Reusable guidance delivered across supported agents."
 msgstr "Orientação reutilizável entregue a todos os agentes compatíveis."
 
+#: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Reusable teams of a lead model and helper roles."
+msgstr "Equipes reutilizáveis com um modelo líder e funções auxiliares."
+
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
@@ -17754,6 +17894,10 @@ msgstr "Revise meu trabalho recente e resuma as prioridades e os próximos passo
 #: src/renderer/components/providers/codex/index.tsx
 msgid "Review on request"
 msgstr "Revisão mediante solicitação"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Review or revoke paired sessions."
+msgstr "Revise ou revogue sessões pareadas."
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/ThreadRuntimeRequestPanel.tsx
@@ -18235,11 +18379,6 @@ msgstr "As credenciais salvas são compartilhadas entre todas as máquinas."
 msgid "Saved crews for the model picker"
 msgstr "Equipes salvas para o seletor de modelos"
 
-#: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Saved crews: a lead and the helpers it hands work to. Pick one under Poracode in any model picker."
-msgstr "Equipes salvas: um líder e os ajudantes para quem ele delega tarefas. Escolha uma em Poracode em qualquer seletor de modelos."
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 msgid "Saved endpoint"
 msgstr "Endpoint salvo"
@@ -18251,14 +18390,6 @@ msgstr "Fonte salva"
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Saved messages, including archived chats"
 msgstr "Mensagens salvas, incluindo conversas arquivadas"
-
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Saved on this app and unaffected when you switch hosts."
-msgstr "Salvo neste app e inalterado quando você alterna entre hosts."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordRow.tsx
 msgid "Saved password actions"
@@ -18359,11 +18490,6 @@ msgstr "Scripts"
 msgid "Scroll"
 msgstr "Rolar"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Scroll speed multiplier for the terminal scrollback buffer."
-msgstr "Multiplicador de velocidade de rolagem para o buffer de rolagem do terminal."
-
 #: src/renderer/components/terminal/XTermSurface.tsx
 #: src/renderer/components/thread/ChatPane/ChatScrollControls.tsx
 msgid "Scroll to bottom"
@@ -18377,6 +18503,11 @@ msgstr "Rolar até o prompt: {preview}"
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 msgid "Scrollable code block"
 msgstr "Bloco de código rolável"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Scrollback wheel speed multiplier."
+msgstr "Multiplicador de velocidade da roda de rolagem do histórico."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "SDK"
@@ -18828,14 +18959,14 @@ msgstr "Envie eventos de uso e um ID de instalação aleatório ao PostHog."
 msgid "Send feedback"
 msgstr "Enviar feedback"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Send generic text instead of conversation titles through Apple's push service."
-msgstr "Enviar texto genérico em vez dos títulos das conversas pelo serviço push da Apple."
-
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 msgid "Send message"
 msgstr "Enviar mensagem"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Send push alerts to paired mobile devices when threads finish or need input."
+msgstr "Enviar alertas push para dispositivos móveis pareados quando tópicos terminarem ou precisarem de entrada."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -18910,11 +19041,6 @@ msgstr "Padrão do servidor"
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 msgid "Server offline — this conversation may be out of date."
 msgstr "Servidor off-line — esta conversa pode estar desatualizada."
-
-#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Servers in a project's settings apply only to that project and override global servers with the same name. To move a global server, edit it and change its scope."
-msgstr "Os servidores nas configurações de um projeto se aplicam apenas a esse projeto e substituem servidores globais com o mesmo nome. Para mover um servidor global, edite-o e altere o escopo."
 
 #: src/renderer/components/plugins/PluginDetail.tsx
 msgid "Servers this plugin declares in mcp.json. Poracode passes them to every supported agent."
@@ -19043,8 +19169,8 @@ msgstr "Compartilhar"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Share global and linked-project notes with paired computers and WSL. Unlinked folders stay separate."
-msgstr "Compartilhe notas globais e de projetos vinculados com computadores pareados e WSL. Pastas não vinculadas continuam separadas."
+msgid "Share global and linked-project memories with paired hosts and WSL."
+msgstr "Compartilhar memórias globais e de projetos vinculados com hosts pareados e WSL."
 
 #: src/renderer/views/ProfileOverlay/parts/ShareDialog.tsx
 msgid "Share your activity"
@@ -19053,6 +19179,14 @@ msgstr "Compartilhe sua atividade"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Shared"
 msgstr "Compartilhadas"
+
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Shared across sessions on this host."
+msgstr "Compartilhado entre sessões neste host."
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Shared login owner"
@@ -19093,6 +19227,16 @@ msgstr "Comando do shell"
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Shell command timeout (seconds)"
 msgstr "Tempo limite de comandos shell (segundos)"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Shell for agents, installs, and internal commands."
+msgstr "Shell para agentes, instalações e comandos internos."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Shell for interactive terminal sessions."
+msgstr "Shell para sessões interativas de terminal."
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Ship crew"
@@ -19208,6 +19352,11 @@ msgstr "Mostrar docks no painel direito"
 msgid "Show estimated cost"
 msgstr "Mostrar custo estimado"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Show every provider permission mode, not just Auto and Trusted."
+msgstr "Mostrar todos os modos de permissão do provedor, não apenas Automático e Confiança total."
+
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailChecks.tsx
 msgid "Show fewer"
@@ -19243,6 +19392,7 @@ msgstr "Mostrar teclado"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThemeGallery.tsx
 msgid "Show less"
 msgstr "Mostrar menos"
 
@@ -19271,6 +19421,7 @@ msgstr "Mostrar sugestões de modelos"
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThemeGallery.tsx
 msgid "Show more"
 msgstr "Mostrar mais"
 
@@ -19278,11 +19429,6 @@ msgstr "Mostrar mais"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Show notifications"
 msgstr "Mostrar notificações"
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Show notifications when thread status changes."
-msgstr "Mostrar notificações quando o status do tópico for alterado."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -19342,13 +19488,8 @@ msgstr "Mostrar ferramentas do tópico"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Show updates, tips, and community links below the new-thread composer."
-msgstr "Mostre novidades, dicas e links da comunidade abaixo do editor de novos tópicos."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
-msgstr "Exibir uso como quantidade usada (0% a 100%) ou restante (100% a 0%)."
+msgid "Show updates and tips below the new-thread composer."
+msgstr "Mostrar atualizações e dicas abaixo do compositor de novo tópico."
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -19842,6 +19983,10 @@ msgstr "Fontes"
 msgid "Space separated; use quotes around spaces"
 msgstr "Separados por espaços; use aspas em valores que contenham espaços"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Spacious"
+msgstr "Espaçosa"
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Specific persona"
 msgstr "Persona específica"
@@ -19979,6 +20124,10 @@ msgstr "Em stage"
 msgid "Staged ({0})"
 msgstr "Em stage ({0})"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Standard"
+msgstr "Padrão"
+
 #: src/renderer/components/newsLine/useNewsLineItems.tsx
 msgid "Star on GitHub"
 msgstr "Dar estrela no GitHub"
@@ -20015,6 +20164,11 @@ msgstr "Inicie um novo tópico com esta tarefa"
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "Start a thread in this worktree"
 msgstr "Iniciar um tópico nesta árvore de trabalho"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Start collapsed in terminal threads and route browser picks directly to the terminal."
+msgstr "Iniciar recolhido em tópicos de terminal e encaminhar seleções do navegador diretamente para o terminal."
 
 #: src/renderer/components/devices/DeviceListItem.tsx
 msgid "Start device"
@@ -20054,6 +20208,11 @@ msgstr "Iniciar minimizado"
 msgid "Start Poracode to chat in your browser."
 msgstr "Inicie o Poracode para conversar no navegador."
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Start Poracode when signing in to Windows."
+msgstr "Iniciar o Poracode ao entrar no Windows."
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Start Tailscale"
 msgstr "Iniciar o Tailscale"
@@ -20061,11 +20220,6 @@ msgstr "Iniciar o Tailscale"
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Start Tailscale to enable HTTPS access through MagicDNS."
 msgstr "Inicie o Tailscale para habilitar o acesso HTTPS pelo MagicDNS."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Start the composer collapsed in terminal-native threads. A collapsed composer routes browser element picks straight to the terminal."
-msgstr "Inicie o compositor recolhido em threads nativos do terminal. Um compositor recolhido encaminha as seleções de elementos do navegador direto para o terminal."
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
@@ -20292,14 +20446,6 @@ msgstr "Armazenar como segredo (criptografado em repouso)"
 msgid "Stored in a newer Poracode format — kept, but disabled"
 msgstr "Armazenado em um formato mais recente da Poracode — mantido, mas desabilitado"
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Stored on the selected host and shared across its sessions."
-msgstr "Armazenado no host selecionado e compartilhado entre suas sessões."
-
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Stored on this device; the desktop keeps its own values."
 msgstr "Armazenado neste dispositivo; o desktop mantém os próprios valores."
@@ -20373,6 +20519,11 @@ msgstr "Enviar avaliação"
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Succeeded"
 msgstr "Bem-sucedida"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Suggest reusable skills from repeated workflows."
+msgstr "Sugerir skills reutilizáveis a partir de fluxos de trabalho repetidos."
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -20622,6 +20773,7 @@ msgstr "Sincronizando…"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/i18n/locales.ts
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "System"
 msgstr "Sistema"
@@ -20637,6 +20789,14 @@ msgstr "Padrão do sistema"
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "System notifications"
 msgstr "Notificações do sistema"
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+msgid "System notifications aren't supported in this browser; in-app toasts still work."
+msgstr "Notificações do sistema não são compatíveis com este navegador; alertas no app continuam funcionando."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "System UI"
+msgstr "UI do sistema"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Tailscale"
@@ -21014,11 +21174,6 @@ msgstr "Os candidatos ainda não fizeram nenhuma alteração."
 msgid "The changes are too large to move ({size}). Commit or ignore large files first."
 msgstr "As alterações são grandes demais para mover ({size}). Faça commit ou ignore os arquivos grandes primeiro."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "The cheapest model from the highest-rated provider reads a finished turn. You can choose any model."
-msgstr "O modelo mais barato do provedor melhor avaliado lê um turno concluído. Você pode escolher qualquer modelo."
-
 #: src/renderer/components/thread/ChatPane/parts/MessageList.tsx
 msgid "The checkpoint could not be restored."
 msgstr "Não foi possível restaurar o ponto de verificação."
@@ -21064,18 +21219,13 @@ msgstr "A conta atual do GitHub não pode acessar {repository}, ou o repositóri
 msgid "The custom theme limit has been reached. Delete a theme before adding another."
 msgstr "O limite de temas personalizados foi atingido. Exclua um tema antes de adicionar outro."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "The default background refresh cadence. Providers may use a slower default unless an interval is set below. Set to 0 to turn off (manual only). The minimum interval is 2 minutes."
-msgstr "O intervalo padrão de atualização em segundo plano. Os provedores podem usar um intervalo padrão maior se nenhum intervalo for definido abaixo. Defina como 0 para desativar a atualização automática (somente manual). O intervalo mínimo é de 2 minutos."
-
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "The description changed since you started editing. Reload and reapply your edit."
 msgstr "A descrição mudou desde que você começou a editar. Recarregue e aplique sua edição novamente."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "The desktop server is still coming online."
-msgstr "O servidor do desktop ainda está iniciando."
+msgid "The desktop server is coming online."
+msgstr "O servidor desktop está ficando online."
 
 #: src/renderer/state/managedRootCatalog/rootCatalogAdapter.ts
 msgid "The desktop's own catalog read failed."
@@ -21585,11 +21735,6 @@ msgstr "A configuração armazenada é inválida. Salvar abaixo a substitui pelo
 msgid "The stored configuration is invalid. The stored values are kept; saving below replaces them with what this form holds."
 msgstr "A configuração armazenada é inválida. Os valores armazenados são mantidos; salvar abaixo os substitui pelo que este formulário contém."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "The strongest model from the highest-rated provider merges notes. You can choose any model."
-msgstr "O modelo mais forte do provedor melhor avaliado une as notas. Você pode escolher qualquer modelo."
-
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "The sub-agent settings need Codex 0.145 or newer. They are ignored until Codex is updated."
 msgstr "As configurações de subagentes exigem o Codex 0.145 ou mais recente. Elas são ignoradas até o Codex ser atualizado."
@@ -21752,10 +21897,6 @@ msgstr "Este branch já está em checkout no repositório"
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "This branch is behind {0}."
 msgstr "Este branch está atrás de {0}."
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "This browser does not support system notifications here; you will still see in-app toasts."
-msgstr "Este navegador não oferece suporte a notificações do sistema aqui; você ainda verá avisos no app."
 
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
@@ -22034,14 +22175,6 @@ msgstr "Não foi possível carregar este pull request."
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "This pull request has no head branch to check out"
 msgstr "Este pull request não tem um branch head para fazer checkout"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "This QR grants full operator access."
-msgstr "Este QR concede acesso completo de operador."
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "This QR grants read-only viewer access."
-msgstr "Este QR concede acesso somente leitura."
 
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
 #: src/renderer/i18n/sharedMessages.ts
@@ -22366,11 +22499,6 @@ msgstr "Os tópicos podem trabalhar em todas as pastas que você adicionar."
 msgid "Threads in WSL projects can't move to another machine yet."
 msgstr "Tópicos de projetos WSL ainda não podem ser movidos para outra máquina."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Threads marked done that have not been touched for this many days are archived automatically on app launch. Set to 0 to disable."
-msgstr "Tópicos marcados como concluídos que não foram tocados por tantos dias são arquivados automaticamente na inicialização do aplicativo. Defina como 0 para desativar."
-
 #: src/renderer/components/providers/grok/profileSettings.tsx
 msgid "Threads that use {profileName} will no longer find their agent."
 msgstr "As conversas que usam {profileName} não encontrarão mais seu agente."
@@ -22423,6 +22551,15 @@ msgstr "Tempo limite (ms)"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Timeout must be a positive whole number."
 msgstr "O tempo limite deve ser um número inteiro positivo."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Tint default project badges instead of using neutral tiles."
+msgstr "Colorir os emblemas padrão dos projetos em vez de usar blocos neutros."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Tint opacity over the {appearance}-mode sidebar blur."
+msgstr "Opacidade da tonalidade sobre o desfoque da barra lateral no modo {appearance}."
 
 #: src/renderer/components/common/FeedbackDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
@@ -22593,8 +22730,8 @@ msgid "Track {label} usage"
 msgstr "Rastrear o uso de {label}"
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Track per-provider session, weekly, and monthly usage. Windows are reported by each provider; estimated cost is reconstructed from local logs."
-msgstr "Acompanhe a sessão por provedor, o uso semanal e mensal. As janelas são informadas por cada provedor; o custo estimado é reconstruído a partir de registros locais."
+msgid "Track provider quotas and estimated local cost."
+msgstr "Acompanhar cotas dos provedores e custo local estimado."
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Tracked providers"
@@ -22604,9 +22741,18 @@ msgstr "Provedores rastreados"
 msgid "Tracking and display"
 msgstr "Rastreamento e exibição"
 
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Trade speed for transcription accuracy."
+msgstr "Trocar velocidade por precisão na transcrição."
+
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Transcribing voice"
 msgstr "Transcrevendo voz"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+msgid "Transcript preview appears here."
+msgstr "A pré-visualização da transcrição aparece aqui."
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Transcription"
@@ -22621,6 +22767,10 @@ msgstr "Mecanismo de transcrição"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Translucent sidebar"
 msgstr "Barra lateral translúcida"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Translucent tint on the sidebar."
+msgstr "Tonalidade translúcida na barra lateral."
 
 #: src/renderer/utils/projectIcons.ts
 msgid "Travel & places"
@@ -22671,6 +22821,11 @@ msgstr "Experimentar"
 msgid "Try now"
 msgstr "Testar agora"
 
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Try your current engine and model."
+msgstr "Teste seu mecanismo e modelo atuais."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Turn installed plugins on or off for threads in this project. A thread's own plugin choices still win; running threads apply changes on their next launch."
 msgstr "Ative ou desative plugins instalados para os threads deste projeto. As escolhas de plugins do próprio thread continuam prevalecendo; threads em execução aplicam as alterações na próxima inicialização."
@@ -22687,10 +22842,6 @@ msgstr "Ative o acesso remoto para mostrar um código de pareamento."
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Turn on tracking to monitor quotas and cost."
 msgstr "Ative o rastreamento para monitorar cotas e custos."
-
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Turn tracking on or off per provider. Disabled providers are skipped by the auto-refresh."
-msgstr "Ative ou desative o rastreamento por provedor. Provedores desativados são ignorados pela atualização automática."
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Two independent read-only reviews of a change, and a sidekick applies the fixes."
@@ -22721,9 +22872,18 @@ msgstr "Digite para buscar arquivos"
 msgid "Type your answer…"
 msgstr "Digite sua resposta…"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Typography"
+msgstr "Tipografia"
+
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "UI"
 msgstr "Interface"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "UI density"
+msgstr "Densidade da UI"
 
 #: src/renderer/components/composer/ImageLightboxActions.tsx
 msgid "Unable to attach image."
@@ -23201,6 +23361,10 @@ msgstr "Desinstalar"
 msgid "Uninstall {name}"
 msgstr "Desinstalar {name}"
 
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+msgid "Universal AI agent orchestrator."
+msgstr "Orquestrador universal de agentes de IA."
+
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/components/thread/threadContextUsage.ts
 #: src/renderer/utils/prStatus.ts
@@ -23481,11 +23645,6 @@ msgstr "Atualize o host remoto para usar o chat paralelo com contexto oculto."
 msgid "Update the remote server first."
 msgstr "Atualize primeiro o servidor remoto."
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Update the right panel to follow the focused thread's project and worktree. Turn off to keep the panel detached."
-msgstr "Atualiza o painel direito para acompanhar o projeto e a árvore de trabalho do tópico em foco. Desative para manter o painel desvinculado."
-
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Update this host to configure Windows shells remotely."
 msgstr "Atualize este host para configurar os shells do Windows remotamente."
@@ -23534,6 +23693,10 @@ msgstr "Atualizado {0}"
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Updated {formattedUpdatedAt}"
 msgstr "Atualizado {formattedUpdatedAt}"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Updated the layout tokens in"
+msgstr "Tokens de layout atualizados em"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
@@ -23647,10 +23810,6 @@ msgstr "Uso"
 msgid "Usage host"
 msgstr "Host de uso"
 
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-msgid "Usage is collected on the selected host. Accounts and quotas are shown separately for each host."
-msgstr "O uso é coletado no host selecionado. As contas e cotas são exibidas separadamente para cada host."
-
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Usage not supported"
 msgstr "Uso não suportado"
@@ -23761,11 +23920,6 @@ msgstr "Usar sessão detectada?"
 msgid "Use Devin's main account"
 msgstr "Usar a conta principal do Devin"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Use distinct colors for default project letter badges instead of neutral tiles."
-msgstr "Usar cores distintas nos emblemas de letra padrão dos projetos em vez de blocos neutros."
-
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"
 msgstr "Usar global (desativado)"
@@ -23805,15 +23959,19 @@ msgstr "Usar memória"
 msgid "Use model"
 msgstr "Usar modelo"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Use on devices connected to the same network."
+msgstr "Use em dispositivos conectados à mesma rede."
+
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/components/repositories/SharedBranchList.tsx
 msgid "Use one branch"
 msgstr "Usar uma única branch"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Use one global folder, or nest worktrees inside each project at .poracode/worktrees."
-msgstr "Use uma única pasta global ou aninhe as árvores de trabalho dentro de cada projeto em .poracode/worktrees."
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Use one provider order across all machines."
+msgstr "Usar uma única ordem de provedores em todas as máquinas."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 msgid "Use OpenCode’s CLI to update terminal-only packages."
@@ -23843,11 +24001,6 @@ msgstr "Use o endereço esperado pelo servidor."
 msgid "Use the ID of a persona available in your Devin cloud organization."
 msgstr "Use o ID de uma persona disponível na sua organização da nuvem da Devin."
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Use the microphone to try your selected engine and model."
-msgstr "Use o microfone para testar o motor e modelo selecionado."
-
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 msgid "Use this account for usage tracking, or change users in the browser before continuing."
 msgstr "Use esta conta para monitorar o uso ou altere os usuários no navegador antes de continuar."
@@ -23856,10 +24009,6 @@ msgstr "Use esta conta para monitorar o uso ou altere os usuários no navegador 
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 msgid "Use this folder"
 msgstr "Usar esta pasta"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "Use this link on devices connected to the same network."
-msgstr "Use este link em dispositivos conectados à mesma rede."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Use this value everywhere"
@@ -23890,16 +24039,6 @@ msgstr "Usado"
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Used by {conflict}"
 msgstr "Usado por {conflict}"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Used for agents, authentication, installs, and Poracode's internal commands."
-msgstr "Usado para agentes, autenticação, instalações e comandos internos do Poracode."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Used for new interactive Terminal-panel sessions."
-msgstr "Usado para novas sessões interativas do painel do terminal."
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "user@host"
@@ -24303,14 +24442,13 @@ msgstr "Revisão semanal"
 msgid "What happened?"
 msgstr "O que aconteceu?"
 
+#: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
+msgid "What is collected and how to opt out."
+msgstr "O que é coletado e como desativar."
+
 #: src/renderer/components/providers/devin/sessionReviseForm.tsx
 msgid "What should change? (optional)"
 msgstr "O que deve mudar? (opcional)"
-
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "What the Create PR button does by default: open a dialog to edit the title and description first, or auto-generate them and create the PR in one click. You can also switch this from the button's menu."
-msgstr "O que o botão Criar PR faz por padrão: abra uma caixa de diálogo para editar primeiro o título e a descrição ou gere-os automaticamente e crie o PR com um clique. Você também pode mudar isso no menu do botão."
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "What this server provides"
@@ -24332,10 +24470,6 @@ msgstr "O que você desenhou nesta página será perdido."
 msgid "What's New"
 msgstr "Novidades"
 
-#: src/renderer/views/SettingsOverlay/parts/ChangelogSettings.tsx
-msgid "What's new in Poracode, newest first."
-msgstr "Novidades no Poracode, das mais recentes primeiro."
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When a thread is deleted"
@@ -24345,15 +24479,6 @@ msgstr "Quando uma conversa é excluída"
 msgid "When enabled, search respects <0>.gitignore</0> entries."
 msgstr "Quando ativada, a pesquisa respeita as entradas <0>.gitignore</0>."
 
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "When links open in a Poracode browser tab, choose where the browser is revealed."
-msgstr "Quando os links são abertos em uma guia do navegador Poracode, escolha onde o navegador é revelado."
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "When off, suppress notifications from terminal threads whose status comes from the OSC fallback (no CLI hook plugin)."
-msgstr "Quando desativado, suprime notificações de tópicos de terminal cujo status vem do fallback OSC (sem plug-in de gancho CLI)."
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When to capture"
@@ -24361,33 +24486,25 @@ msgstr "Quando capturar"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "When to display in-app toasts for visible threads."
-msgstr "Quando exibir alertas no aplicativo para tópicos visíveis."
+msgid "When to display in-app toasts."
+msgstr "Quando exibir avisos no app."
 
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "When to use"
 msgstr "Quando usar"
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "When you close the window, keep Poracode running in the system tray. Disable to quit on close."
-msgstr "Ao fechar a janela, mantenha o Poracode em execução na bandeja do sistema. Desative para sair ao fechar."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Where a browser element-picker selection goes in terminal-native threads. A collapsed composer always routes to the terminal."
-msgstr "Para onde vai uma seleção do seletor de elementos do navegador em tópicos nativos do terminal. Um compositor recolhido sempre roteia para o terminal."
-
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Where do you want to begin?"
 msgstr "Por onde você quer começar?"
 
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Where picked page elements and canvas prompts go in terminal-native threads. A collapsed composer always routes to the terminal."
-msgstr "Para onde vão os elementos de página selecionados e os prompts de desenho em tópicos nativos do terminal. Um compositor recolhido sempre roteia para o terminal."
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Where in-app browser tabs open."
+msgstr "Onde as abas do navegador integrado são abertas."
 
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Where Poracode creates git worktrees for new branches. Changes apply to worktrees created from now on; existing worktrees stay where they are."
-msgstr "Onde o Poracode cria árvores de trabalho do git para novos branches. As alterações se aplicam às árvores de trabalho criadas a partir de agora; as árvores de trabalho existentes permanecem onde estão."
+msgid "Where new git worktrees are created. Existing worktrees stay where they are."
+msgstr "Onde novas árvores de trabalho git são criadas. As existentes permanecem onde estão."
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Where the run's conversation is created."
@@ -24398,6 +24515,11 @@ msgstr "Onde a conversa da execução é criada."
 msgid "Where the terminal panel appears."
 msgstr "Onde o painel do terminal aparece."
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Whether to save notes from deleted threads."
+msgstr "Se deve salvar notas de tópicos excluídos."
+
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 msgid "Whisper with broad multilingual support."
 msgstr "Whisper com amplo suporte multilíngue."
@@ -24405,6 +24527,10 @@ msgstr "Whisper com amplo suporte multilíngue."
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "White"
 msgstr "Branco"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Wide"
+msgstr "Larga"
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Will run in this environment:"
@@ -24427,6 +24553,11 @@ msgstr "Shells do Windows"
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Winner merged."
 msgstr "Vencedor mesclado."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Word wrap"
+msgstr "Quebra de linha"
 
 #: src/renderer/components/providers/composerControlBuilders.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
@@ -24546,6 +24677,10 @@ msgstr "Funciona com URLs HTTPS e SSH de qualquer host Git."
 msgid "Workspace"
 msgstr "Espaço de trabalho"
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+msgid "Workspace & interface"
+msgstr "Espaço de trabalho e interface"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/McpSection.tsx
 msgid "Workspace MCP servers override user servers with the same name and are added only when agents start in this project."
 msgstr "Os servidores MCP do espaço de trabalho substituem os servidores do usuário com o mesmo nome e são adicionados somente quando os agentes são iniciados neste projeto."
@@ -24606,11 +24741,6 @@ msgstr "Raiz da árvore de trabalho para projetos WSL (um caminho Linux)."
 msgid "Worktree storage location"
 msgstr "Local de armazenamento da árvore de trabalho"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Worktree threads are marked done as soon as Poracode sees their pull request merge. Threads mid-turn wait until the turn finishes."
-msgstr "Os tópicos de árvore de trabalho são marcados como concluídos assim que o Poracode detecta a mesclagem da pull request. Tópicos com um turno em andamento aguardam o fim do turno."
-
 #. placeholder {0}: props.projectName
 #. placeholder {0}: props.worktreeBranch
 #. placeholder {0}: thread.worktreeBranch ?? thread.title
@@ -24641,6 +24771,11 @@ msgstr "Árvores de trabalho"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Wrap lines"
 msgstr "Quebrar linhas"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Wrap long lines in code blocks and diffs."
+msgstr "Quebrar linhas longas em blocos de código e diffs."
 
 #: src/renderer/views/AutomationsView/hooks/useAutomationPresets.ts
 msgid "Wrap up progress, open items, and risks."
@@ -24834,10 +24969,6 @@ msgstr "Sua revisão foi solicitada"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Your stashed local changes were re-applied."
 msgstr "Suas alterações locais guardadas no stash foram reaplicadas."
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Your test transcript will appear here. It is not sent to a conversation."
-msgstr "A transcrição do seu teste aparecerá aqui. Não é enviado para uma conversa."
 
 #: src/renderer/components/providers/settings/ClaudeProfileSettingsModel.ts
 msgid "z.ai"

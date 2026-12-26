@@ -2331,10 +2331,22 @@ describe("ThreadView", () => {
     });
 
     const terminalPane = screen.getByText("terminal pane");
-    expect(hasAncestorWithClassFragment(terminalPane.parentElement, "max-w-[920px]")).toBe(true);
-    expect(hasAncestorWithClassFragment(terminalPane.parentElement, "max-w-[1040px]")).toBe(true);
+    expect(
+      hasAncestorWithClassFragment(
+        terminalPane.parentElement,
+        "max-w-[var(--poracode-chat-max-width,920px)]",
+      ),
+    ).toBe(true);
+    expect(
+      hasAncestorWithClassFragment(
+        terminalPane.parentElement,
+        "max-w-[var(--poracode-chat-shell-max-width,1040px)]",
+      ),
+    ).toBe(true);
     const composer = screen.getByPlaceholderText("Ask Codex anything about this workspace");
-    expect(hasAncestorWithClassFragment(composer, "max-w-[920px]")).toBe(true);
+    expect(
+      hasAncestorWithClassFragment(composer, "max-w-[var(--poracode-chat-max-width,920px)]"),
+    ).toBe(true);
   });
 
   it("opens header thread tools as a standard dropdown menu", async () => {

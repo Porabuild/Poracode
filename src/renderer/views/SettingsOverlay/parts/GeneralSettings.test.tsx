@@ -157,7 +157,9 @@ describe("GeneralSettings", () => {
 
     const trigger = screen.getByLabelText("Prevent system sleep");
     expect(trigger).toHaveTextContent("Working");
-    expect(screen.getByText(/Working includes Computer Use threads/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Keep the system awake while selected conditions are active/),
+    ).toBeInTheDocument();
 
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole("option", { name: "Remote access" }));
@@ -183,7 +185,7 @@ describe("GeneralSettings", () => {
     const trigger = screen.getByLabelText("Prevent screen lock");
     expect(trigger).toHaveTextContent("Never");
     expect(
-      screen.getByText(/Manual locking, closing the lid, and enforced lock policies still apply/),
+      screen.getByText(/Keep the display awake while selected conditions are active/),
     ).toBeInTheDocument();
 
     fireEvent.click(trigger);

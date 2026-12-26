@@ -19,10 +19,7 @@ export function SearchSettings(props: SettingsHostTarget) {
     <SettingsPage
       title={t`Search`}
       description={
-        <Trans>
-          Control which files appear in the @file mention search. Per-project overrides live in each
-          project's settings.
-        </Trans>
+        <Trans>Control which files appear in @file search. Projects can override these.</Trans>
       }
     >
       {scopedIgnore !== undefined && scopedExclude !== undefined ? (

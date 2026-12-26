@@ -290,8 +290,8 @@ describe("searchSettings", () => {
   });
 
   it("truncates long description snippets", () => {
-    const results = searchSettings("subscription plans", t);
-    const hit = results.find((r) => r.anchor === "usage.showEstimatedCost");
+    const results = searchSettings("tailscale", t);
+    const hit = results.find((r) => r.anchor === "remoteAccess.lan");
     expect(hit?.snippet).toBeDefined();
     expect(hit?.snippet?.endsWith("…")).toBe(true);
   });

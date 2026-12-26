@@ -16,7 +16,9 @@ import { localMachineKey } from "@/shared/machines";
 import { friendlyError } from "@/shared/messages";
 import { isWindows, readBridge } from "@/renderer/bridge";
 import { PixelLoader } from "@/renderer/components/common";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { InlineAlert } from "@/renderer/components/common/InlineAlert";
+import { SettingsSection } from "./SettingsForm";
 import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
 import {
   distrosForAgentHost,
@@ -578,7 +580,11 @@ export function AcpRegistryPanel(props: {
   const renderAgentList = () => {
     if (isLoading) {
       return (
-        <div className="py-10 text-sm text-muted">
+        <div
+          className="flex items-center justify-center gap-2 py-10 text-sm text-muted"
+          role="status"
+        >
+          <PixelLoader size="xs" aria-hidden="true" />
           <Trans>Loading registry...</Trans>
         </div>
       );
@@ -590,63 +596,60 @@ export function AcpRegistryPanel(props: {
       availableAgents.length === 0
     ) {
       return (
-        <div className="py-10 text-sm text-muted">
+        <EmptyState density="compact" framed>
           <Trans>No matching agents.</Trans>
-        </div>
+        </EmptyState>
       );
     }
 
     return (
-      <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-5">
         {visibleNativeAgents.length > 0 && (
-          <div className="flex flex-col gap-2">
-            <h2 className="text-xs font-medium text-muted">
-              <Trans>Native Providers</Trans>
-            </h2>
-            {visibleNativeAgents.map((agent) => (
-              <AcpNativeProviderCard
-                key={`native-${agent.id}`}
-                agent={agent}
-                agentHost={agentHost}
-                agents={agents}
-                authenticateAgent={authenticateAgent}
-                clearMachineError={clearMachineError}
-                combinedRuntimeUpdates={combinedRuntimeUpdates}
-                distrosForHost={distrosForHost}
-                isMachineOnline={isMachineOnline}
-                machineProject={machineProject}
-                markPendingAgent={markPendingAgent}
-                nativeLatestVersions={nativeLatestVersions}
-                pendingAgentKeys={pendingAgentKeys}
-                pendingAuthKeys={pendingAuthKeys}
-                requestStatusRefresh={requestStatusRefresh}
-                runTerminalLogin={runTerminalLogin}
-                scopedStatuses={scopedStatuses}
-                selectedMachine={selectedMachine}
-                setMachineError={setMachineError}
-                wslDistro={wslDistro}
-                {...(onOpenAgentSettings ? { onOpenAgentSettings } : {})}
-              />
-            ))}
-          </div>
+          <SettingsSection title={t`Native Providers`}>
+            <div className="flex flex-col gap-2">
+              {visibleNativeAgents.map((agent) => (
+                <AcpNativeProviderCard
+                  key={`native-${agent.id}`}
+                  agent={agent}
+                  agentHost={agentHost}
+                  agents={agents}
+                  authenticateAgent={authenticateAgent}
+                  clearMachineError={clearMachineError}
+                  combinedRuntimeUpdates={combinedRuntimeUpdates}
+                  distrosForHost={distrosForHost}
+                  isMachineOnline={isMachineOnline}
+                  machineProject={machineProject}
+                  markPendingAgent={markPendingAgent}
+                  nativeLatestVersions={nativeLatestVersions}
+                  pendingAgentKeys={pendingAgentKeys}
+                  pendingAuthKeys={pendingAuthKeys}
+                  requestStatusRefresh={requestStatusRefresh}
+                  runTerminalLogin={runTerminalLogin}
+                  scopedStatuses={scopedStatuses}
+                  selectedMachine={selectedMachine}
+                  setMachineError={setMachineError}
+                  wslDistro={wslDistro}
+                  {...(onOpenAgentSettings ? { onOpenAgentSettings } : {})}
+                />
+              ))}
+            </div>
+          </SettingsSection>
         )}
 
         {installedAgents.length > 0 && (
-          <div className="flex flex-col gap-2">
-            <h2 className="text-xs font-medium text-muted">
-              <Trans>ACP Agents</Trans>
-            </h2>
-            {installedAgents.map(renderRegistryAgentCard)}
-          </div>
+          <SettingsSection title={t`ACP Agents`}>
+            <div className="flex flex-col gap-2">
+              {installedAgents.map(renderRegistryAgentCard)}
+            </div>
+          </SettingsSection>
         )}
 
         {availableAgents.length > 0 && (
-          <div className="flex flex-col gap-2">
-            <h2 className="text-xs font-medium text-muted">
-              <Trans>Available ACP Agents</Trans>
-            </h2>
-            {availableAgents.map(renderRegistryAgentCard)}
-          </div>
+          <SettingsSection title={t`Available ACP Agents`}>
+            <div className="flex flex-col gap-2">
+              {availableAgents.map(renderRegistryAgentCard)}
+            </div>
+          </SettingsSection>
         )}
       </div>
     );
@@ -654,10 +657,6 @@ export function AcpRegistryPanel(props: {
 
   return (
     <>
-      <p className="text-xs text-muted">
-        <Trans>Install native providers first; use ACP for additional protocol agents.</Trans>
-      </p>
-
       <div className="relative w-full">
         <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
         <Input

@@ -1263,11 +1263,6 @@ msgstr "7日"
 msgid "A candidate is no longer on its experiment branch."
 msgstr "候補が実験ブランチ上にありません。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "A delete never waits on a model. Text is saved first, then read later."
-msgstr "削除はモデルを待ちません。テキストを先に保存し、あとで読みます。"
-
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "A device failed to start."
 msgstr "デバイスを起動できませんでした。"
@@ -1532,6 +1527,10 @@ msgstr "過去 {totalDays} 日間で {activeDays} 日稼働"
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Active forwards"
 msgstr "アクティブな転送"
+
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Active providers included in auto-refresh."
+msgstr "自動更新に含まれるアクティブなプロバイダーです。"
 
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "Active today"
@@ -1901,14 +1900,19 @@ msgstr "後から追加されたため、そのまま残ります: {names}"
 msgid "Added pull request #{0} to the merge queue."
 msgstr "プルリクエスト #{0} をマージキューに追加しました。"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Additional arguments passed to each new Terminal-panel shell. Quote values containing spaces."
-msgstr "新しいターミナルパネルのシェルごとに渡す追加引数です。空白を含む値は引用符で囲んでください。"
-
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Adds this pull request to the merge queue so checks run against the latest base branch before merging."
 msgstr "マージ前に最新のベースブランチに対してチェックを実行できるよう、このプルリクエストをマージキューに追加します。"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Adjust border and divider contrast across the interface."
+msgstr "インターフェース全体の境界線と区切り線のコントラストを調整します。"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Adjust spacing across panels and settings without resizing text."
+msgstr "テキストサイズを変えずにパネルや設定の余白を調整します。"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "Adjust your project filter."
@@ -1935,10 +1939,6 @@ msgstr "詳細設定"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Advanced settings"
 msgstr "詳細設定"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Advertise a custom base URL, e.g. a reverse proxy or tunnel. Leave empty for automatic."
-msgstr "カスタムのベースURLを通知します（例: リバースプロキシやトンネル）。空欄の場合は自動的に設定されます。"
 
 #: src/renderer/views/AutomationsView/editor/EndDateRow.tsx
 msgid "After a date"
@@ -1971,10 +1971,6 @@ msgstr "エージェント"
 msgid "Agent ({subagent}): {description}"
 msgstr "エージェント ({subagent}):{description}"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Agent chat (ACP / markdown). Command rows use this size minus 1 px; tool and plan lines minus 2 px."
-msgstr "エージェントチャット (ACP / マークダウン)。コマンド行はこのサイズから 1 px 小さく、ツール行とプラン行は 2 px 小さくなります。"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Agent default"
 msgstr "エージェントの既定"
@@ -2000,6 +1996,10 @@ msgstr "エージェントナビゲーション"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Agent not found"
 msgstr "エージェントが見つかりません"
+
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Agent permissions"
+msgstr "エージェントの権限"
 
 #: src/renderer/components/providers/settings/localAgentProfiles.ts
 msgid "Agent profile not found."
@@ -2098,10 +2098,6 @@ msgstr "エージェント、スキル、MCP、プラグイン、使用量など
 msgid "Ahead and behind counts may be out of date."
 msgstr "先行数と遅延数が古い可能性があります。"
 
-#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
-msgid "AI agent orchestrator — manage coding agents via Terminal and Native ACP."
-msgstr "AI エージェント オーケストレーター — ターミナルおよびネイティブ ACP 経由でコーディング エージェントを管理します。"
-
 #: src/renderer/views/AutomationsView/results/RunDetail.tsx
 msgid "AI completion check"
 msgstr "AI による完了確認"
@@ -2130,6 +2126,11 @@ msgstr "AI プロバイダー"
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "AI stop condition"
 msgstr "AIによる停止条件"
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Alert when a thread status changes."
+msgstr "スレッドのステータスが変更されたときに通知します。"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Alerts when threads need you"
@@ -2271,14 +2272,18 @@ msgstr "許可する"
 msgid "Allow agents to read/write cookies and storage"
 msgstr "エージェントに Cookie とストレージの読み取り/書き込みを許可する"
 
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+msgid "Allow browser notifications in the background."
+msgstr "バックグラウンドでのブラウザ通知を許可します。"
+
 #: src/renderer/components/common/QrScanner.tsx
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "ブラウザ設定でこのサイトのカメラアクセスを許可して再試行するか、代わりにペアリングリンクを貼り付けてください。"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
-msgstr "ローカルネットワーク上の接続を許可します。HTTP 接続はネットワーク上の他の人に読み取られる可能性があります。信頼できるネットワークのみで使用するか、HTTPS を設定してください。"
+msgid "Allow connections on your LAN (HTTP unless TLS or Tailscale is configured)."
+msgstr "LAN 上からの接続を許可します（TLS または Tailscale を設定していない場合は HTTP）。"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -2294,7 +2299,6 @@ msgid "Allow replacing conflicting managed skills"
 msgstr "競合する管理対象スキルの置き換えを許可"
 
 #: src/renderer/pwa/push/WebPushPermissionPrompt.tsx
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "Allow the browser to show notifications while the app is in the background."
 msgstr "アプリがバックグラウンドにある間、ブラウザに通知の表示を許可します。"
 
@@ -2365,6 +2369,10 @@ msgstr "調査担当が根本原因を突き止め、修正担当が回帰テス
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "An MCP server with this name already exists."
 msgstr "この名前のMCPサーバーはすでに存在します。"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "and verified alignment across light and dark themes."
+msgstr "でライトとダークの両テーマにおける整列を確認しました。"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Another automation is already using this conversation."
@@ -2463,9 +2471,17 @@ msgstr "アプリのパッケージID"
 msgid "Appearance"
 msgstr "外観"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AppearanceColorSchemeCards.tsx
 msgid "Appearance mode"
 msgstr "外観モード"
+
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Applies only to this device."
+msgstr "このデバイスにのみ適用されます。"
 
 #: src/renderer/components/common/ProviderModelMenu/ModelConfigurationPanel.tsx
 msgid "Applies to both models"
@@ -2475,10 +2491,6 @@ msgstr "両方のモデルに適用"
 msgid "Apply"
 msgstr "適用"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Apply a translucent tint to the sidebar."
-msgstr "サイドバーに半透明の色合いを適用します。"
-
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Apply patch tool"
 msgstr "apply_patch ツール"
@@ -2486,6 +2498,10 @@ msgstr "apply_patch ツール"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Apply provider preset"
 msgstr "プロバイダープリセットを適用"
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Apply this machine's provider order everywhere."
+msgstr "このマシンのプロバイダー順序をすべての環境に適用します。"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -2630,6 +2646,11 @@ msgstr "このプルリクエストについて質問"
 msgid "Ask agent"
 msgstr "エージェントに質問"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Ask agents to use Poracode memory instead of their own."
+msgstr "エージェントに独自のメモリではなく Poracode のメモリを使用するよう指示します。"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Ask each time"
 msgstr "毎回尋ねる"
@@ -2649,11 +2670,6 @@ msgstr "質問できません。このプロジェクトでチャットを開始
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Ask Question"
 msgstr "質問する"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Ask sessions not to write a separate provider memory on top of this one."
-msgstr "このメモリに加えて、プロバイダ独自のメモリを書かないようセッションに頼みます。"
 
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Assistant"
@@ -2839,9 +2855,9 @@ msgid "Automatic uses DeepSeek server-side search on DeepSeek models and DeepSee
 msgstr "自動では DeepSeek モデルで DeepSeek サーバーサイド検索を、他のモデルで DeepSeek Search API を使用します。"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Automatically show the terminal panel when running commands or creating worktrees."
-msgstr "コマンドの実行時またはワークツリーの作成時に、端末パネルを自動的に表示します。"
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Automatically mark worktree threads done when their PR merges."
+msgstr "PR がマージされたときにワークツリースレッドを自動的に完了にします。"
 
 #: src/renderer/components/plugins/pluginCategories.ts
 #: src/renderer/components/plugins/pluginCopy.ts
@@ -2996,6 +3012,11 @@ msgstr "バックグラウンドプロセスが実行されていません"
 msgid "Background process restarted"
 msgstr "バックグラウンドプロセスが再起動されました"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Background refresh interval in minutes (0 = manual, min 2)."
+msgstr "バックグラウンド更新の間隔（分単位、0 = 手動、最小 2）。"
+
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 msgid "Background task"
@@ -3035,13 +3056,13 @@ msgstr "ベースフォルダー"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Base font size for agent terminals. Auto-shrinks in narrow or short panes."
-msgstr "エージェント端末の基本フォント サイズ。狭いペインまたは短いペインでは自動縮小します。"
+msgid "Base font size for agent terminals."
+msgstr "エージェントターミナルの基本フォントサイズです。"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Base font size for the terminal panel. Auto-shrinks in narrow or short panes."
-msgstr "端末パネルの基本フォント サイズ。狭いペインまたは短いペインでは自動縮小します。"
+msgid "Base font size for the terminal panel."
+msgstr "ターミナルパネルの基本フォントサイズです。"
 
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
 msgid "Base URL"
@@ -3101,8 +3122,8 @@ msgid "Block edits or overwrites on files the session has not read yet, and reje
 msgstr "セッションで未読のファイルへの編集や上書きをブロックし、外部変更後の古い編集を拒否します。"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "Blocked by the browser. Allow notifications for this site in the browser settings to get alerts while the app is in the background."
-msgstr "ブラウザによってブロックされています。アプリがバックグラウンドにある間もアラートを受け取るには、ブラウザ設定でこのサイトの通知を許可してください。"
+msgid "Blocked in browser settings. Allow notifications for this site for background alerts."
+msgstr "ブラウザ設定でブロックされています。バックグラウンド通知を受け取るには、このサイトの通知を許可してください。"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "blocked:"
@@ -3133,21 +3154,6 @@ msgstr "境界線"
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Bottom"
 msgstr "下"
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many agent sessions can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "このホストで同時に実行できるエージェントセッションの数を制限します。カウントするのは論理実行スロットであり、OS プロセスやメモリではありません。0 = 無制限。"
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many short-lived generation helpers (thread titles, commit messages, conflict resolution) can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "このホストで同時に実行できる短命な生成ヘルパー（スレッドタイトル、コミットメッセージ、競合の解決）の数を制限します。カウントするのは論理実行スロットであり、OS プロセスやメモリではありません。0 = 無制限。"
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many terminal shells can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "このホストで同時に実行できるターミナルシェルの数を制限します。カウントするのは論理実行スロットであり、OS プロセスやメモリではありません。0 = 無制限。"
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
@@ -3202,10 +3208,6 @@ msgstr "メインウィンドウに戻す"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserDockSlot.tsx
 msgid "Bring back to panel"
 msgstr "パネルに戻す"
-
-#: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
-msgstr "エージェント CLI で開始した会話を Poracode に取り込みます。トランスクリプトは読み取り専用で、インポートされた各スレッドは元のプロバイダーセッションを引き継ぎます。"
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -3328,6 +3330,10 @@ msgstr "予算制限に達しました"
 msgid "Bug"
 msgstr "バグ"
 
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+msgid "Build"
+msgstr "ビルド"
+
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "Builder"
 msgstr "ビルダー"
@@ -3362,8 +3368,8 @@ msgstr "組み込み順"
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Built-in runs on this device. Hex uses a native engine on the connected host."
-msgstr "内蔵バックエンドはこのデバイスで動作します。Hex は接続先ホストのネイティブエンジンを使用します。"
+msgid "Built-in runs locally; Hex runs on the connected host."
+msgstr "組み込み版はローカルで実行され、Hex は接続先ホストで実行されます。"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Built-in servers are managed by Poracode. They can be disabled globally but cannot be edited or removed."
@@ -3583,13 +3589,13 @@ msgstr "ブランチを切り替えることはできません - 最初に変更
 msgid "Capabilities"
 msgstr "機能"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+msgid "Capture & Dream"
+msgstr "キャプチャと Dream"
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Capture and view controls"
 msgstr "キャプチャと表示のコントロール"
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Capture audio from this device."
-msgstr "このデバイスからオーディオをキャプチャします。"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -3604,6 +3610,10 @@ msgstr "ターン終了後に新しいメモを取り込む。"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "carousel"
 msgstr "カルーセル"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+msgid "Catalog"
+msgstr "カタログ"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Categories"
@@ -3778,11 +3788,6 @@ msgstr "チャット"
 msgid "Chat Commands"
 msgstr "チャットコマンド"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Chat links open in the review view when the repository is in your workspace."
-msgstr "ワークスペース内のリポジトリへのチャットリンクをレビュー画面で開きます。"
-
 #: src/renderer/commands/registry.ts
 msgid "Chat pinned to top"
 msgstr "チャットをトップにピン留めしました"
@@ -3790,6 +3795,11 @@ msgstr "チャットをトップにピン留めしました"
 #: src/renderer/commands/registry.ts
 msgid "Chat unpinned"
 msgstr "チャットのピン留めを解除しました"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Chat width"
+msgstr "チャットの幅"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -4039,10 +4049,6 @@ msgstr "次回の実行より後の終了日を選択してください。"
 msgid "Choose an image inside the project folder."
 msgstr "プロジェクトフォルダ内の画像を選択してください。"
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-msgid "Choose and order pages from Settings and other sidebar shortcuts."
-msgstr "設定ページやその他のサイドバーショートカットを選んで並べ替えます。"
-
 #: src/renderer/actions/experimentActions.ts
 msgid "Choose at least two candidates and enter a prompt."
 msgstr "候補を 2 つ以上選択し、プロンプトを入力してください。"
@@ -4063,15 +4069,6 @@ msgstr "このマシンからの直接 HTTP 取得または DeepSeek Fetch API �
 msgid "Choose file…"
 msgstr "ファイルを選択…"
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose how Poracode performs manual merges and automatic PR merges."
-msgstr "Poracode が手動マージと PR の自動マージを行う方法を選択します。"
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Choose how you record and where your speech is transcribed."
-msgstr "音声を録音する方法と、音声を文字に起こす場所を選択します。"
-
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Choose import destination"
 msgstr "インポート先を選択"
@@ -4089,18 +4086,9 @@ msgstr "プロジェクトを選択"
 msgid "Choose repositories"
 msgstr "リポジトリを選択"
 
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Choose shells for the Terminal panel and Poracode's internal commands."
-msgstr "ターミナルパネルと Poracode の内部コマンドで使用するシェルを選択します。"
-
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Choose SSH identity file"
 msgstr "SSH 秘密鍵ファイルを選択"
-
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose the display language for Poracode's interface."
-msgstr "Poracode のインターフェースの表示言語を選択します。"
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Choose the host or environment whose accounts you want to view."
@@ -4122,11 +4110,6 @@ msgstr "対応するファイルを最大 5 個、各 10 MB まで選択して�
 msgid "Choose what happens after a scheduled time was missed."
 msgstr "スケジュール時刻を逃した場合の動作を選択します。"
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose what Poracode does for new pull requests: nothing, fix merge blockers, or fix and merge."
-msgstr "新しいプルリクエストに対するPoracodeの動作を選択します：何もしない、マージの妨げを修正する、または修正してマージする。"
-
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
 msgid "Choose what the desktop app sends."
 msgstr "デスクトップアプリが送信する内容を選択します。"
@@ -4135,14 +4118,9 @@ msgstr "デスクトップアプリが送信する内容を選択します。"
 msgid "Choose where new sessions start. Use /handoff in chat to transfer an existing session."
 msgstr "新しいセッションの実行場所を選びます。既存のセッションを移すには、チャットで /handoff を使ってください。"
 
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Choose whether chat messages sent while an agent is working steer the current response or queue for the next response. {followUpShortcut} uses the opposite action."
-msgstr "エージェントの作業中に送信したチャットメッセージを、現在の応答に反映するか、次の応答のためにキューに入れるかを選択します。{followUpShortcut} では逆の操作になります。"
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
-msgstr "Poracode とブラウザのポップアップからのリンクを Poracode 内に残すか、外部で開くかを選択します。"
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
+msgid "Choose which models appear in the model picker."
+msgstr "モデル選択に表示するモデルを選びます。"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose which projects appear in your sidebar."
@@ -4153,6 +4131,7 @@ msgstr "サイドバーに表示するプロジェクトを選択します。"
 msgid "Choose which providers show usage rings in the sidebar."
 msgstr "サイドバーに使用状況リングを表示するプロバイダーを選択します。"
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Choose which shortcuts appear in the sidebar footer."
 msgstr "サイドバーのフッターに表示するショートカットを選択します。"
@@ -4288,6 +4267,7 @@ msgstr "実行フィルターをクリア"
 #: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SidebarUsageVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Clear search"
@@ -4636,6 +4616,11 @@ msgstr "Cmd+Enter"
 msgid "Code copied. "
 msgstr "コードがコピーされました。"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Code font"
+msgstr "コードフォント"
+
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Code mode (PTC)"
 msgstr "コードモード (PTC)"
@@ -4785,12 +4770,21 @@ msgstr "警告を折りたたむ"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Color scheme"
+msgstr "カラースキーム"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Colorful project badges"
 msgstr "カラフルなプロジェクトバッジ"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "{name} と統合 ({machines})"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Comfortable"
+msgstr "標準"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/thread/backgroundTaskPresentation.ts
@@ -4951,6 +4945,10 @@ msgstr "コミュニケーション"
 msgid "Community"
 msgstr "コミュニティ"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Compact"
+msgstr "コンパクト"
+
 #: src/renderer/components/providers/muse/index.tsx
 msgid "Compact the conversation context"
 msgstr "会話のコンテキストを圧縮"
@@ -5059,6 +5057,25 @@ msgstr "Computer Use は有効です — エージェントはペアリング先
 #: src/renderer/components/composer/AttachmentBar.tsx
 msgid "Computer Use enabled — the agent drives desktop apps in the background; it only takes over the mouse and keyboard when a step explicitly needs the foreground or when a system-approved desktop portal requires it"
 msgstr "Computer Use は有効です — エージェントはデスクトップアプリをバックグラウンドで操作します。手順でフォアグラウンドが明示的に必要な場合、またはシステム承認済みのデスクトップポータルで必要な場合にのみ、マウスとキーボードを引き継ぎます"
+
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Concurrency limits"
+msgstr "同時実行の上限"
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent agent sessions on this host (0 = unlimited)."
+msgstr "このホストでの同時エージェントセッション数（0 = 無制限）。"
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent terminal shells on this host (0 = unlimited)."
+msgstr "このホストでの同時ターミナルシェル数（0 = 無制限）。"
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent title, commit, and conflict helpers (0 = unlimited)."
+msgstr "タイトル・コミット・コンフリクト補助の同時実行数（0 = 無制限）。"
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Confidence"
@@ -5375,6 +5392,11 @@ msgstr "不完全な履歴のまま続行"
 msgid "Continuing will keep the remaining history and mark this episode acknowledged; it does not restore the missing content."
 msgstr "続行すると残りの履歴が保持され、このエピソードは確認済みとして記録されます。失われた内容は復元されません。"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Contrast"
+msgstr "コントラスト"
+
 #: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
 msgid "Contributor mode"
 msgstr "コントリビューターモード"
@@ -5404,8 +5426,8 @@ msgid "Control the desktop."
 msgstr "デスクトップを操作します。"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchSettings.tsx
-msgid "Control which files appear in the @file mention search. Per-project overrides live in each project's settings."
-msgstr "@file メンション検索に表示されるファイルを制御します。プロジェクトごとのオーバーライドは、各プロジェクトの設定に反映されます。"
+msgid "Control which files appear in @file search. Projects can override these."
+msgstr "@file 検索に表示するファイルを制御します。プロジェクトごとに上書きできます。"
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Conversation"
@@ -5983,8 +6005,8 @@ msgid "Create new branch..."
 msgstr "新しいブランチを作成..."
 
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-msgid "Create one from a template, then pick it under Poracode in the model picker."
-msgstr "テンプレートから作成し、モデルピッカーの Poracode で選択してください。"
+msgid "Create one from a template to use it in the model picker."
+msgstr "モデル選択で使用するには、テンプレートから作成してください。"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/thread/useThreadChangesQuickActions.tsx
@@ -6295,6 +6317,10 @@ msgstr "カスタム"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "カスタム自動更新間隔（分）。デフォルトを使う場合は空にします。"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Custom base URL for a reverse proxy or tunnel."
+msgstr "リバースプロキシまたはトンネル用のカスタムベース URL です。"
+
 #: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
@@ -6406,6 +6432,11 @@ msgstr "日付と時刻"
 msgid "Days"
 msgstr "曜日"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Days before archiving untouched done threads on launch (0 disables)."
+msgstr "起動時に未操作の完了スレッドをアーカイブするまでの日数（0 で無効）。"
+
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Debug crew"
 msgstr "デバッグクルー"
@@ -6467,6 +6498,11 @@ msgstr "デフォルト"
 msgid "Default auto-refresh (minutes)"
 msgstr "既定の自動更新 (分)"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Default automation for new pull requests."
+msgstr "新しいプルリクエストのデフォルト自動化設定です。"
+
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Default coding agent"
 msgstr "デフォルトのコーディングエージェント"
@@ -6506,6 +6542,11 @@ msgstr "シェルコマンドのデフォルトタイムアウト（5〜600 秒�
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeBaseBranch.tsx
 msgid "Default worktree base"
 msgstr "デフォルトのワークツリーのベース"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Delay after a turn finishes before capturing notes."
+msgstr "ターン完了後にメモをキャプチャするまでの待機時間です。"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Delegate focused work to other installed agents and coordinate the results."
@@ -6794,6 +6835,11 @@ msgstr "デスクトップ設定"
 msgid "Destination"
 msgstr "インポート先"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Destination for browser picks when the CLI composer is expanded."
+msgstr "CLI コンポーザー展開時のブラウザ選択の送信先です。"
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Detach"
 msgstr "接続解除"
@@ -6861,8 +6907,8 @@ msgid "Development"
 msgstr "開発"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
-msgid "Development-only overrides. Only visible in the PORACODE DEV build."
-msgstr "開発専用の上書き。 PORACODE DEV ビルドでのみ表示されます。"
+msgid "Development-only overrides."
+msgstr "開発専用のオーバーライドです。"
 
 #: src/renderer/components/devices/useDeviceLivePreview.ts
 msgid "Device access expired. Attach again."
@@ -6909,11 +6955,6 @@ msgstr "デバイスの文字サイズ"
 msgid "Device tooling is unavailable."
 msgstr "デバイスツールを利用できません。"
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Device used by the composer voice input button."
-msgstr "コンポーザーの音声入力ボタンで使用されるデバイス。"
-
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Device workspace"
 msgstr "デバイスワークスペース"
@@ -6931,10 +6972,6 @@ msgstr "デバイス"
 #: src/renderer/utils/projectIcons.ts
 msgid "Devices & tools"
 msgstr "デバイスとツール"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Devices can pair while this desktop is reachable on your local network. Connections use HTTP unless TLS is configured; use only on trusted networks."
-msgstr "このデスクトップがローカルネットワークで到達可能な間、デバイスをペアリングできます。TLSを設定しない限り、接続はHTTPを使用します。信頼できるネットワークでのみ使用してください。"
 
 #: src/renderer/components/providers/devin/manifest.ts
 msgid "Devin"
@@ -6984,6 +7021,10 @@ msgstr "Devin が修正案を提案します。実行前に内容を確認でき
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Dictate prompts instead of typing them"
 msgstr "プロンプトは入力せずに音声入力できます"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+msgid "Dictation preview"
+msgstr "音声入力プレビュー"
 
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -7223,6 +7264,7 @@ msgstr "却下済み"
 msgid "dismissed review"
 msgstr "却下されたレビュー"
 
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Display"
 msgstr "表示"
@@ -7241,8 +7283,13 @@ msgid "Display name in the sidebar."
 msgstr "サイドバーに名前を表示します。"
 
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Display preferences follow this app's settings, independently of the selected usage host."
-msgstr "表示設定は、選択した使用状況のホストに関係なく、このアプリの設定に従います。"
+msgid "Display preferences apply only to this device."
+msgstr "表示設定はこのデバイスにのみ適用されます。"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Display quotas as amount used or remaining."
+msgstr "割り当て量を使用量または残量で表示します。"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PanelDock/BottomDockDropStrip.tsx
 msgid "Dock left"
@@ -7317,11 +7364,6 @@ msgstr "完了 ({doneCount})"
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
 msgid "Done ({remainingSeconds}s)"
 msgstr "完了 ({remainingSeconds}秒)"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Done, archive, unload, and delete still capture immediately when allowed."
-msgstr "完了、アーカイブ、アンロード、削除は、許可されていればすぐ取り込みます。"
 
 #: src/renderer/components/thread/ChatPane/parts/items/InlineFilePathChip.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -7496,8 +7538,8 @@ msgstr "ここにドロップして添付します"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Drops incoming hook envelopes on the supervisor so agents fall back to L2 (OSC 9;4 progress) without touching install or iTerm2 notifications. Takes effect on the next hook event — no restart needed."
-msgstr "受信したフック エンベロープをスーパーバイザー側で破棄し、インストールや iTerm2 通知に影響を与えずにエージェントが L2 (OSC 9;4 の進行状況) にフォールバックするようにします。次のフック イベントから有効になります。再起動は不要です。"
+msgid "Drop L1 hook envelopes so agents fall back to L2 (OSC 9;4) without restarting."
+msgstr "L1 フックエンベロープを破棄し、再起動せずにエージェントを L2（OSC 9;4）へフォールバックさせます。"
 
 #. placeholder {0}: crew.name
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
@@ -7743,11 +7785,6 @@ msgstr "自動化を再度有効にする"
 msgid "Enable experimental tools for searching and tracing prior Harness sessions in the same workspace."
 msgstr "同じワークスペース内の過去の Harness セッションを検索・追跡する実験的ツールを有効にします。"
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Enable language server support for type checking, completions, and diagnostics. Requires a language server installed."
-msgstr "型チェック、補完、診断に対する言語サーバーのサポートを有効にします。言語サーバーがインストールされている必要があります。"
-
 #: src/renderer/components/composer/voiceError.ts
 msgid "Enable microphone access in your system settings, then try again."
 msgstr "システム設定でマイクへのアクセスを有効にしてから、もう一度試してください。"
@@ -7799,10 +7836,6 @@ msgstr "有効なMCPサーバーは新しいスレッドでも有効なままで
 #: src/renderer/components/composer/ComposerAddMenu.tsx
 msgid "Enabled plugins stay on for new threads"
 msgstr "有効なプラグインは新しいスレッドでも有効なままです"
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-msgid "Enables <0>cookies</0> and <1>storage</1>. Cookies can contain session tokens and storage often holds auth state — only enable when you trust both the agent and the sites it visits."
-msgstr "<0>Cookie</0> と <1>ストレージ</1> を有効にします。Cookie にはセッション トークンが含まれることがあり、ストレージには認証状態が保持されることが多いため、エージェントとエージェントが訪問するサイトの両方を信頼できる場合にのみ有効にしてください。"
 
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "End voice chat"
@@ -8026,6 +8059,11 @@ msgstr "エラー"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "終了予定 {endTimeText} (残り約 {remainingText})"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Estimate cost from local logs at public API rates."
+msgstr "公開 API 料金を基にローカルログからコストを概算します。"
+
 #: src/renderer/components/thread/ThreadSpendDetails.tsx
 msgid "Estimated at list prices."
 msgstr "定価で見積もり。"
@@ -8097,10 +8135,6 @@ msgstr "毎時{0}分"
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Exact match"
 msgstr "完全一致"
-
-#: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
-msgid "Exactly what is collected, and how to turn it off."
-msgstr "収集される内容とオフにする方法。"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 msgid "Exclude from sync"
@@ -8210,10 +8244,6 @@ msgstr "メディアを展開"
 msgid "Expand thread info"
 msgstr "スレッド情報を展開"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "Expand to review or revoke access."
-msgstr "展開してアクセスを確認または取り消します。"
-
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "Expand todo dock"
 msgstr "Todo ドックを展開する"
@@ -8232,6 +8262,11 @@ msgstr "警告を展開"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Expected branch {branch} at {expected}, but found {actual}"
 msgstr "ブランチ {branch} は {expected} を指すはずですが、実際は {actual} です"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Expected language for voice dictation."
+msgstr "音声入力で使用する言語です。"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Expected source worktree branch {expected}, but found {actual}"
@@ -8352,6 +8387,10 @@ msgstr "シークレットを除いて MCP サーバーをエクスポート"
 msgid "Export theme"
 msgstr "テーマをエクスポート"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Expose remote access over HTTPS via tailscale serve."
+msgstr "tailscale serve を使って HTTPS 経由でリモートアクセスを公開します。"
+
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Expose the apply_patch file-editing tool alongside edit."
 msgstr "edit と併せて apply_patch ファイル編集ツールを公開します。"
@@ -8368,6 +8407,11 @@ msgstr "外部"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "External provider"
 msgstr "外部プロバイダー"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Extra flags passed to new terminal shells."
+msgstr "新しいターミナルシェルに渡す追加フラグです。"
 
 #: src/renderer/components/common/effortLabel.ts
 msgid "Extra High"
@@ -8509,11 +8553,6 @@ msgstr "今週の高速モード使用率は {percent}%（先週 {prevPercent}%�
 msgid "Fastest (Whisper tiny)"
 msgstr "最速（Whisper tiny）"
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Fastest uses Whisper tiny; Better uses Whisper base."
-msgstr "最速は Whisper tiny を使用し、高精度は Whisper base を使用します。"
-
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentRankedRow.tsx
 msgid "Favorite"
 msgstr "お気に入り"
@@ -8644,11 +8683,6 @@ msgstr "{projectName}のファイル"
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "Files go back in these repositories. Commits stay."
 msgstr "次のリポジトリのファイルが元に戻ります。コミットは残ります。"
-
-#: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Files matching these globs are hidden from the @file mention search."
-msgstr "これらのグロブに一致するファイルは、@file メンション検索から非表示になります。"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserDownloadsPage.tsx
 msgid "Files you download appear here"
@@ -8953,11 +8987,6 @@ msgstr "サーバー上のフォルダーのパス"
 msgid "Folder stays"
 msgstr "フォルダーは残ります"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Folder that holds all worktrees. Tip: a Dev Drive here speeds up builds."
-msgstr "すべてのワークツリーを格納するフォルダー。ヒント：ここに Dev Drive を指定するとビルドが高速化します。"
-
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeLocation.tsx
 msgid "Folder that holds this project's worktrees. Reset to use the global setting."
 msgstr "このプロジェクトのワークツリーを格納するフォルダー。リセットするとグローバル設定が使用されます。"
@@ -8976,6 +9005,11 @@ msgstr "このホストでは折りたたみを利用できません。"
 msgid "Follow {0}"
 msgstr "{0} をフォロー"
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Follow the focused thread's project and worktree."
+msgstr "フォーカス中のスレッドのプロジェクトとワークツリーに追従します。"
+
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 msgid "follow-up"
 msgstr "再開"
@@ -8993,13 +9027,15 @@ msgstr "フォローアップの動作"
 msgid "Follow-up in the same session"
 msgstr "同じセッションでの再開"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Font for agent terminals and the terminal panel. Missing fonts use the default."
-msgstr "エージェントのターミナルとターミナルパネルのフォント。フォントがない場合はデフォルトを使用します。"
+msgid "Font family and base text size for chat messages."
+msgstr "チャットメッセージのフォントファミリーと基本テキストサイズです。"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.tsx
-msgid "Font for agent terminals and the terminal panel. Type a family or choose an installed font. Missing fonts use the default."
-msgstr "エージェントのターミナルとターミナルパネルのフォントです。ファミリー名を入力するか、インストール済みのフォントを選択してください。見つからない場合は既定のフォントを使用します。"
+msgid "Font family for agent and panel terminals."
+msgstr "エージェントおよびパネルのターミナル用フォントファミリーです。"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Fonts and scrolling"
@@ -9123,16 +9159,20 @@ msgid "From this project"
 msgstr "このプロジェクトから"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Frost the sidebar with the system blur material (vibrancy), echoing recent macOS. Falls back to a translucent tint where unsupported."
-msgstr "システムのぼかし素材（vibrancy）でサイドバーをすりガラス調にし、最近のmacOSの質感を再現します。非対応の環境では半透明の色付けに切り替わります。"
+msgid "Frost the sidebar with macOS vibrancy."
+msgstr "macOS のバイブランシーでサイドバーにすりガラス効果を適用します。"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Frosting of the {appearance}-mode sidebar over the system blur. Higher holds the theme color; lower shows more of what's behind."
-msgstr "システムのぼかしの上に重ねる{appearance}モードのサイドバーのすりガラス効果です。値を高くするとテーマカラーが強く、低くすると背後がより透けて見えます。"
+msgid "Frost the sidebar with system blur."
+msgstr "システムのぼかし効果でサイドバーにすりガラス効果を適用します。"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Frozen worktree source is not a local branch: {branch}"
 msgstr "固定されたワークツリーのソースがローカルブランチではありません: {branch}"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Full"
+msgstr "全幅"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Full configuration"
@@ -9153,6 +9193,14 @@ msgstr "fx"
 #: src/renderer/utils/projectIcons.ts
 msgid "Games & fun"
 msgstr "ゲームと遊び"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Geist (Default)"
+msgstr "Geist（デフォルト）"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Geist Mono (Default)"
+msgstr "Geist Mono（デフォルト）"
 
 #: src/renderer/components/providers/gemini/manifest.ts
 msgid "Gemini"
@@ -9201,6 +9249,7 @@ msgstr "Gemini はこのプロファイルを、GEMINI_CLI_HOME を下記のデ�
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "General"
@@ -9379,6 +9428,16 @@ msgstr "グローバル (Windows)"
 msgid "Global folder"
 msgstr "グローバルフォルダー"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
+msgid "Global folder for worktrees (a Dev Drive speeds up builds)."
+msgstr "ワークツリー用のグローバルフォルダです（Dev Drive を使うとビルドが高速化します）。"
+
+#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Global MCP servers added to supported agents."
+msgstr "対応エージェントに追加されるグローバル MCP サーバーです。"
+
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "global npm"
 msgstr "グローバル npm"
@@ -9386,6 +9445,11 @@ msgstr "グローバル npm"
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "global pnpm"
 msgstr "グローバル pnpm"
+
+#: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Globs hidden from @file search."
+msgstr "@file 検索から除外する Glob パターンです。"
 
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Go back in navigation history"
@@ -9434,6 +9498,14 @@ msgstr "付与された権限"
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Granted scopes"
 msgstr "付与された権限"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Grants full operator access."
+msgstr "完全なオペレーター権限を付与します。"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Grants read-only viewer access."
+msgstr "読み取り専用の閲覧権限を付与します。"
 
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
@@ -9515,14 +9587,14 @@ msgid "Group projects into workspaces, like work and side projects"
 msgstr "仕事や個人プロジェクトなど、プロジェクトをワークスペースにまとめましょう"
 
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
-msgid "Group projects so the sidebar, schedules, and pull requests only show one set at a time. Switch between them at the bottom of the sidebar."
-msgstr "プロジェクトをグループ化して、サイドバー・スケジュール・プルリクエストに一度に1組だけ表示します。サイドバー下部で切り替えられます。"
+msgid "Group projects to filter the sidebar, automations, and pull requests."
+msgstr "プロジェクトをグループ化して、サイドバー、オートメーション、プルリクエストを絞り込みます。"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/sortMode.ts
 msgid "Grouped by project"
 msgstr "プロジェクト別にグループ化"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "GUI chat font size"
 msgstr "GUIチャットのフォントサイズ"
@@ -9693,11 +9765,6 @@ msgstr "Hex 音声モデル"
 msgid "Hidden"
 msgstr "非表示"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Hidden resumable threads are swept every 5 minutes and unloaded after this idle age."
-msgstr "非表示の再開可能なスレッドは 5 分ごとにスイープされ、このアイドル時間が経過するとアンロードされます。"
-
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
 #: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
@@ -9757,10 +9824,6 @@ msgstr "{providerLabel} の MCP サーバーを非表示"
 msgid "Hide model"
 msgstr "モデルを非表示"
 
-#: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
-msgid "Hide models you don't use from the model picker across every provider."
-msgstr "すべてのプロバイダーのモデル ピッカーから使用しないモデルを非表示にします。"
-
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Hide panel"
 msgstr "パネルを非表示にする"
@@ -9799,6 +9862,10 @@ msgstr "タスクを非表示にする（実行は継続）"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Hide this"
 msgstr "非表示"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Hide thread titles in push notifications."
+msgstr "プッシュ通知でスレッドタイトルを非表示にします。"
 
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -9924,9 +9991,18 @@ msgstr "時間"
 msgid "How crews work"
 msgstr "クルーの仕組み"
 
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "How messages sent mid-turn behave. {followUpShortcut} uses the opposite action."
+msgstr "ターン途中に送信したメッセージの動作を設定します。{followUpShortcut} で反対の動作になります。"
+
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "How moving works"
 msgstr "移動の仕組み"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "How often to consolidate captured notes."
+msgstr "キャプチャしたメモを統合する頻度です。"
 
 #: src/renderer/components/thread/ChatPane/parts/items/HtmlVisual.tsx
 msgid "HTML preview"
@@ -9939,6 +10015,10 @@ msgstr "HTMLソース"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "HTTP (streamable)"
 msgstr "HTTP（ストリーミング対応）"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "HTTPS & URL"
+msgstr "HTTPS と URL"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 msgid "https://example.com"
@@ -10095,6 +10175,10 @@ msgstr "Cookie とパスワードをインポート"
 #: src/renderer/components/skills/SkillImportModal.tsx
 msgid "Import destination"
 msgstr "インポート先"
+
+#: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
+msgid "Import existing CLI conversations as Poracode threads."
+msgstr "既存の CLI 会話を Poracode スレッドとしてインポートします。"
 
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Import external agent MCP servers"
@@ -10331,6 +10415,11 @@ msgid "Input controls"
 msgstr "入力コントロール"
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Input device for voice dictation."
+msgstr "音声入力に使用する入力デバイスです。"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Input level"
 msgstr "入力レベル"
 
@@ -10466,10 +10555,6 @@ msgstr "管理対象スキルを {0} にインストールします。"
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
 msgstr "iOS の入力とアクセシビリティのため、このホストに Meta idb と idb_companion をインストールしてください。"
-
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
-msgid "Install native providers first; use ACP for additional protocol agents."
-msgstr "最初にネイティブプロバイダーをインストールします。追加のプロトコル エージェントには ACP を使用します。"
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install OpenCode to manage its plugins."
@@ -10615,6 +10700,20 @@ msgstr "操作可能なデバイスプレビュー。Tabで次のコントロー
 msgid "Interactive rendering is unavailable. Showing source only."
 msgstr "インタラクティブ表示は利用できません。ソースのみ表示しています。"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Interface"
+msgstr "インターフェース"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Interface & chat font"
+msgstr "インターフェースとチャットフォント"
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Interface display language."
+msgstr "インターフェースの表示言語です。"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Internal commands and agents"
@@ -10737,29 +10836,20 @@ msgstr "描画を続ける"
 msgid "Keep me on track"
 msgstr "順調に進める"
 
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Keep one provider order everywhere. Turn off to arrange per machine."
-msgstr "すべてのマシンで同じプロバイダー順序を使用します。オフにするとマシンごとに並べ替えられます。"
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Keep running in the system tray when closing the window."
+msgstr "ウィンドウを閉じてもシステムトレイで実行を続けます。"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep Poracode in the system tray when it launches at startup."
-msgstr "スタートアップ時は Poracode をシステムトレイに格納した状態で起動します。"
+msgid "Keep the display awake while selected conditions are active."
+msgstr "選択した条件が有効な間、ディスプレイのスリープを防ぎます。"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep the display on while any selected condition applies, so the screen does not lock from inactivity. Manual locking, closing the lid, and enforced lock policies still apply."
-msgstr "選択した条件のいずれかに当てはまる間、ディスプレイをオンのままにし、操作がないことによる画面ロックを防ぎます。手動でのロック、蓋を閉じること、強制されたロックポリシーは引き続き適用されます。"
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Keep the same microphone button. Choose the engine behind it."
-msgstr "同じマイク ボタンを維持します。その後ろのエンジンを選択してください。"
-
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep the system awake while any selected condition applies. Working includes Computer Use threads. The display can still turn off."
-msgstr "選択した条件のいずれかに当てはまる間、システムをスリープさせません。「実行中」にはコンピュータ操作のスレッドも含まれます。ディスプレイは引き続きオフにできます。"
+msgid "Keep the system awake while selected conditions are active."
+msgstr "選択した条件が有効な間、システムのスリープを防ぎます。"
 
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 msgid "Keep waiting"
@@ -10816,13 +10906,13 @@ msgstr "言語"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Language for AI-generated commit messages and pull request summaries. Thread titles always follow the app language."
-msgstr "AI が生成するコミットメッセージとプルリクエストのサマリーの言語です。スレッドのタイトルは常にアプリの言語に従います。"
+msgid "Language for AI-generated commits and pull requests."
+msgstr "AI が生成するコミットとプルリクエストの言語です。"
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Language the speech model should expect when transcribing composer dictation."
-msgstr "コンポーザーでの音声入力を文字起こしする際に音声モデルが想定する言語。"
+msgid "Language server completions, types, and diagnostics."
+msgstr "言語サーバーによる補完、型情報、診断機能です。"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Language, home scope, and shortcuts"
@@ -10935,8 +11025,8 @@ msgstr "スタートアップ時に起動"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Launch Poracode automatically when you sign in to Windows."
-msgstr "Windows へのサインイン時に Poracode を自動的に起動します。"
+msgid "Launch directly into the system tray."
+msgstr "システムトレイに最小化した状態で起動します。"
 
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 msgid "Launch thread"
@@ -11015,6 +11105,14 @@ msgstr "旧接続 ID"
 msgid "Less"
 msgstr "少ない"
 
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Let agents read and write <0>cookies</0> and <1>storage</1> (may expose session tokens)."
+msgstr "エージェントによる <0>cookies</0> と <1>storage</1> の読み書きを許可します（セッショントークンが露出する可能性があります）。"
+
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Let agents run JavaScript via <0>eval</0> in the embedded browser."
+msgstr "組み込みブラウザでエージェントが <0>eval</0> 経由の JavaScript を実行できるようにします。"
+
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Let agents use desktop apps in the background with Computer Use"
 msgstr "Computer Use でエージェントにデスクトップアプリをバックグラウンド操作させましょう"
@@ -11034,10 +11132,6 @@ msgstr "AI に候補の変更を比較させます。"
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Let several agents split one task with a crew"
 msgstr "クルーで複数のエージェントに 1 つのタスクを分担させましょう"
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-msgid "Lets agents call <0>eval</0> to run arbitrary JavaScript inside the embedded page. Off by default — turn on only when you trust the loaded sites and the agent."
-msgstr "エージェントが <0>eval</0> を呼び出して、埋め込みページ内で任意の JavaScript を実行できるようにします。デフォルトではオフ — 読み込まれたサイトとエージェントを信頼する場合にのみオンになります。"
 
 #. About page label: software license row
 #. Link to the license file
@@ -11120,6 +11214,11 @@ msgstr "リンク済みプルリクエスト #{0}"
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Linked pull request stack."
 msgstr "プルリクエストスタックをリンクしました。"
+
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Links"
+msgstr "リンク"
 
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Linux"
@@ -11457,10 +11556,6 @@ msgstr "ロック中のコンピュータ操作は、実行している Mac 上�
 msgid "Locked Computer Use is unavailable in development builds."
 msgstr "ロック中のコンピュータ操作は開発ビルドでは利用できません。"
 
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Locking keeps this machine's order and applies it everywhere."
-msgstr "ロックすると、このマシンの順序がすべてのマシンに適用されます。"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Log in to Tailscale to enable HTTPS access through MagicDNS."
 msgstr "MagicDNS 経由の HTTPS アクセスを有効にするには Tailscale にログインしてください。"
@@ -11591,10 +11686,6 @@ msgstr "主モデル"
 msgid "Make Poracode yours with a custom theme"
 msgstr "カスタムテーマで Poracode を自分好みに"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Make the sidebar translucent — the system blur material on Windows 11, a translucent tint elsewhere."
-msgstr "サイドバーを半透明にします。Windows 11ではシステムのぼかし素材を、それ以外では半透明の色付けを使用します。"
-
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Manage"
@@ -11632,11 +11723,6 @@ msgstr "グローバルおよびプロジェクトスコープの共有スキル
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Manage the Devin account used by this profile."
 msgstr "このプロファイルで使用するDevinアカウントを管理します。"
-
-#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Manage the MCP server configurations Poracode adds when starting supported agents. Workspace servers can be configured in each project's settings."
-msgstr "対応エージェントの起動時にPoracodeが追加するMCPサーバー設定を管理します。ワークスペースのサーバーは、各プロジェクトの設定で構成できます。"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Manage this project's plugins from a Poracode client on its host."
@@ -11780,7 +11866,6 @@ msgstr "アプリの言語に合わせる"
 msgid "Match case"
 msgstr "大文字と小文字を区別"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Match your system, or force light or dark."
 msgstr "システムに合わせたり、明暗を強制したりできます。"
@@ -11883,6 +11968,11 @@ msgstr "最大待機時間は最初の待機時間以上にしてください。
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Maximum selections: {0}"
 msgstr "最大選択数: {0}"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Maximum width of the chat and composer column."
+msgstr "チャットとコンポーザー列の最大幅です。"
 
 #. placeholder {0}: property.maximum
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
@@ -12051,11 +12141,6 @@ msgstr "{layerCount} 件のプルリクエストをマージしますか？"
 msgid "Merge & Remove"
 msgstr "マージして削除"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Merge and retire notes. Skipped when nothing new was captured."
-msgstr "メモを統合し、不要なものを外します。新しい取り込みがなければスキップします。"
-
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
@@ -12199,6 +12284,11 @@ msgstr "メッセージを読み込めませんでした。"
 msgid "Messages sent"
 msgstr "送信したメッセージ数"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Method used for manual and automatic PR merges."
+msgstr "手動および自動 PR マージに使用する方式です。"
+
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -12299,6 +12389,11 @@ msgstr "分"
 msgid "Minutes"
 msgstr "分"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Minutes before unloading hidden idle threads (0 disables)."
+msgstr "非表示のアイドルスレッドをアンロードするまでの分数（0 で無効）。"
+
 #: src/renderer/views/AutomationsView/detail/AutomationDetail.tsx
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Missed runs"
@@ -12313,8 +12408,6 @@ msgid "Mobile push notifications"
 msgstr "モバイルプッシュ通知"
 
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Mode"
 msgstr "モード"
 
@@ -12385,6 +12478,16 @@ msgstr "モデルが {fromModel} から {toModel} に切り替えられました
 msgid "Model surface"
 msgstr "モデルサーフェス"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Model that extracts notes from finished turns."
+msgstr "完了したターンからメモを抽出するモデルです。"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Model that merges and consolidates notes."
+msgstr "メモを統合・整理するモデルです。"
+
 #: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
 msgid "Model usage"
 msgstr "モデルの使用状況"
@@ -12397,10 +12500,6 @@ msgstr "モデルの使用状況"
 #: src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.ts
 msgid "Models"
 msgstr "モデル"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Models available on the connected host for the selected language."
-msgstr "選択した言語で接続先ホストから利用できるモデル。"
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
@@ -12418,6 +12517,11 @@ msgstr "モニター"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Monitoring"
 msgstr "モニタリング"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Monospace font for code blocks, inline code, and diffs."
+msgstr "コードブロック、インラインコード、差分表示用の等幅フォントです。"
 
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
@@ -13857,6 +13961,11 @@ msgid "Notify for L2 CLI threads"
 msgstr "L2 CLI スレッドの通知"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Notify from terminal OSC fallback when no CLI hook plugin is installed."
+msgstr "CLI フックプラグインが未インストールの場合、ターミナルの OSC フォールバックから通知します。"
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "Notify me about"
 msgstr "通知する対象"
 
@@ -14026,6 +14135,11 @@ msgstr "{0}に1回"
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Once per day"
 msgstr "1 日 1 回"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
+msgid "One global folder, or nested inside each project at .poracode/worktrees."
+msgstr "1 つのグローバルフォルダ、または各プロジェクト内の .poracode/worktrees に配置します。"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "One Header: value pair per line"
@@ -14355,6 +14469,11 @@ msgstr "リンクを開く"
 msgid "Open links in"
 msgstr "リンクを開く"
 
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Open links inside Poracode or in your system browser."
+msgstr "リンクを Poracode 内またはシステムのブラウザで開きます。"
+
 #: src/renderer/commands/composerCommands.ts
 msgid "Open model picker"
 msgstr "モデルピッカーを開く"
@@ -14386,6 +14505,11 @@ msgstr "ソースホストで開く"
 msgid "Open page"
 msgstr "ページを開く"
 
+#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Open per-project MCP overrides."
+msgstr "プロジェクトごとの MCP オーバーライドを開きます。"
+
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Open picture-in-picture"
 msgstr "ピクチャーインピクチャーを開く"
@@ -14404,6 +14528,11 @@ msgstr "PR #{0}を開く"
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 msgid "Open PR #{prNumber}: {prStatusLabel}"
 msgstr "PR #{prNumber}を開く: {prStatusLabel}"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Open PR links in Poracode when the repo is in your workspace."
+msgstr "リポジトリがワークスペースにある場合、PR リンクを Poracode 内で開きます。"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
@@ -14504,6 +14633,16 @@ msgstr "工数ピッカーを開く"
 msgid "Open the model picker"
 msgstr "モデルピッカーを開く"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Open the PR dialog or auto-generate and create in one click."
+msgstr "PR ダイアログを開くか、ワンクリックで自動生成して作成します。"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Open the terminal panel when running commands or creating worktrees."
+msgstr "コマンド実行時やワークツリー作成時にターミナルパネルを開きます。"
+
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEntryRow.tsx
 msgid "Open thread in summary"
 msgstr "概要でスレッドを開く"
@@ -14598,10 +14737,6 @@ msgstr "オプションのステータスフック。インストールされた
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Optional: copy selected user MCP servers into this CLI's native configuration for all its sessions. Commands, arguments, and credentials are copied only when you click Install. Changes are not synced automatically."
 msgstr "任意：選択したユーザーMCPサーバーを、このCLIのすべてのセッションで使用するネイティブ設定にコピーします。コマンド、引数、認証情報は「インストール」をクリックしたときのみコピーされます。変更は自動同期されません。"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Optional. Enabling this runs tailscale serve for the remote access port, then new pairing codes use your tailnet's HTTPS MagicDNS URL. Leave it off to use the LAN address or Public URL below."
-msgstr "任意です。有効にすると、リモートアクセス用ポートに対して tailscale serve が実行され、その後の新しいペアリングコードでは tailnet の HTTPS MagicDNS URL が使われます。LAN アドレスまたは下の公開URLを使う場合はオフのままにしてください。"
 
 #: src/renderer/components/common/BranchSelector/parts/BranchFooterActions.tsx
 #: src/renderer/components/common/EffortContextMenu/EffortContextMenu.tsx
@@ -14842,6 +14977,10 @@ msgstr "パレットのモード"
 msgid "Panel"
 msgstr "パネル"
 
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Panel & behavior"
+msgstr "パネルと動作"
+
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Panels and overlays"
 msgstr "パネルとオーバーレイ"
@@ -15077,11 +15216,6 @@ msgstr "許可"
 msgid "Permission"
 msgstr "権限"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Permission pickers show every agent mode instead of only Auto and Trusted."
-msgstr "権限の選択肢に「自動」と「完全信頼」だけでなく、エージェントのすべてのモードを表示します。"
-
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Persona (optional)"
 msgstr "ペルソナ（省略可）"
@@ -15220,8 +15354,8 @@ msgstr "プラットフォーム（省略可）"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Play a sound when a notification is shown."
-msgstr "通知が表示されたときに音を鳴らします。"
+msgid "Play a chime with notifications."
+msgstr "通知時にチャイム音を鳴らします。"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -15299,11 +15433,6 @@ msgstr "設定 → リモートアクセスの QR コードに向けてくださ
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Point this profile at a non-Anthropic provider (z.ai, …) with custom env vars, model names, and effort levels."
 msgstr "このプロファイルを、カスタムの環境変数・モデル名・推論レベルとともにAnthropic以外のプロバイダー（z.aiなど）に向けます。"
-
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Popular editor themes adapted to Poracode. Each follows the light or dark mode above."
-msgstr "人気のエディター テーマを Poracode に適合させました。それぞれは上記のライト モードまたはダーク モードに従います。"
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/plugins/pluginCopy.ts
@@ -15399,10 +15528,6 @@ msgstr "X の Poracode"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Poracode only"
 msgstr "Poracode のみ"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-msgid "Poracode remembers preferences and corrections across providers. Capture runs after a turn finishes. A daily pass merges them. Skills learned from repeated work stay as suggestions until you approve them."
-msgstr "Poracode はプロバイダをまたいで好みと修正を覚えます。取り込みはターン終了後に始まります。1 日 1 回の処理でまとめます。繰り返した作業から学んだスキルは、承認するまで提案のままです。"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Poracode SSH runtime manifest is missing or invalid: {path}"
@@ -16136,8 +16261,8 @@ msgid "Push failed: {detail}"
 msgstr "プッシュに失敗しました:{detail}"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Push updates to paired mobile devices when threads finish or need you, even when the app is closed."
-msgstr "スレッドが完了したり対応が必要になったりしたときに、アプリが閉じていてもペアリング済みのモバイルデバイスに更新をプッシュします。"
+msgid "Push notifications"
+msgstr "プッシュ通知"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ActionPhaseLabel.tsx
 msgid "Pushing…"
@@ -16236,6 +16361,10 @@ msgstr "クォータに達しました"
 msgid "Quotas"
 msgstr "割り当て量"
 
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+msgid "Quotas collected on the selected host."
+msgstr "選択中のホストで収集された割り当て量です。"
+
 #: src/renderer/components/providers/qwen/manifest.ts
 msgid "Qwen Code"
 msgstr "Qwen Code"
@@ -16298,6 +16427,10 @@ msgstr "すべてのジョブを再実行"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "Re-run failed jobs"
 msgstr "失敗したジョブを再実行"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Reachable on your local network over HTTP. Use only on trusted networks."
+msgstr "ローカルネットワーク上で HTTP 経由でアクセスできます。信頼できるネットワークでのみ使用してください。"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Read and drive Poracode itself: threads, terminal panes, git, pull requests, and schedules."
@@ -16457,11 +16590,6 @@ msgstr "デバイスに再接続しています…"
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 msgid "Reconnecting to the server…"
 msgstr "サーバーに再接続中…"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Reconstructed from local logs at public API rates — it does not reflect your real bill on subscription plans."
-msgstr "ローカルログから公開 API 料金で再構成した値です。サブスクリプションプランでの実際の請求額を示すものではありません。"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Recorded token categories"
@@ -16648,6 +16776,10 @@ msgstr "このセッション中は 30 分ごとにバックグラウンドで�
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Remaining"
 msgstr "残り"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+msgid "Remember preferences and corrections across providers."
+msgstr "プロバイダーをまたいで設定や修正内容を記憶します。"
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -17120,11 +17252,6 @@ msgstr "修復"
 msgid "Repeat"
 msgstr "繰り返し"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Repeated workflows appear in Settings → Skills for you to edit and approve."
-msgstr "繰り返される手順は設定 → スキルに表示され、編集して承認できます。"
-
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Replace redacted values in the file before importing."
 msgstr "インポートする前に、ファイル内の伏せ字の値を置き換えてください。"
@@ -17256,6 +17383,10 @@ msgstr "チェックリストをリセット"
 #: src/renderer/components/providers/settings/ProviderContextWindowSettings.tsx
 msgid "Reset context windows"
 msgstr "コンテキストウィンドウをリセット"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Reset contrast to default"
+msgstr "コントラストをデフォルトに戻す"
 
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 msgid "Reset inputs"
@@ -17422,6 +17553,10 @@ msgstr "ブラウザを復元する"
 #: src/renderer/views/SettingsOverlay/parts/WorktreeBaseFolderField.tsx
 msgid "Restore default worktree base folder"
 msgstr "デフォルトのワークツリーのベースフォルダーに戻す"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Restore defaults"
+msgstr "デフォルトに戻す"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Restore or delete"
@@ -17615,6 +17750,11 @@ msgstr "会話に戻る"
 msgid "Reusable guidance delivered across supported agents."
 msgstr "サポートされているすべてのエージェントに届く再利用可能なガイダンス。"
 
+#: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Reusable teams of a lead model and helper roles."
+msgstr "リードモデルと補助ロールで構成される再利用可能なチームです。"
+
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
@@ -17752,6 +17892,10 @@ msgstr "最近の作業を確認し、今日の優先事項と次のステップ
 #: src/renderer/components/providers/codex/index.tsx
 msgid "Review on request"
 msgstr "リクエスト時にレビュー"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Review or revoke paired sessions."
+msgstr "ペアリング済みセッションの確認や取り消しを行います。"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/ThreadRuntimeRequestPanel.tsx
@@ -18233,11 +18377,6 @@ msgstr "保存された認証情報はすべてのマシンで共有されます
 msgid "Saved crews for the model picker"
 msgstr "モデルピッカー用の保存済みクルー"
 
-#: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Saved crews: a lead and the helpers it hands work to. Pick one under Poracode in any model picker."
-msgstr "保存済みクルー: リードと、そのリードから作業を引き継ぐヘルパーです。モデルピッカーのPoracodeから選択できます。"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 msgid "Saved endpoint"
 msgstr "保存済みエンドポイント"
@@ -18249,14 +18388,6 @@ msgstr "保存済みフォント"
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Saved messages, including archived chats"
 msgstr "アーカイブ済みチャットを含む保存済みメッセージ"
-
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Saved on this app and unaffected when you switch hosts."
-msgstr "このアプリに保存され、ホストを切り替えても影響を受けません。"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordRow.tsx
 msgid "Saved password actions"
@@ -18357,11 +18488,6 @@ msgstr "スクリプト"
 msgid "Scroll"
 msgstr "スクロール"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Scroll speed multiplier for the terminal scrollback buffer."
-msgstr "端末のスクロールバック バッファのスクロール速度の乗数。"
-
 #: src/renderer/components/terminal/XTermSurface.tsx
 #: src/renderer/components/thread/ChatPane/ChatScrollControls.tsx
 msgid "Scroll to bottom"
@@ -18375,6 +18501,11 @@ msgstr "プロンプトまでスクロール: {preview}"
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 msgid "Scrollable code block"
 msgstr "スクロール可能なコードブロック"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Scrollback wheel speed multiplier."
+msgstr "スクロールバックのホイール速度倍率です。"
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "SDK"
@@ -18826,14 +18957,14 @@ msgstr "機能利用イベントとランダムなインストール ID を Post
 msgid "Send feedback"
 msgstr "フィードバックを送信"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Send generic text instead of conversation titles through Apple's push service."
-msgstr "会話のタイトルの代わりに一般的なテキストを Apple のプッシュサービス経由で送信します。"
-
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 msgid "Send message"
 msgstr "メッセージを送信する"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Send push alerts to paired mobile devices when threads finish or need input."
+msgstr "スレッドが完了または入力待ちになったとき、ペアリング済みのモバイルデバイスへプッシュ通知を送信します。"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -18908,11 +19039,6 @@ msgstr "サーバーの既定"
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 msgid "Server offline — this conversation may be out of date."
 msgstr "サーバーがオフラインです。この会話は最新でない可能性があります。"
-
-#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Servers in a project's settings apply only to that project and override global servers with the same name. To move a global server, edit it and change its scope."
-msgstr "プロジェクト設定のサーバーはそのプロジェクトにのみ適用され、同名のグローバルサーバーより優先されます。グローバルサーバーを移動するには、編集してスコープを変更してください。"
 
 #: src/renderer/components/plugins/PluginDetail.tsx
 msgid "Servers this plugin declares in mcp.json. Poracode passes them to every supported agent."
@@ -19041,8 +19167,8 @@ msgstr "共有"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Share global and linked-project notes with paired computers and WSL. Unlinked folders stay separate."
-msgstr "グローバルメモと関連付けたプロジェクトメモをペア済み端末や WSL と共有します。関連付けられていないフォルダーは分離されます。"
+msgid "Share global and linked-project memories with paired hosts and WSL."
+msgstr "グローバルおよびリンク済みプロジェクトのメモリをペアリング済みホストや WSL と共有します。"
 
 #: src/renderer/views/ProfileOverlay/parts/ShareDialog.tsx
 msgid "Share your activity"
@@ -19051,6 +19177,14 @@ msgstr "アクティビティを共有"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Shared"
 msgstr "共有"
+
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Shared across sessions on this host."
+msgstr "このホスト上のセッション間で共有されます。"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Shared login owner"
@@ -19091,6 +19225,16 @@ msgstr "シェルコマンド"
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Shell command timeout (seconds)"
 msgstr "シェルコマンドのタイムアウト（秒）"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Shell for agents, installs, and internal commands."
+msgstr "エージェント、インストール、内部コマンドに使用するシェルです。"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Shell for interactive terminal sessions."
+msgstr "対話型ターミナルセッションに使用するシェルです。"
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Ship crew"
@@ -19206,6 +19350,11 @@ msgstr "ドックを右パネルに表示"
 msgid "Show estimated cost"
 msgstr "推定コストを表示"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Show every provider permission mode, not just Auto and Trusted."
+msgstr "自動と完全信頼だけでなく、すべてのプロバイダー権限モードを表示します。"
+
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailChecks.tsx
 msgid "Show fewer"
@@ -19241,6 +19390,7 @@ msgstr "キーボードを表示"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThemeGallery.tsx
 msgid "Show less"
 msgstr "表示を少なくする"
 
@@ -19269,6 +19419,7 @@ msgstr "モデルの候補を表示"
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThemeGallery.tsx
 msgid "Show more"
 msgstr "もっと見る"
 
@@ -19276,11 +19427,6 @@ msgstr "もっと見る"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Show notifications"
 msgstr "通知を表示する"
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Show notifications when thread status changes."
-msgstr "スレッドのステータスが変化したときに通知を表示します。"
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -19340,13 +19486,8 @@ msgstr "スレッドのツールを表示する"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Show updates, tips, and community links below the new-thread composer."
-msgstr "新しいスレッドの入力欄の下に、更新情報、ヒント、コミュニティへのリンクを表示します。"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
-msgstr "使用量を消費量（0%〜100%）または残量（100%〜0%）として表示します。"
+msgid "Show updates and tips below the new-thread composer."
+msgstr "新規スレッドのコンポーザー下に更新情報やヒントを表示します。"
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -19840,6 +19981,10 @@ msgstr "ソース"
 msgid "Space separated; use quotes around spaces"
 msgstr "スペース区切り。スペースを含む値は引用符で囲んでください"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Spacious"
+msgstr "ゆったり"
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Specific persona"
 msgstr "特定のペルソナ"
@@ -19977,6 +20122,10 @@ msgstr "ステージ済み"
 msgid "Staged ({0})"
 msgstr "ステージング済み ({0})"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Standard"
+msgstr "標準"
+
 #: src/renderer/components/newsLine/useNewsLineItems.tsx
 msgid "Star on GitHub"
 msgstr "GitHub でスターを付ける"
@@ -20013,6 +20162,11 @@ msgstr "この ToDo から新しいスレッドを開始します"
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "Start a thread in this worktree"
 msgstr "このワークツリーでスレッドを開始"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Start collapsed in terminal threads and route browser picks directly to the terminal."
+msgstr "ターミナルスレッドでは折りたたんだ状態で開始し、ブラウザ選択をターミナルへ直接送信します。"
 
 #: src/renderer/components/devices/DeviceListItem.tsx
 msgid "Start device"
@@ -20052,6 +20206,11 @@ msgstr "最小化して起動"
 msgid "Start Poracode to chat in your browser."
 msgstr "ブラウザーでチャットするにはPoracodeを起動してください。"
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Start Poracode when signing in to Windows."
+msgstr "Windows にサインインしたときに Poracode を起動します。"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Start Tailscale"
 msgstr "Tailscaleを起動"
@@ -20059,11 +20218,6 @@ msgstr "Tailscaleを起動"
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Start Tailscale to enable HTTPS access through MagicDNS."
 msgstr "MagicDNS 経由の HTTPS アクセスを有効にするには Tailscale を起動してください。"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Start the composer collapsed in terminal-native threads. A collapsed composer routes browser element picks straight to the terminal."
-msgstr "ターミナルネイティブのスレッドで折りたたまれたコンポーザーを起動します。折りたたまれたコンポーザーは、ブラウザー要素の選択を直接端末にルーティングします。"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
@@ -20290,14 +20444,6 @@ msgstr "シークレットとして保存（保存時に暗号化）"
 msgid "Stored in a newer Poracode format — kept, but disabled"
 msgstr "より新しい Poracode 形式で保存されています — 保持されていますが無効化されています"
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Stored on the selected host and shared across its sessions."
-msgstr "選択したホストに保存され、そのセッション間で共有されます。"
-
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Stored on this device; the desktop keeps its own values."
 msgstr "このデバイスに保存されます。デスクトップ側の値は変更されません。"
@@ -20371,6 +20517,11 @@ msgstr "レビューを送信する"
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Succeeded"
 msgstr "成功"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Suggest reusable skills from repeated workflows."
+msgstr "繰り返されるワークフローから再利用可能なスキルを提案します。"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -20620,6 +20771,7 @@ msgstr "同期中…"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/i18n/locales.ts
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "System"
 msgstr "システム"
@@ -20635,6 +20787,14 @@ msgstr "システムのデフォルト"
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "System notifications"
 msgstr "システム通知"
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+msgid "System notifications aren't supported in this browser; in-app toasts still work."
+msgstr "このブラウザではシステム通知がサポートされていませんが、アプリ内トーストは引き続き動作します。"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "System UI"
+msgstr "システム UI"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Tailscale"
@@ -21012,11 +21172,6 @@ msgstr "候補はまだ変更を加えていません。"
 msgid "The changes are too large to move ({size}). Commit or ignore large files first."
 msgstr "変更が大きすぎて移動できません ({size})。先に大きなファイルをコミットするか無視してください。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "The cheapest model from the highest-rated provider reads a finished turn. You can choose any model."
-msgstr "評価が最も高いプロバイダーの最安モデルが、終わったターンを読みます。どのモデルでも選べます。"
-
 #: src/renderer/components/thread/ChatPane/parts/MessageList.tsx
 msgid "The checkpoint could not be restored."
 msgstr "チェックポイントを復元できませんでした。"
@@ -21062,18 +21217,13 @@ msgstr "現在の GitHub アカウントは {repository} にアクセスでき�
 msgid "The custom theme limit has been reached. Delete a theme before adding another."
 msgstr "カスタムテーマの上限に達しました。新しいテーマを追加する前にテーマを削除してください。"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "The default background refresh cadence. Providers may use a slower default unless an interval is set below. Set to 0 to turn off (manual only). The minimum interval is 2 minutes."
-msgstr "バックグラウンド更新の既定の間隔です。以下で間隔を設定しない場合、プロバイダーによっては更新間隔が長くなることがあります。0 に設定すると自動更新が無効になります（手動のみ）。最小間隔は 2 分です。"
-
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "The description changed since you started editing. Reload and reapply your edit."
 msgstr "編集を開始してから説明が変更されました。再読み込みして、編集内容をもう一度適用してください。"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "The desktop server is still coming online."
-msgstr "デスクトップサーバーはまだ起動中です。"
+msgid "The desktop server is coming online."
+msgstr "デスクトップサーバーが起動しています。"
 
 #: src/renderer/state/managedRootCatalog/rootCatalogAdapter.ts
 msgid "The desktop's own catalog read failed."
@@ -21583,11 +21733,6 @@ msgstr "保存済みの設定は無効です。下で保存するとこのフォ
 msgid "The stored configuration is invalid. The stored values are kept; saving below replaces them with what this form holds."
 msgstr "保存済みの設定は無効です。保存済みの値は保持され、下で保存するとこのフォームの内容で置き換えられます。"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "The strongest model from the highest-rated provider merges notes. You can choose any model."
-msgstr "評価が最も高いプロバイダーの最強モデルがメモをまとめます。どのモデルでも選べます。"
-
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "The sub-agent settings need Codex 0.145 or newer. They are ignored until Codex is updated."
 msgstr "サブエージェントの設定には Codex 0.145 以降が必要です。Codex を更新するまで無視されます。"
@@ -21750,10 +21895,6 @@ msgstr "このブランチはすでにリポジトリでチェックアウトさ
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "This branch is behind {0}."
 msgstr "このブランチは {0} より遅れています。"
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "This browser does not support system notifications here; you will still see in-app toasts."
-msgstr "このブラウザはここでシステム通知をサポートしていません。アプリ内トーストは引き続き表示されます。"
 
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
@@ -22032,14 +22173,6 @@ msgstr "このプルリクエストを読み込めませんでした。"
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "This pull request has no head branch to check out"
 msgstr "このプルリクエストにはチェックアウトできるヘッドブランチがありません"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "This QR grants full operator access."
-msgstr "このQRコードはフルオペレーター権限を付与します。"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "This QR grants read-only viewer access."
-msgstr "このQRコードは閲覧専用権限を付与します。"
 
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
 #: src/renderer/i18n/sharedMessages.ts
@@ -22364,11 +22497,6 @@ msgstr "スレッドは追加したすべてのフォルダーで作業できま
 msgid "Threads in WSL projects can't move to another machine yet."
 msgstr "WSL プロジェクトのスレッドはまだ別のマシンに移動できません。"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Threads marked done that have not been touched for this many days are archived automatically on app launch. Set to 0 to disable."
-msgstr "完了とマークされ、この日数タッチされていないスレッドは、アプリの起動時に自動的にアーカイブされます。無効にするには 0 に設定します。"
-
 #: src/renderer/components/providers/grok/profileSettings.tsx
 msgid "Threads that use {profileName} will no longer find their agent."
 msgstr "{profileName} を使うスレッドはエージェントを見つけられなくなります。"
@@ -22421,6 +22549,15 @@ msgstr "タイムアウト（ms）"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Timeout must be a positive whole number."
 msgstr "タイムアウトは正の整数である必要があります。"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Tint default project badges instead of using neutral tiles."
+msgstr "ニュートラルなタイルの代わりに、デフォルトのプロジェクトバッジに色を付けます。"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Tint opacity over the {appearance}-mode sidebar blur."
+msgstr "{appearance}モードのサイドバーぼかし効果に重ねる色味の不透明度です。"
 
 #: src/renderer/components/common/FeedbackDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
@@ -22591,8 +22728,8 @@ msgid "Track {label} usage"
 msgstr "{label}の使用状況を追跡する"
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Track per-provider session, weekly, and monthly usage. Windows are reported by each provider; estimated cost is reconstructed from local logs."
-msgstr "プロバイダーごとのセッション、週次、月次の使用量を追跡します。期間は各プロバイダーによって報告されます。推定コストはローカル ログから再構築されます。"
+msgid "Track provider quotas and estimated local cost."
+msgstr "プロバイダーの割り当て量とローカルの概算コストを追跡します。"
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Tracked providers"
@@ -22602,9 +22739,18 @@ msgstr "追跡中のプロバイダー"
 msgid "Tracking and display"
 msgstr "トラッキングと表示"
 
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Trade speed for transcription accuracy."
+msgstr "速度と文字起こし精度のバランスを調整します。"
+
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Transcribing voice"
 msgstr "音声の文字起こし"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+msgid "Transcript preview appears here."
+msgstr "文字起こしのプレビューがここに表示されます。"
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Transcription"
@@ -22619,6 +22765,10 @@ msgstr "転写エンジン"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Translucent sidebar"
 msgstr "半透明のサイドバー"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Translucent tint on the sidebar."
+msgstr "サイドバーに半透明の色味を重ねます。"
 
 #: src/renderer/utils/projectIcons.ts
 msgid "Travel & places"
@@ -22669,6 +22819,11 @@ msgstr "試す"
 msgid "Try now"
 msgstr "試してみる"
 
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Try your current engine and model."
+msgstr "現在のエンジンとモデルを試します。"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Turn installed plugins on or off for threads in this project. A thread's own plugin choices still win; running threads apply changes on their next launch."
 msgstr "このプロジェクトのスレッドで、インストール済みプラグインをオンまたはオフにします。スレッド自身のプラグイン選択が引き続き優先され、実行中のスレッドは次回の起動時に変更を適用します。"
@@ -22685,10 +22840,6 @@ msgstr "リモートアクセスをオンにすると、ペアリングコード
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Turn on tracking to monitor quotas and cost."
 msgstr "追跡をオンにして割り当て量とコストを監視します。"
-
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Turn tracking on or off per provider. Disabled providers are skipped by the auto-refresh."
-msgstr "プロバイダーごとに追跡をオンまたはオフにします。無効化されたプロバイダーは自動更新によってスキップされます。"
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Two independent read-only reviews of a change, and a sidekick applies the fixes."
@@ -22719,9 +22870,18 @@ msgstr "入力してファイルを検索"
 msgid "Type your answer…"
 msgstr "回答を入力…"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Typography"
+msgstr "タイポグラフィ"
+
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "UI"
 msgstr "UI"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "UI density"
+msgstr "UI の密度"
 
 #: src/renderer/components/composer/ImageLightboxActions.tsx
 msgid "Unable to attach image."
@@ -23199,6 +23359,10 @@ msgstr "アンインストール"
 msgid "Uninstall {name}"
 msgstr "{name}をアンインストール"
 
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+msgid "Universal AI agent orchestrator."
+msgstr "ユニバーサル AI エージェントオーケストレーター。"
+
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/components/thread/threadContextUsage.ts
 #: src/renderer/utils/prStatus.ts
@@ -23479,11 +23643,6 @@ msgstr "非表示のコンテキストでサイドチャットを使用するに
 msgid "Update the remote server first."
 msgstr "先にリモートサーバーを更新してください。"
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Update the right panel to follow the focused thread's project and worktree. Turn off to keep the panel detached."
-msgstr "フォーカス中のスレッドのプロジェクトとワークツリーに合わせて右パネルを更新します。オフにするとパネルを独立させたままにします。"
-
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Update this host to configure Windows shells remotely."
 msgstr "Windows シェルをリモートで設定するには、このホストをアップデートしてください。"
@@ -23532,6 +23691,10 @@ msgstr "{0}を更新しました"
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Updated {formattedUpdatedAt}"
 msgstr "更新: {formattedUpdatedAt}"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Updated the layout tokens in"
+msgstr "レイアウトトークンを更新:"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
@@ -23645,10 +23808,6 @@ msgstr "使用量"
 msgid "Usage host"
 msgstr "使用量のホスト"
 
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-msgid "Usage is collected on the selected host. Accounts and quotas are shown separately for each host."
-msgstr "使用量は選択したホストで収集されます。アカウントと割り当て量はホストごとに表示されます。"
-
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Usage not supported"
 msgstr "使用量はサポートされていません"
@@ -23759,11 +23918,6 @@ msgstr "検出されたセッションを使用しますか?"
 msgid "Use Devin's main account"
 msgstr "Devinのメインアカウントを使用"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Use distinct colors for default project letter badges instead of neutral tiles."
-msgstr "デフォルトのプロジェクト文字バッジに、ニュートラルなタイルではなく個別の色を使用します。"
-
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"
 msgstr "グローバル設定を使用（オフ）"
@@ -23803,15 +23957,19 @@ msgstr "メモリを使う"
 msgid "Use model"
 msgstr "モデルを使用"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Use on devices connected to the same network."
+msgstr "同じネットワークに接続されたデバイスで使用します。"
+
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/components/repositories/SharedBranchList.tsx
 msgid "Use one branch"
 msgstr "同じブランチを使用"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Use one global folder, or nest worktrees inside each project at .poracode/worktrees."
-msgstr "1 つのグローバルフォルダーを使用するか、各プロジェクト内の .poracode/worktrees にワークツリーをネストします。"
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Use one provider order across all machines."
+msgstr "すべてのマシンで同じプロバイダー順序を使用します。"
 
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 msgid "Use OpenCode’s CLI to update terminal-only packages."
@@ -23841,11 +23999,6 @@ msgstr "サーバーが期待するアドレスを使用してください。"
 msgid "Use the ID of a persona available in your Devin cloud organization."
 msgstr "Devin クラウド組織で利用できるペルソナの ID を使用してください。"
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Use the microphone to try your selected engine and model."
-msgstr "マイクを使用して、選択したエンジンとモデルを試してください。"
-
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 msgid "Use this account for usage tracking, or change users in the browser before continuing."
 msgstr "このアカウントを使用状況の追跡に使用するか、続行する前にブラウザでユーザーを変更してください。"
@@ -23854,10 +24007,6 @@ msgstr "このアカウントを使用状況の追跡に使用するか、続行
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 msgid "Use this folder"
 msgstr "このフォルダーを使用"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "Use this link on devices connected to the same network."
-msgstr "同じネットワークに接続されたデバイスでこのリンクを使用してください。"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Use this value everywhere"
@@ -23888,16 +24037,6 @@ msgstr "使用済み"
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Used by {conflict}"
 msgstr "{conflict}で使用中"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Used for agents, authentication, installs, and Poracode's internal commands."
-msgstr "エージェント、認証、インストール、Poracode の内部コマンドに使用します。"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Used for new interactive Terminal-panel sessions."
-msgstr "新しい対話型ターミナルパネルセッションに使用します。"
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "user@host"
@@ -24301,14 +24440,13 @@ msgstr "週次レビュー"
 msgid "What happened?"
 msgstr "何が起きましたか？"
 
+#: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
+msgid "What is collected and how to opt out."
+msgstr "収集される内容とオプトアウトの方法です。"
+
 #: src/renderer/components/providers/devin/sessionReviseForm.tsx
 msgid "What should change? (optional)"
 msgstr "何を変更しますか？（省略可）"
-
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "What the Create PR button does by default: open a dialog to edit the title and description first, or auto-generate them and create the PR in one click. You can also switch this from the button's menu."
-msgstr "[PR の作成] ボタンのデフォルトの機能: ダイアログを開いて最初にタイトルと説明を編集するか、それらを自動生成してワンクリックで PR を作成します。ボタンのメニューからも切り替えることができます。"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "What this server provides"
@@ -24330,10 +24468,6 @@ msgstr "このページに描いた内容は失われます。"
 msgid "What's New"
 msgstr "新着情報"
 
-#: src/renderer/views/SettingsOverlay/parts/ChangelogSettings.tsx
-msgid "What's new in Poracode, newest first."
-msgstr "Poracodeの新着情報（新しい順）。"
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When a thread is deleted"
@@ -24343,15 +24477,6 @@ msgstr "スレッドを削除したとき"
 msgid "When enabled, search respects <0>.gitignore</0> entries."
 msgstr "有効にすると、検索では <0>.gitignore</0> エントリが尊重されます。"
 
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "When links open in a Poracode browser tab, choose where the browser is revealed."
-msgstr "Poracode ブラウザ タブでリンクが開くとき、ブラウザが表示される場所を選択します。"
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "When off, suppress notifications from terminal threads whose status comes from the OSC fallback (no CLI hook plugin)."
-msgstr "オフの場合、OSC フォールバック (CLI フック プラグインなし) からステータスが取得される端末スレッドからの通知を抑制します。"
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When to capture"
@@ -24359,33 +24484,25 @@ msgstr "取り込むタイミング"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "When to display in-app toasts for visible threads."
-msgstr "表示されているスレッドのアプリ内トーストを表示するタイミング。"
+msgid "When to display in-app toasts."
+msgstr "アプリ内トーストを表示するタイミングです。"
 
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "When to use"
 msgstr "使用する場面"
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "When you close the window, keep Poracode running in the system tray. Disable to quit on close."
-msgstr "ウィンドウを閉じてもシステムトレイで Poracode を実行したままにします。オフにすると、閉じたときに終了します。"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Where a browser element-picker selection goes in terminal-native threads. A collapsed composer always routes to the terminal."
-msgstr "ターミナルネイティブのスレッドで、ブラウザーの要素ピッカーの選択がどこに送られるか。折りたたまれたコンポーザーは常にターミナルにルーティングされます。"
-
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Where do you want to begin?"
 msgstr "どこから始めたいですか?"
 
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Where picked page elements and canvas prompts go in terminal-native threads. A collapsed composer always routes to the terminal."
-msgstr "ターミナルネイティブのスレッドで、選択したページ要素とキャンバスのプロンプトがどこに送られるか。折りたたまれたコンポーザーは常にターミナルにルーティングされます。"
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Where in-app browser tabs open."
+msgstr "アプリ内ブラウザタブを開く場所です。"
 
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Where Poracode creates git worktrees for new branches. Changes apply to worktrees created from now on; existing worktrees stay where they are."
-msgstr "Poracode が新しいブランチ用の git ワークツリーを作成する場所。変更はこれ以降に作成されるワークツリーに適用され、既存のワークツリーはそのままの場所に残ります。"
+msgid "Where new git worktrees are created. Existing worktrees stay where they are."
+msgstr "新しい Git ワークツリーの作成場所です。既存のワークツリーは現在の場所に留まります。"
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Where the run's conversation is created."
@@ -24396,6 +24513,11 @@ msgstr "実行の会話が作成される場所。"
 msgid "Where the terminal panel appears."
 msgstr "ターミナルパネルが表示される場所。"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Whether to save notes from deleted threads."
+msgstr "削除したスレッドのメモを保存するかどうかを設定します。"
+
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 msgid "Whisper with broad multilingual support."
 msgstr "広範な多言語サポートを備えた Whisper。"
@@ -24403,6 +24525,10 @@ msgstr "広範な多言語サポートを備えた Whisper。"
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "White"
 msgstr "ホワイト"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Wide"
+msgstr "ワイド"
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Will run in this environment:"
@@ -24425,6 +24551,11 @@ msgstr "Windows シェル"
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Winner merged."
 msgstr "勝者をマージしました。"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Word wrap"
+msgstr "行の折り返し"
 
 #: src/renderer/components/providers/composerControlBuilders.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
@@ -24544,6 +24675,10 @@ msgstr "あらゆる Git ホストの HTTPS と SSH の URL に対応してい�
 msgid "Workspace"
 msgstr "ワークスペース"
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+msgid "Workspace & interface"
+msgstr "ワークスペースとインターフェース"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/McpSection.tsx
 msgid "Workspace MCP servers override user servers with the same name and are added only when agents start in this project."
 msgstr "ワークスペースのMCPサーバーは同名のユーザーサーバーより優先され、このプロジェクトでエージェントを起動した場合にのみ追加されます。"
@@ -24604,11 +24739,6 @@ msgstr "WSL プロジェクトのワークツリーのルート（Linux パス�
 msgid "Worktree storage location"
 msgstr "ワークツリーの保存場所"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Worktree threads are marked done as soon as Poracode sees their pull request merge. Threads mid-turn wait until the turn finishes."
-msgstr "Poracode がプルリクエストのマージを検知すると、ワークツリーのスレッドは完了になります。ターン実行中のスレッドはターンが終わるまで待機します。"
-
 #. placeholder {0}: props.projectName
 #. placeholder {0}: props.worktreeBranch
 #. placeholder {0}: thread.worktreeBranch ?? thread.title
@@ -24639,6 +24769,11 @@ msgstr "ワークツリー"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Wrap lines"
 msgstr "行を折り返す"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Wrap long lines in code blocks and diffs."
+msgstr "コードブロックや差分表示で長い行を折り返します。"
 
 #: src/renderer/views/AutomationsView/hooks/useAutomationPresets.ts
 msgid "Wrap up progress, open items, and risks."
@@ -24832,10 +24967,6 @@ msgstr "あなたのレビューがリクエストされています"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Your stashed local changes were re-applied."
 msgstr "スタッシュされていたローカルの変更が再適用されました。"
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Your test transcript will appear here. It is not sent to a conversation."
-msgstr "テストの成績証明書がここに表示されます。会話には送信されません。"
 
 #: src/renderer/components/providers/settings/ClaudeProfileSettingsModel.ts
 msgid "z.ai"

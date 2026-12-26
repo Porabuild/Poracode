@@ -1986,6 +1986,7 @@ fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), Setting
         "homeScopeEnabled",
         "sidebarTranslucency",
         "colorfulProjectBadges",
+        "codeWordWrap",
         "newsLineEnabled",
         "newsLineActivity",
         "threadDocksOrderCustomized",
@@ -2076,6 +2077,17 @@ fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), Setting
                 ),
                 "notificationFilter" => matches!(value.as_str(), Some("unfocused" | "all")),
                 "usageDisplayMode" => matches!(value.as_str(), Some("used" | "remaining")),
+                "chatWidth" => matches!(value.as_str(), Some("standard" | "wide" | "full")),
+                "uiDensity" => {
+                    matches!(value.as_str(), Some("compact" | "comfortable" | "spacious"))
+                }
+                "interfaceContrast" => value
+                    .as_i64()
+                    .is_some_and(|contrast| (80..=140).contains(&contrast)),
+                "uiFontFamily" | "codeFontFamily" => value.as_str().is_some_and(|family| {
+                    family.encode_utf16().count() <= 256
+                        && !family.chars().any(|ch| ch.is_control())
+                }),
                 "threadDocksOrder" => value.as_array().is_some_and(|items| {
                     items.iter().all(|item| {
                         item.as_str()

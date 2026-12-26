@@ -271,7 +271,7 @@ export function PluginMarketplace(props: {
     activeCategory === "all";
 
   return (
-    <div ref={containerRef} className="mx-auto min-h-full max-w-[880px] pb-10">
+    <div ref={containerRef} className="mx-auto min-h-full max-w-[920px] pb-10">
       {/* Header mirrors AgentsHeader: title + inline Tabs + right actions cluster. */}
       <div className="mb-5 space-y-3">
         <div>

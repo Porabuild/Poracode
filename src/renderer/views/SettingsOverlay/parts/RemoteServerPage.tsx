@@ -24,7 +24,7 @@ import { RemoteHostUpdateControl } from "./RemoteHostUpdateControl";
 import { RemoteProjectsSection } from "./RemoteProjectsSection";
 import { RemoteServerBreadcrumb } from "./RemoteServerBreadcrumb";
 import { RemoteServerNameEditor } from "./RemoteServerNameEditor";
-import { SettingsPage } from "./SettingsForm";
+import { SETTINGS_PAGE_MAX_WIDTH_CLASS, SettingsPage } from "./SettingsForm";
 import { useCopyValue } from "./useCopyValue";
 import { useSettingsEscapeBack } from "./useSettingsEscapeBack";
 import { useRemoveRemoteServer } from "./useRemoveRemoteServer";
@@ -134,7 +134,7 @@ export function RemoteServerPage(props: {
     error ?? (status === "error" || status === "offline" ? runtime?.message : undefined);
 
   return (
-    <div className="mx-auto max-w-[720px]">
+    <div className={`mx-auto ${SETTINGS_PAGE_MAX_WIDTH_CLASS}`}>
       <RemoteServerBreadcrumb
         connectionKey={connectionKey}
         title={title}

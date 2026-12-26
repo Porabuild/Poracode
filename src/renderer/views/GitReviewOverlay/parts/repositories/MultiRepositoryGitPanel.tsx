@@ -9,6 +9,7 @@ import { MobilePageHeaderActions } from "@/renderer/components/layout/MobilePage
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import type { ThreadRepository } from "@/renderer/hooks/useThreadRepositories";
 import { refreshRepositoryStatuses } from "@/renderer/state/projectRepositories/repositoryStatuses";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { SidebarContext } from "@/renderer/views/MainView/parts/AppShell/AppShell";
 import { alwaysExpandedSidebar } from "../alwaysExpandedSidebar";
 import { PanelMenu } from "../GitReviewSidebar/parts/PanelMenu";
@@ -42,7 +43,9 @@ export function MultiRepositoryGitPanel(
   const { t } = useLingui();
   const review = useRepositoryReview(project, repositories, useGitPanelVisible());
   const [refreshing, setRefreshing] = useState(false);
-  const [wrapLines, setWrapLines] = useState(false);
+  const defaultWrapLines = useSharedSettings((s) => s.codeWordWrap);
+  const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
+  const wrapLines = wrapOverride ?? defaultWrapLines;
   const { active } = review;
   const filter = (
     <RepositoryFilter repositories={review.all} value={review.filter} onChange={review.setFilter} />
@@ -119,7 +122,7 @@ export function MultiRepositoryGitPanel(
               id: "wrap",
               label: wrapLines ? t`No wrap` : t`Wrap lines`,
               icon: <WrapText className="size-3.5" />,
-              onAction: () => setWrapLines((wrap) => !wrap),
+              onAction: () => setWrapOverride(!wrapLines),
             },
           ],
         ]}

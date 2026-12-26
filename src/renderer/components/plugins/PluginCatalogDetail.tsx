@@ -80,7 +80,7 @@ export function PluginCatalogDetail(props: {
   }, []);
 
   return (
-    <div className="mx-auto min-h-full max-w-[880px] space-y-5 pb-10">
+    <div className="mx-auto min-h-full max-w-[920px] space-y-5 pb-10">
       <div>
         <Button
           ref={backRef}

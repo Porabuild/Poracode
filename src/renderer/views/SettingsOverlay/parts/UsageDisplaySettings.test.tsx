@@ -103,7 +103,7 @@ describe("usage display preferences", () => {
     });
     expect(screen.queryByLabelText(/API key|auto-refresh|Track Fixture/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Sign (in|out)/ })).toBeNull();
-    expect(screen.getByText(/independently of the selected usage host/)).toBeTruthy();
+    expect(screen.getByText(/apply only to this device/)).toBeTruthy();
   });
 
   it("filters providers and supports Hide all / Show all inside Visible in sidebar", () => {

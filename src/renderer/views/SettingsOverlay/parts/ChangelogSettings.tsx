@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { ExternalLink } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { readBridge } from "@/renderer/bridge";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { ChangelogView } from "@/renderer/components/changelog/ChangelogView";
 import { useChangelogStore } from "@/renderer/state/changelogStore";
 import { SettingsPage } from "./SettingsForm";
@@ -14,8 +15,6 @@ export function ChangelogSettings() {
   const markCurrentSeen = useChangelogStore((s) => s.markCurrentSeen);
   const loadChangelog = useChangelogStore((s) => s.loadChangelog);
 
-  // Opening the changelog counts as reading it — clear the unseen badge — and
-  // refresh from the source in case the launch fetch hadn't landed yet.
   useEffect(() => {
     markCurrentSeen();
     void loadChangelog();
@@ -33,18 +32,11 @@ export function ChangelogSettings() {
   );
 
   return (
-    <SettingsPage
-      title={t`Changelog`}
-      description={<Trans>What's new in Poracode, newest first.</Trans>}
-      bodyClassName=""
-    >
+    <SettingsPage title={t`Changelog`} bodyClassName="">
       {releases.length === 0 ? (
-        <div className="py-10 text-center">
-          <p className="text-sm text-muted">
-            <Trans>Couldn't load the changelog. Check your connection, or view it on GitHub.</Trans>
-          </p>
-          <div className="mt-3 flex justify-center">{releasesLink}</div>
-        </div>
+        <EmptyState framed action={releasesLink}>
+          <Trans>Couldn't load the changelog. Check your connection, or view it on GitHub.</Trans>
+        </EmptyState>
       ) : (
         <ChangelogView releases={releases} footer={releasesLink} />
       )}

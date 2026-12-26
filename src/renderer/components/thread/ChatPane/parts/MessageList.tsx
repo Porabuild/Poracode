@@ -24,6 +24,9 @@ import { readBridge } from "@/renderer/bridge";
 import { formatElapsed } from "@/renderer/utils/formatTime";
 import { writeStoredString } from "@/renderer/utils/localStorage";
 import { useAppStore } from "@/renderer/state/appStore";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { chatColumnWidthPx } from "@/renderer/theme/applyAppearancePrefs";
+import type { ChatWidth } from "@/shared/settings";
 import {
   getRuntimeItemPayload,
   type CompletedTurnRecord,
@@ -256,6 +259,7 @@ export function MessageList({
   });
   const virtualSizeBoxRef = useRef<HTMLDivElement | null>(null);
   usePromptReserveFloor({ anchorKey, listRef, contentElementRef: virtualSizeBoxRef });
+  const chatWidth = useSharedSettings((state) => state.chatWidth);
   const [keyExtractor] = useState(createEntryKeyExtractor);
   const [pendingRevert, setPendingRevert] = useState<{
     itemId: string;
@@ -567,7 +571,7 @@ export function MessageList({
         data={entries}
         dataKey={threadId}
         estimatedItemSize={DEFAULT_ROW_ESTIMATE_PX}
-        extraData={`${lastLiveIndex}:${isTurnActive}:${markTailAsLive}:${suppressInlineTurnAnchorId ?? ""}:${canRevertCheckpoints}`}
+        extraData={`${lastLiveIndex}:${isTurnActive}:${markTailAsLive}:${suppressInlineTurnAnchorId ?? ""}:${canRevertCheckpoints}:${chatWidth}`}
         getFixedItemSize={(entry, index) =>
           measureInlineImageRows
             ? undefined
@@ -578,6 +582,7 @@ export function MessageList({
                 parentActions?.remoteImageReadiness !== undefined,
                 index === lastLiveIndex && isTurnActive,
                 suppressInlineTurnAnchorId,
+                chatWidth,
               )
         }
         getItemType={(entry, index) =>
@@ -793,7 +798,7 @@ const VirtualChatListRow = memo(function VirtualChatListRow({
       data-chat-virtual-row="true"
       data-index={index}
       data-item-id={entry.id}
-      className="relative mx-auto w-full max-w-[920px]"
+      className="relative mx-auto w-full max-w-[var(--poracode-chat-max-width,920px)]"
     >
       <div className={`group/checkpoint relative w-full pb-1 ${showTurnGap ? "pt-3" : ""}`}>
         <div className="relative">
@@ -952,6 +957,7 @@ function getFixedTimelineEntrySize(
   reservesPendingRemoteImages: boolean,
   isLiveTail: boolean,
   suppressInlineTurnAnchorId: string | null,
+  chatWidth: ChatWidth = "standard",
 ): number | undefined {
   if (entry.kind === "image_group") {
     // Do not lock a live-growing image group behind getFixedItemSize: LegendList
@@ -982,7 +988,12 @@ function getFixedTimelineEntrySize(
       sources.push(...itemSources);
     }
     if (sources.length === 0) return undefined;
-    return estimateResolvedImageRowHeight(sources, readListWidth, reservesPendingRemoteImages);
+    return estimateResolvedImageRowHeight(
+      sources,
+      readListWidth,
+      reservesPendingRemoteImages,
+      chatWidth,
+    );
   }
   if (entry.kind !== "item") return undefined;
   const state = useAppStore.getState();
@@ -1008,19 +1019,26 @@ function getFixedTimelineEntrySize(
     unresolvedImageRefUrl,
     { pendingAsPlaceholder: true, userAttachmentPaths },
   );
-  return estimateResolvedImageRowHeight(sources, readListWidth, reservesPendingRemoteImages);
+  return estimateResolvedImageRowHeight(
+    sources,
+    readListWidth,
+    reservesPendingRemoteImages,
+    chatWidth,
+  );
 }
 
 function estimateResolvedImageRowHeight(
   sources: readonly ImageViewSource[],
   readListWidth: () => number | undefined,
   reservesPendingRemoteImages: boolean,
+  chatWidth: ChatWidth,
 ): number | undefined {
   if (sources.length === 1) {
     return estimateSingleInlineImageRowHeight(
       sources[0],
       readListWidth,
       reservesPendingRemoteImages,
+      chatWidth,
     );
   }
   if (sources.length > 1) {
@@ -1044,6 +1062,7 @@ function estimateSingleInlineImageRowHeight(
   source: ImageViewSource | undefined,
   readListWidth: () => number | undefined,
   reservesPendingRemoteImages: boolean,
+  chatWidth: ChatWidth,
 ): number | undefined {
   if (!source) return undefined;
   const dimensionKey = inlineImageDimensionCacheKey(source);
@@ -1067,7 +1086,9 @@ function estimateSingleInlineImageRowHeight(
     INLINE_IMAGE_MAX_HEIGHT_REM * (Number.isFinite(rootFontSize) ? rootFontSize : 16),
     window.innerHeight * INLINE_IMAGE_MAX_VIEWPORT_HEIGHT,
   );
-  const availableWidth = Math.max(0, Math.min(listWidth, 920) - INLINE_IMAGE_HORIZONTAL_CHROME_PX);
+  const columnCapPx = chatColumnWidthPx(chatWidth);
+  const effectiveWidth = columnCapPx === null ? listWidth : Math.min(listWidth, columnCapPx);
+  const availableWidth = Math.max(0, effectiveWidth - INLINE_IMAGE_HORIZONTAL_CHROME_PX);
   const renderedHeight = Math.min(
     dimensions.height,
     maxHeight,

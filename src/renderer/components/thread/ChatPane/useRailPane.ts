@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { chatColumnWidthPx } from "@/renderer/theme/applyAppearancePrefs";
 
-/** The transcript column's width cap (`max-w-[920px]` on its rows). */
-const TRANSCRIPT_COLUMN_WIDTH_PX = 920;
 /** Inset from the pane edge (12) plus the rail (24) and a gap (8). */
 export const RAIL_MIN_GUTTER_PX = 44;
 
@@ -21,6 +21,8 @@ interface RailPane {
  * overlays), the primary pointer is not fine (touch), or before it is measured.
  */
 export function useRailPane(scrollElement: HTMLDivElement | null): RailPane | null {
+  const chatWidth = useSharedSettings((state) => state.chatWidth);
+  const columnCapPx = chatColumnWidthPx(chatWidth);
   const [measured, setMeasured] = useState<(RailPane & { scroller: HTMLElement }) | null>(null);
 
   useEffect(() => {
@@ -36,7 +38,7 @@ export function useRailPane(scrollElement: HTMLDivElement | null): RailPane | nu
       const gutter =
         scrollRect.left -
         paneRect.left +
-        Math.max(0, (scrollRect.width - TRANSCRIPT_COLUMN_WIDTH_PX) / 2);
+        (columnCapPx === null ? 0 : Math.max(0, (scrollRect.width - columnCapPx) / 2));
       setMeasured((previous) =>
         previous?.scroller === scrollElement &&
         previous.pane === pane &&
@@ -48,7 +50,7 @@ export function useRailPane(scrollElement: HTMLDivElement | null): RailPane | nu
     observer.observe(pane);
     observer.observe(scrollElement);
     return () => observer.disconnect();
-  }, [scrollElement]);
+  }, [scrollElement, columnCapPx]);
 
   return measured && measured.scroller === scrollElement ? measured : null;
 }

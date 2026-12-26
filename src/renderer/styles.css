@@ -34,6 +34,26 @@
     @apply divide-y divide-[var(--hairline-soft)];
   }
 
+  .settings-group > .settings-row {
+    padding: var(--settings-row-py, 0.75rem) var(--settings-row-px, 1rem);
+  }
+
+  .m-settings__body .settings-group > .settings-row {
+    padding: 0.6875rem 0.875rem;
+  }
+
+  html[data-ui-density="compact"] {
+    --settings-row-py: 0.5625rem;
+    --settings-row-px: 0.875rem;
+    --settings-section-gap: 0.875rem;
+  }
+
+  html[data-ui-density="spacious"] {
+    --settings-row-py: 0.9375rem;
+    --settings-row-px: 1.125rem;
+    --settings-section-gap: 1.75rem;
+  }
+
   .inline-alert {
     @apply px-3 py-2.5 text-xs leading-5;
     border-radius: var(--content-surface-radius);
@@ -2428,10 +2448,26 @@ body,
 }
 
 body {
-  font-family: "Geist", "Inter", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  font-family: var(
+    --poracode-font-sans,
+    "Geist",
+    "Inter",
+    "Segoe UI Variable",
+    "Segoe UI",
+    system-ui,
+    sans-serif
+  );
   background: var(--background);
   color: var(--foreground);
   overflow: hidden;
+}
+
+/* Fallback word-wrap for non-fenced markdown preview code blocks (chat code
+   fences and git diffs read `codeWordWrap` as their toggleable default). */
+html[data-code-word-wrap="on"] .poracode-markdown-preview pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 html[data-window-kind="quickComposer"],
@@ -7908,13 +7944,17 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   padding-right: calc(0.5rem + var(--poracode-right-window-controls-clearance));
 }
 
-/* Top-right ThreadView preserves centered max-w-[920px] alignment whenever the
-   right margin already clears OS controls, pulling inward only when narrow. */
+/* Top-right ThreadView preserves centered chat-column alignment whenever the
+   right margin already clears OS controls, shrinking from the right edge rather
+   than shifting left out of the chat column when the pane narrows. */
 [data-right-chrome-owner="content"]
   [data-pane-top-right]
   .poracode-thread-pane-header
   .poracode-thread-header-inner {
-  width: min(920px, calc(100% - var(--poracode-right-window-controls-clearance)));
+  width: min(
+    var(--poracode-chat-max-width, 920px),
+    calc(100% - var(--poracode-right-window-controls-clearance))
+  );
   flex-shrink: 0;
   margin-right: var(--poracode-right-window-controls-clearance);
 }
@@ -7923,8 +7963,14 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   [data-pane-top-right]
   .poracode-thread-pane-header
   .poracode-thread-header-inner.mx-auto {
-  margin-right: max(var(--poracode-right-window-controls-clearance), calc((100% - 920px) / 2));
-  margin-left: auto;
+  width: auto;
+  flex: 1 1 0%;
+  min-width: 0;
+  margin-left: max(0px, calc((100% - var(--poracode-chat-max-width, 920px)) / 2));
+  margin-right: max(
+    var(--poracode-right-window-controls-clearance),
+    calc((100% - var(--poracode-chat-max-width, 920px)) / 2)
+  );
 }
 
 /* Hover-reveal actions on narrow top-right split panes: keep the full thread
@@ -8215,7 +8261,7 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
 }
 
 .poracode-markdown-preview code {
-  font-family: "Cascadia Code", "Consolas", monospace;
+  font-family: var(--poracode-font-mono, "Cascadia Code", "Consolas", monospace);
   font-size: 0.85em;
   padding: 0.15em 0.35em;
   border-radius: 0.25rem;

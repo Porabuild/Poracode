@@ -14,7 +14,13 @@ import {
   shouldOpenChatPullRequests,
 } from "@/renderer/state/chatPullRequestPreference";
 import { Select, ToggleSwitch } from "@/renderer/components/common";
-import { SettingRow, SettingsPage, SettingsScopeSection } from "./SettingsForm";
+import {
+  SettingRow,
+  SettingsGroup,
+  SettingsPage,
+  SettingsScopeSection,
+  SettingsSection,
+} from "./SettingsForm";
 import { useScopedHostSettings, type SettingsHostTarget } from "./useScopedHostSettings";
 import { ResourceAdmissionSettings } from "./ResourceAdmissionSettings";
 import {
@@ -79,91 +85,87 @@ export function ThreadSettings(props: ThreadSettingsProps = {}) {
 
   return (
     <SettingsPage title={t`Threads`} bodyClassName="space-y-6">
-      <SettingsScopeSection
-        title={t`This device`}
-        description={t`Saved on this app and unaffected when you switch hosts.`}
-      >
-        <SettingRow
-          anchorId="threads.followUpBehavior"
-          title={t`Follow-up behavior`}
-          description={
-            <Trans>
-              Choose whether chat messages sent while an agent is working steer the current response
-              or queue for the next response. {followUpShortcut} uses the opposite action.
-            </Trans>
-          }
-        >
-          <Select
-            aria-label={t`Follow-up behavior`}
-            className="w-[160px] shrink-0"
-            options={followUpBehaviorOpts}
-            value={followUpBehavior}
-            onChange={(value) => {
-              startTransition(() => {
-                setFollowUpBehavior(value as FollowUpBehavior);
-              });
-            }}
-          />
-        </SettingRow>
+      <SettingsScopeSection title={t`This device`} description={t`Applies only to this device.`}>
+        <SettingsGroup>
+          <SettingRow
+            anchorId="threads.followUpBehavior"
+            title={t`Follow-up behavior`}
+            description={
+              <Trans>
+                How messages sent mid-turn behave. {followUpShortcut} uses the opposite action.
+              </Trans>
+            }
+          >
+            <Select
+              aria-label={t`Follow-up behavior`}
+              className="w-[180px] shrink-0"
+              options={followUpBehaviorOpts}
+              value={followUpBehavior}
+              onChange={(value) => {
+                startTransition(() => {
+                  setFollowUpBehavior(value as FollowUpBehavior);
+                });
+              }}
+            />
+          </SettingRow>
 
-        <SettingRow
-          anchorId="threads.openChatPullRequests"
-          title={t`Open GitHub pull requests in Poracode`}
-          description={
-            <Trans>
-              Chat links open in the review view when the repository is in your workspace.
-            </Trans>
-          }
-        >
-          <ToggleSwitch
-            aria-label={t`Open GitHub pull requests in Poracode`}
-            isSelected={openChatPullRequests}
-            onChange={(selected) => {
-              setOpenChatPullRequests(selected);
-              setOpenChatPullRequestsState(shouldOpenChatPullRequests());
-            }}
-          />
-        </SettingRow>
+          <SettingRow
+            anchorId="threads.openChatPullRequests"
+            title={t`Open GitHub pull requests in Poracode`}
+            description={
+              <Trans>Open PR links in Poracode when the repo is in your workspace.</Trans>
+            }
+          >
+            <ToggleSwitch
+              aria-label={t`Open GitHub pull requests in Poracode`}
+              isSelected={openChatPullRequests}
+              onChange={(selected) => {
+                setOpenChatPullRequests(selected);
+                setOpenChatPullRequestsState(shouldOpenChatPullRequests());
+              }}
+            />
+          </SettingRow>
 
-        <SettingRow
-          anchorId="threads.defaultThreadRemoval"
-          title={t`Default thread removal`}
-          description={<Trans>Action for the quick-remove button on sidebar threads.</Trans>}
-        >
-          <Select
-            aria-label={t`Default thread removal`}
-            className="w-[160px] shrink-0"
-            options={threadRemoveActionOpts}
-            value={threadRemoveAction}
-            onChange={(value) => {
-              startTransition(() => {
-                setThreadRemoveAction(value as ThreadRemoveAction);
-              });
-            }}
-          />
-        </SettingRow>
+          <SettingRow
+            anchorId="threads.defaultThreadRemoval"
+            title={t`Default thread removal`}
+            description={<Trans>Action for the quick-remove button on sidebar threads.</Trans>}
+          >
+            <Select
+              aria-label={t`Default thread removal`}
+              className="w-[180px] shrink-0"
+              options={threadRemoveActionOpts}
+              value={threadRemoveAction}
+              onChange={(value) => {
+                startTransition(() => {
+                  setThreadRemoveAction(value as ThreadRemoveAction);
+                });
+              }}
+            />
+          </SettingRow>
 
-        <SettingRow
-          anchorId="threads.confirmThreadDelete"
-          title={t`Confirm before deleting threads`}
-          description={<Trans>Show a confirmation before permanently deleting a thread.</Trans>}
-        >
-          <ToggleSwitch
-            aria-label={t`Confirm before deleting threads`}
-            isSelected={confirmThreadDelete}
-            onChange={(selected) => {
-              setConfirmThreadDelete(selected);
-              setConfirmThreadDeleteState(shouldConfirmThreadDelete());
-            }}
-          />
-        </SettingRow>
+          <SettingRow
+            anchorId="threads.confirmThreadDelete"
+            title={t`Confirm before deleting threads`}
+            description={<Trans>Show a confirmation before permanently deleting a thread.</Trans>}
+          >
+            <ToggleSwitch
+              aria-label={t`Confirm before deleting threads`}
+              isSelected={confirmThreadDelete}
+              onChange={(selected) => {
+                setConfirmThreadDelete(selected);
+                setConfirmThreadDeleteState(shouldConfirmThreadDelete());
+              }}
+            />
+          </SettingRow>
+        </SettingsGroup>
       </SettingsScopeSection>
 
       <SettingsScopeSection
         divided
         title={t`Host`}
         {...(props.hostLabel ? { badge: props.hostLabel } : {})}
-        description={t`Stored on the selected host and shared across its sessions.`}
+        description={t`Shared across sessions on this host.`}
       >
         {host.remote && (!host.settings || !hasHostThreadSettings) ? (
           <p role="status" className="text-xs text-muted">
@@ -171,140 +173,137 @@ export function ThreadSettings(props: ThreadSettingsProps = {}) {
           </p>
         ) : (
           <>
-            {allPermissionModes !== undefined && (
-              <SettingRow
-                anchorId="threads.showAllPermissionModes"
-                title={t`Show all permission modes`}
-                description={
-                  <Trans>
-                    Permission pickers show every agent mode instead of only Auto and Trusted.
-                  </Trans>
-                }
-              >
-                <ToggleSwitch
-                  aria-label={t`Show all permission modes`}
-                  isSelected={allPermissionModes}
-                  onChange={(selected) => {
-                    startTransition(() => {
-                      if (host.remote) host.update({ showAllPermissionModes: selected });
-                      else setShowAllPermissionModes(selected);
-                    });
-                  }}
-                />
-              </SettingRow>
-            )}
-
-            {staleMinutes !== undefined && (
-              <SettingRow
-                anchorId="threads.unloadIdleThreadsAfter"
-                title={t`Unload idle threads after`}
-                description={
-                  <Trans>
-                    Hidden resumable threads are swept every 5 minutes and unloaded after this idle
-                    age.
-                  </Trans>
-                }
-              >
-                <NumberField
-                  aria-label={t`Unload idle threads after (minutes)`}
-                  className="w-[160px] shrink-0"
-                  minValue={0}
-                  step={10}
-                  value={staleMinutes}
-                  onChange={(value) => {
-                    if (value === undefined || Number.isNaN(value)) return;
-                    const next = Math.max(0, Math.floor(value));
-                    startTransition(() => {
-                      if (host.remote) host.update({ staleThreadUnloadMinutes: next });
-                      else setStaleThreadUnloadMinutes(next);
-                    });
-                  }}
+            <SettingsGroup>
+              {allPermissionModes !== undefined && (
+                <SettingRow
+                  anchorId="threads.showAllPermissionModes"
+                  title={t`Show all permission modes`}
+                  description={
+                    <Trans>Show every provider permission mode, not just Auto and Trusted.</Trans>
+                  }
                 >
-                  <NumberField.Group>
-                    <NumberField.DecrementButton />
-                    <NumberField.Input />
-                    <NumberField.IncrementButton />
-                  </NumberField.Group>
-                </NumberField>
-              </SettingRow>
-            )}
+                  <ToggleSwitch
+                    aria-label={t`Show all permission modes`}
+                    isSelected={allPermissionModes}
+                    onChange={(selected) => {
+                      startTransition(() => {
+                        if (host.remote) host.update({ showAllPermissionModes: selected });
+                        else setShowAllPermissionModes(selected);
+                      });
+                    }}
+                  />
+                </SettingRow>
+              )}
 
-            {archiveDays !== undefined && (
-              <SettingRow
-                anchorId="threads.autoArchiveDoneAfter"
-                title={t`Auto-archive done threads after`}
-                description={
-                  <Trans>
-                    Threads marked done that have not been touched for this many days are archived
-                    automatically on app launch. Set to 0 to disable.
-                  </Trans>
-                }
-              >
-                <NumberField
-                  aria-label={t`Auto-archive done threads after (days)`}
-                  className="w-[160px] shrink-0"
-                  minValue={0}
-                  maxValue={3650}
-                  step={1}
-                  value={archiveDays}
-                  onChange={(value) => {
-                    if (Number.isNaN(value)) return;
-                    startTransition(() => {
+              {markDoneOnMerge !== undefined && (
+                <SettingRow
+                  anchorId="threads.markDoneOnPrMerge"
+                  title={t`Mark done when the pull request merges`}
+                  description={
+                    <Trans>Automatically mark worktree threads done when their PR merges.</Trans>
+                  }
+                >
+                  <ToggleSwitch
+                    aria-label={t`Mark done when the pull request merges`}
+                    isSelected={markDoneOnMerge}
+                    onChange={(selected) => {
+                      startTransition(() => {
+                        if (host.remote) host.update({ autoMarkDoneOnPrMerge: selected });
+                        else setAutoMarkDoneOnPrMerge(selected);
+                      });
+                    }}
+                  />
+                </SettingRow>
+              )}
+
+              {staleMinutes !== undefined && (
+                <SettingRow
+                  anchorId="threads.unloadIdleThreadsAfter"
+                  title={t`Unload idle threads after`}
+                  description={
+                    <Trans>Minutes before unloading hidden idle threads (0 disables).</Trans>
+                  }
+                >
+                  <NumberField
+                    aria-label={t`Unload idle threads after (minutes)`}
+                    className="w-[140px] shrink-0"
+                    minValue={0}
+                    step={10}
+                    value={staleMinutes}
+                    onChange={(value) => {
+                      if (value === undefined || Number.isNaN(value)) return;
                       const next = Math.max(0, Math.floor(value));
-                      if (host.remote) host.update({ autoArchiveDoneAfterDays: next });
-                      else setAutoArchiveDoneAfterDays(next);
-                    });
-                  }}
-                >
-                  <NumberField.Group>
-                    <NumberField.DecrementButton />
-                    <NumberField.Input />
-                    <NumberField.IncrementButton />
-                  </NumberField.Group>
-                </NumberField>
-              </SettingRow>
-            )}
+                      startTransition(() => {
+                        if (host.remote) host.update({ staleThreadUnloadMinutes: next });
+                        else setStaleThreadUnloadMinutes(next);
+                      });
+                    }}
+                  >
+                    <NumberField.Group>
+                      <NumberField.DecrementButton />
+                      <NumberField.Input />
+                      <NumberField.IncrementButton />
+                    </NumberField.Group>
+                  </NumberField>
+                </SettingRow>
+              )}
 
-            {markDoneOnMerge !== undefined && (
-              <SettingRow
-                anchorId="threads.markDoneOnPrMerge"
-                title={t`Mark done when the pull request merges`}
-                description={
-                  <Trans>
-                    Worktree threads are marked done as soon as Poracode sees their pull request
-                    merge. Threads mid-turn wait until the turn finishes.
-                  </Trans>
-                }
-              >
-                <ToggleSwitch
-                  aria-label={t`Mark done when the pull request merges`}
-                  isSelected={markDoneOnMerge}
-                  onChange={(selected) => {
-                    startTransition(() => {
-                      if (host.remote) host.update({ autoMarkDoneOnPrMerge: selected });
-                      else setAutoMarkDoneOnPrMerge(selected);
-                    });
-                  }}
-                />
-              </SettingRow>
-            )}
+              {archiveDays !== undefined && (
+                <SettingRow
+                  anchorId="threads.autoArchiveDoneAfter"
+                  title={t`Auto-archive done threads after`}
+                  description={
+                    <Trans>
+                      Days before archiving untouched done threads on launch (0 disables).
+                    </Trans>
+                  }
+                >
+                  <NumberField
+                    aria-label={t`Auto-archive done threads after (days)`}
+                    className="w-[140px] shrink-0"
+                    minValue={0}
+                    maxValue={3650}
+                    step={1}
+                    value={archiveDays}
+                    onChange={(value) => {
+                      if (Number.isNaN(value)) return;
+                      const next = Math.max(0, Math.floor(value));
+                      startTransition(() => {
+                        if (host.remote) host.update({ autoArchiveDoneAfterDays: next });
+                        else setAutoArchiveDoneAfterDays(next);
+                      });
+                    }}
+                  >
+                    <NumberField.Group>
+                      <NumberField.DecrementButton />
+                      <NumberField.Input />
+                      <NumberField.IncrementButton />
+                    </NumberField.Group>
+                  </NumberField>
+                </SettingRow>
+              )}
+            </SettingsGroup>
 
             {resourceAdmission !== undefined && (
-              <ResourceAdmissionSettings
-                {...(host.remote
-                  ? {
-                      value: resourceAdmission,
-                      onChange: (key, next) => {
-                        host.update((current) => ({
-                          hostResourceAdmission: {
-                            ...(current.hostResourceAdmission ?? resourceAdmission),
-                            [key]: next,
+              <SettingsSection title={t`Concurrency limits`}>
+                <SettingsGroup>
+                  <ResourceAdmissionSettings
+                    {...(host.remote
+                      ? {
+                          value: resourceAdmission,
+                          onChange: (key, next) => {
+                            host.update((current) => ({
+                              hostResourceAdmission: {
+                                ...(current.hostResourceAdmission ?? resourceAdmission),
+                                [key]: next,
+                              },
+                            }));
                           },
-                        }));
-                      },
-                    }
-                  : {})}
-              />
+                        }
+                      : {})}
+                  />
+                </SettingsGroup>
+              </SettingsSection>
             )}
           </>
         )}

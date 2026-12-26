@@ -1,16 +1,18 @@
 import { useState } from "react";
-import { Button, Surface, Tooltip } from "@heroui/react";
-import { ArchiveRestore, GitFork, Trash2 } from "lucide-react";
+import { Button, Tooltip } from "@heroui/react";
+import { Archive, ArchiveRestore, GitFork, Trash2 } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Thread } from "@/shared/contracts";
 import { getBasename } from "@/shared/pathUtils";
 import { ConfirmationPopover } from "@/renderer/components/common/ConfirmationPopover";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { useAppStore } from "@/renderer/state/appStore";
 import { ThreadProviderIcon } from "@/renderer/components/providers/ThreadProviderIcon";
 import { deleteThreadsAndOwnedWorktrees, unarchiveThread } from "@/renderer/actions/threadActions";
 import { entityHost, type EntityHost } from "@/renderer/state/entityHost";
-import { SettingsPage } from "./SettingsForm";
+import { SettingsGroup, SettingsPage, SettingsSection } from "./SettingsForm";
 import {
   ArchivedThreadsMachinePicker,
   LOCAL_ARCHIVE_MACHINE_ID,
@@ -155,25 +157,26 @@ export function ArchivedThreadsSettings(props: ArchivedThreadsScopeProps) {
         </div>
       ) : null}
       {selectedMachineUnavailable ? (
-        <p className="mb-6 text-xs text-warning">
+        <InlineAlert tone="warning" className="mb-5">
           <Trans>
             The selected machine is unavailable. Reconnect it to manage archived threads.
           </Trans>
-        </p>
+        </InlineAlert>
       ) : null}
       {archivedThreads.length === 0 ? (
-        <p className="text-sm text-muted">
+        <EmptyState icon={<Archive className="size-5" />} framed>
           <Trans>No archived threads.</Trans>
-        </p>
+        </EmptyState>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {groups.map((group) => {
             const dateLabel = dateFormatter.format(group.date);
             return (
-              <section key={group.key}>
-                <div className="mb-2 flex items-center justify-between gap-3 px-1">
-                  <h2 className="text-xs font-semibold text-muted">{dateLabel}</h2>
-                  {!remoteSession && (
+              <SettingsSection
+                key={group.key}
+                title={dateLabel}
+                actions={
+                  !remoteSession ? (
                     <ConfirmationPopover
                       isOpen={clearTarget?.key === group.key}
                       onOpenChange={(isOpen) =>
@@ -204,9 +207,10 @@ export function ArchivedThreadsSettings(props: ArchivedThreadsScopeProps) {
                         </Button>
                       }
                     />
-                  )}
-                </div>
-                <Surface variant="secondary" className="content-surface-group">
+                  ) : null
+                }
+              >
+                <SettingsGroup>
                   {group.threads.map((thread) => {
                     const project = projects.find((p) => p.id === thread.projectId);
                     const archivedTime = timeFormatter.format(
@@ -296,8 +300,8 @@ export function ArchivedThreadsSettings(props: ArchivedThreadsScopeProps) {
                       </div>
                     );
                   })}
-                </Surface>
-              </section>
+                </SettingsGroup>
+              </SettingsSection>
             );
           })}
         </div>

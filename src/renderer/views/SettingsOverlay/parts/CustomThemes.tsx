@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import {
   CUSTOM_THEME_VERSION,
@@ -11,7 +11,8 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { Button, ConfirmDialog } from "@/renderer/components/common";
 import { CustomThemeEditor } from "./CustomThemeEditor";
 
-export function CustomThemes() {
+export function CustomThemes(props: { leadingAction?: ReactNode } = {}) {
+  const { leadingAction } = props;
   const { t } = useLingui();
   const themePreset = useSharedSettings((state) => state.themePreset);
   const customThemes = useSharedSettings((state) => state.customThemes);
@@ -36,49 +37,52 @@ export function CustomThemes() {
   };
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={() => {
-            importGeneration.current++;
-            setImportError(false);
-            const source =
-              activeCustom ??
-              THEME_SPECS.find((spec) => spec.id === getThemePreset(themePreset).id) ??
-              THEME_SPECS[0]!;
-            setEditing({
-              ...source,
-              version: CUSTOM_THEME_VERSION,
-              id: `custom:${crypto.randomUUID()}`,
-              label: t`My theme`,
-            });
-          }}
-        >
-          <Trans>Create custom theme</Trans>
-        </Button>
-        <Button size="sm" variant="secondary" onPress={() => fileInput.current?.click()}>
-          <Trans>Import theme</Trans>
-        </Button>
-        {activeCustom ? (
-          <>
-            <Button
-              size="sm"
-              variant="ghost"
-              onPress={() => {
-                importGeneration.current++;
-                setImportError(false);
-                setEditing(activeCustom);
-              }}
-            >
-              <Trans>Edit theme</Trans>
-            </Button>
-            <Button size="sm" variant="ghost" onPress={() => setDeleting(activeCustom)}>
-              <Trans>Delete theme</Trans>
-            </Button>
-          </>
-        ) : null}
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {leadingAction ? <div>{leadingAction}</div> : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => {
+              importGeneration.current++;
+              setImportError(false);
+              const source =
+                activeCustom ??
+                THEME_SPECS.find((spec) => spec.id === getThemePreset(themePreset).id) ??
+                THEME_SPECS[0]!;
+              setEditing({
+                ...source,
+                version: CUSTOM_THEME_VERSION,
+                id: `custom:${crypto.randomUUID()}`,
+                label: t`My theme`,
+              });
+            }}
+          >
+            <Trans>Create custom theme</Trans>
+          </Button>
+          <Button size="sm" variant="secondary" onPress={() => fileInput.current?.click()}>
+            <Trans>Import theme</Trans>
+          </Button>
+          {activeCustom ? (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                onPress={() => {
+                  importGeneration.current++;
+                  setImportError(false);
+                  setEditing(activeCustom);
+                }}
+              >
+                <Trans>Edit theme</Trans>
+              </Button>
+              <Button size="sm" variant="ghost" onPress={() => setDeleting(activeCustom)}>
+                <Trans>Delete theme</Trans>
+              </Button>
+            </>
+          ) : null}
+        </div>
       </div>
       <input
         ref={fileInput}

@@ -8,7 +8,7 @@ export function ImportSettings(props: { connectionKey?: string }) {
   return (
     <SettingsPage
       title={t`Import sessions`}
-      description={t`Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session.`}
+      description={t`Import existing CLI conversations as Poracode threads.`}
       bodyClassName="space-y-4"
     >
       <ImportSessionsPanel

@@ -42,7 +42,7 @@ import {
   canonicalSettingsAgentKind,
   getProviderManifest,
 } from "@/renderer/components/providers/providerManifest";
-import { SettingsPage } from "../SettingsForm";
+import { SETTINGS_PAGE_MAX_WIDTH_CLASS, SettingsPage } from "../SettingsForm";
 import { NATIVE_AGENT_REGISTRY_ENTRIES } from "../agentRegistryNative";
 import { useMachineScopedStatuses } from "../machineScope/useMachineScopedStatuses";
 import { SAVED_CREDENTIAL_MASK } from "../secretMask";
@@ -350,7 +350,7 @@ function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0
   );
 
   const withBreadcrumb = (label: string, body: ReactNode) => (
-    <div className="mx-auto max-w-[720px]">
+    <div className={`mx-auto ${SETTINGS_PAGE_MAX_WIDTH_CLASS}`}>
       <AgentBreadcrumbBar
         agentKind={props.agentKind}
         agentLabel={label}

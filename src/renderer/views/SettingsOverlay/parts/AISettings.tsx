@@ -50,6 +50,7 @@ import {
   type UtilityDomain,
 } from "./utilityPreset";
 import { PixelLoader, TuxIcon } from "@/renderer/components/common";
+import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { SettingsPage } from "./SettingsForm";
 import { useScopedHostSettings, type SettingsHostTarget } from "./useScopedHostSettings";
 
@@ -328,9 +329,9 @@ export function GenConfigSection(props: {
   );
 
   return (
-    <section
+    <ContentSurface
       {...(props.anchorId ? { id: props.anchorId, "data-settings-anchor": props.anchorId } : {})}
-      className={`space-y-3 ${props.anchorId ? "scroll-mt-4" : ""}`}
+      className={`space-y-3 p-4 ${props.anchorId ? "scroll-mt-4" : ""}`}
     >
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
@@ -383,7 +384,7 @@ export function GenConfigSection(props: {
           onSubmit={() => undefined}
         />
       ) : null}
-    </section>
+    </ContentSurface>
   );
 }
 
@@ -617,7 +618,7 @@ export function AISettings(props: SettingsHostTarget = {}) {
   return (
     <SettingsPage
       title={t`AI Helpers`}
-      bodyClassName="space-y-8"
+      bodyClassName="space-y-4"
       actions={
         hasWsl ? (
           <ToggleButtonGroup

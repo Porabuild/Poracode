@@ -4,26 +4,27 @@ import { Download, ExternalLink, RefreshCw } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { readBridge } from "@/renderer/bridge";
 import { PixelLoader } from "@/renderer/components/common";
+import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { updateDownloadDisplay } from "@/renderer/state/updateDownloadDisplay";
 import { useUpdateStore } from "@/renderer/state/updateStore";
 import { BrandWordmark } from "@/renderer/components/common/BrandWordmark";
 import { productNameFor } from "@/shared/channel";
-import { SettingsPage } from "./SettingsForm";
+import { SettingsGroup, SettingsPage, SettingsSection } from "./SettingsForm";
 import appIconStableUrl from "../../../../../build/icon.png";
 import appIconNightlyUrl from "../../../../../build/icon-nightly.png";
 
 const WEBSITE_URL = "https://poracode.com/";
 const currentYear = new Date().getFullYear();
 
-function AboutLink(props: { href: string; children: React.ReactNode }) {
+function AboutLinkRow(props: { href: string; children: React.ReactNode }) {
   return (
     <button
       type="button"
-      className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
+      className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm text-foreground transition-colors hover:bg-[var(--row-hover)]"
       onClick={() => void readBridge().openExternal(props.href)}
     >
-      {props.children}
-      <ExternalLink className="size-3" />
+      <span className="min-w-0 truncate">{props.children}</span>
+      <ExternalLink className="size-3.5 shrink-0 text-muted" />
     </button>
   );
 }
@@ -46,11 +47,6 @@ function UpdateButton() {
   }
 
   if (phase === "downloading") {
-    // Single-line, fixed-height status so the Version row keeps a constant
-    // height across phases (no layout jump). `tabular-nums` keeps the digits
-    // from reflowing as the numbers tick up. The target version is intentionally
-    // omitted here — the Version row already shows it and the long nightly
-    // string was what overflowed and got clipped.
     const { determinate, percent, byteLine } = updateDownloadDisplay(
       downloadPercent,
       transferred,
@@ -96,14 +92,11 @@ function UpdateButton() {
   return (
     <Button
       size="sm"
-      variant="ghost"
+      variant="secondary"
       onPress={() =>
         void readBridge()
           .checkForUpdate()
           .catch((error: unknown) => {
-            // Updater failures already surface via onUpdateStatus (toast). This
-            // catch only keeps an IPC transport rejection from bubbling to the
-            // window as an unhandled rejection, which renders the crash screen.
             console.error("[poracode][updates] check-for-update failed", error);
           })
       }
@@ -120,85 +113,81 @@ export function AboutSettings() {
   const appIconUrl = bridge.channel === "nightly" ? appIconNightlyUrl : appIconStableUrl;
 
   return (
-    <SettingsPage title={t`About`} bodyClassName="">
-      <div className="mb-8 flex items-center gap-4">
+    <SettingsPage title={t`About`}>
+      <ContentSurface className="flex items-center gap-4 p-4">
         <img src={appIconUrl} alt={productName} className="size-12 shrink-0 rounded-lg" />
-        <div>
+        <div className="min-w-0 flex-1">
           <p className="text-lg text-foreground">
             <BrandWordmark />
           </p>
           <p className="text-xs text-muted">
-            <Trans>AI agent orchestrator — manage coding agents via Terminal and Native ACP.</Trans>
+            <Trans>Universal AI agent orchestrator.</Trans>
           </p>
         </div>
-      </div>
+        <div className="shrink-0">
+          <UpdateButton />
+        </div>
+      </ContentSurface>
 
-      <div className="space-y-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
+      <SettingsSection title={t`Build`}>
+        <SettingsGroup>
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
             <p className="text-sm font-medium text-foreground">
               <Trans comment="About page label: app version row">Version</Trans>
             </p>
-            <p className="text-xs text-muted">{bridge.appVersion}</p>
+            <p className="font-mono text-xs text-muted">{bridge.appVersion}</p>
           </div>
-          <div className="shrink-0">
-            <UpdateButton />
+
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <p className="text-sm font-medium text-foreground">
+              <Trans comment="About page label: release channel (stable/nightly)">Channel</Trans>
+            </p>
+            <p className="text-sm capitalize text-muted">{bridge.channel}</p>
           </div>
-        </div>
 
-        <div className="flex items-center justify-between gap-4">
-          <p className="text-sm font-medium text-foreground">
-            <Trans comment="About page label: release channel (stable/nightly)">Channel</Trans>
-          </p>
-          <p className="text-sm text-muted capitalize">{bridge.channel}</p>
-        </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <p className="text-sm font-medium text-foreground">
+              <Trans comment="About page label: Electron framework version">Electron</Trans>
+            </p>
+            <p className="font-mono text-xs text-muted">{bridge.electronVersion}</p>
+          </div>
 
-        <div className="flex items-center justify-between gap-4">
-          <p className="text-sm font-medium text-foreground">
-            <Trans comment="About page label: Electron framework version">Electron</Trans>
-          </p>
-          <p className="text-sm text-muted">{bridge.electronVersion}</p>
-        </div>
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <p className="text-sm font-medium text-foreground">
+              <Trans comment="About page label: software license row">License</Trans>
+            </p>
+            <p className="text-sm text-muted">Apache-2.0</p>
+          </div>
+        </SettingsGroup>
+      </SettingsSection>
 
-        <div className="flex items-center justify-between gap-4">
-          <p className="text-sm font-medium text-foreground">
-            <Trans comment="About page label: software license row">License</Trans>
-          </p>
-          <p className="text-sm text-muted">Apache-2.0</p>
-        </div>
-      </div>
+      <SettingsSection title={t`Links`}>
+        <SettingsGroup>
+          <AboutLinkRow href={WEBSITE_URL}>
+            <Trans comment="External link to the product website">Website</Trans>
+          </AboutLinkRow>
+          <AboutLinkRow href={PORACODE_REPO_URL}>
+            <Trans>GitHub Repository</Trans>
+          </AboutLinkRow>
+          <AboutLinkRow href={PORACODE_X_URL}>
+            <Trans>Poracode on X</Trans>
+          </AboutLinkRow>
+          <AboutLinkRow href={CREATOR_X_URL}>
+            <Trans>Creator on X</Trans>
+          </AboutLinkRow>
+          <AboutLinkRow href={`${PORACODE_REPO_URL}/releases`}>
+            <Trans comment="Link to the list of release notes">Changelog</Trans>
+          </AboutLinkRow>
+          <AboutLinkRow href={`${PORACODE_REPO_URL}/issues`}>
+            <Trans>Report an Issue</Trans>
+          </AboutLinkRow>
+          <AboutLinkRow href={`${PORACODE_REPO_URL}/blob/master/LICENSE`}>
+            <Trans comment="Link to the license file">License</Trans>
+          </AboutLinkRow>
+        </SettingsGroup>
+      </SettingsSection>
 
-      <div className="mt-8 space-y-3 border-t border-[var(--hairline)] pt-6">
-        <AboutLink href={WEBSITE_URL}>
-          <Trans comment="External link to the product website">Website</Trans>
-        </AboutLink>
-        <br />
-        <AboutLink href={PORACODE_REPO_URL}>
-          <Trans>GitHub Repository</Trans>
-        </AboutLink>
-        <br />
-        <AboutLink href={PORACODE_X_URL}>
-          <Trans>Poracode on X</Trans>
-        </AboutLink>
-        <br />
-        <AboutLink href={CREATOR_X_URL}>
-          <Trans>Creator on X</Trans>
-        </AboutLink>
-        <br />
-        <AboutLink href={`${PORACODE_REPO_URL}/releases`}>
-          <Trans comment="Link to the list of release notes">Changelog</Trans>
-        </AboutLink>
-        <br />
-        <AboutLink href={`${PORACODE_REPO_URL}/issues`}>
-          <Trans>Report an Issue</Trans>
-        </AboutLink>
-        <br />
-        <AboutLink href={`${PORACODE_REPO_URL}/blob/master/LICENSE`}>
-          <Trans comment="Link to the license file">License</Trans>
-        </AboutLink>
-      </div>
-
-      <p className="mt-8 text-xs text-muted">
+      <p className="px-0.5 text-xs text-muted">
         <Trans>&copy; {currentYear} Serhii Vecherenko. All rights reserved.</Trans>
       </p>
     </SettingsPage>

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Surface, Tooltip } from "@heroui/react";
+import { Button, Tooltip } from "@heroui/react";
 import { Layers, Pencil, Plus, Trash2 } from "lucide-react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import type { Workspace } from "@/shared/contracts";
@@ -11,6 +11,7 @@ import {
   workspaceDeletionFallback,
 } from "@/renderer/actions/workspaceActions";
 import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { OptionMenu } from "@/renderer/components/common/OptionMenu";
 import { WorkspaceIcon } from "@/renderer/components/workspace/WorkspaceIcon";
 import { WorkspaceNameDialog } from "@/renderer/components/workspace/WorkspaceNameDialog";
@@ -22,7 +23,7 @@ import { useAppStore } from "@/renderer/state/appStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useActiveWorkspaceId } from "@/renderer/state/workspaceStore";
 import { dispatchManagedRootProjectWorkspace } from "@/renderer/state/managedRootCatalog/rootCatalogIntents";
-import { SettingsPage } from "./SettingsForm";
+import { SettingsGroup, SettingsPage, SettingsSection } from "./SettingsForm";
 
 type NameDialogState = { mode: "create" } | { mode: "rename"; workspace: Workspace };
 
@@ -31,13 +32,11 @@ export function WorkspacesSettings() {
   const workspaces = useSharedSettings((state) => state.workspaces);
   const activeWorkspaceId = useActiveWorkspaceId();
   const allProjects = useAppStore((state) => state.projects);
-  // Home is synthetic and belongs to every workspace, so it isn't assignable.
   const projects = allProjects.filter((project) => !isHomeProject(project));
 
   const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
   const [deleting, setDeleting] = useState<Workspace | null>(null);
 
-  // One grouped pass instead of a filter per row.
   const projectCounts = new Map<string, number>();
   for (const project of projects) {
     if (project.workspaceId) {
@@ -64,12 +63,8 @@ export function WorkspacesSettings() {
     <SettingsPage
       title={t`Workspaces`}
       description={
-        <Trans>
-          Group projects so the sidebar, schedules, and pull requests only show one set at a time.
-          Switch between them at the bottom of the sidebar.
-        </Trans>
+        <Trans>Group projects to filter the sidebar, automations, and pull requests.</Trans>
       }
-      bodyClassName=""
       actions={
         <Button size="sm" variant="secondary" onPress={() => setNameDialog({ mode: "create" })}>
           <Plus className="size-4" />
@@ -77,7 +72,7 @@ export function WorkspacesSettings() {
         </Button>
       }
     >
-      <Surface variant="secondary" className="content-surface-group">
+      <SettingsGroup>
         {workspaces.map((workspace) => (
           <div key={workspace.id} className="flex items-center gap-3 px-4 py-3">
             <WorkspaceIcon icon={workspace.icon} className="size-4 shrink-0 text-muted" />
@@ -122,7 +117,6 @@ export function WorkspacesSettings() {
                     size="sm"
                     isIconOnly
                     aria-label={t`Delete workspace`}
-                    // The last workspace has nowhere to hand its projects to.
                     isDisabled={isLastWorkspace}
                     onPress={() => setDeleting(workspace)}
                   >
@@ -140,43 +134,42 @@ export function WorkspacesSettings() {
             </div>
           </div>
         ))}
-      </Surface>
+      </SettingsGroup>
 
-      <h2 className="mb-2 mt-6 text-sm font-semibold text-foreground">
-        <Trans>Projects</Trans>
-      </h2>
-      {projects.length === 0 ? (
-        <p className="text-sm text-muted">
-          <Trans>No projects yet.</Trans>
-        </p>
-      ) : (
-        <Surface variant="secondary" className="content-surface-group">
-          {projects.map((project) => (
-            <div key={project.id} className="flex items-center gap-3 px-4 py-3">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-foreground">{project.name}</p>
+      <SettingsSection title={t`Projects`}>
+        {projects.length === 0 ? (
+          <EmptyState density="compact" framed>
+            <Trans>No projects yet.</Trans>
+          </EmptyState>
+        ) : (
+          <SettingsGroup>
+            {projects.map((project) => (
+              <div key={project.id} className="flex items-center gap-3 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-foreground">{project.name}</p>
+                </div>
+                <OptionMenu
+                  value={
+                    project.workspaceId
+                      ? workspaceMenuKey(project.workspaceId)
+                      : WORKSPACE_UNFILED_KEY
+                  }
+                  options={workspaceOptions}
+                  placeholder={t`Workspace`}
+                  onChange={(next) => {
+                    const workspaceId =
+                      next === WORKSPACE_UNFILED_KEY
+                        ? undefined
+                        : workspaces.find((w) => workspaceMenuKey(w.id) === next)?.id;
+                    useAppStore.getState().setProjectWorkspace(project.id, workspaceId);
+                    dispatchManagedRootProjectWorkspace(project.id, workspaceId);
+                  }}
+                />
               </div>
-              <OptionMenu
-                value={
-                  project.workspaceId
-                    ? workspaceMenuKey(project.workspaceId)
-                    : WORKSPACE_UNFILED_KEY
-                }
-                options={workspaceOptions}
-                placeholder={t`Workspace`}
-                onChange={(next) => {
-                  const workspaceId =
-                    next === WORKSPACE_UNFILED_KEY
-                      ? undefined
-                      : workspaces.find((w) => workspaceMenuKey(w.id) === next)?.id;
-                  useAppStore.getState().setProjectWorkspace(project.id, workspaceId);
-                  dispatchManagedRootProjectWorkspace(project.id, workspaceId);
-                }}
-              />
-            </div>
-          ))}
-        </Surface>
-      )}
+            ))}
+          </SettingsGroup>
+        )}
+      </SettingsSection>
 
       <WorkspaceNameDialog
         isOpen={nameDialog !== null}

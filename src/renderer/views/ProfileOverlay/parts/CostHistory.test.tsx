@@ -566,7 +566,7 @@ it("keeps the top bar and container width stable across Activity and Costs with 
   const shareButton = screen.getByRole("button", { name: "Share" });
   const activityPanel = screen.getByRole("tabpanel", { name: "Activity" });
 
-  expect(outer.className).toContain("max-w-[1080px]");
+  expect(outer.className).toContain("max-w-[920px]");
   expect(topBar.contains(editButton)).toBe(true);
   expect(topBar.contains(shareButton)).toBe(false);
   expect(activityPanel.contains(shareButton)).toBe(true);
@@ -583,7 +583,7 @@ it("keeps the top bar and container width stable across Activity and Costs with 
   fireEvent.click(screen.getByRole("tab", { name: "Costs" }));
   const costsPanel = screen.getByRole("tabpanel", { name: "Costs" });
   expect(container.firstElementChild).toBe(outer);
-  expect(outer.className).toContain("max-w-[1080px]");
+  expect(outer.className).toContain("max-w-[920px]");
   expect(screen.getByRole("tablist", { name: "Profile tabs" }).closest(".border-b")).toBe(topBar);
   expect(costsPanel.className).toContain("poracode-tab-panel-from-right");
 

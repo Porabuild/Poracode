@@ -28,7 +28,7 @@ import {
   modelFamilyEfforts,
   modelFamilyForModel,
 } from "@/shared/modelFamilySelection";
-import { SettingRow } from "./SettingsForm";
+import { SettingRow, SettingsGroup, SettingsSection } from "./SettingsForm";
 
 const DEFAULT_EFFORT = "__memory_default__";
 
@@ -214,243 +214,235 @@ export function MemorySettingsFields(props: {
   ];
 
   return (
-    <>
-      <SettingRow
-        anchorId="memory.enabled"
-        title={t`Use memory`}
-        description={<Trans>Include memory when a thread starts.</Trans>}
-      >
-        <ToggleSwitch
-          aria-label={t`Use memory`}
-          isSelected={memory.enabled}
-          onChange={(selected) => startTransition(() => props.onChange({ enabled: selected }))}
-        />
-      </SettingRow>
-      <SettingRow
-        anchorId="memory.learning"
-        title={t`Learn from chats`}
-        description={<Trans>Capture new notes after turns finish.</Trans>}
-        className={rowClass}
-      >
-        <ToggleSwitch
-          aria-label={t`Learn from chats`}
-          isSelected={memory.learning}
-          isDisabled={isDisabled}
-          onChange={(selected) => startTransition(() => props.onChange({ learning: selected }))}
-        />
-      </SettingRow>
-      <MemoryModelPicker
-        anchorId="memory.captureModel"
-        title={t`Capture model`}
-        description={
-          <Trans>
-            The cheapest model from the highest-rated provider reads a finished turn. You can choose
-            any model.
-          </Trans>
-        }
-        purpose="capture"
-        provider={memory.captureProvider}
-        model={memory.captureModel}
-        effort={memory.captureEffort}
-        fast={memory.captureFast}
-        agents={props.agents}
-        providers={props.providers}
-        isDisabled={isDisabled}
-        onChange={(agentKind, model, effort, fast) =>
-          startTransition(() =>
-            props.onChange({
-              captureProvider: agentKind,
-              captureModel: model,
-              captureEffort: effort,
-              captureFast: fast,
-            }),
-          )
-        }
-        onReset={() =>
-          startTransition(() =>
-            props.onChange({
-              captureProvider: "auto",
-              captureModel: "",
-              captureEffort: "",
-              captureFast: false,
-            }),
-          )
-        }
-      />
-      <MemoryModelPicker
-        anchorId="memory.dreamModel"
-        title={t`Dream model`}
-        description={
-          <Trans>
-            The strongest model from the highest-rated provider merges notes. You can choose any
-            model.
-          </Trans>
-        }
-        purpose="dream"
-        provider={memory.dreamProvider}
-        model={memory.dreamModel}
-        effort={memory.dreamEffort}
-        fast={memory.dreamFast}
-        agents={props.agents}
-        providers={props.providers}
-        isDisabled={isDisabled}
-        onChange={(agentKind, model, effort, fast) =>
-          startTransition(() =>
-            props.onChange({
-              dreamProvider: agentKind,
-              dreamModel: model,
-              dreamEffort: effort,
-              dreamFast: fast,
-            }),
-          )
-        }
-        onReset={() =>
-          startTransition(() =>
-            props.onChange({
-              dreamProvider: "auto",
-              dreamModel: "",
-              dreamEffort: "",
-              dreamFast: false,
-            }),
-          )
-        }
-      />
-      <SettingRow
-        anchorId="memory.captureTiming"
-        title={t`When to capture`}
-        description={
-          <Trans>Done, archive, unload, and delete still capture immediately when allowed.</Trans>
-        }
-        className={rowClass}
-      >
-        <Select
-          aria-label={t`When to capture`}
-          className="w-[240px] shrink-0"
-          options={timingOptions}
-          value={memory.captureTiming}
-          isDisabled={isDisabled}
-          onChange={(value) =>
-            startTransition(() => props.onChange({ captureTiming: value as MemoryCaptureTiming }))
-          }
-        />
-      </SettingRow>
-      {memory.captureTiming === "custom" ? (
-        <SettingRow
-          anchorId="memory.captureCustomMinutes"
-          title={t`Custom idle minutes`}
-          description={<Trans>Wait this long after a turn finishes.</Trans>}
-          className={rowClass}
-        >
-          <NumberField
-            aria-label={t`Custom idle minutes`}
-            className="w-[160px] shrink-0"
-            minValue={1}
-            maxValue={240}
-            value={memory.captureCustomMinutes}
-            isDisabled={isDisabled}
-            onChange={(value) => {
-              if (value === undefined || Number.isNaN(value)) return;
-              startTransition(() =>
-                props.onChange({ captureCustomMinutes: Math.max(1, Math.floor(value)) }),
-              );
-            }}
+    <div className="space-y-5">
+      <SettingsSection title={t`General`}>
+        <SettingsGroup>
+          <SettingRow
+            anchorId="memory.enabled"
+            title={t`Use memory`}
+            description={<Trans>Include memory when a thread starts.</Trans>}
           >
-            <NumberField.Group>
-              <NumberField.DecrementButton />
-              <NumberField.Input />
-              <NumberField.IncrementButton />
-            </NumberField.Group>
-          </NumberField>
-        </SettingRow>
-      ) : null}
-      <SettingRow
-        anchorId="memory.deletePolicy"
-        title={t`When a thread is deleted`}
-        description={
-          <Trans>A delete never waits on a model. Text is saved first, then read later.</Trans>
-        }
-        className={rowClass}
-      >
-        <Select
-          aria-label={t`When a thread is deleted`}
-          className="w-[240px] shrink-0"
-          options={deleteOptions}
-          value={memory.deletePolicy}
-          isDisabled={isDisabled}
-          onChange={(value) =>
-            startTransition(() => props.onChange({ deletePolicy: value as MemoryDeletePolicy }))
-          }
-        />
-      </SettingRow>
-      <SettingRow
-        anchorId="memory.dreamCadence"
-        title={t`Dream schedule`}
-        description={<Trans>Merge and retire notes. Skipped when nothing new was captured.</Trans>}
-        className={rowClass}
-      >
-        <Select
-          aria-label={t`Dream schedule`}
-          className="w-[240px] shrink-0"
-          options={dreamOptions}
-          value={memory.dreamCadence}
-          isDisabled={isDisabled}
-          onChange={(value) =>
-            startTransition(() => props.onChange({ dreamCadence: value as MemoryDreamCadence }))
-          }
-        />
-      </SettingRow>
-      <SettingRow
-        anchorId="memory.suggestSkills"
-        title={t`Suggest skills`}
-        description={
-          <Trans>Repeated workflows appear in Settings → Skills for you to edit and approve.</Trans>
-        }
-        className={rowClass}
-      >
-        <ToggleSwitch
-          aria-label={t`Suggest skills`}
-          isSelected={memory.suggestSkills}
-          isDisabled={isDisabled}
-          onChange={(selected) =>
-            startTransition(() => props.onChange({ suggestSkills: selected }))
-          }
-        />
-      </SettingRow>
-      <SettingRow
-        anchorId="memory.suppressNative"
-        title={t`Prefer Poracode memory`}
-        description={
-          <Trans>Ask sessions not to write a separate provider memory on top of this one.</Trans>
-        }
-        className={rowClass}
-      >
-        <ToggleSwitch
-          aria-label={t`Prefer Poracode memory`}
-          isSelected={memory.suppressNative}
-          isDisabled={isDisabled}
-          onChange={(selected) =>
-            startTransition(() => props.onChange({ suppressNative: selected }))
-          }
-        />
-      </SettingRow>
-      <SettingRow
-        anchorId="memory.syncEnabled"
-        title={t`Sync across environments`}
-        description={
-          <Trans>
-            Share global and linked-project notes with paired computers and WSL. Unlinked folders
-            stay separate.
-          </Trans>
-        }
-        className={rowClass}
-      >
-        <ToggleSwitch
-          aria-label={t`Sync across environments`}
-          isSelected={memory.syncEnabled}
-          isDisabled={isDisabled}
-          onChange={(selected) => startTransition(() => props.onChange({ syncEnabled: selected }))}
-        />
-      </SettingRow>
-    </>
+            <ToggleSwitch
+              aria-label={t`Use memory`}
+              isSelected={memory.enabled}
+              onChange={(selected) => startTransition(() => props.onChange({ enabled: selected }))}
+            />
+          </SettingRow>
+          <SettingRow
+            anchorId="memory.learning"
+            title={t`Learn from chats`}
+            description={<Trans>Capture new notes after turns finish.</Trans>}
+            className={rowClass}
+          >
+            <ToggleSwitch
+              aria-label={t`Learn from chats`}
+              isSelected={memory.learning}
+              isDisabled={isDisabled}
+              onChange={(selected) => startTransition(() => props.onChange({ learning: selected }))}
+            />
+          </SettingRow>
+          <SettingRow
+            anchorId="memory.suggestSkills"
+            title={t`Suggest skills`}
+            description={<Trans>Suggest reusable skills from repeated workflows.</Trans>}
+            className={rowClass}
+          >
+            <ToggleSwitch
+              aria-label={t`Suggest skills`}
+              isSelected={memory.suggestSkills}
+              isDisabled={isDisabled}
+              onChange={(selected) =>
+                startTransition(() => props.onChange({ suggestSkills: selected }))
+              }
+            />
+          </SettingRow>
+          <SettingRow
+            anchorId="memory.suppressNative"
+            title={t`Prefer Poracode memory`}
+            description={<Trans>Ask agents to use Poracode memory instead of their own.</Trans>}
+            className={rowClass}
+          >
+            <ToggleSwitch
+              aria-label={t`Prefer Poracode memory`}
+              isSelected={memory.suppressNative}
+              isDisabled={isDisabled}
+              onChange={(selected) =>
+                startTransition(() => props.onChange({ suppressNative: selected }))
+              }
+            />
+          </SettingRow>
+          <SettingRow
+            anchorId="memory.syncEnabled"
+            title={t`Sync across environments`}
+            description={
+              <Trans>Share global and linked-project memories with paired hosts and WSL.</Trans>
+            }
+            className={rowClass}
+          >
+            <ToggleSwitch
+              aria-label={t`Sync across environments`}
+              isSelected={memory.syncEnabled}
+              isDisabled={isDisabled}
+              onChange={(selected) =>
+                startTransition(() => props.onChange({ syncEnabled: selected }))
+              }
+            />
+          </SettingRow>
+        </SettingsGroup>
+      </SettingsSection>
+
+      <SettingsSection title={t`Capture & Dream`}>
+        <SettingsGroup>
+          <MemoryModelPicker
+            anchorId="memory.captureModel"
+            title={t`Capture model`}
+            description={<Trans>Model that extracts notes from finished turns.</Trans>}
+            purpose="capture"
+            provider={memory.captureProvider}
+            model={memory.captureModel}
+            effort={memory.captureEffort}
+            fast={memory.captureFast}
+            agents={props.agents}
+            providers={props.providers}
+            isDisabled={isDisabled}
+            onChange={(agentKind, model, effort, fast) =>
+              startTransition(() =>
+                props.onChange({
+                  captureProvider: agentKind,
+                  captureModel: model,
+                  captureEffort: effort,
+                  captureFast: fast,
+                }),
+              )
+            }
+            onReset={() =>
+              startTransition(() =>
+                props.onChange({
+                  captureProvider: "auto",
+                  captureModel: "",
+                  captureEffort: "",
+                  captureFast: false,
+                }),
+              )
+            }
+          />
+          <SettingRow
+            anchorId="memory.captureTiming"
+            title={t`When to capture`}
+            description={<Trans>Delay after a turn finishes before capturing notes.</Trans>}
+            className={rowClass}
+          >
+            <Select
+              aria-label={t`When to capture`}
+              className="w-[240px] shrink-0"
+              options={timingOptions}
+              value={memory.captureTiming}
+              isDisabled={isDisabled}
+              onChange={(value) =>
+                startTransition(() =>
+                  props.onChange({ captureTiming: value as MemoryCaptureTiming }),
+                )
+              }
+            />
+          </SettingRow>
+          {memory.captureTiming === "custom" ? (
+            <SettingRow
+              anchorId="memory.captureCustomMinutes"
+              title={t`Custom idle minutes`}
+              description={<Trans>Wait this long after a turn finishes.</Trans>}
+              className={rowClass}
+            >
+              <NumberField
+                aria-label={t`Custom idle minutes`}
+                className="w-[140px] shrink-0"
+                minValue={1}
+                maxValue={240}
+                value={memory.captureCustomMinutes}
+                isDisabled={isDisabled}
+                onChange={(value) => {
+                  if (value === undefined || Number.isNaN(value)) return;
+                  startTransition(() =>
+                    props.onChange({ captureCustomMinutes: Math.max(1, Math.floor(value)) }),
+                  );
+                }}
+              >
+                <NumberField.Group>
+                  <NumberField.DecrementButton />
+                  <NumberField.Input />
+                  <NumberField.IncrementButton />
+                </NumberField.Group>
+              </NumberField>
+            </SettingRow>
+          ) : null}
+          <SettingRow
+            anchorId="memory.deletePolicy"
+            title={t`When a thread is deleted`}
+            description={<Trans>Whether to save notes from deleted threads.</Trans>}
+            className={rowClass}
+          >
+            <Select
+              aria-label={t`When a thread is deleted`}
+              className="w-[240px] shrink-0"
+              options={deleteOptions}
+              value={memory.deletePolicy}
+              isDisabled={isDisabled}
+              onChange={(value) =>
+                startTransition(() => props.onChange({ deletePolicy: value as MemoryDeletePolicy }))
+              }
+            />
+          </SettingRow>
+          <MemoryModelPicker
+            anchorId="memory.dreamModel"
+            title={t`Dream model`}
+            description={<Trans>Model that merges and consolidates notes.</Trans>}
+            purpose="dream"
+            provider={memory.dreamProvider}
+            model={memory.dreamModel}
+            effort={memory.dreamEffort}
+            fast={memory.dreamFast}
+            agents={props.agents}
+            providers={props.providers}
+            isDisabled={isDisabled}
+            onChange={(agentKind, model, effort, fast) =>
+              startTransition(() =>
+                props.onChange({
+                  dreamProvider: agentKind,
+                  dreamModel: model,
+                  dreamEffort: effort,
+                  dreamFast: fast,
+                }),
+              )
+            }
+            onReset={() =>
+              startTransition(() =>
+                props.onChange({
+                  dreamProvider: "auto",
+                  dreamModel: "",
+                  dreamEffort: "",
+                  dreamFast: false,
+                }),
+              )
+            }
+          />
+          <SettingRow
+            anchorId="memory.dreamCadence"
+            title={t`Dream schedule`}
+            description={<Trans>How often to consolidate captured notes.</Trans>}
+            className={rowClass}
+          >
+            <Select
+              aria-label={t`Dream schedule`}
+              className="w-[240px] shrink-0"
+              options={dreamOptions}
+              value={memory.dreamCadence}
+              isDisabled={isDisabled}
+              onChange={(value) =>
+                startTransition(() => props.onChange({ dreamCadence: value as MemoryDreamCadence }))
+              }
+            />
+          </SettingRow>
+        </SettingsGroup>
+      </SettingsSection>
+    </div>
   );
 }

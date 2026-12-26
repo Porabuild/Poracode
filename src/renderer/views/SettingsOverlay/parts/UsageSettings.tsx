@@ -7,6 +7,7 @@ import { RefreshCw, Search, X } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { Button, Select, ToggleSwitch } from "@/renderer/components/common";
+import { CountBadge } from "@/renderer/components/common/CountBadge";
 import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { refreshAndMergeProviderUsage } from "@/renderer/components/providers/refreshProviderUsageSnapshot";
@@ -24,7 +25,13 @@ import { useUsageLoginStateStore } from "@/renderer/state/usageLoginStateStore";
 import { useUsageScopeStore } from "@/renderer/state/usageScopeStore";
 import { UsageDisplaySettings } from "./UsageDisplaySettings";
 import { HostUsageSettings } from "./HostUsageSettings";
-import { SettingRow, SettingsPage, SettingsScopeSection } from "./SettingsForm";
+import {
+  SettingRow,
+  SettingsGroup,
+  SettingsPage,
+  SettingsScopeSection,
+  SettingsSection,
+} from "./SettingsForm";
 import { UsageProviderRow } from "../../../components/providers/settings/UsageProviderRow";
 import { clampRefreshMinutes, MAX_REFRESH_MINUTES } from "./usageRefreshBounds";
 
@@ -177,7 +184,7 @@ function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: stri
   return (
     <SettingsPage
       title={t`Provider Usage`}
-      description={t`Track per-provider session, weekly, and monthly usage. Windows are reported by each provider; estimated cost is reconstructed from local logs.`}
+      description={t`Track provider quotas and estimated local cost.`}
       bodyClassName="space-y-6"
       actions={
         <Tooltip>
@@ -200,10 +207,7 @@ function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: stri
         </Tooltip>
       }
     >
-      <SettingsScopeSection
-        title={t`This device`}
-        description={t`Saved on this app and unaffected when you switch hosts.`}
-      >
+      <SettingsScopeSection title={t`This device`} description={t`Applies only to this device.`}>
         <UsageDisplaySettings />
       </SettingsScopeSection>
 
@@ -211,25 +215,17 @@ function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: stri
         divided
         title={t`Host`}
         {...(props.hostLabel ? { badge: props.hostLabel } : {})}
-        description={t`Stored on the selected host and shared across its sessions.`}
+        description={t`Shared across sessions on this host.`}
       >
         {props.selector}
 
-        <section className="space-y-2 pt-1">
-          <h3 className="text-xs font-semibold text-foreground/80">
-            <Trans>Refresh</Trans>
-          </h3>
-          <ContentSurface>
+        <SettingsSection title={t`Refresh`}>
+          <SettingsGroup>
             <SettingRow
               anchorId="usage.autoRefreshMinutes"
-              className="px-4 py-3"
               title={t`Default auto-refresh (minutes)`}
               description={
-                <Trans>
-                  The default background refresh cadence. Providers may use a slower default unless
-                  an interval is set below. Set to 0 to turn off (manual only). The minimum interval
-                  is 2 minutes.
-                </Trans>
+                <Trans>Background refresh interval in minutes (0 = manual, min 2).</Trans>
               }
             >
               <NumberField
@@ -259,27 +255,14 @@ function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: stri
                 </NumberField.Group>
               </NumberField>
             </SettingRow>
-          </ContentSurface>
-        </section>
+          </SettingsGroup>
+        </SettingsSection>
 
-        <section className="space-y-2 pt-1">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <h3 className="text-xs font-semibold text-foreground/80">
-                <Trans>Tracked providers</Trans>
-              </h3>
-              <span className="rounded-full bg-foreground/10 px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted">
-                {trackedProviders.length}
-              </span>
-            </div>
-            <p className="text-xs text-muted">
-              <Trans>
-                Turn tracking on or off per provider. Disabled providers are skipped by the
-                auto-refresh.
-              </Trans>
-            </p>
-          </div>
-
+        <SettingsSection
+          title={t`Tracked providers`}
+          badge={<CountBadge>{trackedProviders.length}</CountBadge>}
+          description={<Trans>Active providers included in auto-refresh.</Trans>}
+        >
           {trackedProviders.length === 0 ? (
             <ContentSurface className="px-4 py-4 text-xs text-muted">
               <Trans>
@@ -310,9 +293,7 @@ function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: stri
                       <Trans>Turn on tracking to monitor quotas and cost.</Trans>
                     </span>
                   </span>
-                  <span className="rounded-full bg-foreground/10 px-2 py-0.5 text-xs tabular-nums text-muted">
-                    {untrackedProviders.length}
-                  </span>
+                  <CountBadge>{untrackedProviders.length}</CountBadge>
                   <Disclosure.Indicator className="size-4 shrink-0 text-muted" />
                 </Disclosure.Trigger>
               </Disclosure.Heading>
@@ -389,7 +370,7 @@ function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: stri
               </Disclosure.Content>
             </Disclosure>
           ) : null}
-        </section>
+        </SettingsSection>
       </SettingsScopeSection>
     </SettingsPage>
   );

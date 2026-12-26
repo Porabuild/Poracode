@@ -5,6 +5,7 @@ import { Lock, Trash2 } from "lucide-react";
 import { Button, Input, ToggleSwitch } from "@/renderer/components/common";
 import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { LOCKED_SEARCH_EXCLUDE } from "@/shared/searchExclude";
+import { SettingRow, SettingsGroup, SettingsSection } from "./SettingsForm";
 
 interface SearchExcludeBodyProps {
   /** Effective `useIgnoreFiles` value for this scope. */
@@ -32,10 +33,6 @@ interface SearchExcludeBodyProps {
   /** Search anchors — set only by the global Settings view (see ./settingsSearchIndex). */
   useIgnoreFilesAnchorId?: string;
   excludePatternsAnchorId?: string;
-}
-
-function anchorProps(anchorId: string | undefined) {
-  return anchorId ? { id: anchorId, "data-settings-anchor": anchorId } : {};
 }
 
 interface Row {
@@ -77,44 +74,36 @@ export function SearchExcludeBody(props: SearchExcludeBodyProps) {
   }
 
   return (
-    <div className="space-y-6">
-      <div
-        {...anchorProps(useIgnoreFilesAnchorId)}
-        className={`flex items-center justify-between gap-4 ${useIgnoreFilesAnchorId ? "scroll-mt-4" : ""}`}
-      >
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-foreground">
-            <Trans>Use ignore files</Trans>
-          </p>
-          <p className="text-xs text-muted">{useIgnoreFilesNote}</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <ToggleSwitch
-            aria-label={t`Use ignore files`}
-            isSelected={useIgnoreFiles}
-            onChange={(selected) => {
-              startTransition(() => onUseIgnoreFilesChange(selected));
-            }}
-          />
-          {useIgnoreFilesResetAction}
-        </div>
-      </div>
+    <div className="space-y-5">
+      <SettingsGroup>
+        <SettingRow
+          {...(useIgnoreFilesAnchorId ? { anchorId: useIgnoreFilesAnchorId } : {})}
+          title={t`Use ignore files`}
+          description={useIgnoreFilesNote}
+        >
+          <div className="flex shrink-0 items-center gap-2">
+            <ToggleSwitch
+              aria-label={t`Use ignore files`}
+              isSelected={useIgnoreFiles}
+              onChange={(selected) => {
+                startTransition(() => onUseIgnoreFilesChange(selected));
+              }}
+            />
+            {useIgnoreFilesResetAction}
+          </div>
+        </SettingRow>
+      </SettingsGroup>
 
-      <div
-        {...anchorProps(excludePatternsAnchorId)}
-        className={`space-y-2 ${excludePatternsAnchorId ? "scroll-mt-4" : ""}`}
+      <SettingsSection
+        {...(excludePatternsAnchorId ? { anchorId: excludePatternsAnchorId } : {})}
+        title={t`Exclude patterns`}
+        description={<Trans>Globs hidden from @file search.</Trans>}
       >
-        <div>
-          <p className="text-sm font-medium text-foreground">
-            <Trans>Exclude patterns</Trans>
-          </p>
-          <p className="text-xs text-muted">
-            <Trans>Files matching these globs are hidden from the @file mention search.</Trans>
-          </p>
+        <div className="space-y-2.5">
+          <ExcludeList rows={rows} onRemove={remove} />
+          <AddPatternInput onAdd={add} />
         </div>
-        <ExcludeList rows={rows} onRemove={remove} />
-        <AddPatternInput onAdd={add} />
-      </div>
+      </SettingsSection>
     </div>
   );
 }

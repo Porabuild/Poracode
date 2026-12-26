@@ -107,6 +107,20 @@ describe("sharedSettingsStore", () => {
     expect(useSharedSettings.getState().themeMode).toBe("dark");
   });
 
+  it("ignores non-finite interfaceContrast values without persisting", () => {
+    useSharedSettings.setState({ interfaceContrast: 110 });
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      useSharedSettings.getState().setInterfaceContrast(Number.NaN);
+      useSharedSettings.getState().setInterfaceContrast(Number.POSITIVE_INFINITY);
+      expect(useSharedSettings.getState().interfaceContrast).toBe(110);
+      expect(writes).not.toHaveBeenCalled();
+    } finally {
+      writes.mockRestore();
+      useSharedSettings.setState({ interfaceContrast: 100 });
+    }
+  });
+
   it("upserts and deletes saved crews through shared settings persistence", () => {
     const crew = {
       id: "ship",

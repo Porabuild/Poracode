@@ -5,7 +5,7 @@ import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { PrAutomationSlider } from "@/renderer/components/git/PrAutomationSlider";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { Select } from "@/renderer/components/common";
-import { SettingRow, SettingsPage, SettingsScopeSection } from "./SettingsForm";
+import { SettingRow, SettingsGroup, SettingsPage, SettingsScopeSection } from "./SettingsForm";
 import { useScopedHostSettings, type SettingsHostTarget } from "./useScopedHostSettings";
 import {
   gitReviewModeOptions,
@@ -40,77 +40,67 @@ export function GitSettings(props: GitSettingsProps = {}) {
 
   return (
     <SettingsPage title={t`Git`} bodyClassName="space-y-6">
-      <SettingsScopeSection
-        title={t`This device`}
-        description={t`Saved on this app and unaffected when you switch hosts.`}
-      >
-        {!compactLayout && (
+      <SettingsScopeSection title={t`This device`} description={t`Applies only to this device.`}>
+        <SettingsGroup>
+          {!compactLayout && (
+            <SettingRow
+              anchorId="git.gitReviewMode"
+              title={t`Git review mode`}
+              description={<Trans>Open git review as a right-side panel or a full page.</Trans>}
+            >
+              <Select
+                aria-label={t`Git review mode`}
+                className="w-[180px] shrink-0"
+                options={gitReviewOptions}
+                value={gitReviewMode}
+                onChange={(value) => {
+                  startTransition(() => {
+                    setGitReviewMode(value as GitReviewMode);
+                  });
+                }}
+              />
+            </SettingRow>
+          )}
+
           <SettingRow
-            anchorId="git.gitReviewMode"
-            title={t`Git review mode`}
-            description={<Trans>Open git review as a right-side panel or a full page.</Trans>}
+            anchorId="git.defaultCreatePrAction"
+            title={t`Default Create PR action`}
+            description={
+              <Trans>Open the PR dialog or auto-generate and create in one click.</Trans>
+            }
           >
             <Select
-              aria-label={t`Git review mode`}
-              className="w-[160px] shrink-0"
-              options={gitReviewOptions}
-              value={gitReviewMode}
+              aria-label={t`Create PR action`}
+              className="w-[180px] shrink-0"
+              options={prCreateOptions}
+              value={prCreateMode}
               onChange={(value) => {
                 startTransition(() => {
-                  setGitReviewMode(value as GitReviewMode);
+                  setPrCreateMode(value as PrCreateMode);
                 });
               }}
             />
           </SettingRow>
-        )}
-
-        <SettingRow
-          anchorId="git.defaultCreatePrAction"
-          title={t`Default Create PR action`}
-          description={
-            <Trans>
-              What the Create PR button does by default: open a dialog to edit the title and
-              description first, or auto-generate them and create the PR in one click. You can also
-              switch this from the button's menu.
-            </Trans>
-          }
-        >
-          <Select
-            aria-label={t`Create PR action`}
-            className="w-[160px] shrink-0"
-            options={prCreateOptions}
-            value={prCreateMode}
-            onChange={(value) => {
-              startTransition(() => {
-                setPrCreateMode(value as PrCreateMode);
-              });
-            }}
-          />
-        </SettingRow>
+        </SettingsGroup>
       </SettingsScopeSection>
 
       <SettingsScopeSection
         divided
         title={t`Host`}
         {...(props.hostLabel ? { badge: props.hostLabel } : {})}
-        description={t`Stored on the selected host and shared across its sessions.`}
+        description={t`Shared across sessions on this host.`}
       >
         {host.remote && !host.settings ? (
           <p role="status" className="text-xs text-muted">
             <Trans>Settings unavailable</Trans>
           </p>
         ) : (
-          <>
+          <SettingsGroup>
             {automation !== undefined ? (
               <SettingRow
                 anchorId="git.defaultPrAutomation"
                 title={t`Default PR automation`}
-                description={
-                  <Trans>
-                    Choose what Poracode does for new pull requests: nothing, fix merge blockers, or
-                    fix and merge.
-                  </Trans>
-                }
+                description={<Trans>Default automation for new pull requests.</Trans>}
               >
                 <PrAutomationSlider
                   ariaLabel={t`Default PR automation`}
@@ -130,13 +120,11 @@ export function GitSettings(props: GitSettingsProps = {}) {
               <SettingRow
                 anchorId="git.mergeMethod"
                 title={t`Merge method`}
-                description={
-                  <Trans>Choose how Poracode performs manual merges and automatic PR merges.</Trans>
-                }
+                description={<Trans>Method used for manual and automatic PR merges.</Trans>}
               >
                 <Select
                   aria-label={t`Merge method`}
-                  className="w-[160px] shrink-0"
+                  className="w-[180px] shrink-0"
                   options={mergeMethodOptions}
                   value={merge}
                   onChange={(value) => {
@@ -148,7 +136,7 @@ export function GitSettings(props: GitSettingsProps = {}) {
                 />
               </SettingRow>
             ) : null}
-          </>
+          </SettingsGroup>
         )}
       </SettingsScopeSection>
     </SettingsPage>

@@ -21,7 +21,7 @@ import { remoteOwner } from "@/renderer/state/remoteProjection";
 import { isRemoteSession } from "@/renderer/bridge";
 import { isHomeProject } from "@/shared/homeScope";
 import { Button } from "@/renderer/components/common/Button";
-import { SettingRow, SettingsPage } from "./SettingsForm";
+import { SettingRow, SettingsGroup, SettingsPage } from "./SettingsForm";
 import { CrossagentRoutingSection } from "./CrossagentRoutingSection";
 
 export function McpServersSettings(props: { connectionKey?: string; local?: boolean }) {
@@ -36,7 +36,7 @@ export function McpServersSettings(props: { connectionKey?: string; local?: bool
   return (
     <SettingsPage
       title={t`MCP Servers`}
-      description={t`Manage the MCP server configurations Poracode adds when starting supported agents. Workspace servers can be configured in each project's settings.`}
+      description={t`Global MCP servers added to supported agents.`}
       bodyClassName="space-y-5"
     >
       {connectionKey ? (
@@ -67,19 +67,21 @@ function ProjectMcpPicker(props: {
 }) {
   const { t } = useLingui();
   return (
-    <SettingRow
-      anchorId="mcpServers.projects"
-      title={t`Project MCP servers`}
-      description={t`Servers in a project's settings apply only to that project and override global servers with the same name. To move a global server, edit it and change its scope.`}
-    >
-      <McpProjectSettingsPicker
-        projects={props.projects}
-        onOpen={(projectId) => {
-          usePanelStore.getState().closeSettings();
-          openProjectSettings(projectId, "mcp");
-        }}
-      />
-    </SettingRow>
+    <SettingsGroup>
+      <SettingRow
+        anchorId="mcpServers.projects"
+        title={t`Project MCP servers`}
+        description={t`Open per-project MCP overrides.`}
+      >
+        <McpProjectSettingsPicker
+          projects={props.projects}
+          onOpen={(projectId) => {
+            usePanelStore.getState().closeSettings();
+            openProjectSettings(projectId, "mcp");
+          }}
+        />
+      </SettingRow>
+    </SettingsGroup>
   );
 }
 

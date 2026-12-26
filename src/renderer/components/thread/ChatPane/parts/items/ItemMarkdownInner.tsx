@@ -1,5 +1,6 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useLingui } from "@lingui/react/macro";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import type { ProjectLocation } from "@/shared/contracts";
 import {
   Children,
@@ -563,15 +564,17 @@ function isSameCodeFence(chosen: string, text: string): boolean {
 function MdCodeBlockFrame({ text, children }: { text: string; children?: ReactNode }) {
   const { t } = useLingui();
   const wrapState = useMarkdownCodeFenceWrap();
-  const [wrapped, setWrapped] = useState(false);
+  const defaultWrap = useSharedSettings((state) => state.codeWordWrap);
+  const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
+  const wrapped = wrapOverride ?? defaultWrap;
   const viewportRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const restoredRef = useRef(false);
   // Only a body that actually scrolls is a focusable region; short unwrapped
   // fences stay out of the tab order and the landmark list.
   const scrollable = useHorizontalOverflow(viewportRef, !wrapped && text.length > 0);
-  // A regrouped block remounts its fences. Restore each choice before paint by
-  // matching the fence's rendered ordinal; the default all-unwrapped case
+  // A regrouped block remounts its fences. Restore each explicit override
+  // before paint by matching the fence's rendered ordinal; the default case
   // skips the lookup entirely.
   useLayoutEffect(() => {
     if (restoredRef.current || !wrapState || wrapState.wrapped.size === 0 || text.length === 0)
@@ -580,20 +583,24 @@ function MdCodeBlockFrame({ text, children }: { text: string; children?: ReactNo
     if (ordinal === null) return;
     restoredRef.current = true;
     const chosen = wrapState.wrapped.get(ordinal);
-    if (chosen !== undefined && isSameCodeFence(chosen, text)) setWrapped(true);
+    if (chosen !== undefined && isSameCodeFence(chosen.text, text)) setWrapOverride(chosen.wrapped);
   }, [wrapState, text]);
   if (text.length === 0) return <>{children}</>;
   const toggleWrapped = () => {
     const nextWrapped = !wrapped;
+    const nextOverride = nextWrapped === defaultWrap ? null : nextWrapped;
     if (wrapState) {
       const ordinal = wrapState.ordinalFor(surfaceRef.current);
       if (ordinal !== null) {
-        if (nextWrapped) wrapState.wrapped.set(ordinal, text);
-        else wrapState.wrapped.delete(ordinal);
+        if (nextOverride !== null) {
+          wrapState.wrapped.set(ordinal, { text, wrapped: nextOverride });
+        } else {
+          wrapState.wrapped.delete(ordinal);
+        }
       }
     }
     if (nextWrapped && viewportRef.current) viewportRef.current.scrollLeft = 0;
-    setWrapped(nextWrapped);
+    setWrapOverride(nextOverride);
   };
   return (
     <ContentSurface

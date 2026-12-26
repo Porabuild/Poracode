@@ -11,18 +11,15 @@ import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { isRemoteSession, isWindows, readBridge } from "@/renderer/bridge";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Input,
-  Select,
-  ToggleSwitch,
-} from "@/renderer/components/common";
+import { Input, Select, ToggleSwitch } from "@/renderer/components/common";
 import { TerminalFontSetting } from "./TerminalFontSetting";
-import { SettingRow, SettingsPage, SettingsScopeSection } from "./SettingsForm";
+import {
+  SettingRow,
+  SettingsGroup,
+  SettingsPage,
+  SettingsScopeSection,
+  SettingsSection,
+} from "./SettingsForm";
 import { useScopedHostSettings, type SettingsHostTarget } from "./useScopedHostSettings";
 import {
   cliPickerTargetOptions,
@@ -166,164 +163,161 @@ export function TerminalSettings(props: TerminalSettingsProps = {}) {
   );
 
   const clientControls = (
-    <>
-      {!compactLayout && (
-        <SettingRow
-          anchorId="terminal.terminalPosition"
-          title={t`Terminal position`}
-          description={<Trans>Where the terminal panel appears.</Trans>}
-        >
-          <Select
-            aria-label={t`Terminal position`}
-            className="w-[160px] shrink-0"
-            options={terminalPositionOpts}
-            value={terminalPosition}
-            onChange={(value) => {
-              startTransition(() => {
-                setTerminalPosition(value as TerminalPosition);
-              });
-            }}
-          />
-        </SettingRow>
-      )}
+    <div className="space-y-4">
+      <SettingsSection title={t`Panel & behavior`}>
+        <SettingsGroup>
+          {!compactLayout && (
+            <SettingRow
+              anchorId="terminal.terminalPosition"
+              title={t`Terminal position`}
+              description={<Trans>Where the terminal panel appears.</Trans>}
+            >
+              <Select
+                aria-label={t`Terminal position`}
+                className="w-[180px] shrink-0"
+                options={terminalPositionOpts}
+                value={terminalPosition}
+                onChange={(value) => {
+                  startTransition(() => {
+                    setTerminalPosition(value as TerminalPosition);
+                  });
+                }}
+              />
+            </SettingRow>
+          )}
 
-      {!compactLayout && (
-        <SettingRow
-          anchorId="terminal.autoShowTerminalPanel"
-          title={t`Auto-show terminal panel`}
-          description={
-            <Trans>
-              Automatically show the terminal panel when running commands or creating worktrees.
-            </Trans>
-          }
-        >
-          <ToggleSwitch
-            aria-label={t`Auto-show terminal panel`}
-            isSelected={autoShowTerminalPanel}
-            onChange={(selected) => {
-              startTransition(() => {
-                setAutoShowTerminalPanel(selected);
-              });
-            }}
-          />
-        </SettingRow>
-      )}
+          {!compactLayout && (
+            <SettingRow
+              anchorId="terminal.autoShowTerminalPanel"
+              title={t`Auto-show terminal panel`}
+              description={
+                <Trans>Open the terminal panel when running commands or creating worktrees.</Trans>
+              }
+            >
+              <ToggleSwitch
+                aria-label={t`Auto-show terminal panel`}
+                isSelected={autoShowTerminalPanel}
+                onChange={(selected) => {
+                  startTransition(() => {
+                    setAutoShowTerminalPanel(selected);
+                  });
+                }}
+              />
+            </SettingRow>
+          )}
 
-      <SettingRow
-        anchorId="terminal.collapseTerminalComposer"
-        title={t`Collapse terminal composer`}
-        description={
-          <Trans>
-            Start the composer collapsed in terminal-native threads. A collapsed composer routes
-            browser element picks straight to the terminal.
-          </Trans>
-        }
-      >
-        <ToggleSwitch
-          aria-label={t`Collapse terminal composer`}
-          isSelected={collapseTerminalComposer}
-          onChange={(selected) => {
-            startTransition(() => {
-              setCollapseTerminalComposer(selected);
-            });
-          }}
-        />
-      </SettingRow>
+          <SettingRow
+            anchorId="terminal.collapseTerminalComposer"
+            title={t`Collapse terminal composer`}
+            description={
+              <Trans>
+                Start collapsed in terminal threads and route browser picks directly to the
+                terminal.
+              </Trans>
+            }
+          >
+            <ToggleSwitch
+              aria-label={t`Collapse terminal composer`}
+              isSelected={collapseTerminalComposer}
+              onChange={(selected) => {
+                startTransition(() => {
+                  setCollapseTerminalComposer(selected);
+                });
+              }}
+            />
+          </SettingRow>
 
-      <SettingRow
-        anchorId="terminal.cliPickerTarget"
-        title={t`Browser pick target (CLI threads)`}
-        description={
-          <Trans>
-            Where picked page elements and canvas prompts go in terminal-native threads. A collapsed
-            composer always routes to the terminal.
-          </Trans>
-        }
-      >
-        <Select
-          aria-label={t`Browser pick target for CLI threads`}
-          className="w-[160px] shrink-0"
-          options={cliPickerTargetOpts}
-          value={cliPickerTarget}
-          onChange={(value) => {
-            startTransition(() => {
-              setCliPickerTarget(value as CliPickerTarget);
-            });
-          }}
-        />
-      </SettingRow>
+          <SettingRow
+            anchorId="terminal.cliPickerTarget"
+            title={t`Browser pick target (CLI threads)`}
+            description={
+              <Trans>Destination for browser picks when the CLI composer is expanded.</Trans>
+            }
+          >
+            <Select
+              aria-label={t`Browser pick target for CLI threads`}
+              className="w-[180px] shrink-0"
+              options={cliPickerTargetOpts}
+              value={cliPickerTarget}
+              onChange={(value) => {
+                startTransition(() => {
+                  setCliPickerTarget(value as CliPickerTarget);
+                });
+              }}
+            />
+          </SettingRow>
+        </SettingsGroup>
+      </SettingsSection>
 
-      <TerminalFontSetting />
+      <SettingsSection title={t`Display`}>
+        <SettingsGroup>
+          <TerminalFontSetting />
 
-      <SettingRow
-        anchorId="terminal.agentTerminalFontSize"
-        title={t`Agent terminal font size`}
-        description={
-          <Trans>Base font size for agent terminals. Auto-shrinks in narrow or short panes.</Trans>
-        }
-      >
-        <Select
-          aria-label={t`Agent terminal font size`}
-          className="w-[160px] shrink-0"
-          options={fontSizeOptions}
-          value={String(agentTerminalFontSize)}
-          onChange={(value) => {
-            startTransition(() => {
-              setAgentTerminalFontSize(Number.parseInt(value, 10) || 12);
-            });
-          }}
-        />
-      </SettingRow>
+          <SettingRow
+            anchorId="terminal.agentTerminalFontSize"
+            title={t`Agent terminal font size`}
+            description={<Trans>Base font size for agent terminals.</Trans>}
+          >
+            <Select
+              aria-label={t`Agent terminal font size`}
+              className="w-[180px] shrink-0"
+              options={fontSizeOptions}
+              value={String(agentTerminalFontSize)}
+              onChange={(value) => {
+                startTransition(() => {
+                  setAgentTerminalFontSize(Number.parseInt(value, 10) || 12);
+                });
+              }}
+            />
+          </SettingRow>
 
-      <SettingRow
-        anchorId="terminal.terminalPanelFontSize"
-        title={t`Terminal panel font size`}
-        description={
-          <Trans>
-            Base font size for the terminal panel. Auto-shrinks in narrow or short panes.
-          </Trans>
-        }
-      >
-        <Select
-          aria-label={t`Terminal panel font size`}
-          className="w-[160px] shrink-0"
-          options={fontSizeOptions}
-          value={String(terminalPanelFontSize)}
-          onChange={(value) => {
-            startTransition(() => {
-              setTerminalPanelFontSize(Number.parseInt(value, 10) || 11);
-            });
-          }}
-        />
-      </SettingRow>
+          <SettingRow
+            anchorId="terminal.terminalPanelFontSize"
+            title={t`Terminal panel font size`}
+            description={<Trans>Base font size for the terminal panel.</Trans>}
+          >
+            <Select
+              aria-label={t`Terminal panel font size`}
+              className="w-[180px] shrink-0"
+              options={fontSizeOptions}
+              value={String(terminalPanelFontSize)}
+              onChange={(value) => {
+                startTransition(() => {
+                  setTerminalPanelFontSize(Number.parseInt(value, 10) || 11);
+                });
+              }}
+            />
+          </SettingRow>
 
-      <SettingRow
-        anchorId="terminal.scrollSpeed"
-        title={t`Terminal scroll speed`}
-        description={<Trans>Scroll speed multiplier for the terminal scrollback buffer.</Trans>}
-      >
-        <Select
-          aria-label={t`Terminal scroll speed`}
-          className="w-[160px] shrink-0"
-          options={scrollSpeedOptions}
-          value={String(scrollSpeed)}
-          onChange={(value) => {
-            startTransition(() => {
-              setScrollSpeed(Number.parseInt(value, 10) || 2);
-            });
-          }}
-        />
-      </SettingRow>
-    </>
+          <SettingRow
+            anchorId="terminal.scrollSpeed"
+            title={t`Terminal scroll speed`}
+            description={<Trans>Scrollback wheel speed multiplier.</Trans>}
+          >
+            <Select
+              aria-label={t`Terminal scroll speed`}
+              className="w-[180px] shrink-0"
+              options={scrollSpeedOptions}
+              value={String(scrollSpeed)}
+              onChange={(value) => {
+                startTransition(() => {
+                  setScrollSpeed(Number.parseInt(value, 10) || 2);
+                });
+              }}
+            />
+          </SettingRow>
+        </SettingsGroup>
+      </SettingsSection>
+    </div>
   );
 
   return (
-    <SettingsPage title={t`Terminal`} bodyClassName={isWindowsHost ? "space-y-6" : "space-y-4"}>
+    <SettingsPage title={t`Terminal`} bodyClassName={isWindowsHost ? "space-y-6" : "space-y-5"}>
       {isWindowsHost ? (
         <>
           <SettingsScopeSection
             title={t`This device`}
-            description={t`Saved on this app and unaffected when you switch hosts.`}
+            description={t`Applies only to this device.`}
           >
             {clientControls}
           </SettingsScopeSection>
@@ -332,36 +326,23 @@ export function TerminalSettings(props: TerminalSettingsProps = {}) {
             divided
             title={t`Host`}
             {...(props.hostLabel ? { badge: props.hostLabel } : {})}
-            description={t`Stored on the selected host and shared across its sessions.`}
+            description={t`Shared across sessions on this host.`}
           >
             {host.remote && !host.settings ? (
               <p role="status" className="text-xs text-muted">
                 <Trans>Settings unavailable</Trans>
               </p>
             ) : hasWindowsShellSettings ? (
-              <Card
-                variant="transparent"
-                className="items-stretch gap-4 rounded-none border-y border-[var(--hairline)] px-0 py-4"
-              >
-                <CardHeader className="gap-1 px-0">
-                  <CardTitle className="text-[11px] font-semibold uppercase tracking-wide text-muted">
-                    {t`Windows shells`}
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    <Trans>
-                      Choose shells for the Terminal panel and Poracode's internal commands.
-                    </Trans>
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4 p-0">
+              <SettingsSection title={t`Windows shells`}>
+                <SettingsGroup>
                   <SettingRow
                     anchorId="terminal.windowsShell"
                     title={t`Terminal panel shell`}
-                    description={<Trans>Used for new interactive Terminal-panel sessions.</Trans>}
+                    description={<Trans>Shell for interactive terminal sessions.</Trans>}
                   >
                     <Select
                       aria-label={t`Terminal panel shell`}
-                      className="w-[320px] shrink-0"
+                      className="w-[280px] shrink-0"
                       isDisabled={!shellsReady || terminalShellControl.options.length === 0}
                       options={terminalShellControl.options}
                       value={terminalShellControl.value}
@@ -375,15 +356,11 @@ export function TerminalSettings(props: TerminalSettingsProps = {}) {
                   <SettingRow
                     anchorId="terminal.windowsInternalShell"
                     title={t`Internal commands and agents`}
-                    description={
-                      <Trans>
-                        Used for agents, authentication, installs, and Poracode's internal commands.
-                      </Trans>
-                    }
+                    description={<Trans>Shell for agents, installs, and internal commands.</Trans>}
                   >
                     <Select
                       aria-label={t`Internal commands and agents`}
-                      className="w-[320px] shrink-0"
+                      className="w-[280px] shrink-0"
                       isDisabled={!shellsReady || internalShellControl.options.length === 0}
                       options={internalShellControl.options}
                       value={internalShellControl.value}
@@ -397,16 +374,11 @@ export function TerminalSettings(props: TerminalSettingsProps = {}) {
                   <SettingRow
                     anchorId="terminal.windowsShellArguments"
                     title={t`Terminal shell arguments`}
-                    description={
-                      <Trans>
-                        Additional arguments passed to each new Terminal-panel shell. Quote values
-                        containing spaces.
-                      </Trans>
-                    }
+                    description={<Trans>Extra flags passed to new terminal shells.</Trans>}
                   >
                     <Input
                       aria-label={t`Terminal shell arguments`}
-                      className="w-[320px] shrink-0 font-mono text-xs"
+                      className="w-[280px] shrink-0 font-mono text-xs"
                       placeholder={t`e.g. -NoProfile`}
                       value={activeShellArguments}
                       onChange={(event) => {
@@ -416,8 +388,8 @@ export function TerminalSettings(props: TerminalSettingsProps = {}) {
                       }}
                     />
                   </SettingRow>
-                </CardContent>
-              </Card>
+                </SettingsGroup>
+              </SettingsSection>
             ) : (
               <p role="status" className="text-xs text-muted">
                 <Trans>Update this host to configure Windows shells remotely.</Trans>

@@ -6,6 +6,7 @@ import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetSt
 import { Button, PixelLoader } from "@/renderer/components/common";
 import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { InlineAlert } from "@/renderer/components/common/InlineAlert";
+import { SETTINGS_PAGE_MAX_WIDTH_CLASS } from "./SettingsForm";
 import { PluginDetail } from "@/renderer/components/plugins/PluginDetail";
 import { PluginMarketplace } from "@/renderer/components/plugins/PluginMarketplace";
 import { PluginCatalogDetail } from "@/renderer/components/plugins/PluginCatalogDetail";
@@ -166,7 +167,7 @@ function RemotePluginsSettings(props: { connectionKey: string; hostPlatform?: No
     return (
       <InlineAlert
         tone="danger"
-        className="mx-auto my-6 max-w-[880px] text-sm"
+        className={`mx-auto my-6 ${SETTINGS_PAGE_MAX_WIDTH_CLASS} text-sm`}
         action={
           <Button
             size="sm"
@@ -446,7 +447,7 @@ function PluginsBody(props: {
       {props.loadError ? (
         <InlineAlert
           tone="danger"
-          className="mx-auto mb-4 max-w-[880px] text-sm"
+          className={`mx-auto mb-4 ${SETTINGS_PAGE_MAX_WIDTH_CLASS} text-sm`}
           action={
             <Button size="sm" variant="tertiary" onPress={props.onRetry}>
               <Trans>Retry</Trans>

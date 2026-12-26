@@ -193,6 +193,19 @@ export type BrowserLinkPresentationMode = z.infer<typeof browserLinkPresentation
 export const followUpBehaviorSchema = z.enum(["steer", "queue"]);
 export type FollowUpBehavior = z.infer<typeof followUpBehaviorSchema>;
 
+export const chatWidthSchema = z.enum(["standard", "wide", "full"]);
+export type ChatWidth = z.infer<typeof chatWidthSchema>;
+
+export const uiDensitySchema = z.enum(["compact", "comfortable", "spacious"]);
+export type UiDensity = z.infer<typeof uiDensitySchema>;
+
+export const fontFamilySettingSchema = z
+  .string()
+  .max(256)
+  // eslint-disable-next-line no-control-regex -- persisted family names must exclude Unicode control characters (C0, DEL, C1)
+  .regex(/^[^\u0000-\u001f\u007f-\u009f]*$/)
+  .default("");
+
 const browserSettingsSchema = z.object({
   /**
    * Gate for the MCP `eval` tool. When false (default) the tool
@@ -736,18 +749,43 @@ export const sharedSettingsSchema = z.object({
   /** Terminal scrollback scroll speed multiplier. */
   scrollSpeed: z.number().int().min(1).max(10),
   /** Device-local installed family for every xterm surface. Empty uses the bundled fallback stack. */
-  terminalFontFamily: z
-    .string()
-    .max(256)
-    // eslint-disable-next-line no-control-regex -- persisted family names must exclude control characters
-    .regex(/^[^\u0000-\u001f\u007f]*$/)
-    .default(""),
+  terminalFontFamily: fontFamilySettingSchema,
   /** Base font size for agent terminals. Auto-shrinks in narrow/short panes. */
   agentTerminalFontSize: z.number().int().min(8).max(20),
   /** Base font size for agent thread chat (GUI / ACP markdown surface), in px. */
   guiChatFontSize: z.number().int().min(8).max(20),
   /** Base font size for the dev terminal panel. Auto-shrinks in narrow/short panes. */
   terminalPanelFontSize: z.number().int().min(8).max(20),
+  /**
+   * Maximum width of the chat transcript and composer column. Device-local;
+   * additive with no SETTINGS_DOCUMENT_VERSION bump.
+   */
+  chatWidth: chatWidthSchema,
+  /**
+   * Spacing density for the desktop interface (sidebar, settings, chat).
+   * Device-local; additive with no SETTINGS_DOCUMENT_VERSION bump.
+   */
+  uiDensity: uiDensitySchema,
+  /**
+   * Percentage multiplier for hairline border contrast (80–140, 100 = theme default).
+   * Device-local; additive with no SETTINGS_DOCUMENT_VERSION bump.
+   */
+  interfaceContrast: z.number().int().min(80).max(140),
+  /**
+   * Custom UI font family (`""` = bundled Geist, `"system"` = native system UI font,
+   * or an installed family name). Device-local; additive with no version bump.
+   */
+  uiFontFamily: fontFamilySettingSchema,
+  /**
+   * Custom monospace font family for code blocks, inline code, and diffs (`""` = Geist Mono).
+   * Device-local; additive with no version bump.
+   */
+  codeFontFamily: fontFamilySettingSchema,
+  /**
+   * Wrap long lines in chat code blocks and file diffs by default.
+   * Device-local; additive with no version bump.
+   */
+  codeWordWrap: z.boolean(),
   /**
    * Conditions under which the desktop host prevents system sleep (the display
    * may still turn off). Any matching condition applies; empty means never.
@@ -1151,6 +1189,12 @@ export const defaultSharedSettings: SharedSettings = {
   agentTerminalFontSize: 12,
   guiChatFontSize: 13,
   terminalPanelFontSize: 12,
+  chatWidth: "standard",
+  uiDensity: "comfortable",
+  interfaceContrast: 100,
+  uiFontFamily: "",
+  codeFontFamily: "",
+  codeWordWrap: false,
   // Matches the legacy "while-remote-access" default.
   preventSleepWhen: ["working", "remote-access"],
   // Never by default so the display can still turn off (see #922).

@@ -30,10 +30,7 @@ describe("ResourceAdmissionSettings", () => {
     expect(screen.getByText("Max active agent sessions")).toBeInTheDocument();
     expect(screen.getByText("Max active terminal shells")).toBeInTheDocument();
     expect(screen.getByText("Max active generation helpers")).toBeInTheDocument();
-    expect(
-      screen.getAllByText(/Counts logical execution slots, not OS processes or memory/u),
-    ).toHaveLength(3);
-    expect(screen.getAllByText(/0 means unlimited\./u)).toHaveLength(3);
+    expect(screen.getAllByText(/0 = unlimited/u)).toHaveLength(3);
 
     const agentInput = screen.getByLabelText(
       "Max active agent sessions, 0 for unlimited",

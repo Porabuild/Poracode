@@ -4,9 +4,10 @@ import { msg } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { I18n } from "@lingui/core";
 import { Button, Select, ToggleSwitch } from "@/renderer/components/common";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import type { AudioTranscriptionModel } from "@/shared/settings";
-import { SettingsPage, SettingRow } from "./SettingsForm";
+import { SettingRow, SettingsGroup, SettingsPage, SettingsSection } from "./SettingsForm";
 import { useLocalizedOptions } from "./settingsOptions";
 import { HexVoiceSettings } from "./HexVoiceSettings";
 import { VoiceInputButton } from "@/renderer/components/composer/VoiceInputButton";
@@ -125,145 +126,137 @@ export function AudioSettings() {
   }, [i18n]);
 
   return (
-    <SettingsPage
-      title={t`Audio`}
-      description={t`Choose how you record and where your speech is transcribed.`}
-      bodyClassName="audio-settings space-y-6"
-    >
+    <SettingsPage title={t`Audio`} bodyClassName="audio-settings space-y-5">
       {window.isSecureContext === false ? (
-        <p role="alert" className="text-sm text-danger">
+        <InlineAlert tone="danger">
           <Trans>
             Microphone access requires HTTPS or localhost. Open Poracode over a secure connection.
           </Trans>
-        </p>
+        </InlineAlert>
       ) : null}
-      <AudioGroup title={t`Microphone`} description={t`Capture audio from this device.`}>
-        <SettingRow
-          anchorId="audio.showVoiceInputButton"
-          className="settings-row--switch"
-          title={t`Show voice input button`}
-          description={<Trans>Show the microphone button in the composer.</Trans>}
-        >
-          <ToggleSwitch
-            aria-label={t`Show voice input button`}
-            isSelected={showVoiceInputButton}
-            onChange={(selected) => {
-              startTransition(() => {
-                setAudioSetting("showVoiceInputButton", selected);
-              });
-            }}
-          />
-        </SettingRow>
-        <SettingRow
-          anchorId="audio.microphoneDevice"
-          title={t`Microphone`}
-          description={<Trans>Device used by the composer voice input button.</Trans>}
-        >
-          <Select
-            aria-label={t`Microphone`}
-            className="w-[280px] shrink-0"
-            options={microphoneOptions}
-            value={microphoneDeviceId || SYSTEM_MICROPHONE_ID}
-            onChange={(value) => {
-              startTransition(() => {
-                setAudioSetting("microphoneDeviceId", value === SYSTEM_MICROPHONE_ID ? "" : value);
-              });
-            }}
-          />
-        </SettingRow>
-        <SettingRow
-          anchorId="audio.testMicrophone"
-          title={t`Test microphone`}
-          description={<Trans>Check the live input level from the selected device.</Trans>}
-        >
-          <MicrophoneTestBar key={microphoneDeviceId} microphoneDeviceId={microphoneDeviceId} />
-        </SettingRow>
-      </AudioGroup>
-      <AudioGroup
-        title={t`Transcription`}
-        description={t`Keep the same microphone button. Choose the engine behind it.`}
-      >
-        <SettingRow
-          anchorId="audio.voiceInputLanguage"
-          title={t`Voice input language`}
-          description={
-            <Trans>
-              Language the speech model should expect when transcribing composer dictation.
-            </Trans>
-          }
-        >
-          <Select
-            aria-label={t`Voice input language`}
-            className="w-[280px] shrink-0"
-            options={languageOptions}
-            value={transcriptionLanguage}
-            onChange={(value) => {
-              startTransition(() => {
-                setAudioSetting("transcriptionLanguage", value);
-              });
-            }}
-          />
-        </SettingRow>
-        <SettingRow
-          anchorId="audio.transcriptionBackend"
-          title={t`Transcription engine`}
-          description={
-            <Trans>
-              Built-in runs on this device. Hex uses a native engine on the connected host.
-            </Trans>
-          }
-        >
-          <Select
-            aria-label={t`Voice input backend`}
-            className="w-[280px] shrink-0"
-            options={backendOpts}
-            value={transcriptionBackend}
-            onChange={(value) => {
-              if (value === "transformers" || value === "hex") {
-                startTransition(() => setAudioSetting("transcriptionBackend", value));
-              }
-            }}
-          />
-        </SettingRow>
-        {transcriptionBackend === "hex" && <HexVoiceSettings language={transcriptionLanguage} />}
-        {transcriptionBackend === "transformers" && (
-          <>
-            <SettingRow
-              anchorId="audio.voiceInputModel"
-              title={t`Voice input model`}
-              description={<Trans>Fastest uses Whisper tiny; Better uses Whisper base.</Trans>}
-            >
-              <Select
-                aria-label={t`Voice input model`}
-                className="w-[280px] shrink-0"
-                options={modelOpts}
-                value={transcriptionModel}
-                onChange={(value) => {
-                  startTransition(() => {
-                    setAudioSetting("transcriptionModel", value as AudioTranscriptionModel);
-                  });
-                }}
-              />
-            </SettingRow>
-            <SettingRow
-              anchorId="audio.useWebGpu"
-              className="settings-row--switch"
-              title={t`Use WebGPU acceleration`}
-              description={<Trans>Run local transcription on the GPU when available.</Trans>}
-            >
-              <ToggleSwitch
-                aria-label={t`Use WebGPU acceleration`}
-                isSelected={useWebGpu}
-                onChange={(selected) => {
-                  startTransition(() => {
-                    setAudioSetting("useWebGpu", selected);
-                  });
-                }}
-              />
-            </SettingRow>
-          </>
-        )}
-      </AudioGroup>
+      <SettingsSection title={t`Microphone`}>
+        <SettingsGroup>
+          <SettingRow
+            anchorId="audio.showVoiceInputButton"
+            className="settings-row--switch"
+            title={t`Show voice input button`}
+            description={<Trans>Show the microphone button in the composer.</Trans>}
+          >
+            <ToggleSwitch
+              aria-label={t`Show voice input button`}
+              isSelected={showVoiceInputButton}
+              onChange={(selected) => {
+                startTransition(() => {
+                  setAudioSetting("showVoiceInputButton", selected);
+                });
+              }}
+            />
+          </SettingRow>
+          <SettingRow
+            anchorId="audio.microphoneDevice"
+            title={t`Microphone`}
+            description={<Trans>Input device for voice dictation.</Trans>}
+          >
+            <Select
+              aria-label={t`Microphone`}
+              className="w-[240px] shrink-0"
+              options={microphoneOptions}
+              value={microphoneDeviceId || SYSTEM_MICROPHONE_ID}
+              onChange={(value) => {
+                startTransition(() => {
+                  setAudioSetting(
+                    "microphoneDeviceId",
+                    value === SYSTEM_MICROPHONE_ID ? "" : value,
+                  );
+                });
+              }}
+            />
+          </SettingRow>
+          <SettingRow
+            anchorId="audio.testMicrophone"
+            title={t`Test microphone`}
+            description={<Trans>Check the live input level from the selected device.</Trans>}
+          >
+            <MicrophoneTestBar key={microphoneDeviceId} microphoneDeviceId={microphoneDeviceId} />
+          </SettingRow>
+        </SettingsGroup>
+      </SettingsSection>
+      <SettingsSection title={t`Transcription`}>
+        <SettingsGroup>
+          <SettingRow
+            anchorId="audio.voiceInputLanguage"
+            title={t`Voice input language`}
+            description={<Trans>Expected language for voice dictation.</Trans>}
+          >
+            <Select
+              aria-label={t`Voice input language`}
+              className="w-[240px] shrink-0"
+              options={languageOptions}
+              value={transcriptionLanguage}
+              onChange={(value) => {
+                startTransition(() => {
+                  setAudioSetting("transcriptionLanguage", value);
+                });
+              }}
+            />
+          </SettingRow>
+          <SettingRow
+            anchorId="audio.transcriptionBackend"
+            title={t`Transcription engine`}
+            description={<Trans>Built-in runs locally; Hex runs on the connected host.</Trans>}
+          >
+            <Select
+              aria-label={t`Voice input backend`}
+              className="w-[240px] shrink-0"
+              options={backendOpts}
+              value={transcriptionBackend}
+              onChange={(value) => {
+                if (value === "transformers" || value === "hex") {
+                  startTransition(() => setAudioSetting("transcriptionBackend", value));
+                }
+              }}
+            />
+          </SettingRow>
+          {transcriptionBackend === "hex" && <HexVoiceSettings language={transcriptionLanguage} />}
+          {transcriptionBackend === "transformers" && (
+            <>
+              <SettingRow
+                anchorId="audio.voiceInputModel"
+                title={t`Voice input model`}
+                description={<Trans>Trade speed for transcription accuracy.</Trans>}
+              >
+                <Select
+                  aria-label={t`Voice input model`}
+                  className="w-[240px] shrink-0"
+                  options={modelOpts}
+                  value={transcriptionModel}
+                  onChange={(value) => {
+                    startTransition(() => {
+                      setAudioSetting("transcriptionModel", value as AudioTranscriptionModel);
+                    });
+                  }}
+                />
+              </SettingRow>
+              <SettingRow
+                anchorId="audio.useWebGpu"
+                className="settings-row--switch"
+                title={t`Use WebGPU acceleration`}
+                description={<Trans>Run local transcription on the GPU when available.</Trans>}
+              >
+                <ToggleSwitch
+                  aria-label={t`Use WebGPU acceleration`}
+                  isSelected={useWebGpu}
+                  onChange={(selected) => {
+                    startTransition(() => {
+                      setAudioSetting("useWebGpu", selected);
+                    });
+                  }}
+                />
+              </SettingRow>
+            </>
+          )}
+        </SettingsGroup>
+      </SettingsSection>
       <DictationTest
         key={`${transcriptionBackend}:${transcriptionLanguage}:${transcriptionModel}:${hexModel}:${microphoneDeviceId}`}
       />
@@ -375,7 +368,7 @@ function MicrophoneTestBar(props: { microphoneDeviceId: string }) {
   }
 
   return (
-    <div className="flex w-[280px] shrink-0 items-center gap-3">
+    <div className="flex w-[240px] shrink-0 items-center gap-3">
       <Button
         className="min-w-[5rem]"
         isDisabled={isStarting}
@@ -427,77 +420,54 @@ function MicrophoneTestBar(props: { microphoneDeviceId: string }) {
   );
 }
 
-function AudioGroup({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="space-y-4" aria-label={title}>
-      <div className="border-b border-[var(--hairline-soft)] pb-3">
-        <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-        <p className="mt-1 text-xs text-muted">{description}</p>
-      </div>
-      <div className="space-y-5">{children}</div>
-    </section>
-  );
-}
-
 function DictationTest() {
   const { t } = useLingui();
   const [transcript, setTranscript] = useState("");
   const [preview, setPreview] = useState("");
   return (
-    <section
-      id="audio.testDictation"
-      data-settings-anchor="audio.testDictation"
-      aria-label={t`Test dictation`}
-      className="scroll-mt-4 space-y-3 content-surface p-4"
-    >
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold">
-            <Trans>Test dictation</Trans>
-          </h2>
-          <p className="mt-1 text-xs text-muted">
-            <Trans>Use the microphone to try your selected engine and model.</Trans>
-          </p>
+    <SettingsSection title={t`Test dictation`} anchorId="audio.testDictation">
+      <div className="space-y-3 content-surface p-4">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium text-foreground">
+              <Trans>Dictation preview</Trans>
+            </p>
+            <p className="mt-0.5 text-xs text-muted">
+              <Trans>Try your current engine and model.</Trans>
+            </p>
+          </div>
+          <VoiceInputButton
+            onTranscript={(text) => {
+              setTranscript(text);
+              setPreview("");
+            }}
+            onTranscriptPreview={setPreview}
+            onTranscriptCancel={() => setPreview("")}
+          />
         </div>
-        <VoiceInputButton
-          onTranscript={(text) => {
-            setTranscript(text);
-            setPreview("");
-          }}
-          onTranscriptPreview={setPreview}
-          onTranscriptCancel={() => setPreview("")}
-        />
-      </div>
-      <div
-        role="status"
-        className="min-h-16 whitespace-pre-wrap break-words rounded-lg bg-surface-secondary p-3 text-sm"
-      >
-        {preview || transcript || (
-          <span className="text-muted">
-            <Trans>Your test transcript will appear here. It is not sent to a conversation.</Trans>
-          </span>
+        <div
+          role="status"
+          className="min-h-16 whitespace-pre-wrap break-words rounded-[6px] border border-[var(--hairline-soft)] bg-[var(--background)] p-3 text-sm"
+        >
+          {preview || transcript || (
+            <span className="text-muted">
+              <Trans>Transcript preview appears here.</Trans>
+            </span>
+          )}
+        </div>
+        {transcript && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
+              setTranscript("");
+              setPreview("");
+            }}
+          >
+            <Trans>Clear transcript</Trans>
+          </Button>
         )}
       </div>
-      {transcript && (
-        <Button
-          size="sm"
-          variant="ghost"
-          onPress={() => {
-            setTranscript("");
-            setPreview("");
-          }}
-        >
-          <Trans>Clear transcript</Trans>
-        </Button>
-      )}
-    </section>
+    </SettingsSection>
   );
 }

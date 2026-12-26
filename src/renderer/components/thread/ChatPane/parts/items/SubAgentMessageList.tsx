@@ -95,7 +95,7 @@ function TranscriptSkeleton({ settled = false }: { settled?: boolean }) {
         }`}
       >
         {/* Fixed, static rows stay outside transcript measurement and scroll layout. */}
-        <div className="mx-auto flex max-w-[920px] flex-col gap-6 px-3 py-2">
+        <div className="mx-auto flex max-w-[var(--poracode-chat-max-width,920px)] flex-col gap-6 px-3 py-2">
           {["w-4/5", "w-3/5", "w-2/3"].map((lastLineWidth) => (
             <div key={lastLineWidth} className="flex flex-col gap-2.5">
               <Skeleton animationType="none" className="mb-1 h-3 w-2/5 bg-foreground/10" />
@@ -218,7 +218,7 @@ function CrossagentStatusFooter({ status }: { status: "completed" | "failed" | "
   const label =
     status === "completed" ? t`Completed` : status === "cancelled" ? t`Cancelled` : t`Failed`;
   return (
-    <div className="mx-auto w-full max-w-[920px]">
+    <div className="mx-auto w-full max-w-[var(--poracode-chat-max-width,920px)]">
       <Surface variant="transparent" className={chatMessageSurfaceClass}>
         <span
           className="text-[length:var(--lc-chat-font-size-meta)] text-foreground-muted"
