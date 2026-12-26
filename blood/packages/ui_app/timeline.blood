@@ -23,7 +23,7 @@ priv fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, ma
     }) { mut v =>
         v.col("message", ui.Box {
             w: width, max_w: max_width - left
-            gap: 6.0, pad, style: paint
+            gap: if item.rich.is_some() { 0.0 } else { 6.0 }, pad, style: paint
         }) { mut v =>
             if !spoken {
                 let name = item_name(s, item)
@@ -32,9 +32,11 @@ priv fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, ma
                     hero.text(mut v, "name", name, t, hero.Text { face: ui.FACE_SEMIBOLD, muted: true, width: .Fill, size: 12.0 })
                 }
             }
-            if !item.body().is_empty() {
+            if item.rich is .Some(doc) && !doc.blocks.is_empty() {
+                render_markdown(s,mut v,doc,position,std.f32.max(1.0,max_width - left - 26.0))
+            } else if !item.body().is_empty() {
                 hero.text(mut v, "text", item.body(), t, hero.Text {
-                    size: if spoken { 14.0 } else { 13.0 }, width, line_height: 22.0, muted: thought
+                    size: if spoken { s.chat_size } else { std.f32.max(8.0,s.chat_size - 1.0) }, width, line_height: s.chat_size + 7.0, muted: thought
                     face: if item.kind == "command_execution" { ui.FACE_MONO } else { ui.FACE_REGULAR }
                 })
             }

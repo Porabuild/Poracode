@@ -327,7 +327,7 @@
       "id": "component:thread",
       "source": "src/renderer/components/thread",
       "status": "partial",
-      "proofs": ["ui-chat"]
+      "proofs": ["markdown", "ui-chat"]
     },
     {
       "id": "component:ui",

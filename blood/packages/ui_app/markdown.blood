@@ -1,0 +1,267 @@
+namespace ui_app
+
+priv fn code_ink(t: hero.theme.Theme, tone: state.Highlight) -> hero.core.RgbaColor {
+    let dark = t.is_dark()
+    match tone {
+        .Keyword => hero.core.rgba32(if dark { 0xFF7B72FF } else { 0xCF222EFF })
+        .Type | .Call => hero.core.rgba32(if dark { 0xD2A8FFFF } else { 0x6639BAFF })
+        .Name | .Number => hero.core.rgba32(if dark { 0x79C0FFFF } else { 0x0550AEFF })
+        .Quoted => hero.core.rgba32(if dark { 0xA5D6FFFF } else { 0x0A3069FF })
+        .Property => hero.core.rgba32(if dark { 0xFFA657FF } else { 0x953800FF })
+        .Muted => t.muted
+        .Added => t.success, .Removed => t.danger
+        _ => t.foreground
+    }
+}
+
+priv fn rich_font(piece: state.RichPiece, heading: u64, base: f32) -> ui.Font {
+    let face = if piece.monospace { ui.FACE_MONO } else if piece.strong || heading > 0 { ui.FACE_SEMIBOLD }
+        else if piece.emphasis { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    let size: f32 = if piece.monospace { base * 0.875 } else {
+        match heading { 1 => base + 10.0, 2 => base + 6.0, 3 => base + 3.0, 4 => base + 1.0, _ => base }
+    }
+    ui.Font { size_pt:size, face, explicit_face:true, line_height: if piece.monospace { 17.0 } else { size + 6.0 } }
+}
+
+priv fn piece_style(t: hero.theme.Theme, part: state.RichPiece, code: bool, face: ui.Font) -> ui.Style {
+    let ink = if !part.link.is_empty() { t.accent } else if part.strike { t.muted } else { code_ink(t,part.tone) }
+    let inline_code = !code && part.monospace
+    ui.Style {
+        font:face, color:.Some(hero.ink(ink)), skip_text_measure:true
+        bg:if inline_code { .Some(hero.ink(t.surface)) } else { .None }
+        radius:if inline_code { 4.0 } else { 0.0 }
+    }
+}
+
+@derive(Copy)
+priv struct SourceLine {
+    item: u64
+    block: u64
+    line: u64
+    width: f32
+}
+
+priv fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
+    if text.is_empty() { return 0.0 }
+    if face.face == ui.FACE_MONO {
+        let cells = 0u64
+        let byte = 0u64
+        while byte < text.len() {
+            if text.byte(byte) < 128 {
+                cells += if text.byte(byte) == 9 { 4u64 - cells % 4 } else { 1u64 }
+                byte += 1
+            } else {
+                let end = std.text.next_grapheme(text, byte)
+                cells += std.text.grapheme_width(text[byte..end])
+                byte = end
+            }
+        }
+        return cells.to_f32() * face.size_pt * 0.6
+    }
+    if s.surface == .Desktop { return v.measure_text(text,face) }
+    if s.advances.len() != 380 || face.face > 3 { return v.measure_text(text,face) }
+    let base = face.face.to_u64() * 95
+    let extent = 0.0f32
+    let at = 0u64
+    while at < text.len() {
+        let c = text.byte(at)
+        if c >= 32 && c <= 126 {
+            extent += s.advances[base + c.to_u64() - 32]
+            at += 1
+        } else {
+            let after = std.text.next_grapheme(text,at)
+            extent += if std.text.grapheme_width(text[at..after]) > 1 { 1.0 } else { 0.6 }
+            at = after
+        }
+    }
+    extent * face.size_pt
+}
+
+/// Break only at complete graphemes. Keep individual syntax spans aligned
+/// even when a preceding inline run wraps at a different viewport width.
+priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: state.RichBlock, spec: SourceLine) {
+    let code = block.kind == .Code
+    let height: f32 = if code { s.chat_size + 3.0 } else {
+        match block.level { 1 => s.chat_size + 18.0, 2 => s.chat_size + 13.0, 3 => s.chat_size + 10.0, _ => s.chat_size + 7.0 }
+    }
+    let row = ui.Box { h:.Fixed(height), align:.Center }
+    let ordinal = 0u64
+    let group = v.open_row_ix(ordinal, row)
+    let x = 0.0f32
+    let available = std.f32.max(1.0, spec.width)
+    let skip = if code && !block.wrap { std.num.min(block.left, block.longest.saturating_sub((available / (s.chat_size * 0.525)).to_u64())) } else { 0u64 }
+    for i in 0..line.parts.len() {
+        let part = line.parts[i]
+        let face = rich_font(part,block.level,s.chat_size)
+        let style = v.style(piece_style(s.theme,part,code,face))
+        let text = part.text
+        let start = 0u64
+        while start < text.len() && skip > 0 {
+            start = std.text.next_grapheme(text,start)
+            skip -= 1
+        }
+        if code && !block.wrap && x > available + 30.0 { break }
+        while start < text.len() {
+            let end = text.len()
+            // Avoid measuring the entire suffix again for every wrapped row.
+            let prefix: u64 = std.num.max(128u64, (available * 4.0).to_u64())
+            let w = if end - start > prefix && (!code || block.wrap) { available + 1.0 }
+                else { advance(s,mut v, text[start..end],face) }
+            if (!code || block.wrap) && w > available - x + 0.5 {
+                let last = start
+                let pos = start
+                let remaining = std.f32.max(0.0,available - x)
+                let amount = 0.0f32
+                while pos < text.len() {
+                    let step = std.text.next_grapheme(text,pos)
+                    amount += advance(s,mut v, text[pos..step],face)
+                    if amount > remaining + 0.5 { break }
+                    if text.byte(pos) == 32 || text.byte(pos) == 9 { last = step }
+                    pos = step
+                }
+                if !code && last > start { end = last }
+                else if x > 0.5 && pos < text.len() && (!code || pos == start) { end = start }
+                else if pos == start { end = std.text.next_grapheme(text,start) }
+                else { end = pos }
+                w = advance(s,mut v, text[start..end],face)
+            }
+            if end > start {
+                ordinal += 1
+                let bounds = ui.Box { h:.Fixed(height), w:.Fixed(std.f32.max(1.0,w)), align:.Center }
+                v.row_at("run",ordinal,bounds) { mut v =>
+                    if part.link.is_empty() {
+                        v.text_box("value",text[start..end],.Fixed(std.f32.max(1.0,w + 1.0)),.Fixed(height),style)
+                    } else {
+                        let clear = ui.Color.clear()
+                        let link = ui.Style { color:.Some(hero.ink(s.theme.accent)),bg:.Some(clear),pad:ui.Insets.zero(),font:face }
+                        v.button_box("copy-link",text[start..end],.Fill,.Fill,v.style(link),Msg.Transcript(.CopyLink {
+                            item:spec.item,revision:s.connection.timeline.revision,block:spec.block,line:spec.line,part:i
+                        }))
+                        v.describe(0u8,s.catalog.text("Copy link"))
+                    }
+                }
+                x += w
+            }
+            if end < text.len() {
+                v.end(move group)
+                ordinal += 1
+                group = v.open_row_ix(ordinal, row)
+                x = 0.0
+                if !code { while end < text.len() && text.byte(end) == 32 { end += 1 } }
+            }
+            start = end
+        }
+    }
+    v.end(move group)
+}
+
+priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.RichBlock, item: u64, width: f32) {
+    let t = s.theme
+    let small = compact(s.surface, v.width())
+    let side: f32 = if small { 30.0 } else { 24.0 }
+    let revision = s.connection.timeline.revision
+    let available = std.f32.max(1.0,width - 16.0 - 2.0 * side)
+    let limit = block.longest.saturating_sub((available / (s.chat_size * 0.525)).to_u64())
+    let copied = s.selection.owner == s.connection.timeline.items[item].id && s.selection.block == .Some(index)
+    let bg = ui.Style { bg:.Some(hero.ink(t.surface)), radius:8.0, clip_children:true }
+    v.stack("code", ui.Box { style:v.style(bg) }) { mut v =>
+        v.col("source",ui.Box { pad:ui.Insets.xy(7.0,7.5) }) { mut v =>
+            if limit > 0 && !block.wrap {
+                v.on_drag { drag =>
+                    let delta = std.f32.round((drag.start_x - drag.x) / 7.3).to_i64()
+                    .Some(Msg.Transcript(.Pan { item,revision,block:index,limit,amount:delta,mode: if drag.kind == .Start { .Start } else { .Drag } }))
+                }
+                v.on_input { move e =>
+                    let delta = match e.kind {
+                        .Key { key:.Left, .. } => -6i64
+                        .Key { key:.Right, .. } => 6i64
+                        .Wheel { dx, dy, .. } => {
+                            let distance = if e.mods.shift && dx == 0.0 { dy } else { dx }
+                            if distance == 0.0 { return .Pass }
+                            std.f32.round(distance / 7.3).to_i64()
+                        }
+                        _ => return .Pass
+                    }
+                    .Send(Msg.Transcript(.Pan { item,revision,block:index,limit,amount:delta,mode:.Increment }))
+                }
+            }
+            for k in 0..block.lines.len() {
+                v.col_ix(k,ui.Box {}) { mut v =>
+                    let extent = width - 16.0 - (if k == 0 { 2.0 * side } else { 0.0 })
+                    render_line(s,mut v,block.lines[k],block,SourceLine { item,block:index,line:k,width:extent })
+                }
+            }
+        }
+        v.row("actions",ui.Box { h:.Fixed(30.0), align:.Center, justify:.End, pad:ui.Insets.xy(3.0,0.0) }) { mut v =>
+            let clear = ui.Color.clear()
+            let wrap = ui.Style {
+                color:.Some(clear),bg:.Some(hero.ink(if block.wrap { t.default } else { t.surface }))
+                hover_bg:.Some(hero.ink(t.default)),radius:5.0,pad:ui.Insets.zero()
+            }
+            v.stack("wrap",ui.Box { w:.Fixed(side),h:.Fixed(side) }) { mut v =>
+                v.button_box("trigger",s.catalog.text("Wrap lines"),.Fill,.Fill,v.style(wrap),Msg.Transcript(.Wrap {
+                    item,revision:s.connection.timeline.revision,block:index
+                }))
+                v.describe(ui.SELECTABLE | if block.wrap { ui.SELECTED } else { 0u8 },"")
+                v.row("mark",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
+                    v.decorative()
+                    hero.hero_icon(mut v,"icon",.CornerDownLeft,14.0,t.muted,"")
+                }
+            }
+            let glyph = if copied && s.selection.copied { hero.theme.IconName.Check } else { hero.theme.IconName.Copy }
+            compact_action(mut v,"copy",s.catalog.text("Copy code"),glyph,t,side,.Transcript(.CopyCode {
+                item,revision:s.connection.timeline.revision,block:index
+            }))
+        }
+    }
+}
+
+priv fn table(s: Model, mut v: ui.View<Msg>, block: state.RichBlock, index:u64, item:u64, width:f32) {
+    if block.columns == 0 { return }
+    let rows = block.lines.len() / block.columns
+    let w = std.f32.max(1.0,width / block.columns.to_f32() - 12.0)
+    for r in 0..rows {
+        let bg = if r == 0 { s.theme.default } else if r % 2 == 0 { s.theme.background } else { s.theme.surface }
+        v.row_ix(r,ui.Box { style:v.style(ui.Style { bg:.Some(hero.ink(bg)),clip_children:true }) }) { mut v =>
+            for col in 0..block.columns {
+                let line = r * block.columns + col
+                v.col_ix(col,ui.Box { w:.Fill,pad:ui.Insets.xy(6.0,4.0) }) { mut v =>
+                    render_line(s,mut v,block.lines[line],block,SourceLine { item,block:index,line,width:w })
+                }
+            }
+        }
+    }
+}
+
+pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item: u64, width: f32) {
+    for index in 0..doc.blocks.len() {
+        let block = doc.blocks[index]
+        let indent = block.indent.to_f32() * 20.0 + block.depth.to_f32() * 14.0
+        let gap: f32 = if index == 0 || (block.tight && doc.blocks[index - 1].tight) { 0.0 } else { 12.0 }
+        let length = std.f32.max(1.0,width - indent)
+        v.col_at("markdown",index,ui.Box { pad:ui.Insets { top:gap } }) { mut v =>
+            match block.kind {
+                .Code => markdown_code(s,mut v,index,block,item,length)
+                .Table => table(s,mut v,block,index,item,length)
+                .Rule => v.spacer("rule",.Fill,.Fixed(12.0))
+                .Paragraph | .Heading => {
+                    let left = if block.marker.is_empty() { indent } else { std.f32.max(0.0,indent - 18.0) }
+                    v.row("paragraph",ui.Box { pad:ui.Insets { left },align:.Start }) { mut v =>
+                        if !block.marker.is_empty() {
+                            hero.text(mut v,"marker",block.marker,s.theme,hero.Text {
+                                size:13.0,width:.Fixed(18.0),line_height:20.0,align:.Center
+                            })
+                        }
+                        v.col("lines",ui.Box {}) { mut v =>
+                            for i in 0..block.lines.len() {
+                                v.col_ix(i,ui.Box {}) { mut v =>
+                                    render_line(s,mut v,block.lines[i],block,SourceLine { item,block:index,line:i,width:length })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

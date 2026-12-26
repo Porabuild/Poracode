@@ -38,7 +38,7 @@ function heading(width, name, subtitle) {
   );
 }
 
-export async function sheet(dir, title, captures) {
+export async function sheet(dir, title, captures, mode) {
   const { width, height } = await sharp(captures[0].file).metadata();
   const raw = { width, height, channels: 3 };
   const references = new Map();
@@ -54,6 +54,15 @@ export async function sheet(dir, title, captures) {
     const input = await sharp(c.file).removeAlpha().raw().toBuffer({ resolveWithObject: true });
     assert.equal(input.info.width, width);
     assert.equal(input.info.height, height);
+    // Independent image-level guard also covers the native Metal capture.
+    // A renderer stuck on the other appearance cannot publish a valid sheet.
+    let bright = 0,
+      sampled = 0;
+    for (let px = 0; px < input.data.length; px += 3 * 1021) {
+      if (input.data[px] + input.data[px + 1] + input.data[px + 2] > 3 * 124) bright++;
+      sampled++;
+    }
+    assert.equal(bright > sampled / 2, mode === "light", c.label + " did not render " + mode);
     const left = i * width;
     items.push(
       { input: heading(width, caption(c.label), title), left, top: 0 },

@@ -1,0 +1,321 @@
+namespace state
+
+/// Formatted spans are derived from the canonical message. The raw body stays
+/// available for copy, search and late stream replacements.
+@derive(Copy, Eq)
+pub enum RichKind { Paragraph, Heading, Code, Table, Rule }
+
+@derive(Copy, Eq)
+pub enum Highlight {
+    Normal, Muted, Keyword, Quoted, Number, Name, Type, Call, Property, Punctuation, Added, Removed
+}
+
+pub struct RichPiece {
+    pub text: str
+    pub strong: bool = false
+    pub emphasis: bool = false
+    pub strike: bool = false
+    pub monospace: bool = false
+    pub link: str = ""
+    pub image: bool = false
+    pub tone: Highlight = .Normal
+}
+
+pub struct RichLine {
+    pub parts: Vec<RichPiece> = []
+}
+
+pub struct RichBlock {
+    pub kind: RichKind = .Paragraph
+    pub level: u64 = 0
+    pub depth: u64 = 0
+    pub indent: u64 = 0
+    pub marker: str = ""
+    pub language: str = ""
+    pub source: str = ""
+    pub wrap: bool = false
+    pub left: u64 = 0
+    pub drag_from: u64 = 0
+    pub longest: u64 = 0
+    pub lines: Vec<RichLine> = []
+    pub columns: u64 = 0
+    pub tight: bool = false
+}
+
+pub struct Markdown {
+    pub blocks: Vec<RichBlock> = []
+    pub raw: str = ""
+    pub links: Vec<str> = []
+}
+
+priv fn tone(kind: syntax.Tone) -> Highlight {
+    match kind {
+        .Keyword | .Operator => .Keyword
+        .Type => .Type
+        .Property => .Property
+        .Parameter | .Variable | .Constant => .Name
+        .Number => .Number
+        .StringLit => .Quoted
+        .Function => .Call
+        .Comment | .Info => .Muted
+        .Punctuation => .Punctuation
+        .Addition => .Added, .Deletion => .Removed
+        _ => .Normal
+    }
+}
+
+pub fn code_lines(text: str, language: str) -> Vec<RichLine> {
+    let highlighter = syntax.start(if language.is_empty() { "generic" } else { language.clone() })
+    let lines: Vec<RichLine> = []
+    let spans: Vec<syntax.Span> = []
+    let offset = 0u64
+    while offset < text.len() {
+        let end = text.find_from("\n", offset) ?? text.len()
+        let raw = text[offset..end].clone()
+        let line = RichLine {}
+        spans.clear()
+        syntax.lex_line(mut highlighter, raw, mut spans)
+        let previous = ""
+        for span in spans {
+            let item = raw[span.start..span.end].clone()
+            let color = tone(span.tone)
+            // A contextual word after a member selector can be an
+            // identifier even if the lexer recognized it as a keyword.
+            if span.tone != .Space && span.tone != .Comment && span.tone != .StringLit {
+                if previous == "." {
+                    color = if span.end < raw.len() && raw.byte(span.end) == 40 { .Call } else { .Property }
+                } else if previous == "let" || previous == "const" || previous == "var" { color = .Name }
+                previous = item.clone()
+            }
+            line.parts.push(RichPiece { text: move item, monospace: true, tone: color })
+        }
+        lines.push(move line)
+        offset = end + 1
+    }
+    move lines
+}
+
+priv struct InlineState {
+    strong: u64 = 0
+    emphasis: u64 = 0
+    strike: u64 = 0
+    link: str = ""
+    image: str = ""
+}
+
+priv fn add_piece(mut row: RichLine, tags: InlineState, bytes: [u8], code: bool) {
+    if bytes.is_empty() { return }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    row.parts.push(RichPiece {
+        text: move text, strong: tags.strong > 0, emphasis: tags.emphasis > 0, strike: tags.strike > 0
+        monospace: code, image: !tags.image.is_empty()
+        link: if !tags.image.is_empty() { tags.image.clone() } else { tags.link.clone() }
+    })
+}
+
+priv fn inline_event(mut row: RichLine, mut tags: InlineState, event: md.Inline, mut target: RichBlock) {
+    match event {
+        .Text(text) | .Html(text) => add_piece(mut row, tags, text, false)
+        .Code(text) => add_piece(mut row,tags,text,true)
+        .Open(tag) => {
+            match tag { .Em => tags.emphasis += 1, .Strong => tags.strong += 1, .Del => tags.strike += 1 }
+        }
+        .Close(tag) => {
+            match tag { .Em => tags.emphasis -= 1, .Strong => tags.strong -= 1, .Del => tags.strike -= 1 }
+        }
+        .Link { dest, safe, .. } => tags.link = if safe { std.text.from_utf8_slice(dest) ?? "" } else { "" }
+        .Image { dest, safe, .. } => tags.image = if safe { std.text.from_utf8_slice(dest) ?? "" } else { "" }
+        .EndLink => tags.link = ""
+        .EndImage => tags.image = ""
+        .Autolink { kind, text, safe } => {
+            if safe {
+                let dest = std.text.from_utf8_slice(text) ?? ""
+                tags.link = match kind { .Email => "mailto:$dest", .Www => "http://$dest", _ => move dest }
+            }
+            add_piece(mut row,tags,text,false)
+            tags.link = ""
+        }
+        .Break(.Soft) => add_piece(mut row,tags," ",false)
+        .Break(.Hard) => target.lines.push(std.mem.replace(mut row, RichLine {}))
+    }
+}
+
+priv fn rich_text(mut target: RichBlock, text: [u8], mut parser: md.Inlines, cell: bool) {
+    let tags = InlineState {}
+    let row = RichLine {}
+    if cell {
+        parser.parse_cell(text) { event => inline_event(mut row, mut tags, event, mut target) }
+    } else {
+        parser.parse(text) { event => inline_event(mut row, mut tags, event, mut target) }
+    }
+    target.lines.push(move row)
+}
+
+priv fn table_content(mut target: RichBlock, batch: md.Batch, span: md.Span, layout: md.TableLayout, mut parser: md.Inlines) {
+    let data = span.slice(batch.text)
+    target.columns = layout.end - layout.start
+    if target.columns == 0 { return }
+    for i in layout.start..layout.end {
+        rich_text(mut target,batch.columns[i].cell.slice(data),mut parser,true)
+    }
+    let offset = layout.body
+    let cells: Vec<md.Span> = []
+    while offset < data.len() {
+        let end = offset
+        while end < data.len() && data[end] != 10 { end += 1 }
+        let row = data[offset..end]
+        cells.clear()
+        md.split_table_row(row,mut cells)
+        for i in 0..target.columns {
+            if i < cells.len() { rich_text(mut target,cells[i].slice(row),mut parser,true) }
+            else { target.lines.push(RichLine {}) }
+        }
+        offset = end + 1
+    }
+}
+
+@derive(Copy)
+priv struct ListLevel { next: u64 = 0, ordered: bool = false }
+
+priv fn list_item(mut layers: Vec<ListLevel>, kind: md.ListKind, position: md.ItemPosition, task: md.TaskState) -> str {
+    if position is .First || layers.is_empty() {
+        if kind is .Ordered(start) { layers.push(ListLevel { next:start,ordered:true }) }
+        else { layers.push(ListLevel {}) }
+    }
+    let i = layers.len() - 1
+    let n = layers[i].next
+    layers[i].next += 1
+    match task {
+        .Unchecked => "☐", .Checked => "☑"
+        .None => if layers[i].ordered { "$n." } else { "•" }
+    }
+}
+
+pub fn Markdown.parse(text: str) -> Markdown {
+    let doc = Markdown { raw: text.clone() }
+    let depth = 0u64
+    let levels: Vec<ListLevel> = []
+    let marker = ""
+    md.parse_events(text, .Gfm) { batch, mut parser =>
+        for i in 0..batch.events.len() {
+            let item = RichBlock { depth, indent: levels.len() }
+            match batch.events[i] {
+                .Quote(count) => { depth += count; continue }
+                .EndQuote(count) => { depth = depth.saturating_sub(count); continue }
+                .Item { kind, position, task } => {
+                    marker = list_item(mut levels,kind,position,task)
+                    continue
+                }
+                .EndItem => { marker = ""; continue }
+                .EndList { count, .. } => {
+                    levels.truncate(levels.len().saturating_sub(count))
+                    marker = ""
+                    continue
+                }
+                .Rule => item.kind = .Rule
+                .Heading { level, text: span } => {
+                    item.kind = .Heading
+                    item.level = level
+                    rich_text(mut item, span.slice(batch.text),mut parser,false)
+                }
+                .Para { text: span, .. } => {
+                    item.tight = md.is_tight_para(batch.events, i)
+                    rich_text(mut item,span.slice(batch.text),mut parser,false)
+                }
+                .Code { info, text: span } => {
+                    item.kind = .Code
+                    let raw = protocol.trim_js(std.text.from_utf8_slice(info.slice(batch.text)) ?? "")
+                    let language = raw.find(" ") ?? raw.len()
+                    item.language = raw[0..language].clone()
+                    let data = std.text.from_utf8_slice(span.slice(batch.text)) ?? ""
+                    item.source = if data.ends_with("\n") { data[0..data.len() - 1].clone() } else { move data }
+                    if item.source.is_empty() { continue }
+                    item.lines = code_lines(item.source,item.language)
+                    for line in item.lines {
+                        let count = 0u64
+                        for span in line.parts {
+                            for _c in span.text.chars() { count += 1 }
+                        }
+                        item.longest = std.num.max(item.longest, count)
+                    }
+                }
+                .Raw(span) => {
+                    let line = RichLine {}
+                    add_piece(mut line,InlineState {},span.slice(batch.text),false)
+                    item.lines.push(move line)
+                }
+                .Table { text: span, layout } => {
+                    item.kind = .Table
+                    table_content(mut item,batch,span,layout,mut parser)
+                }
+            }
+            item.marker = std.mem.replace(mut marker,"")
+            for line in item.lines {
+                for part in line.parts {
+                    if !part.link.is_empty() { doc.links.push(part.link.clone()) }
+                }
+            }
+            doc.blocks.push(move item)
+        }
+    }
+    move doc
+}
+
+/// Rebuild a formatted view at most once per applied message revision.
+/// A later content replacement invalidates the whole previous layout.
+pub fn Item.typeset(mut item: Item, wrap: bool) {
+    if item.kind != "assistant_message" && item.kind != "plan" && item.kind != "reasoning" { return }
+    if item.typeset_at == .Some(item.revision) { return }
+    item.typeset_at = .Some(item.revision)
+    let value = item.body()
+    if value.is_empty() || (!value.contains("\n") && !value.contains("*") && !value.contains("\x60") &&
+        !value.contains("[") && !value.contains("_") && !value.starts_with("#") &&
+        !value.contains("~") && !value.contains("<") && !value.starts_with(">")) {
+        item.rich = .None
+        return
+    }
+    let source = value.to_owned()
+    let fresh = Markdown.parse(source)
+    for entry in mut fresh.blocks { if entry.kind == .Code { entry.wrap = wrap } }
+    if item.rich is .Some(old) {
+        let n = 0u64
+        for block in mut fresh.blocks {
+            if block.kind != .Code { continue }
+            while n < old.blocks.len() && old.blocks[n].kind != .Code { n += 1 }
+            if n == old.blocks.len() { break }
+            let previous = old.blocks[n]
+            if block.source.starts_with(previous.source) || previous.source.starts_with(block.source) {
+                block.wrap = previous.wrap
+                block.left = std.num.min(previous.left, block.longest)
+            }
+            n += 1
+        }
+    }
+    item.rich = .Some(move fresh)
+}
+
+pub fn Timeline.wrap_code(mut t: Timeline, position: u64, revision: u64, block: u64) {
+    if position >= t.items.len() || t.revision != revision { return }
+    let .Some(document) = std.mem.replace(mut t.items[position].rich,.None) else { return }
+    if block < document.blocks.len() && document.blocks[block].kind == .Code {
+        document.blocks[block].wrap = !document.blocks[block].wrap
+        document.blocks[block].left = 0
+    }
+    t.items[position].rich = .Some(move document)
+}
+
+@derive(Copy, Eq)
+pub enum Pan { Start, Drag, Increment }
+
+pub fn Timeline.pan_code(mut t: Timeline, position: u64, revision: u64, block: u64, limit: u64, amount: i64, mode: Pan) {
+    if position >= t.items.len() || t.revision != revision { return }
+    let .Some(document) = std.mem.replace(mut t.items[position].rich,.None) else { return }
+    if block < document.blocks.len() && document.blocks[block].kind == .Code && !document.blocks[block].wrap {
+        let start = document.blocks[block].left
+        if mode == .Start { document.blocks[block].drag_from = start }
+        let base = if mode == .Increment { start } else { document.blocks[block].drag_from }
+        let next = std.num.max(0i64,base.to_i64().saturating_add(amount))
+        document.blocks[block].left = std.num.min(limit, next.to_u64())
+    }
+    t.items[position].rich = .Some(move document)
+}

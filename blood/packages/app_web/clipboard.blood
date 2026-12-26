@@ -1,0 +1,25 @@
+namespace app_web
+
+/// Returning the required size does not consume an offer. The copy is removed
+/// only after the browser has actually received all bytes, including newlines.
+@export("poracode_copy")
+pub fn copy_offer(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.selection.source.is_empty() { return 0 }
+    let size = s.model.selection.source.len() + 8
+    if out.len() >= size {
+        let data = std.mem.replace(mut s.model.selection.source,"")
+        std.bytes.store_u64_be_slice(mut out, 0, s.model.selection.serial)
+        for i in 0..data.len() { out[i + 8] = data.byte(i) }
+    }
+    size.to_u32()
+}
+
+@export("poracode_copied")
+pub fn copied(handle: u64, serial: u64, ok: bool) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.selection.finish(serial,ok)
+    s.surface.win.invalidate()
+}

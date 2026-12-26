@@ -186,6 +186,7 @@ priv fn complete(mut s: Model, move sent: Submission) {
 pub fn Model.reconcile(mut s: Model) {
     if s.composer.host != s.connection.host_id {
         s.navigation = Navigation {}
+        s.selection = TranscriptSelection { serial: s.selection.serial + 1 }
         s.git = GitPanel {}
         s.explorer = Explorer {}
         s.composer = Composer { host: s.connection.host_id.clone() }
@@ -215,6 +216,7 @@ pub fn Model.reconcile(mut s: Model) {
             return
         }
         for item in mut s.connection.timeline.items {
+            item.typeset(s.code_wrap)
             if !item.elapsed.is_empty() && item.worked_label.is_empty() {
                 item.worked_label = s.catalog.text("Worked for {elapsed}").to_owned().replace("{elapsed}", item.elapsed)
             }

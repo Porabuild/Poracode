@@ -117,6 +117,13 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             model.reconcile()
             scene.invalidate()
         }
+        if !model.selection.source.is_empty() {
+            let text = std.mem.replace(mut model.selection.source,"")
+            let serial = model.selection.serial
+            let copied = sh.clipboard_write(text)
+            model.selection.finish(serial,copied)
+            scene.invalidate()
+        }
         let frame = scene.step_host(model, mut sh)
         model.fit_terminal(scene)
         model.track_controls(scene)

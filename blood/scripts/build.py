@@ -97,8 +97,8 @@ def web():
         app = stage / "app.js"
         target = "extension" if os.environ.get("PORACODE_BUILD_TARGET") == "extension" else "web"
         source = replace(app.read_text(), "__TARGET__", target)
-        app.write_text(replace(source, "await start({ dark, link })",
-                               f"await start({{ dark, link, version: {version} }})"))
+        app.write_text(replace(source, "await start({ dark, link, appearance, system })",
+                               f"await start({{ dark, link, appearance, system, version: {version} }})"))
         digest = hashlib.sha256()
         for asset in sorted(stage.iterdir()):
             digest.update(asset.name.encode())

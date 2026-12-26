@@ -114,7 +114,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         let panel = panel_width(s, v.width(), sidebar)
         let content = v.width() - sidebar - panel
         let mobile = small && !s.terminal_open && (s.page == .Draft || s.page == .Home || s.page == .Start)
-        let bg = if small { hero.core.rgba32(if t.is_dark() { 0x000000FF } else { 0xFFFFFFFF }) } else { t.background }
+        let bg = if small { mobile_theme(t).background } else { t.background }
         v.row("workspace", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(bg)) }) }) { mut v =>
             if !small { rail(s, mut v) }
             if content > 1.0 {

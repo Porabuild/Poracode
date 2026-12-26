@@ -12,6 +12,7 @@ pub fn palette(dark: bool) -> hero.theme.Theme {
     t.accent = hero.core.rgba32(if dark { 0x8B7BFFFF } else { 0x6759E9FF })
     t.default = hero.core.rgba32(if dark { 0x25252CFF } else { 0xEEEEF0FF })
     t.border = hero.core.rgba32(if dark { 0x3D3D41FF } else { 0xD3D3D7FF })
+    t.success = hero.core.rgba32(if dark { 0x00E878FF } else { 0x006936FF })
     t.field_foreground = t.foreground
     t.field_placeholder = t.muted
     t.surface_foreground = t.foreground

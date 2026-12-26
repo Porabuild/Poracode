@@ -30,6 +30,13 @@ export function bridge(exports, handle, guard, reserve) {
         ),
       );
     },
+    advances(widths) {
+      return guard(() => {
+        const ptr = reserve(widths.byteLength);
+        new Float32Array(exports.memory.buffer, ptr, widths.length).set(widths);
+        return exports.poracode_advances(handle, ptr, widths.length);
+      });
+    },
     hold(x, y, activate) {
       return guard(() => exports.poracode_hold(handle, x, y, activate));
     },
@@ -61,6 +68,27 @@ export function bridge(exports, handle, guard, reserve) {
         }
       });
     },
+    copy() {
+      return guard(() => {
+        const n = exports.poracode_copy(handle, 0, 0) >>> 0;
+        if (!n) return null;
+        if (n < 9 || n > limit + 8) throw Error("Invalid copy size");
+        const ptr = reserve(n);
+        if (exports.poracode_copy(handle, ptr, n) !== n) throw Error("Stale copy request");
+        const input = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return {
+            serial: new DataView(input.buffer, ptr, n).getBigUint64(0),
+            text: decoder.decode(input.subarray(8)),
+          };
+        } finally {
+          input.fill(0);
+        }
+      });
+    },
+    copied(serial, ok) {
+      guard(() => exports.poracode_copied(handle, serial, ok));
+    },
     preferred() {
       const input = encoder.encode(JSON.stringify(navigator.languages));
       return guard(() => {
@@ -71,6 +99,11 @@ export function bridge(exports, handle, guard, reserve) {
         if (!length || length > 64) throw Error("No matching language");
         return decoder.decode(new Uint8Array(exports.memory.buffer, ptr + 4096, length));
       });
+    },
+    appearance(dark, wrap, fontSize) {
+      return guard(() =>
+        exports.poracode_appearance(handle, (dark ? 1 : 0) | (wrap ? 2 : 0) | (fontSize << 8)),
+      );
     },
     visible(visible) {
       return guard(() => exports.poracode_visibility(handle, visible));
@@ -308,6 +341,23 @@ export async function transport(port, redraw, options) {
     n.toString(16).padStart(2, "0"),
   ).join("");
   if (!port.configure(options.dark, seed)) throw Error("Could not initialize the application");
+  const ink = document.createElement("canvas").getContext("2d");
+  if (ink) {
+    const widths = [];
+    for (const weight of [400, 500, 600, 700]) {
+      ink.font = weight + " 100px Geist";
+      for (let code = 32; code <= 126; code++)
+        widths.push(ink.measureText(String.fromCharCode(code)).width / 100);
+    }
+    port.advances(new Float32Array(widths));
+  }
+  function appearance() {
+    if (closed) return;
+    const { dark, wrap, fontSize } = options.appearance();
+    if (port.appearance(dark, wrap, fontSize)) redraw();
+  }
+  const initial = options.appearance();
+  port.appearance(initial.dark, initial.wrap, initial.fontSize);
   const storageKey = "poracode.browser.keybindings.v1";
   try {
     const stored = localStorage.getItem(storageKey);
@@ -337,12 +387,30 @@ export async function transport(port, redraw, options) {
   function visibility() {
     if (!closed && port.visible(document.visibilityState === "visible")) redraw();
   }
+  options.system.addEventListener("change", appearance);
+  window.addEventListener("storage", appearance);
   document.addEventListener("visibilitychange", visibility);
   window.addEventListener("keydown", keydown, true);
   window.addEventListener("paste", paste);
+  async function copy(offer) {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(offer.text);
+      ok = true;
+    } catch {
+      // Preserve the message and expose a retryable failure.
+    }
+    if (!closed) {
+      port.copied(offer.serial, ok);
+      redraw();
+    }
+  }
   return {
     frame() {
-      if (closed || scheduled) return;
+      if (closed) return;
+      const offer = port.copy();
+      if (offer) void copy(offer);
+      if (scheduled) return;
       scheduled = true;
       queueMicrotask(() => {
         scheduled = false;
@@ -354,6 +422,8 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      options.system.removeEventListener("change", appearance);
+      window.removeEventListener("storage", appearance);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("keydown", keydown, true);
       window.removeEventListener("paste", paste);

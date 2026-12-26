@@ -11667,9 +11667,17 @@
         "resolves titles for links labeled only with their GitHub reference",
         "reports failed markdown link opens"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "20": ["code-fences"],
+        "21": ["code-fences"],
+        "22": ["code-fences"],
+        "23": ["code-fences"],
+        "24": ["code-fences"],
+        "25": ["code-fences"],
+        "26": ["code-fences"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/MarkdownFile.test.tsx",

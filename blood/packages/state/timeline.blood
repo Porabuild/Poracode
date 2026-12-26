@@ -13,6 +13,8 @@ pub struct Item {
     pub streams: Vec<Stream> = []
     pub blocks: Vec<protocol.Block> = []
     pub tool: Option<ToolView> = .None
+    pub rich: Option<Markdown> = .None
+    pub typeset_at: Option<u64> = .None
     pub authoritative: bool = false
     pub revision: u64 = 0
 }

@@ -36,7 +36,7 @@ priv fn thread_link(s: Model, mut v: ui.View<Msg>, i: u64, small: bool) {
     let t = s.theme
     let row = s.connection.workspace.threads[i]
     let active = s.page == .Conversation && s.connection.timeline.thread == row.id
-    let bg = if small { hero.ink(t.surface) } else if active { hero.ink(t.default) } else { ui.Color.clear() }
+    let bg = if small { hero.ink(t.surface) } else if active { hero.ink(if t.is_dark() { t.default } else { hero.core.rgba32(0xD6D6D9FF) }) } else { ui.Color.clear() }
     let style = ui.Style {
         color: .Some(ui.Color.clear()), bg: .Some(bg), hover_bg: .Some(hero.ink(t.default))
         pressed_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: if small { 8.0 } else { 6.0 }
@@ -134,8 +134,10 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
     let width = sidebar_width(v.width(), s.sidebar)
     if width == 48.0 { slim_rail(s, mut v); return }
     let t = s.theme
+    let fill = if s.surface == .Desktop { t.background }
+        else { hero.core.rgba32(if t.is_dark() { 0x0D0D14FF } else { 0xEDEDF1FF }) }
     v.col("sidebar", ui.Box {
-        w: .Fixed(width), h: .Fill, gap: 4.0, pad: ui.Insets { top: 3.0, left: 8.0, right: 9.0, bottom: 8.0 }
+        w: .Fixed(width), h: .Fill, style: v.style(ui.Style { bg:.Some(hero.ink(fill)) }), gap: 4.0, pad: ui.Insets { top: 3.0, left: 8.0, right: 9.0, bottom: 8.0 }
     }) { mut v =>
         let web = s.surface != .Desktop
         v.row("actions", ui.Box { h: .Fixed(25.0), align: .Center, gap: 6.0, pad: ui.Insets { left: if web { 0.0 } else { 78.0 } } }) { mut v =>

@@ -1,0 +1,70 @@
+namespace ui_app
+
+@derive(Copy)
+pub enum TranscriptAction {
+    Pan { item: u64, revision: u64, block: u64, limit: u64, amount: i64, mode: state.Pan }
+    Wrap { item: u64, revision: u64, block: u64 }
+    CopyCode { item: u64, revision: u64, block: u64 }
+    CopyMessage { item: u64, revision: u64 }
+    CopyLink { item: u64, revision: u64, block: u64, line: u64, part: u64 }
+    Clear { serial: u64 }
+}
+
+pub struct TranscriptSelection {
+    pub serial: u64 = 0
+    pub source: str = ""
+    pub owner: str = ""
+    pub block: Option<u64> = .None
+    pub copied: bool = false
+    pub failed: bool = false
+}
+
+pub fn TranscriptSelection.offer(mut c: TranscriptSelection, owner: str, block: Option<u64>, move text: str) {
+    if text.is_empty() || text.len() > protocol.DECODE_LIMIT { return }
+    c = TranscriptSelection { serial: c.serial + 1, source: move text, owner:owner.clone(), block }
+}
+
+pub fn TranscriptSelection.finish(mut selection: TranscriptSelection, serial: u64, ok: bool) {
+    if selection.serial != serial || selection.owner.is_empty() { return }
+    selection.copied = ok
+    selection.failed = !ok
+}
+
+pub fn Model.transcript_action(mut s: Model, action: TranscriptAction, mut cmds: ui.Cmds<Msg>) {
+    let t = s.connection.timeline
+    match action {
+        .Pan { item, revision, block, limit, amount, mode } => {
+            s.connection.timeline.pan_code(item,revision,block,limit,amount,mode)
+            return
+        }
+        .Wrap { item, revision, block } => {
+            s.connection.timeline.wrap_code(item,revision,block)
+            return
+        }
+        .CopyCode { item, revision, block } => {
+            if t.revision != revision || item >= t.items.len() { return }
+            let .Some(doc) = t.items[item].rich else { return }
+            if block >= doc.blocks.len() || doc.blocks[block].kind != .Code { return }
+            s.selection.offer(t.items[item].id,.Some(block),doc.blocks[block].source.clone())
+        }
+        .CopyMessage { item, revision } => {
+            if t.revision != revision || item >= t.items.len() { return }
+            s.selection.offer(t.items[item].id,.None,t.items[item].body().to_owned())
+        }
+        .CopyLink { item, revision, block, line, part } => {
+            if t.revision != revision || item >= t.items.len() { return }
+            let .Some(doc) = t.items[item].rich else { return }
+            if block >= doc.blocks.len() || line >= doc.blocks[block].lines.len() { return }
+            let row = doc.blocks[block].lines[line]
+            if part >= row.parts.len() || row.parts[part].link.is_empty() { return }
+            s.selection.offer(t.items[item].id,.Some(block),row.parts[part].link.clone())
+        }
+        .Clear(serial) => {
+            if serial == s.selection.serial { s.selection = TranscriptSelection { serial } }
+            return
+        }
+    }
+    if !s.selection.source.is_empty() {
+        cmds.after(std.time.Duration { ns: 1800000000 }, .Transcript(.Clear(s.selection.serial)))
+    }
+}

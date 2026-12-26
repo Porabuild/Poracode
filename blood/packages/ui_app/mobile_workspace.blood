@@ -3,10 +3,10 @@ namespace ui_app
 pub fn mobile_theme(t: hero.theme.Theme) -> hero.theme.Theme {
     let dark = t.is_dark()
     hero.theme.Theme {
-        background: hero.core.rgba32(if dark { 0x000000FF } else { 0xFFFFFFFF })
-        surface: hero.core.rgba32(if dark { 0x1B1B20FF } else { 0xF5F5F7FF })
+        background: hero.core.rgba32(if dark { 0x000000FF } else { 0xF6F6F9FF })
+        surface: hero.core.rgba32(if dark { 0x1B1B20FF } else { 0xE7E7E9FF })
         muted: hero.core.rgba32(if dark { 0x9A9FA5FF } else { 0x64686FFF })
-        default: hero.core.rgba32(if dark { 0x19191AFF } else { 0xF5F5F7FF })
+        default: hero.core.rgba32(if dark { 0x19191AFF } else { 0xF9F9FAFF })
         border: hero.core.rgba32(if dark { 0x303033FF } else { 0xDDDFE3FF })
         field: hero.core.rgba32(if dark { 0x101010FF } else { 0xF4F4F5FF })
         field_border_width: 0.0, field_radius: 4.0, ..t

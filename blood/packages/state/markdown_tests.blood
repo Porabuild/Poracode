@@ -1,0 +1,96 @@
+namespace state
+
+priv fn plain(line: RichLine) -> str {
+    let output = ""
+    for part in line.parts { output.push(part.text) }
+    move output
+}
+
+test "GFM renders inline emphasis, ordered tasks and highlighted code while keeping the source for copy" {
+    let sample = "The **draft** stays with its worktree.\n\n- Preserve the selection\n- Keep the message\n\n\x60\x60\x60ts\nconst draft = drafts.get(threadId)\n\x60\x60\x60"
+    let doc = Markdown.parse(sample)
+    assert doc.raw == sample && doc.blocks.len() == 4
+    let first = doc.blocks[0]
+    assert first.kind == .Paragraph && first.lines.len() == 1
+    assert plain(first.lines[0]) == "The draft stays with its worktree."
+    assert first.lines[0].parts[1].strong && first.lines[0].parts[1].text == "draft"
+    assert !first.lines[0].parts[0].strong && !first.lines[0].parts[2].strong
+    for i in [1u64,2] {
+        assert doc.blocks[i].marker == "•" && doc.blocks[i].indent == 1 && doc.blocks[i].tight
+    }
+    let code = doc.blocks[3]
+    assert code.kind == .Code && code.language == "ts"
+    assert code.source == "const draft = drafts.get(threadId)" && code.lines.len() == 1
+    assert plain(code.lines[0]) == code.source && code.lines[0].parts[0].tone == .Keyword
+    assert code.lines[0].parts.any { piece => piece.text == "get" && piece.tone == .Call }
+
+    let ordered = Markdown.parse("4. four\n5. five\n\n- [x] one\n- [ ] two")
+    assert ordered.blocks.len() == 4 && ordered.blocks[0].marker == "4." && ordered.blocks[1].marker == "5."
+    assert ordered.blocks[2].marker == "☑" && ordered.blocks[3].marker == "☐"
+}
+
+test "safe inline links, raw HTML, tables, block quotes and hard breaks stay structured" {
+    let raw = "# Title\n\n> ~~old~~ *value*  \n> \x60code\x60\n\n[ok](https://example.test/) [blocked](javascript:alert)\n\n<script>untrusted</script>\n\n| A | B |\n| - | - |\n| text | **bold** |"
+    let doc = Markdown.parse(raw)
+    assert doc.blocks.len() == 5
+    assert doc.blocks[0].kind == .Heading && doc.blocks[0].level == 1
+    let quote = doc.blocks[1]
+    assert quote.depth == 1 && quote.lines.len() == 2 && plain(quote.lines[1]) == "code"
+    assert quote.lines[0].parts[0].strike && quote.lines[0].parts.any { part => part.emphasis }
+    assert quote.lines[1].parts[0].monospace
+    assert doc.links == ["https://example.test/"]
+    assert plain(doc.blocks[2].lines[0]) == "ok blocked"
+    assert plain(doc.blocks[3].lines[0]).contains("<script>untrusted</script>")
+    let table = doc.blocks[4]
+    assert table.kind == .Table && table.columns == 2 && table.lines.len() == 4
+    assert plain(table.lines[0]) == "A" && plain(table.lines[3]) == "bold" && table.lines[3].parts[0].strong
+}
+
+test "code fences retain independent choices across streaming and regrouping until replaced" {
+    let source = "\x60\x60\x60text\nfirst\n\x60\x60\x60\n\n\x60\x60\x60text\nsecond\n\x60\x60\x60"
+    let t = Timeline.new("test","")
+    let item = Item { id:"x", kind:"assistant_message", status:"started", text:source.clone() }
+    item.typeset(false)
+    t.append(move item)?
+    let .Some(initial) = t.items[0].rich else { assert false; return }
+    assert initial.blocks.len() == 2 && !initial.blocks[0].wrap && !initial.blocks[1].wrap
+    t.wrap_code(0,t.revision,0)
+    assert t.items[0].rich is .Some(a) && a.blocks[0].wrap && !a.blocks[1].wrap
+    let continuation = source.replace("first","first\nstreamed continuation")
+    t.items[0].text = "A paragraph\n\n$continuation\n\n- trailing item"
+    t.items[0].revision += 1
+    t.items[0].typeset(false)
+    assert t.items[0].rich is .Some(b) && b.blocks.len() == 4 && b.blocks[1].wrap && !b.blocks[2].wrap
+    t.items[0].text = source.replace("first","Replacement")
+    t.items[0].revision += 1
+    t.items[0].typeset(false)
+    assert t.items[0].rich is .Some(c) && !c.blocks[0].wrap
+    let fresh = Item { id:"y", kind:"assistant_message", status:"completed",text:source.clone() }
+    fresh.typeset(true)
+    t.append(move fresh)?
+    assert t.items[1].rich is .Some(doc) && doc.blocks[0].wrap && doc.blocks[1].wrap
+    t.wrap_code(1,t.revision,1)
+    assert t.items[1].rich is .Some(d) && d.blocks[0].wrap && !d.blocks[1].wrap
+    let empty = Markdown.parse("Before prose.\n\n\x60\x60\x60\n\x60\x60\x60\n\nAfter prose.")
+    assert empty.blocks.len() == 2 && plain(empty.blocks[0].lines[0]) == "Before prose." && plain(empty.blocks[1].lines[0]) == "After prose."
+}
+
+test "horizontal movement uses the frame's code block, clamps at either edge and resets on wrap" {
+    let t = Timeline.new("source","")
+    let raw = "  keep  leading spaces\n    second line\n${std.text.repeat("x",80)}"
+    let item = Item { id:"answer",kind:"assistant_message",status:"completed",text:"\x60\x60\x60text\n$raw\n\x60\x60\x60" }
+    item.typeset(false)
+    t.append(move item)?
+    t.pan_code(0,t.revision,0,45,20,.Increment)
+    assert t.items[0].rich is .Some(doc) && doc.blocks[0].left == 20
+    t.pan_code(0,t.revision,0,45,0,.Start)
+    t.pan_code(0,t.revision,0,45,10,.Drag)
+    t.pan_code(0,t.revision,0,45,12,.Drag)
+    assert t.items[0].rich is .Some(a) && a.blocks[0].left == 32
+    t.pan_code(0,t.revision,0,45,-100,.Increment)
+    assert t.items[0].rich is .Some(b) && b.blocks[0].left == 0
+    t.pan_code(0,t.revision,0,45,50,.Increment)
+    assert t.items[0].rich is .Some(c) && c.blocks[0].left == 45 && c.blocks[0].source == raw
+    t.wrap_code(0,t.revision,0)
+    assert t.items[0].rich is .Some(d) && d.blocks[0].wrap && d.blocks[0].left == 0 && d.blocks[0].source == raw
+}

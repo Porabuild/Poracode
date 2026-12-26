@@ -118,3 +118,39 @@ pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
     }
     true
 }
+
+/// CSS font advances are measured by the browser after the bundled faces
+/// have loaded. The portable layout consumes normalized em units.
+@export("poracode_advances")
+pub fn advances(handle: u64, widths: [f32]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if widths.len() != 380 || s.model.connection.epoch != 0 { return false }
+    for value in widths { if !value.is_finite() || value <= 0.0 || value > 3.0 { return false } }
+    s.model.advances = widths.to_vec()
+    s.surface.win.invalidate()
+    true
+}
+
+@export("poracode_appearance")
+pub fn appearance(handle: u64, bits: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let dark = (bits & 1u32) != 0
+    let wrap = (bits & 2u32) != 0
+    let size = (bits >> 8u32).to_f32()
+    if size < 8.0 || size > 20.0 { return false }
+    if s.model.theme.is_dark() == dark && s.model.code_wrap == wrap && s.model.chat_size == size { return false }
+    s.model.chat_size = size
+    s.model.theme = ui_app.palette(dark)
+    if s.model.code_wrap != wrap {
+        s.model.code_wrap = wrap
+        for item in mut s.model.connection.timeline.items {
+            item.rich = .None
+            item.typeset_at = .None
+            item.typeset(wrap)
+        }
+    }
+    s.surface.win.invalidate()
+    true
+}

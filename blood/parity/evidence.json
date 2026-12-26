@@ -1580,5 +1580,45 @@
         ]
       }
     }
+  },
+  "markdown": {
+    "complete": false,
+    "features": ["component:thread"],
+    "implementation": [
+      "packages/state/markdown.blood",
+      "packages/ui_app/markdown.blood",
+      "packages/app_web/clipboard.blood",
+      "packages/shell_desktop/worker.blood"
+    ],
+    "checks": [
+      "packages/state/markdown_tests.blood#GFM renders inline emphasis",
+      "packages/state/markdown_tests.blood#safe inline links",
+      "packages/state/markdown_tests.blood#code fences retain independent choices",
+      "packages/state/markdown_tests.blood#horizontal movement uses",
+      "packages/ui_app/markdown_tests.blood#Markdown wraps code",
+      "packages/ui_app/markdown_tests.blood#per-message wrap choices"
+    ]
+  },
+  "code-fences": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/markdown.blood",
+      "packages/ui_app/markdown.blood",
+      "packages/ui_app/clipboard.blood"
+    ],
+    "checks": [
+      "packages/state/markdown_tests.blood#code fences retain independent choices",
+      "packages/state/markdown_tests.blood#horizontal movement uses",
+      "packages/ui_app/markdown_tests.blood#Markdown wraps code",
+      "packages/ui_app/markdown_tests.blood#per-message wrap choices",
+      "tests/visual.mjs#window.capturedCopies"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.test.tsx": {
+        "digest": "2012b233a05d9467cd0458bd874b8beec727fe27e034223ea1127f8b454a4c8d",
+        "cases": [20, 21, 22, 23, 24, 25, 26]
+      }
+    }
   }
 }

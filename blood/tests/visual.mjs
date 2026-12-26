@@ -127,6 +127,24 @@ async function browserClient(browser, viewport, colorScheme, reference) {
     // The browser's normal HTTP and WebSocket requests still reach hostd.
     // Chromium labels a synthetic top-level document as public, so scope
     // loopback permission to this ephemeral context and this exact origin.
+    await page.addInitScript((themeMode) => {
+      // Browser appearance is device-local. Exercise the same persisted
+      // preference that the renderer itself reads on first paint.
+      localStorage.setItem("poracode-shared-settings", JSON.stringify({ themeMode }));
+    }, colorScheme);
+    if (!reference)
+      await page.addInitScript(() => {
+        const copies = [];
+        // No interaction with the workstation's system clipboard.
+        Object.defineProperty(navigator, "clipboard", {
+          value: {
+            writeText: async (text) => {
+              copies.push(text);
+            },
+          },
+        });
+        Object.defineProperty(window, "capturedCopies", { value: copies });
+      });
     await page.context().grantPermissions(["local-network-access"], { origin: url.origin });
     await page.route("**/*", async (route) => {
       const requested = new URL(route.request().url());
@@ -164,7 +182,12 @@ async function browserClient(browser, viewport, colorScheme, reference) {
         .first()
         .waitFor({ state: "hidden", timeout: 7000 });
     }
-    return { page, reference, failures, viewport, current: "home" };
+    await page.waitForFunction(
+      (mode) => document.documentElement.classList.contains(mode),
+      colorScheme,
+      { timeout: 5000 },
+    );
+    return { page, reference, failures, viewport, current: "home", colorScheme };
   } catch (error) {
     await page.close();
     throw error;
@@ -297,7 +320,27 @@ async function browserCapture(client, dir, scene) {
   await page.waitForTimeout(330);
   assert.deepEqual(failures, []);
   assert.equal(new URL(page.url()).hash, "");
+  assert.ok(
+    await page.evaluate(
+      (mode) => document.documentElement.classList.contains(mode),
+      client.colorScheme,
+    ),
+  );
   await page.screenshot({ path: file });
+  if (!reference && rich(scene)) {
+    const lines = button(page, "Wrap lines");
+    await lines.waitFor({ timeout: 4000 });
+    assert.equal(await lines.getAttribute("aria-pressed"), "false");
+    await press(page, lines);
+    assert.equal(await lines.getAttribute("aria-pressed"), "true");
+    await press(page, lines);
+    assert.equal(await lines.getAttribute("aria-pressed"), "false");
+    await press(page, button(page, "Copy code"));
+    await page.waitForFunction(() => window.capturedCopies?.length > 0, null, { timeout: 3500 });
+    assert.deepEqual(await page.evaluate(() => window.capturedCopies), [
+      "const draft = drafts.get(threadId)",
+    ]);
+  }
   return { file, label: reference ? "React PWA" : "Blood Wasm" };
 }
 
@@ -428,7 +471,7 @@ async function main() {
           captures.push({ label: "Blood Desktop", file: join(dir, "desktop.png") });
           captures.push(await browserCapture(wasm, dir, scene));
           const title = [scene, mode, size].join(" · ");
-          const metrics = await sheet(dir, title, captures);
+          const metrics = await sheet(dir, title, captures, mode);
           console.log(title, JSON.stringify(metrics));
         }
         await react.page.close();

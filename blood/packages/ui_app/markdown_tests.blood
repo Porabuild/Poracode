@@ -1,0 +1,92 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn redraw_message(mut h: hero.scene.Harness<Model,Msg>) { h.redraw() }
+
+test "Markdown wraps code on demand, copies raw Unicode once and invalidates a delayed clipboard receipt" {
+    let source = "A **typed** reply.\n\n- item one\n- item two\n\n\x60\x60\x60ts\nconst example = '東京 🌱';\n\x60\x60\x60"
+    let owner = "active"
+    for (surface,width) in [(Surface.Desktop,1440.0f32),(Surface.Browser,1280.0f32),(Surface.Browser,390.0f32)] {
+        let model = provide { std.sys.Host } { ready_model(surface)? }
+        model.page = .Conversation
+        model.connection.timeline = state.Timeline.new(owner,"")
+        let item = state.Item { id:"answer",kind:"assistant_message",status:"completed" }
+        item.streams.push(state.Stream.hydrate("assistant_text",source))
+        model.connection.timeline.append(move item)?
+        model.reconcile()
+        let h = hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        h.redraw()
+        h.redraw()
+        let root = "surface/workspace/body/timeline/transcript/item/#0/line/message/markdown/#3/code"
+        let .Some(box) = h.find(root) else { assert false; return }
+        assert box.w > 100.0 && box.x >= 0.0 && box.x + box.w <= width
+        assert h.click("$root/actions/wrap/trigger")
+        h.redraw()
+        assert h.model.connection.timeline.items[0].rich is .Some(doc) && doc.blocks[3].wrap
+        assert h.click("$root/actions/copy/action")
+        h.redraw()
+        let serial = h.model.selection.serial
+        let sent = std.mem.replace(mut h.model.selection.source, "")
+        assert sent == "const example = '東京 🌱';" && h.model.selection.source.is_empty()
+        assert h.click("$root/actions/copy/action")
+        h.redraw()
+        h.model.selection.finish(serial,true)
+        assert !h.model.selection.copied
+        h.model.selection.finish(serial+1,true)
+        assert h.model.selection.copied
+        h.redraw()
+        h.redraw()
+        let n = std.perf.heap_allocs()
+        redraw_message(mut h)
+        assert n == std.perf.heap_allocs()
+        let updated = "No formatting"
+        h.model.connection.timeline.apply(protocol.RuntimeEvent {
+            kind:"content.delta",thread:owner.clone(),item:"answer",stream:"assistant_text",delta:updated.clone(),replace:true
+        })?
+        h.model.reconcile()
+        h.redraw()
+        assert h.find(root).is_none()
+        assert h.model.connection.timeline.items[0].rich.is_none()
+        assert h.model.connection.timeline.items[0].body() == updated
+    }
+}
+
+test "per-message wrap choices survive trailing reference definitions and independent duplicate code fences" {
+    let source = "\x60\x60\x60text\nfirst\n\x60\x60\x60\n\n\x60\x60\x60text\nsecond\n\x60\x60\x60"
+    for (fences,suffix) in [(source.clone(),"[ref]: /tmp/notes.md"),(source.clone(),"[^1]: Footnote body."),
+        (source.replace("first","same").replace("second","same"),"[ref]: /tmp/notes.md")] {
+        let model = provide { std.sys.Host } { ready_model(.Browser)? }
+        model.page = .Conversation
+        model.connection.timeline = state.Timeline.new("thread","")
+        model.connection.timeline.append(state.Item { id:"x", kind:"assistant_message",status:"updated",text:fences.clone() })?
+        model.reconcile()
+        let h = hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+        h.redraw()
+        let prefix = "surface/workspace/body/timeline/transcript/item/#0/line/message/markdown"
+        let first = "$prefix/#0/code/actions/wrap/trigger"
+        let second = "$prefix/#1/code/actions/wrap/trigger"
+        assert h.speak(first).contains("Wrap lines") && !h.speak(first).contains("selected")
+        assert h.speak(second).contains("Wrap lines") && !h.speak(second).contains("selected")
+        assert h.click(second)
+        h.redraw()
+        assert h.speak(second).contains("selected") && !h.speak(first).contains("selected")
+        h.model.connection.timeline.items[0].revision += 1
+        h.model.connection.timeline.items[0].text = "$fences\n\n$suffix"
+        h.model.reconcile()
+        h.redraw()
+        assert h.speak(second).contains("selected") && !h.speak(first).contains("selected")
+        let .Some(doc) = h.model.connection.timeline.items[0].rich else { assert false; return }
+        assert !doc.blocks[0].wrap && doc.blocks[1].wrap && doc.raw == "$fences\n\n$suffix"
+        h.input(.Focus(hero.scene.id(second)))
+        h.input(.Key { key:.Enter,mods:ui.Mods {} })
+        h.redraw()
+        assert !h.speak(second).contains("selected") && h.speak(second).contains("Wrap lines")
+        let replacement = "Before prose.\n\n\x60\x60\x60\n\x60\x60\x60\n\nAfter prose."
+        h.model.connection.timeline.items[0].revision += 1
+        h.model.connection.timeline.items[0].text = move replacement
+        h.model.reconcile()
+        h.redraw()
+        assert h.find(first).is_none() && h.find(second).is_none()
+        assert h.find("$prefix/#0/code/actions/copy/action").is_none()
+    }
+}
