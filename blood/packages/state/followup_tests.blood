@@ -1,0 +1,74 @@
+namespace state
+
+test "thread-pending-steer-envelope: set and clear preserve staged metadata, parts and exact broadcast identity" {
+    let source = provide { std.sys.Host } { read_case("thread-pending-steer-envelope")? }
+    let root = std.json.Cursor.new(source)
+    assert root.field("authority")?.field("broadcastEnvelope")?.as_str()?.contains("TypeScript shape mirrored")
+    assert protocol.route("thread-steer-set").is_some() && protocol.route("thread-steer-clear").is_some()
+    let set = root.field("setBody")?
+    protocol.steer_body(set, false)?
+    protocol.steer_body(root.field("clearBody")?, true)?
+    assert protocol.field_json(root, "clearBody")? == "{}"
+    let s = Connection.new()
+    s.timeline = Timeline.new("thread-rich", "")
+    let events = root.field("broadcasts")?
+    let event = events.index(0)?
+    assert event.field("type")?.as_str()? == "thread-pending-steer"
+    assert event.field("threadId")?.as_str()? == s.timeline.thread
+    assert s.apply(event, 1)?
+    let .Some(staged) = s.timeline.pending_steer else { assert false; return }
+    assert staged.prompt == set.field("prompt")?.as_str()?
+    assert staged.id == "steer-rich-1" && staged.at == 1786557600000.0
+    assert staged.parts.len() == 3 && staged.parts[0].kind == "text"
+    assert staged.parts[1].kind == "attachment" && staged.parts[2].kind == "thread"
+    let parts = protocol.segments(set)?
+    assert parts.len() == 3
+    for i in 0..parts.len() {
+        assert std.json.Value.parse(staged.parts[i].raw)?.encode() == std.json.Value.parse(parts[i].raw)?.encode()
+    }
+    assert s.apply(events.index(1)?, 2)?
+    assert s.timeline.pending_steer.is_none()
+    let rejected: Option<()> = try protocol.steer_body(set, true)
+    assert rejected.is_none()
+}
+
+test "thread-follow-up-queue-envelope: preserve FIFO, compare-and-set edits, pause, tail moves, clear and history cuts" {
+    let source = provide { std.sys.Host } { read_case("thread-follow-up-queue-envelope")? }
+    let root = std.json.Cursor.new(source)
+    let queue = protocol.queue_state(root.field("snapshotField")?)?
+    assert queue.items.len() == 2 && !queue.paused
+    assert queue.items[0].id == "queue-rich-1" && queue.items[1].id == "queue-rich-2"
+    assert queue.items[0].parts.is_empty() && queue.items[1].parts.len() == 3
+    let requests = root.field("procedureRequests")?
+    let fields = requests
+    let count = 0u64
+    while fields.next_field()? is .Some(entry) {
+        protocol.follow_up(entry.key_str()?, entry.value)?
+        assert protocol.required(entry.value, "threadId")? == "thread-rich"
+        count += 1
+    }
+    assert count == 8
+    let edit = requests.field("editQueuedThreadFollowUp")?
+    assert edit.field("expectedStagedAt")?.as_f64()? == queue.items[0].at
+    assert requests.field("reorderQueuedThreadFollowUp")?.field("beforeId")?.kind()? is .Null
+    let get = protocol.queue_state(root.field("getResult")?)?
+    assert get.paused && get.items[0].prompt == edit.field("prompt")?.as_str()?
+    let s = Connection.new()
+    s.timeline = Timeline.new("thread-rich", "")
+    let events = root.field("broadcasts")?
+    assert s.apply(events.index(0)?, 1)?
+    let .Some(first) = s.timeline.followups else { assert false; return }
+    assert !first.paused && first.items.len() == 2 && first.items[1].parts[2].text == "Related investigation"
+    assert s.apply(events.index(1)?, 2)?
+    let .Some(second) = s.timeline.followups else { assert false; return }
+    assert second.paused && second.items.is_empty()
+    assert s.apply(events.index(2)?, 3)?
+    assert s.timeline.followups.is_none()
+    s.timeline.cut = 4
+    s.timeline.followups = .Some(move queue)
+    s.refresh_control()
+    assert s.timeline.followups.is_some()
+    let invalid = std.json.Cursor.new("{\"threadId\":\"t\",\"id\":\"q\"}")
+    let rejected: Option<()> = try protocol.follow_up("reorderQueuedThreadFollowUp", invalid)
+    assert rejected.is_none()
+}

@@ -1,0 +1,76 @@
+namespace protocol
+
+pub const ATTACHMENT_LIMIT: u64 = 20971520
+pub const ATTACHMENT_NAME: u64 = 255
+
+@derive(Copy)
+pub struct AttachmentCheck {
+    pub valid: bool
+    pub within: bool
+    pub accepted: bool
+}
+
+pub fn attachment(name: str, bytes: u64) -> AttachmentCheck {
+    let valid = bounded_length(name, 1, ATTACHMENT_NAME)
+    let within = bytes <= ATTACHMENT_LIMIT
+    AttachmentCheck { valid, within, accepted: valid && within && bytes > 0 }
+}
+
+pub struct Resource {
+    pub uri: str
+    pub source: str
+    pub session: str
+    pub tool: str
+    pub live: bool
+}
+
+pub fn uuid(value: str) -> bool {
+    if value.len() != 36 { return false }
+    for i in 0..36 {
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if value.byte(i) != 45 { return false }
+        } else if std.enc.hex_nibble(value.byte(i)).is_none() { return false }
+    }
+    if value == "00000000-0000-0000-0000-000000000000" || value == "ffffffff-ffff-ffff-ffff-ffffffffffff" { return true }
+    let variant = std.text.ascii_lower(value.byte(19))
+    value.byte(14) >= 49 && value.byte(14) <= 56 && (variant == 56 || variant == 57 || variant == 97 || variant == 98)
+}
+
+pub fn mcp_reference(row: std.json.Cursor) -> Resource fails { std.json.Bad, Rejection } {
+    let meta = row.field("_meta")?.field("com.poracode/mcp-app")?
+    if meta.field("version")?.as_u64()? != 1 { fail .Version }
+    let session = required(meta, "sessionId")?
+    let tool = required(meta, "toolName")?
+    let uri = required(meta, "resourceUri")?
+    if !uuid(session) || !bounded_length(tool, 1, 256) || !uri.starts_with("ui://") ||
+        !bounded_length(uri, 1, 4096) { fail .Invalid }
+    Resource { uri: move uri, session: move session, tool: move tool, source: "", live: true }
+}
+
+/// Source-only recovery cannot authorize tool calls. The host checks a live
+/// session again when an interaction is dispatched.
+pub fn mcp_resource(row: std.json.Cursor) -> Resource fails { std.json.Bad, Rejection } {
+    if row.bool_or("isError", false)? { fail .Invalid }
+    let content = row.field("content")?
+    while content.next_elem()? is .Some(entry) {
+        if !(entry.kind()? is .Object) || entry.str_or("type", "")? != "resource" { continue }
+        let .Some(raw) = entry.opt_field("resource")? else { continue }
+        let mime = std.text.ascii_lower_str(raw.str_or("mimeType", "")?).replace(" ", "").replace("\t", "")
+        let uri = raw.str_or("uri", "")?
+        if !uri.starts_with("ui://") || mime != "text/html;profile=mcp-app" { continue }
+        let source = if raw.get_field("text")? is .Some(value) { value.as_str()? }
+        else {
+            let blob = raw.str_or("blob", "")?
+            if blob.len() > ((MAX_VISUAL_BYTES + 2) / 3) * 4 { continue }
+            let bytes = std.enc.base64_decode_vec(blob, .Standard) catch { std.Malformed { .. } => continue }
+            std.text.from_utf8(bytes) ?? ""
+        }
+        if source.len() > MAX_VISUAL_BYTES || source.trim().is_empty() { continue }
+        let reference: Option<Resource> = try mcp_reference(row)
+        if reference is .Some(live) && live.uri == uri {
+            return Resource { source: move source, ..live }
+        }
+        return Resource { uri: move uri, source: move source, session: "", tool: "", live: false }
+    }
+    fail .Invalid
+}

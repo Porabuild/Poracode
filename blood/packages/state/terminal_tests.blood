@@ -14,7 +14,11 @@ priv fn action_name(action: Action) -> str {
 
 test "terminal-cursor-sequence: stale watches, duplicates, overlaps, gaps, resets and replace-only snapshots" {
     let text = provide { std.sys.Host } { read_case("terminal-cursor-sequence")? }
-    let cases = std.json.Cursor.new(text).field("steps")?
+    let root = std.json.Cursor.new(text)
+    assert root.field("consumerConvention")?.as_str()?.contains("not encoded by the wire schema")
+    let cases = root.field("steps")?
+    let names = ["pre-baseline", "baseline", "duplicate", "overlap", "gap", "generation-change", "null-generation", "stale-watch"]
+    let decisions = ["buffer", "replace", "ignore", "append-unseen-suffix", "resync", "resync", "replace", "ignore"]
     let count = 0u64
     while cases.next_elem()? is .Some(step) {
         let msg = protocol.terminal_frame(protocol.field_json(step, "message")?)?
@@ -25,6 +29,8 @@ test "terminal-cursor-sequence: stale watches, duplicates, overlaps, gaps, reset
             t.cursor = previous.field("toCursor")?.as_u64()?
             t.ready = true
         }
+        assert step.field("id")?.as_str()? == names[count]
+        assert expected.field("consumerAction")?.as_str()? == decisions[count]
         assert (msg.watch != t.watch) == expected.field("stale")?.as_bool()?
         assert (!t.ready || compatible(t.generation, t.cursor, msg)) == expected.field("appendCompatible")?.as_bool()?
         assert action_name(t.apply(move msg)) == expected.field("consumerAction")?.as_str()?

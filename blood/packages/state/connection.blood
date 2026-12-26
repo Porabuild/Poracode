@@ -25,6 +25,17 @@ pub struct Connection {
     priv frames: Vec<protocol.Request> = []
     priv frame_bytes: u64 = 0
     pub providers: Vec<Agent> = []
+    pub timeline: Timeline = Timeline.new("", "")
+    pub requests: Vec<protocol.RuntimeEvent> = []
+    pub controls: Vec<ThreadControl> = []
+    pub sending_to: str = ""
+    pub starting: bool = false
+    pub pending_prompt: str = ""
+    pub sending: bool = false
+    pub send_failed: bool = false
+    priv history_read: u64 = 0
+    priv backlog: Vec<Deferred> = []
+    priv backlog_bytes: u64 = 0
     pub settings: str = ""
     pub mutating: bool = false
     pub last_status: u64 = 0
@@ -179,6 +190,23 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
     }
     let .Some(spec) = protocol.route(op) else { fail .Invalid }
     if code != spec.status {
+        if op == "thread-send" || op == "thread-command" {
+            s.sending = false
+            s.send_failed = true
+            return
+        }
+        if op == "thread-history" {
+            if s.history_read == serial {
+                s.timeline.loading = false
+                s.timeline.last_error = "history"
+                s.history_read = 0
+            }
+            return
+        }
+        if op == "thread-interrupt" {
+            s.timeline.last_error = "interrupt"
+            return
+        }
         if op == "project-command" {
             s.mutating = false
             return
@@ -209,12 +237,20 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
                 let resend = previous.clone()
                 s.retry = .None
                 s.enqueue(resend.operation, Command { path: resend.path.clone(), body: resend.body.clone(), id: resend.command.clone() })?
+                if s.history_read == resend.serial { s.history_read = s.next_id }
                 prioritize(mut s.queue)
                 s.retried_serial = s.next_id
             } else if !rotating { s.enqueue("shell-snapshot", Command {})? }
         }
         "shell-snapshot" => {
             let next = snapshot(data)?
+            if s.recovering {
+                // A history snapshot cannot prove that a pending approval from a
+                // previous stream is still actionable after a replay gap.
+                s.requests.clear()
+                s.controls.clear()
+                s.timeline = Timeline.new(s.timeline.thread, s.nonce)
+            }
             s.cursor = next.seq
             s.origin = next.origin.clone()
             s.workspace = move next
@@ -238,6 +274,20 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             }
             if op == "terminal-close" { s.close_received(path)? }
         }
+        "thread-history" => s.publish_history(serial, data)?
+        "thread-command" | "thread-send" => {
+            s.sending = false
+            s.send_failed = !std.json.Cursor.new(data).field("ok")?.as_bool()?
+            if !s.send_failed {
+                s.pending_prompt = ""
+                s.starting = false
+                if op == "thread-command" && s.sending_to == s.timeline.thread && s.socket != 0 {
+                    let id = s.timeline.thread.clone()
+                    s.read_thread(id)?
+                }
+            }
+        }
+        "thread-interrupt" => { if !std.json.Cursor.new(data).field("ok")?.as_bool()? { fail .Transport } }
         "project-command" => {
             s.mutating = false
             if s.project_seq <= s.active_seq {
@@ -319,7 +369,7 @@ pub fn Connection.message(mut s: Connection, epoch: u64, serial: u64, data: str)
             s.caught_up()?
         }
         "terminal-output" | "terminal-watch-result" | "terminal-watch-baseline-chunk" => s.terminal_message(data)?
-        "pong" => { let _ = row.field("receivedAt")?.as_u64()? }
+        "pong" => { let _ = protocol.pong(row)? }
         _ => ()
     }
 }

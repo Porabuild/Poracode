@@ -1,0 +1,101 @@
+namespace protocol
+
+pub struct Staged {
+    pub id: str
+    pub prompt: str
+    pub at: f64
+    pub parts: Vec<Block>
+}
+
+pub struct QueueState {
+    pub items: Vec<Staged> = []
+    pub paused: bool = false
+}
+
+pub fn segments(row: std.json.Cursor) -> Vec<Block> fails { std.json.Bad, Rejection } {
+    let parts: Vec<Block> = []
+    let .Some(list) = row.get_field("segments")? else { return move parts }
+    while list.next_elem()? is .Some(piece) {
+        if parts.len() >= 16384 { fail .Limit }
+        let kind = required(piece, "kind")?
+        let text = match kind {
+            "text" => piece.field("content")?.as_str()?
+            "attachment" | "file" => {
+                if piece.get_field("mimeType")?.is_some() { let _ = piece.field("mimeType")?.as_str()? }
+                piece.field("path")?.as_str()?
+            }
+            "diff_comment" => {
+                let _ = required(piece, "path")?
+                let _ = required(piece, "body")?
+                block(piece)?.text
+            }
+            "skill" => {
+                let _ = required(piece, "name")?
+                let _ = required(piece, "provider")?
+                let scope = required(piece, "scope")?
+                if scope != "global" && scope != "project" { fail .Invalid }
+                for key in ["path", "pluginId", "pluginName"] { let _ = optional_name(piece, key)? }
+                required(piece, "invocation")?
+            }
+            "mcp" => { let _ = required(piece, "id")?; required(piece, "name")? }
+            "thread" => block(piece)?.text
+            _ => fail .Invalid
+        }
+        parts.push(Block { kind: move kind, text: move text, raw: std.text.from_utf8_slice(piece.raw()?) ?? "" })
+    }
+    move parts
+}
+
+pub fn staged(row: std.json.Cursor, queued: bool) -> Staged fails { std.json.Bad, Rejection } {
+    let at = row.field("stagedAt")?.as_f64()?
+    if !std.f64.is_finite(at) { fail .Invalid }
+    if queued { let _ = row.field("stagedAt")?.as_u64()? }
+    Staged {
+        id: required(row, "id")?, prompt: row.field("prompt")?.as_str()?, at, parts: segments(row)?
+    }
+}
+
+pub fn queue_state(row: std.json.Cursor) -> QueueState fails { std.json.Bad, Rejection } {
+    let entries = row.field("items")?
+    let result = QueueState { paused: row.field("paused")?.as_bool()? }
+    while entries.next_elem()? is .Some(value) {
+        if result.items.len() >= 65536 { fail .Limit }
+        result.items.push(staged(value, true)?)
+    }
+    move result
+}
+
+pub fn steer_body(row: std.json.Cursor, clear: bool) fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    if clear {
+        let it = row
+        if it.next_field()?.is_some() { fail .Invalid }
+        return
+    }
+    let _ = row.field("prompt")?.as_str()?
+    let _ = segments(row)?
+    let _ = required(row.field("config")?, "model")?
+}
+
+pub fn follow_up(name: str, row: std.json.Cursor) fails { std.json.Bad, Rejection } {
+    if procedure(name).is_none() { fail .Invalid }
+    let _ = required(row, "threadId")?
+    match name {
+        "queueThreadFollowUp" => steer_body(row, false)?
+        "editQueuedThreadFollowUp" => {
+            let _ = required(row, "id")?
+            let _ = row.field("prompt")?.as_str()?
+            let _ = segments(row)?
+            if row.get_field("expectedStagedAt")? is .Some(value) && !std.f64.is_finite(value.as_f64()?) { fail .Invalid }
+        }
+        "reorderQueuedThreadFollowUp" => {
+            let _ = required(row, "id")?
+            if !(row.field("beforeId")?.kind()? is .Null) { let _ = required(row, "beforeId")? }
+        }
+        "removeQueuedThreadFollowUp" | "steerQueuedThreadFollowUp" | "pauseThreadFollowUps" => {
+            let _ = required(row, "id")?
+        }
+        "resumeThreadFollowUps" | "getThreadFollowUpQueue" => ()
+        _ => fail .Invalid
+    }
+}

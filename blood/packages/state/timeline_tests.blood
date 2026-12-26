@@ -1,0 +1,147 @@
+namespace state
+
+priv fn equal_fields(actual: str, expected: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let output = std.json.Value.parse(actual)?
+    let target = expected.decode<std.json.Value>()?
+    if !target.is_object() { return output.encode() == target.encode() }
+    if !output.is_object() || output.len() != target.len() { return false }
+    let fields = expected
+    while fields.next_field()? is .Some(field) {
+        let .Some(value) = output.get_view(field.key_str()?) else { return false }
+        if value.encode() != field.value.decode<std.json.Value>()?.encode() { return false }
+    }
+    true
+}
+
+priv fn check_item(timeline: Timeline, expected: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if expected.kind()? is .Null { return timeline.items.is_empty() }
+    if timeline.items.len() != 1 { return false }
+    let item = timeline.items[0]
+    if item.status != expected.field("state")?.as_str()? ||
+        !equal_fields(item.payload, expected.field("payload")?)? { return false }
+    let streams = expected.field("streams")?
+    let count = 0u64
+    while streams.next_field()? is .Some(pair) {
+        let key = pair.key_str()?
+        let .Some(index) = stream_index(item, key) else { return false }
+        if item.streams[index].materialize() != pair.value.as_str()? { return false }
+        count += 1
+    }
+    item.streams.len() == count
+}
+
+priv fn stream_index(item: Item, role: str) -> Option<u64> {
+    for i in 0..item.streams.len() { if item.streams[i].role == role { return .Some(i) } }
+    .None
+}
+
+test "content-delta-replacement: preserve payload, completion, other streams, empty resets and orphan handling across batches" {
+    let data = provide { std.sys.Host } { read_case("content-delta-replacement")? }
+    let root = std.json.Cursor.new(data)
+    let cases = root.field("cases")?
+    let count = 0u64
+    while cases.next_elem()? is .Some(row) {
+        let events = row.field("events")?
+        let thread_id = root.field("threadId")?.as_str()?
+        let whole = Timeline.new(thread_id, "")
+        let singles = Timeline.new(thread_id, "")
+        whole.batch(events)?
+        while events.next_elem()? is .Some(entry) {
+            let event = protocol.runtime(entry)?
+            singles.apply(event)?
+        }
+        let expected = row.field("expected")?
+        assert check_item(whole, expected)?
+        assert check_item(singles, expected)?
+        if !(expected.kind()? is .Null) {
+            assert whole.items[0].id == root.field("itemId")?.as_str()?
+            assert singles.items[0].id == whole.items[0].id
+        }
+        count += 1
+    }
+    assert count == 5
+    let invalid = root.field("invalidEvents")?
+    count = 0
+    while invalid.next_elem()? is .Some(event) {
+        let result: Option<protocol.RuntimeEvent> = try protocol.runtime(event)
+        assert result.is_none()
+        assert try { let _ = protocol.replacement(event)?; false } catch {
+            protocol.TypeIssue { code, path } => code == "invalid_type" && path == "replace"
+            _ => ?
+        }
+        count += 1
+    }
+    assert count == 7
+}
+
+test "rich-stream-cases: layer shallow updates, replace with null and ignore orphan deltas" {
+    let data = provide { std.sys.Host } { read_case("rich-stream-cases")? }
+    let root = std.json.Cursor.new(data)
+    assert root.field("schemaAuthority")?.as_str()?.contains("does not define reduction semantics")
+    let cases = root.field("rendererConventionCases")?
+    let ids: Vec<str> = []
+    while cases.next_elem()? is .Some(row) {
+        let t = Timeline.new("thread-rich", "")
+        t.batch(row.field("events")?)?
+        assert check_item(t, row.field("expected")?)?
+        ids.push(row.field("id")?.as_str()?)
+    }
+    assert ids == ["ordered-shallow-update", "null-update-replaces-payload",
+        "late-events-keep-completed-state", "orphan-late-events-ignored"]
+}
+
+test "thread-history: hydrate runtime items, context, anchors, cursor and snapshot sequence" {
+    let data = provide { std.sys.Host } { read_case("thread-history")? }
+    let t = history(data, "")?
+    assert t.thread == "thread-fixture-001" && t.seq == 42 && t.history_cursor == "null"
+    assert t.items.len() == 1 && t.turns.len() == 1 && t.turns[0].anchor == t.items[0].id
+    assert t.items[0].status == "completed" && t.items[0].body() == "Fixture response"
+    assert t.items[0].blocks[0].text == "Fixture response"
+    assert std.json.Cursor.new(t.context).field("usedTokens")?.as_u64()? == 128
+    assert std.json.Cursor.new(t.context).field("maxTokens")?.as_u64()? == 8192
+}
+
+test "rich-persisted-transcript: resolve delegated parents, image references and top-level turn anchors" {
+    let data = provide { std.sys.Host } { read_case("rich-persisted-transcript")? }
+    let base = provide { std.sys.Host } { read_case("thread-history")? }
+    let combined = merge(base.replace("thread-fixture-001", "thread-rich"), data)?
+    let t = history(combined, "")?
+    assert t.seq == 42 && t.thread == "thread-rich"
+    assert t.items.len() == 11 && t.turns.len() == 2
+    let children = 0u64
+    let images = 0u64
+    for item in t.items {
+        let payload = std.json.Cursor.new(item.payload)
+        if item.kind == "user_message" || item.kind == "assistant_message" { assert !item.blocks.is_empty() }
+        if item.kind == "reasoning" { let _ = payload.field("summary")?.as_str()? }
+        if item.kind == "tool_call" {
+            assert !item.caption.is_empty()
+            let status = payload.field("status")?.as_str()?
+            assert status == "running" || status == "success" || status == "error"
+        }
+        if item.parent.is_empty() { continue }
+        children += 1
+        let .Some(i) = t.index(item.parent) else { assert false; return }
+        assert t.items[i].kind == "tool_call" && t.items[i].status == "completed"
+        let parent = std.json.Cursor.new(t.items[i].payload)
+        if item.parent == "rich-parent-tool" { assert parent.field("isSubAgent")?.as_bool()? }
+        else {
+            assert item.parent == "rich-crossagent-parent-tool" && parent.field("isCrossagent")?.as_bool()?
+            assert parent.field("crossagentStatus")?.as_str()? == "completed"
+        }
+        if item.id == "rich-child-image" || item.id == "rich-crossagent-child-image" {
+            let ref = protocol.image_ref(payload.field("result")?.field("content")?.index(0)?.field("data")?)?
+            assert ref.item == item.id && ref.thread == t.thread && ref.mime == "image/png"
+            assert ref.width == 880 && ref.height == 700 && ref.bytes == 65536
+            assert ref.path == "[\"result\",\"content\",0,\"data\"]"
+            images += 1
+        }
+    }
+    assert children == 4 && images == 2
+    assert t.turns[0].anchor == "rich-assistant-1" && t.turns[1].anchor == "rich-assistant-2"
+    for turn in t.turns {
+        let .Some(index) = t.index(turn.anchor) else { assert false; return }
+        assert t.items[index].parent.is_empty()
+        assert !turn.start.is_empty() && !turn.end.is_empty()
+    }
+}

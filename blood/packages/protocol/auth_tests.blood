@@ -14,6 +14,9 @@ test "environment: full operator scopes and documented endpoint metadata" {
 test "environment-forward-compatible: filter new scopes, ignore unknown fields and deny empty overlap" {
     let data = provide { std.sys.Host } { fixture("environment-forward-compatible")? }
     let host = environment(data)?
+    let raw = std.json.Cursor.new(data)
+    assert raw.field("auth")?.field("scopes")?.decode<Vec<str>>()? == ["session:read", "future:observe"]
+    assert raw.get_field("futureCapability")?.is_some() && raw.field("auth")?.get_field("futureAuthMetadata")?.is_some()
     assert host.id == "desktop-fixture-forward"
     assert host.mode == "helper" && host.label == "Future Fixture Host"
     assert host.scopes == ["session:read"]

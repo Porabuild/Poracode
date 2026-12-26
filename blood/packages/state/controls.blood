@@ -1,0 +1,61 @@
+namespace state
+
+/// Approval and turn events are broadcast even when a thread's transcript
+/// is unsubscribed. A history read must never lose an intervening prompt.
+pub struct ThreadControl {
+    pub thread: str
+    pub steer: Option<protocol.Staged> = .None
+    pub steer_seq: u64 = 0
+    pub queue: Option<protocol.QueueState> = .None
+    pub queue_seq: u64 = 0
+    pub turn: str = ""
+    pub outcome: str = ""
+    pub turn_seq: u64 = 0
+}
+
+pub fn Connection.control(mut s: Connection, id: str) -> u64 fails { protocol.Rejection } {
+    for i in 0..s.controls.len() { if s.controls[i].thread == id { return i } }
+    if s.controls.len() >= 250000 { fail .Limit }
+    s.controls.push(ThreadControl { thread: id.clone() })
+    s.controls.len() - 1
+}
+
+pub fn Connection.observe(mut s: Connection, e: protocol.RuntimeEvent, seq: u64)
+    fails { protocol.Rejection } {
+    if e.kind == "request.opened" || e.kind == "request.resolved" {
+        s.requests.retain { prior => prior.thread != e.thread || prior.request != e.request }
+        if e.kind == "request.opened" {
+            if s.requests.len() >= 4096 { fail .Limit }
+            s.requests.push(e.clone())
+        }
+        return
+    }
+    let i = s.control(e.thread)?
+    if e.kind == "turn.started" || e.kind == "session.started" {
+        s.controls[i].turn = e.turn.clone()
+        s.controls[i].outcome = ""
+    } else {
+        if e.kind == "turn.completed" && !s.controls[i].turn.is_empty() && s.controls[i].turn != e.turn { return }
+        s.controls[i].turn = ""
+        s.controls[i].outcome = e.outcome.clone()
+        if e.kind == "session.exited" { s.requests.retain { prior => prior.thread != e.thread } }
+    }
+    s.controls[i].turn_seq = seq
+}
+
+pub fn Connection.refresh_control(mut s: Connection) {
+    for control in s.controls {
+        if control.thread != s.timeline.thread { continue }
+        if control.steer_seq > 0 { s.timeline.pending_steer = control.steer.clone() }
+        if control.queue_seq > s.timeline.cut { s.timeline.followups = control.queue.clone() }
+        if control.turn_seq > 0 {
+            s.timeline.open_turn = control.turn.clone()
+            s.timeline.turn_state = control.outcome.clone()
+        }
+        break
+    }
+    s.timeline.requests.clear()
+    for request in s.requests {
+        if request.thread == s.timeline.thread { s.timeline.requests.push(request.clone()) }
+    }
+}

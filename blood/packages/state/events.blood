@@ -42,6 +42,45 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
     fails { std.json.Bad, protocol.Rejection } {
     let kind = protocol.required(event, "type")?
     match kind {
+        "thread-runtime-event" => {
+            let item = protocol.field_json(event, "event")?
+            s.runtime_batch(protocol.required(event, "threadId")?, seq, "[$item]")?
+        }
+        "thread-runtime-events" => {
+            s.runtime_batch(protocol.required(event, "threadId")?, seq, protocol.field_json(event, "events")?)?
+        }
+        "thread-runtime-events-multi" => {
+            let batches = event.field("batches")?
+            while batches.next_elem()? is .Some(batch) {
+                s.runtime_batch(protocol.required(batch, "threadId")?, seq, protocol.field_json(batch, "events")?)?
+            }
+        }
+        "thread-pending-steer" | "thread-follow-up-queue" => {
+            let id = protocol.required(event, "threadId")?
+            let i = s.control(id)?
+            if kind == "thread-pending-steer" {
+                let raw = event.field("pending")?
+                s.controls[i].steer = if raw.kind()? is .Null { .None } else { .Some(protocol.staged(raw, false)?) }
+                s.controls[i].steer_seq = seq
+            } else {
+                let raw = event.field("queue")?
+                s.controls[i].queue = if raw.kind()? is .Null { .None } else { .Some(protocol.queue_state(raw)?) }
+                s.controls[i].queue_seq = seq
+            }
+            if id == s.timeline.thread { s.refresh_control() }
+        }
+        "thread-state" => {
+            let id = protocol.required(event, "threadId")?
+            let status = protocol.required(event, "status")?
+            let attention = protocol.required(event, "attention")?
+            for thread in mut s.workspace.threads {
+                if thread.id == id {
+                    thread.status = status.clone()
+                    thread.attention = attention.clone()
+                    break
+                }
+            }
+        }
         "remote-projects-changed" => {
             if event.str_or("mode", "")? == "signal" { return false }
             s.workspace.projects = project_list(event.field("projects")?)?
@@ -78,6 +117,13 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
         "remote-git-summaries" => s.workspace.git_summaries = protocol.field_json(event, "summaries")?
         "thread-exited" | "thread-reset" => {
             let id = protocol.required(event, "threadId")?
+            s.requests.retain { prior => prior.thread != id }
+            s.controls.retain { prior => prior.thread != id }
+            if id == s.timeline.thread {
+                s.timeline.open_turn = ""
+                s.timeline.requests.clear()
+                if kind == "thread-reset" { s.read_thread(id)? }
+            }
             for thread in mut s.workspace.threads {
                 if thread.id == id { thread.status = if kind == "thread-reset" { "idle" } else { "exited" } }
             }
@@ -91,7 +137,13 @@ pub fn Connection.caught_up(mut s: Connection) fails { protocol.Rejection } {
     if s.cursor < s.replay_through { return }
     if s.phase == .Recovering || s.phase == .Synchronizing {
         s.phase = .Live
-        if !s.recovering { s.hydrate()? } else { s.restore_terminals()? }
+        if !s.recovering { s.hydrate()? } else {
+            s.restore_terminals()?
+            if !s.timeline.thread.is_empty() {
+                let id = s.timeline.thread.clone()
+                s.select_thread(id)?
+            }
+        }
         s.recovering = false
     }
 }

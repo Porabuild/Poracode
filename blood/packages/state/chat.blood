@@ -1,0 +1,174 @@
+namespace state
+
+/// A snapshot may pass a WebSocket batch on the wire. Retain only events
+/// received during the active history read and apply the suffix above its cut.
+pub struct Deferred {
+    pub seq: u64
+    pub events: str
+}
+
+pub struct Draft {
+    pub project: str
+    pub provider: str
+    pub model: str
+    pub presentation: str
+    pub prompt: str
+    pub effort: str = ""
+    pub mode: str = ""
+}
+
+pub fn Connection.follow(mut s: Connection, id: str) fails { protocol.Rejection } {
+    let ids = if id.is_empty() { "[]" } else { "[${std.json.encode(id)}]" }
+    s.send_frame("{\"type\":\"thread-item-interests\",\"threadIds\":$ids}")?
+}
+
+pub fn Connection.read_thread(mut s: Connection, id: str) fails { protocol.Rejection } {
+    if id.is_empty() || s.socket == 0 { fail .Invalid }
+    let path = "/api/threads/${protocol.encode_param(id)}/history?runtimePage=1"
+    s.enqueue("thread-history", Command { path: move path })?
+    s.history_read = s.next_id
+    if s.timeline.thread != id { s.timeline = Timeline.new(id, s.nonce) }
+    s.timeline.loading = true
+    s.backlog.clear()
+    s.backlog_bytes = 0
+}
+
+pub fn Connection.select_thread(mut s: Connection, id: str) fails { protocol.Rejection } {
+    if s.phase != .Live || !s.permits("thread-history") { fail .Scopes }
+    if id.is_empty() {
+        s.timeline = Timeline.new("", s.nonce)
+        s.history_read = 0
+        s.backlog.clear()
+        s.backlog_bytes = 0
+        s.follow("")?
+        return
+    }
+    s.follow(id)?
+    s.read_thread(id)?
+}
+
+pub fn Connection.publish_history(mut s: Connection, serial: u64, data: str)
+    fails { protocol.Rejection, std.json.Bad } {
+    if s.history_read != serial { return }
+    let next = history(data, s.nonce)?
+    if next.thread != s.timeline.thread { fail .Stale }
+    let cut = next.seq
+    for batch in s.backlog {
+        if batch.seq > cut {
+            next.batch(std.json.Cursor.new(batch.events))?
+            next.seq = batch.seq
+        }
+    }
+    s.timeline = move next
+    s.refresh_control()
+    s.backlog.clear()
+    s.backlog_bytes = 0
+    s.history_read = 0
+    s.revision += 1
+}
+
+pub fn Connection.runtime_batch(mut s: Connection, id: str, seq: u64, events: str)
+    fails { protocol.Rejection, std.json.Bad } {
+    if id.is_empty() { fail .Invalid }
+    let list = std.json.Cursor.new(events)
+    while list.next_elem()? is .Some(row) {
+        let kind = protocol.required(row, "type")?
+        if kind == "request.opened" || kind == "request.resolved" || kind == "session.exited" ||
+            kind == "session.started" || kind == "turn.started" || kind == "turn.completed" {
+            let e = protocol.runtime(row)?
+            if e.thread != id { fail .Stale }
+            s.observe(e, seq)?
+        }
+    }
+    // Connection.message already rejects duplicate envelopes. Multiple batches
+    // of a single multi-thread envelope may share a thread id and sequence.
+    if id != s.timeline.thread { return }
+    if s.timeline.loading {
+        if s.backlog.len() >= 2048 || events.len() > 16777216 - s.backlog_bytes { fail .Limit }
+        s.backlog_bytes += events.len()
+        s.backlog.push(Deferred { seq, events: events.clone() })
+        return
+    }
+    if seq <= s.timeline.cut { return }
+    s.timeline.batch(std.json.Cursor.new(events))?
+    s.timeline.seq = seq
+}
+
+/// Request IDs are operation identities. A retry of the same serialized
+/// request keeps its original id, even across a credential rotation.
+pub fn Connection.identity(s: Connection, tag: str) -> str {
+    "$tag-${s.nonce}-${s.epoch}-${s.next_id + 1}"
+}
+
+pub fn start_body(d: Draft, message_id: str) -> str fails { protocol.Rejection } {
+    if d.prompt.trim().is_empty() || d.project.is_empty() || d.provider.is_empty() || d.model.is_empty() ||
+        (d.presentation != "terminal" && d.presentation != "gui") { fail .Invalid }
+    let config = "{\"model\":${std.json.encode(d.model)}"
+    if !d.effort.is_empty() { config.push(",\"effort\":${std.json.encode(d.effort)}") }
+    if !d.mode.is_empty() { config.push(",\"mode\":${std.json.encode(d.mode)}") }
+    config.push("}")
+    let prompt = std.json.encode(d.prompt)
+    let project = std.json.encode(d.project)
+    let provider = std.json.encode(d.provider)
+    let message = std.json.encode(message_id)
+    "{\"kind\":\"start\",\"projectId\":$project,\"agentKind\":$provider,\"config\":$config,\"prompt\":$prompt,\"presentationMode\":\"${d.presentation}\",\"userMessageItemId\":$message}"
+}
+
+pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
+    if s.phase != .Live || s.sending || s.nonce.is_empty() || !s.permits("thread-command") { return false }
+    let installed = for agent in s.providers {
+        if agent.kind == draft.provider && agent.installed && agent.models.contains(draft.model) &&
+            (agent.presentation == draft.presentation || agent.presentation.is_empty()) { break true }
+    } else { false }
+    if !installed { return false }
+    let id = s.identity("thread")
+    let message = s.identity("message")
+    let request: Option<str> = try start_body(draft, message)
+    let .Some(encoded) = request else { return false }
+    let body = Command {
+        path: "/api/threads/${protocol.encode_param(id)}/command"
+        id: "thread-start:$id", body: move encoded
+    }
+    if (try s.follow(id)).is_err() || (try s.enqueue("thread-command", body)).is_err() { return false }
+    s.history_read = 0
+    s.backlog.clear()
+    s.backlog_bytes = 0
+    s.timeline = Timeline.new(id, s.nonce)
+    s.sending_to = id.clone()
+    s.starting = true
+    s.pending_prompt = draft.prompt.clone()
+    s.sending = true
+    s.send_failed = false
+    true
+}
+
+pub fn Connection.send_prompt(mut s: Connection, prompt: str) -> bool {
+    if prompt.trim().is_empty() || s.phase != .Live || s.sending || !s.permits("thread-send") { return false }
+    let id = s.timeline.thread.clone()
+    let message = s.identity("message")
+    let config = ""
+    for row in s.workspace.threads {
+        if row.id == id {
+            config = protocol.field_json(std.json.Cursor.new(row.raw), "config") ?? ""
+            break
+        }
+    }
+    if id.is_empty() || config.is_empty() { return false }
+    let body = Command {
+        path: "/api/threads/${protocol.encode_param(id)}/send", id: message.clone()
+        body: "{\"config\":$config,\"prompt\":${std.json.encode(prompt)},\"userMessageItemId\":${std.json.encode(message)}}"
+    }
+    if (try s.enqueue("thread-send", body)).is_err() { return false }
+    s.sending_to = id.clone()
+    s.starting = false
+    s.pending_prompt = prompt.clone()
+    s.sending = true
+    s.send_failed = false
+    true
+}
+
+pub fn Connection.interrupt(mut s: Connection) -> bool {
+    if s.phase != .Live || s.timeline.thread.is_empty() { return false }
+    let path = "/api/threads/${protocol.encode_param(s.timeline.thread)}/interrupt"
+    (try s.enqueue("thread-interrupt", Command { path: move path })).is_ok()
+}

@@ -1,0 +1,66 @@
+namespace protocol
+
+test "rich-content-blocks: parse all seven discriminators in order and reject invalid line numbers and file sources" {
+    let source = provide { std.sys.Host } { fixture("rich-content-blocks")? }
+    let root = std.json.Cursor.new(source)
+    let accepted = root.field("accepted")?
+    let names: Vec<str> = []
+    while accepted.next_elem()? is .Some(entry) {
+        let value = block(entry.field("block")?)?
+        names.push(value.kind.clone())
+    }
+    assert names == ["text", "skill", "mcp", "thread", "diff_comment", "image", "file"]
+    let rejected = root.field("rejected")?
+    let n = 0u64
+    while rejected.next_elem()? is .Some(entry) {
+        let value: Option<Block> = try block(entry.field("block")?)
+        assert value.is_none()
+        n += 1
+    }
+    assert n == 2
+}
+
+test "image-ref: resolve a typed host item and inline preview by the full mixed JSON path" {
+    let source = provide { std.sys.Host } { fixture("image-ref")? }
+    let ref = image_ref(std.json.Cursor.new(source))?
+    assert ref.thread == "thread-fixture-001" && ref.item == "item-fixture-image"
+    assert ref.bytes == 1048576 && ref.mime == "image/png" && ref.width == 1280 && ref.height == 720
+    assert ref.path == "[\"content\",0,\"dataUrl\"]" && inline_image(ref.preview)
+    assert ref.resource() == "/api/threads/thread-fixture-001/items/item-fixture-image/image?path=%5B%22content%22%2C0%2C%22dataUrl%22%5D"
+}
+
+test "omitted-field: distinguish a host elision marker from null or arbitrary content" {
+    let source = provide { std.sys.Host } { fixture("omitted-field")? }
+    assert omitted(std.json.Cursor.new(source)) == .Some(5242880)
+    assert omitted(std.json.Cursor.new("null")).is_none()
+    assert omitted(std.json.Cursor.new("{\"bytes\":5242880}")).is_none()
+}
+
+test "rich-image-markers: retain wire strings but never load arbitrary remote or local sources" {
+    let source = provide { std.sys.Host } { fixture("rich-image-markers")? }
+    let root = std.json.Cursor.new(source)
+    let valid = root.field("valid")?
+    let ref = image_ref(valid.field("nestedRef")?)?
+    assert ref.path == "[\"result\",\"content\",1,\"data\"]"
+    assert ref.mime == "image/webp" && ref.bytes == 4096
+    assert omitted(valid.field("omitted")?) == .Some(8388608)
+    let invalid = root.field("invalidRefs")?
+    let n = 0u64
+    while invalid.next_elem()? is .Some(entry) {
+        let result: Option<ImageRef> = try image_ref(entry.field("value")?)
+        assert result.is_none()
+        n += 1
+    }
+    assert n == 2
+    let cases = root.field("sharedDisplayPolicyCases")?
+    n = 0
+    while cases.next_elem()? is .Some(entry) {
+        let src = entry.field("source")?.as_str()?
+        let wire = "{\"kind\":\"image\",\"mimeType\":\"image/png\",\"dataUrl\":${std.json.encode(src)}}"
+        let candidate = block(std.json.Cursor.new(wire))?
+        assert candidate.kind == "image"
+        assert !inline_image(src)
+        n += 1
+    }
+    assert n == 5 && root.field("schemaGap")?.as_str()?.contains("constrains dataUrl only as string")
+}

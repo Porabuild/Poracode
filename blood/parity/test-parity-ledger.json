@@ -69,9 +69,10 @@
         "2": ["binding"],
         "4": ["binding"],
         "6": ["terminal-frames"],
-        "7": ["terminal-frames"]
+        "7": ["terminal-frames"],
+        "5": ["runtime-core"]
       },
-      "verifiedCases": 2,
+      "verifiedCases": 3,
       "status": "partial"
     },
     {
@@ -82,9 +83,12 @@
         "$id retains its meaning across batch boundaries",
         "rejects a malformed replacement flag: %j"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["replacement"],
+        "2": ["replacement"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/docs-counts.test.ts",
@@ -244,9 +248,22 @@
         "locks attachment metadata boundaries without allocating binary blobs",
         "parses capture/finalize/list checkpoint turn sequences through procedure contracts"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["rich-runtime"],
+        "2": ["rich-runtime"],
+        "3": ["rich-runtime"],
+        "4": ["rich-runtime"],
+        "5": ["rich-runtime"],
+        "6": ["rich-runtime"],
+        "7": ["rich-runtime"],
+        "8": ["rich-runtime"],
+        "9": ["rich-runtime"],
+        "10": ["rich-runtime"],
+        "11": ["rich-runtime"],
+        "12": ["rich-runtime"]
+      },
+      "verifiedCases": 12,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/unicode-string-length.test.ts",

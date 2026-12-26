@@ -1,0 +1,136 @@
+namespace protocol
+
+pub const VISUAL_VERSION: u64 = 1
+pub const MAX_PREVIEWS: u64 = 4
+pub const MAX_VISUAL_BYTES: u64 = 262144
+pub const MAX_PREVIEW_BYTES: u64 = 253952
+pub const MIN_HEIGHT: u64 = 80
+pub const MAX_HEIGHT: u64 = 2000
+pub const HYDRATED_HEAD: u64 = 256128
+pub const NOTICE_PREFIX: str = "[... poracode elided "
+
+pub fn theme_variables() -> Vec<str> {
+    [
+        "--background", "--foreground", "--surface", "--surface-secondary",
+        "--muted", "--border", "--accent", "--accent-foreground", "--success",
+        "--warning", "--danger", "--font-sans", "--font-mono"
+    ]
+}
+
+pub struct Part {
+    pub kind: str = "markdown"
+    pub title: str = ""
+    pub source: str = ""
+    pub version: u64 = 0
+    pub complete: bool = false
+}
+
+pub fn Part.can_preview(part: Part, settled: bool, ordinal: u64) -> bool {
+    part.kind == "visual" && part.complete && settled && ordinal < MAX_PREVIEWS &&
+        part.version == VISUAL_VERSION && part.source.len() <= MAX_PREVIEW_BYTES
+}
+
+priv fn white(cp: u32) -> bool {
+    (cp >= 9 && cp <= 13) || cp == 32 || cp == 160 || cp == 0x1680 ||
+        (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 || cp == 0x2029 ||
+        cp == 0x202f || cp == 0x205f || cp == 0x3000 || cp == 0xfeff
+}
+
+pub fn trim_space(value: str) -> str {
+    let first = value.len()
+    let last = 0u64
+    let at = 0u64
+    while at < value.len() {
+        let c = std.text.decode_char(value, at)
+        if !white(c.c) {
+            first = std.num.min(first, at)
+            last = at + c.len
+        }
+        at += c.len
+    }
+    if last == 0 { "" } else { value[first..last].clone() }
+}
+
+priv fn title(text: str) -> str {
+    let value = trim_space(text)
+    if utf16_len(value) <= 200 { return move value }
+    let n = byte_offset(value, 200) ?? (byte_offset(value, 199) ?? 0u64)
+    value[0..n].clone()
+}
+
+priv fn identify(label: str) -> Part {
+    let html = label.starts_with("poracode-html-v")
+    if !html && !label.starts_with("poracode-visual-v") { return Part {} }
+    let begin = if html { 15u64 } else { 17u64 }
+    let end = begin
+    while end < label.len() && label.byte(end) >= 48 && label.byte(end) <= 57 { end += 1 }
+    if end == begin || (end < label.len() && label.byte(end) != 9 && label.byte(end) != 32) { return Part {} }
+    let version = std.num.parse_u64(label[begin..end]) ?? std.u64.MAX
+    Part { kind: if html { "visual" } else { "native" }, version, title: title(label[end..label.len()]) }
+}
+
+priv fn fence_line(line: str) -> (u8, u64, str) {
+    let begin = 0u64
+    while begin < line.len() && line.byte(begin) == 32 && begin < 4 { begin += 1 }
+    if begin > 3 || begin >= line.len() { return (0u8, 0u64, "") }
+    let marker = line.byte(begin)
+    if marker != 96 && marker != 126 { return (0u8, 0u64, "") }
+    let i = begin
+    while i < line.len() && line.byte(i) == marker { i += 1 }
+    if i - begin < 3 { return (0u8, 0u64, "") }
+    let end = line.len()
+    if line.ends_with("\n") {
+        end -= 1
+        if end > i && line.byte(end - 1) == 13 { end -= 1 }
+    }
+    let info = line[i..end]
+    if info.contains("\r") || info.contains(" ") || info.contains(" ") ||
+        (marker == 96 && info.contains("\x60")) { return (0u8, 0u64, "") }
+    (marker, i - begin, trim_space(info))
+}
+
+pub fn split_visuals(text: str) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    let n = byte_offset(text, HYDRATED_HEAD) ?? (byte_offset(text, HYDRATED_HEAD - 1) ?? text.len())
+    if text[0..n].contains(NOTICE_PREFIX) { return [Part { source: text.clone() }] }
+    let marker = 0u8
+    let width = 0u64
+    let active = Part {}
+    let at = 0u64
+    while at < text.len() {
+        let end = std.num.min((text.find_from("\n", at) ?? text.len()) + 1, text.len())
+        let line = text[at..end]
+        let (ch, length, info) = fence_line(line)
+        if marker != 0 {
+            if ch == marker && length >= width && info.is_empty() {
+                if active.kind == "markdown" { active.source.push(line) }
+                else {
+                    active.complete = true
+                    parts.push(move active)
+                    active = Part {}
+                }
+                marker = 0
+            } else { active.source.push(line) }
+        } else if ch != 0 {
+            marker = ch
+            width = length
+            let opened = identify(info)
+            if opened.kind != "markdown" {
+                if !active.source.is_empty() { parts.push(move active) }
+                active = move opened
+            } else { active.source.push(line) }
+        } else { active.source.push(line) }
+        at = end
+    }
+    if active.kind != "markdown" || !active.source.is_empty() { parts.push(move active) }
+    move parts
+}
+
+pub fn visual_search(parts: Vec<Part>) -> str {
+    let text = ""
+    for part in parts {
+        if part.kind == "markdown" { text.push(part.source) }
+        else { text.push("\n${part.title}\n") }
+    }
+    move text
+}

@@ -1,0 +1,71 @@
+namespace state
+
+/// Matches the shared runtime stream retention policy. Only source units are
+/// counted, never the gap notice. Hydration protects the host's own notice.
+priv const LIVE_HEAD: u64 = 256000
+priv const TAIL: u64 = 4000000
+priv const COMPACT_AT: u64 = 65536
+
+pub struct Stream {
+    pub role: str
+    pub revision: u64 = 0
+    pub dropped: u64 = 0
+    pub prefix: str = ""
+    pub head_limit: u64 = LIVE_HEAD
+    priv buffer: str = ""
+    priv first: u64 = 0
+    priv units: u64 = 0
+}
+
+pub fn Stream.new(role: str) -> Stream { Stream { role: role.clone() } }
+
+pub fn Stream.tail(s: Stream) -> view str from { s } { s.buffer[s.first..s.buffer.len()] }
+
+pub fn Stream.hydrate(role: str, data: str) -> Stream {
+    let stream = Stream { role: role.clone(), head_limit: LIVE_HEAD + 128 }
+    stream.append(data)
+    move stream
+}
+
+pub fn Stream.append(mut s: Stream, data: str) {
+    if data.is_empty() { return }
+    s.units += protocol.utf16_len(data)
+    s.buffer.push(data)
+    if s.dropped == 0 {
+        if s.units <= s.head_limit + TAIL { return }
+        let end = protocol.byte_offset(s.buffer, s.head_limit)
+        let n = if end.is_some() { s.head_limit } else { s.head_limit - 1 }
+        s.first = end ?? (protocol.byte_offset(s.buffer, n) ?? 0u64)
+        s.prefix = s.buffer[0..s.first].clone()
+        s.units -= n
+    }
+    // Slide over old scalars, never split a UTF-8 scalar or a surrogate pair.
+    // The waste is bounded independently from the head and tail budgets.
+    while s.units > TAIL {
+        let length = std.text.decode_char(s.buffer, s.first).len
+        let remove = if length == 4 { 2u64 } else { 1u64 }
+        s.first += length
+        s.dropped += remove
+        s.units -= remove
+    }
+    if s.first >= COMPACT_AT {
+        s.buffer = s.tail().to_owned()
+        s.first = 0
+    }
+}
+
+pub fn Stream.replace(mut s: Stream, text: str) {
+    let role = s.role.clone()
+    let revision = s.revision + 1
+    s = Stream { role: move role, revision }
+    s.append(text)
+}
+
+pub fn Stream.materialize(s: Stream) -> str {
+    if s.dropped == 0 { return s.buffer.clone() }
+    let result = s.prefix.clone()
+    if !result.ends_with("\n") { result.push("\n") }
+    result.push("[... poracode elided ${s.dropped} characters of earlier output ...]\n")
+    result.push(s.tail())
+    move result
+}

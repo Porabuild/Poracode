@@ -1,0 +1,48 @@
+namespace state
+
+pub fn persisted(row: std.json.Cursor) -> Item fails { std.json.Bad, protocol.Rejection } {
+    let item = Item {
+        id: protocol.required(row, "id")?, kind: protocol.required(row, "type")?
+        status: protocol.required(row, "state")?, parent: row.str_or("parentItemId", "")?
+        payload: protocol.field_json(row, "payload")?
+    }
+    if item.status != "started" && item.status != "updated" && item.status != "completed" { fail .Invalid }
+    let streams = row.field("streams")?
+    while streams.next_field()? is .Some(value) {
+        if item.streams.len() >= 32 { fail .Limit }
+        item.streams.push(Stream.hydrate(value.key_str()?, value.value.as_str()?))
+    }
+    item.present()?
+    move item
+}
+
+pub fn Timeline.restore(mut t: Timeline, row: std.json.Cursor) fails { std.json.Bad, protocol.Rejection } {
+    let items = row.field("runtimeItems")?
+    while items.next_elem()? is .Some(raw) {
+        let item = persisted(raw)?
+        t.append(move item)?
+    }
+    let completed = row.field("completedTurns")?
+    while completed.next_elem()? is .Some(turn) {
+        if t.turns.len() >= 100000 { fail .Limit }
+        t.turns.push(Turn {
+            start: protocol.required(turn, "startedAt")?, end: protocol.required(turn, "endedAt")?
+            anchor: turn.str_or("anchorItemId", "")?, raw: std.text.from_utf8_slice(turn.raw()?) ?? ""
+        })
+    }
+}
+
+pub fn history(text: str, seed: str) -> Timeline fails { std.json.Bad, protocol.Rejection } {
+    let root = std.json.Cursor.new(text)
+    let row = thread(root.field("thread")?)?
+    let t = Timeline.new(row.id, seed)
+    t.seq = root.field("snapshotSeq")?.as_u64()?
+    t.cut = t.seq
+    t.tasks = protocol.field_json(root, "backgroundTasks")?
+    t.history_cursor = protocol.field_json(root, "runtimeNextCursor")?
+    t.context = protocol.field_json(root, "contextUsage")?
+    if root.opt_field("pendingSteer")? is .Some(entry) { t.pending_steer = .Some(protocol.staged(entry, false)?) }
+    if root.opt_field("followUpQueue")? is .Some(queue) { t.followups = .Some(protocol.queue_state(queue)?) }
+    t.restore(root)?
+    move t
+}

@@ -498,18 +498,18 @@
     },
     {
       "id": "event:thread-runtime-event",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["chat"]
     },
     {
       "id": "event:thread-runtime-events",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["chat"]
     },
     {
       "id": "event:thread-runtime-events-multi",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["chat"]
     },
     {
       "id": "event:thread-scrollback-resync",
@@ -545,8 +545,8 @@
     {
       "id": "fixture:attachment-boundaries",
       "digest": "3ad3ce33fa1a4fe3864bc9593d8ee5583304fcc2e11920915039d6ee876650f4",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:attachment-boundaries"]
     },
     {
       "id": "fixture:bounded-recovery-tape",
@@ -563,8 +563,8 @@
     {
       "id": "fixture:checkpoint-turn-sequences",
       "digest": "04613da9238378d80eb6c3ffd799286cc3411f07e73a71f0ad124dfba404e92d",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:checkpoint-turn-sequences"]
     },
     {
       "id": "fixture:client-changelog",
@@ -665,8 +665,8 @@
     {
       "id": "fixture:content-delta-replacement",
       "digest": "ada79712cf566e1af467757af69aee9427347fe55bc5bf8b0596198fc8691e35",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:content-delta-replacement"]
     },
     {
       "id": "fixture:environment",
@@ -695,8 +695,8 @@
     {
       "id": "fixture:image-ref",
       "digest": "e000c7445fc5f637287f63fb731952b47e8b5b9cf781a92ac2541ebe2ba45863",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:image-ref"]
     },
     {
       "id": "fixture:native-settings",
@@ -707,8 +707,8 @@
     {
       "id": "fixture:omitted-field",
       "digest": "667f76a8ed9b4d1d0c32b738934dd9863f20c117eb9531431d3441955099799e",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:omitted-field"]
     },
     {
       "id": "fixture:pairing-token-request",
@@ -815,32 +815,32 @@
     {
       "id": "fixture:rich-content-blocks",
       "digest": "348a2d0fd82879ab5ef027cb33dc05e07b44656297c6c1cf29c27766234743c9",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:rich-content-blocks"]
     },
     {
       "id": "fixture:rich-image-markers",
       "digest": "5b55a526326a50770529d81239ca8b1ccaeec25f4182546d46a0871e4f85ed93",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:rich-image-markers"]
     },
     {
       "id": "fixture:rich-inline-visuals",
       "digest": "a5f4d87a92211a1df85dd7ec3a6b65a3134fab85d34653239f0263d497dd6949",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:rich-inline-visuals"]
     },
     {
       "id": "fixture:rich-mcp-apps",
       "digest": "42fed420715f1921967d1802609e7403bb604b9128cf09e67edbb8ef45d54c59",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:rich-mcp-apps"]
     },
     {
       "id": "fixture:rich-persisted-transcript",
       "digest": "fb2bf422095aee99c50d76e36d4995440218f9afdd2909c8c968ee31e8f9a12e",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:rich-persisted-transcript"]
     },
     {
       "id": "fixture:rich-plan-tool-body",
@@ -851,20 +851,20 @@
     {
       "id": "fixture:rich-request-events",
       "digest": "ca3b3a323f5d6f95ec95f21f60c0fe7b72de0cf5d457730079447727464fd7a5",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:rich-request-events"]
     },
     {
       "id": "fixture:rich-stream-cases",
       "digest": "a5713cd5f12bd21096596000f0731463992eb521e09b3823a211e9497d30a8f4",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:rich-stream-cases"]
     },
     {
       "id": "fixture:runtime-events",
       "digest": "ecaf1411ada15118e43aae3b4385209223aa16c0e8d5b9991b9afb98ef96354c",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:runtime-events"]
     },
     {
       "id": "fixture:shell-snapshot",
@@ -899,20 +899,20 @@
     {
       "id": "fixture:thread-follow-up-queue-envelope",
       "digest": "847959e5719b1c637764da78440d8b848b9c8a062089dc821ddee2f080e369eb",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:thread-follow-up-queue-envelope"]
     },
     {
       "id": "fixture:thread-history",
       "digest": "d2b69f5aad2d1a8de7583d7acb904b46958085dc4fa006d5a73140816d2d009a",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:thread-history"]
     },
     {
       "id": "fixture:thread-pending-steer-envelope",
       "digest": "06b253245da508133a1a63348497d15f054ecf5f62924f2cf196946d013dfe40",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:thread-pending-steer-envelope"]
     },
     {
       "id": "fixture:unicode-string-length",
@@ -941,14 +941,14 @@
     {
       "id": "fixture:ws-event",
       "digest": "aa709579d60341fa4f6f2bc126da374d7bbd243c3e178ddcac833324625fd7d9",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:ws-event"]
     },
     {
       "id": "fixture:ws-pong",
       "digest": "432cf2d30018a5bae13d9b66a15273ab018e2d4bff3afa9bd1d37aeb906054f9",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:ws-pong"]
     },
     {
       "id": "fixture:ws-ready",
@@ -1772,8 +1772,8 @@
       "id": "http:thread-command",
       "method": "POST",
       "path": "/api/threads/{threadId}/command",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["chat"]
     },
     {
       "id": "http:thread-goal",
@@ -1786,8 +1786,8 @@
       "id": "http:thread-history",
       "method": "GET",
       "path": "/api/threads/{threadId}/history",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["chat"]
     },
     {
       "id": "http:thread-history-changes",
@@ -1891,8 +1891,8 @@
       "id": "http:thread-send",
       "method": "POST",
       "path": "/api/threads/{threadId}/send",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["chat"]
     },
     {
       "id": "http:thread-start-existing",
@@ -5556,8 +5556,8 @@
     },
     {
       "id": "ws-client:thread-item-interests",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["runtime-interest"]
     },
     {
       "id": "ws-server:agent-vision-frame",
@@ -5601,8 +5601,8 @@
     },
     {
       "id": "ws-server:pong",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["runtime-core"]
     },
     {
       "id": "ws-server:ready",

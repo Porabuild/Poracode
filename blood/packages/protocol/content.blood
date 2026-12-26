@@ -1,0 +1,108 @@
+/// Keep parsing permissive where the wire is permissive. Rendering an image
+/// or resolving a reference is a separate origin-bound decision.
+namespace protocol
+
+pub struct Block {
+    pub kind: str
+    pub text: str
+    pub raw: str
+}
+
+pub fn block(row: std.json.Cursor) -> Block fails { std.json.Bad, Rejection } {
+    let kind = required(row, "kind")?
+    let text = match kind {
+        "text" => row.field("text")?.as_str()?
+        "skill" => {
+            let _ = row.field("name")?.as_str()?
+            for key in ["pluginId", "pluginName"] {
+                if row.get_field(key)?.is_some() { let _ = required(row, key)? }
+            }
+            row.field("invocation")?.as_str()?
+        }
+        "mcp" => row.field("name")?.as_str()?
+        "thread" => {
+            let _ = required(row, "threadId")?
+            row.field("title")?.as_str()?
+        }
+        "diff_comment" => {
+            let _ = row.field("path")?.as_str()?
+            let side = required(row, "side")?
+            if (side != "old" && side != "new") || row.field("lineNumber")?.as_u64()? == 0 { fail .Invalid }
+            let _ = row.field("staged")?.as_bool()?
+            row.field("body")?.as_str()?
+        }
+        "image" | "file" => {
+            if row.get_field("source")? is .Some(source) {
+                let name = source.as_str()?
+                if name != "attachment" && name != "mention" { fail .Invalid }
+            }
+            if kind == "image" {
+                let _ = row.field("mimeType")?.as_str()?
+                let _ = row.field("dataUrl")?.as_str()?
+            } else {
+                let _ = row.field("path")?.as_str()?
+            }
+            row.str_or("name", "")?
+        }
+        _ => fail .Invalid
+    }
+    Block { kind: move kind, text: move text, raw: std.text.from_utf8_slice(row.raw()?) ?? "" }
+}
+
+pub struct ImageRef {
+    pub thread: str
+    pub item: str
+    pub path: str
+    pub mime: str
+    pub bytes: u64
+    pub width: u64
+    pub height: u64
+    pub preview: str
+}
+
+pub fn image_ref(row: std.json.Cursor) -> ImageRef fails { std.json.Bad, Rejection } {
+    let ref = row.field("__poracodeImageRef")?
+    let mime = required(ref, "mime")?
+    if !mime.starts_with("image/") { fail .Invalid }
+    let path = ref.field("path")?
+    let parts: Vec<str> = []
+    while path.next_elem()? is .Some(value) {
+        if !(value.kind()? is .Str | .Number) || parts.len() >= 256 { fail .Invalid }
+        parts.push(value.decode<std.json.Value>()?.encode())
+    }
+    if parts.is_empty() { fail .Invalid }
+    let preview = ref.str_or("preview", "")?
+    if ref.get_field("preview")?.is_some() && !std.text.ascii_lower_str(preview).starts_with("data:image/") { fail .Invalid }
+    let locations = std.text.join(parts, ",")
+    ImageRef {
+        thread: required(ref, "threadId")?, item: required(ref, "itemId")?
+        path: "[$locations]", mime: move mime, bytes: ref.field("bytes")?.as_u64()?
+        width: ref.u64_or("width", 0)?, height: ref.u64_or("height", 0)?, preview: move preview
+    }
+}
+
+pub fn ImageRef.resource(image: ImageRef) -> str {
+    let path = encode_param(image.path).replace("%20", "+")
+    "/api/threads/${encode_param(image.thread)}/items/${encode_param(image.item)}/image?path=$path"
+}
+
+pub fn omitted(row: std.json.Cursor) -> Option<u64> {
+    try { .Some(row.field("__poracodeOmitted")?.field("bytes")?.as_u64()?) }
+        catch { std.json.Bad { .. } => .None }
+}
+
+pub fn inline_image(source: str) -> bool {
+    if source.len() > 16777216 { return false }
+    let n = source.find(",") ?? source.len()
+    if n > 128 || n + 1 >= source.len() { return false }
+    let prefix = std.text.ascii_lower_str(source[0..n].clone())
+    if prefix != "data:image/png;base64" && prefix != "data:image/jpeg;base64" &&
+        prefix != "data:image/webp;base64" && prefix != "data:image/gif;base64" { return false }
+    for i in n + 1..source.len() {
+        let c = source.byte(i)
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+            c == 43 || c == 47 || c == 61 { continue }
+        return false
+    }
+    true
+}

@@ -1,3 +1,10 @@
+import {
+  canonicalItemTypeSchema,
+  canonicalRequestTypeSchema,
+  requestOutcomeSchema,
+  runtimeContentStreamKindSchema,
+  turnStateSchema,
+} from "../../contracts/runtimeEvent";
 import { REMOTE_STANDARD_SCOPES } from "../protocol";
 import type { RemoteV3RouteIr, RemoteV3ProcedureIr } from "./generate";
 
@@ -82,6 +89,15 @@ export function buildBloodBinding(
     const values = socket[field];
     if (!values) throw new Error(`Missing socket inventory for ${field}`);
     lines.push("", membership(name, values));
+  }
+  for (const [name, schema] of [
+    ["item_type", canonicalItemTypeSchema],
+    ["stream_kind", runtimeContentStreamKindSchema],
+    ["request_type", canonicalRequestTypeSchema],
+    ["request_outcome", requestOutcomeSchema],
+    ["turn_state", turnStateSchema],
+  ] as const) {
+    lines.push("", membership(name, schema.options));
   }
   return lines.join("\n") + "\n";
 }

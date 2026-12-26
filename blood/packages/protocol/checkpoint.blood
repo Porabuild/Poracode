@@ -1,0 +1,107 @@
+namespace protocol
+
+pub struct Location {
+    pub kind: str
+    pub path: str
+    pub distro: str = ""
+    pub unc: str = ""
+    pub remote: str = ""
+}
+
+pub fn optional_name(row: std.json.Cursor, key: str) -> str fails { std.json.Bad, Rejection } {
+    if row.get_field(key)?.is_some() { return required(row, key)? }
+    ""
+}
+
+pub fn location(row: std.json.Cursor) -> Location fails { std.json.Bad, Rejection } {
+    let kind = required(row, "kind")?
+    let remote = optional_name(row, "remoteServerId")?
+    if kind == "wsl" {
+        return Location {
+            kind: move kind, remote: move remote
+            distro: required(row, "distro")?, path: required(row, "linuxPath")?, unc: required(row, "uncPath")?
+        }
+    }
+    if kind != "windows" && kind != "posix" { fail .Invalid }
+    Location { kind: move kind, remote: move remote, path: required(row, "path")? }
+}
+
+pub struct Change {
+    pub path: str
+    pub old: str
+    pub status: str
+    pub repo: str
+}
+
+pub struct Checkpoint {
+    pub thread: str
+    pub id: str
+    pub ref: str
+    pub commit: str
+    pub time: str
+    pub repos: Vec<str> = []
+    pub base: str = ""
+    pub base_ref: str = ""
+    pub changes: Vec<Change> = []
+}
+
+pub struct CheckpointQuery {
+    pub project: Location
+    pub thread: str
+    pub item: str
+    pub base: str
+}
+
+pub fn checkpoint_query(name: str, row: std.json.Cursor) -> CheckpointQuery fails { std.json.Bad, Rejection } {
+    if procedure(name).is_none() ||
+        (name != "createFileCheckpoint" && name != "finalizeFileCheckpoint" && name != "listFileCheckpoints") {
+        fail .Invalid
+    }
+    CheckpointQuery {
+        project: location(row.field("projectLocation")?)?, thread: required(row, "threadId")?
+        item: if name != "listFileCheckpoints" { required(row, "checkpointItemId")? } else { "" }
+        base: if name == "finalizeFileCheckpoint" { required(row, "baseCheckpointItemId")? } else { "" }
+    }
+}
+
+pub fn checkpoint(row: std.json.Cursor, turn: bool) -> Checkpoint fails { std.json.Bad, Rejection } {
+    let value = Checkpoint {
+        thread: required(row, "threadId")?, id: required(row, "checkpointItemId")?
+        ref: required(row, "ref")?, commit: required(row, "commit")?, time: required(row, "capturedAt")?
+    }
+    if row.get_field("repositoryIds")? is .Some(repos) {
+        value.repos = repos.decode<Vec<str>>()?
+    }
+    if turn {
+        value.base = required(row, "baseCheckpointItemId")?
+        value.base_ref = required(row, "baseRef")?
+        let files = row.field("changedFiles")?
+        while files.next_elem()? is .Some(file) {
+            if value.changes.len() >= 250000 { fail .Limit }
+            value.changes.push(Change {
+                path: required(file, "path")?, old: optional_name(file, "oldPath")?
+                status: required(file, "status")?, repo: optional_name(file, "repositoryId")?
+            })
+        }
+    }
+    move value
+}
+
+pub struct Checkpoints {
+    pub captures: Vec<Checkpoint> = []
+    pub turns: Vec<Checkpoint> = []
+}
+
+pub fn checkpoints(row: std.json.Cursor, thread: str) -> Checkpoints fails { std.json.Bad, Rejection } {
+    let list = Checkpoints {}
+    for key in ["checkpoints", "turns"] {
+        let pages = row.field(key)?
+        while pages.next_elem()? is .Some(entry) {
+            if list.captures.len() + list.turns.len() >= 250000 { fail .Limit }
+            let point = checkpoint(entry, key == "turns")?
+            if point.thread != thread { fail .Stale }
+            if key == "turns" { list.turns.push(move point) } else { list.captures.push(move point) }
+        }
+    }
+    move list
+}

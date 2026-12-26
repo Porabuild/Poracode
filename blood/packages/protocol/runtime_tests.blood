@@ -1,0 +1,66 @@
+namespace protocol
+
+test "runtime-events: cover every canonical discriminator and both completion variants" {
+    let text = provide { std.sys.Host } { fixture("runtime-events")? }
+    let manifest = provide { std.sys.Host } { std.sys.Fs.read_text("../protocol/remote/v3/generated/manifest.json")? }
+    let types = std.json.Cursor.new(manifest).field("webSocket")?.field("runtimeEventTypes")?.decode<Vec<str>>()?
+    let shown = Set.new<str>()
+    let outcomes: Vec<str> = []
+    let rows = std.json.Cursor.new(text)
+    let n = 0u64
+    while rows.next_elem()? is .Some(row) {
+        let event = runtime(row)?
+        assert event.thread == "thread-fixture-001"
+        assert types.contains(event.kind)
+        let _ = shown.insert(event.kind.clone())
+        if event.kind == "turn.completed" { outcomes.push(event.outcome.clone()) }
+        n += 1
+    }
+    assert types.len() == 16 && shown.len() == types.len() && n == 20
+    for name in types { assert shown.contains(name) }
+    assert outcomes == ["completed", "failed"]
+}
+
+test "ws-event: validate the outer, replay and inner runtime envelopes and preserve thread identity" {
+    let source = provide { std.sys.Host } { fixture("ws-event")? }
+    let row = std.json.Cursor.new(source)
+    assert row.field("type")?.as_str()? == "event" && row.field("seq")?.as_u64()? == 43
+    let outer = row.field("event")?
+    assert outer.field("type")?.as_str()? == "thread-runtime-event"
+    let event = runtime(outer.field("event")?)?
+    assert event.thread == outer.field("threadId")?.as_str()? && event.thread == "thread-fixture-001"
+    assert event.kind == "content.delta" && event.item == "item-fixture-assistant"
+    assert event.stream == "assistant_text" && event.delta == " live" && !event.replace
+}
+
+test "ws-pong: match the ping id and timestamps with the generated server discriminator" {
+    let source = provide { std.sys.Host } { fixture("ws-pong")? }
+    let value = pong(std.json.Cursor.new(source))?
+    assert value.id == "ping-fixture-001"
+    assert value.sent == .Some(1786543200000.0)
+    assert value.received == 1786543200042.0
+    assert server_message("pong") && client_message("ping")
+}
+
+test "rich-request-events: every approval and input request plus the four resolution outcomes" {
+    let data = provide { std.sys.Host } { fixture("rich-request-events")? }
+    let row = std.json.Cursor.new(data)
+    let open = row.field("opened")?
+    let types: Vec<str> = []
+    while open.next_elem()? is .Some(item) {
+        let event = runtime(item)?
+        assert event.thread == "thread-rich" && event.kind == "request.opened"
+        assert !event.request.is_empty() && !event.message.is_empty()
+        types.push(event.category.clone())
+    }
+    assert types == ["command_execution_approval", "file_read_approval", "file_change_approval",
+        "apply_patch_approval", "tool_call_approval", "tool_user_input", "auth_refresh"]
+    let resolved = row.field("resolved")?
+    let outcomes: Vec<str> = []
+    while resolved.next_elem()? is .Some(item) {
+        let event = runtime(item)?
+        assert event.kind == "request.resolved" && !event.request.is_empty()
+        outcomes.push(event.outcome.clone())
+    }
+    assert outcomes == ["accepted", "declined", "answered", "cancelled"]
+}

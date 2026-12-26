@@ -483,3 +483,69 @@ pub fn out_of_band(value: str) -> bool {
         _ => false
     }
 }
+
+pub fn item_type(value: str) -> bool {
+    match value {
+        "user_message" => true
+        "assistant_message" => true
+        "reasoning" => true
+        "plan" => true
+        "goal" => true
+        "command_execution" => true
+        "file_change" => true
+        "tool_call" => true
+        "mcp_tool_call" => true
+        "image_view" => true
+        "dynamic_tool_call" => true
+        "web_search" => true
+        "question_answer" => true
+        "provider_handoff" => true
+        "model_switch" => true
+        "error" => true
+        _ => false
+    }
+}
+
+pub fn stream_kind(value: str) -> bool {
+    match value {
+        "assistant_text" => true
+        "reasoning_text" => true
+        "plan_text" => true
+        "command_output" => true
+        "file_change_output" => true
+        _ => false
+    }
+}
+
+pub fn request_type(value: str) -> bool {
+    match value {
+        "command_execution_approval" => true
+        "file_read_approval" => true
+        "file_change_approval" => true
+        "apply_patch_approval" => true
+        "tool_call_approval" => true
+        "tool_user_input" => true
+        "auth_refresh" => true
+        _ => false
+    }
+}
+
+pub fn request_outcome(value: str) -> bool {
+    match value {
+        "accepted" => true
+        "declined" => true
+        "answered" => true
+        "cancelled" => true
+        _ => false
+    }
+}
+
+pub fn turn_state(value: str) -> bool {
+    match value {
+        "completed" => true
+        "failed" => true
+        "interrupted" => true
+        "cancelled" => true
+        _ => false
+    }
+}

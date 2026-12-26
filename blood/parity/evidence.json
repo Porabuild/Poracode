@@ -399,5 +399,277 @@
       "packages/ui_app/terminal_tests.blood#terminal viewport draws styled",
       "tests/terminal-browser.test.mjs#Wasm opens a real shell"
     ]
+  },
+  "fixture:ws-event": {
+    "complete": true,
+    "features": ["fixture:ws-event"],
+    "implementation": ["packages/protocol/runtime.blood", "packages/protocol/remote.blood"],
+    "checks": ["packages/protocol/runtime_tests.blood#ws-event:"],
+    "inputHash": "aa709579d60341fa4f6f2bc126da374d7bbd243c3e178ddcac833324625fd7d9"
+  },
+  "fixture:ws-pong": {
+    "complete": true,
+    "features": ["fixture:ws-pong"],
+    "implementation": ["packages/protocol/runtime.blood", "packages/protocol/remote.blood"],
+    "checks": ["packages/protocol/runtime_tests.blood#ws-pong:"],
+    "inputHash": "432cf2d30018a5bae13d9b66a15273ab018e2d4bff3afa9bd1d37aeb906054f9"
+  },
+  "fixture:runtime-events": {
+    "complete": true,
+    "features": ["fixture:runtime-events"],
+    "implementation": ["packages/protocol/runtime.blood", "packages/protocol/remote.blood"],
+    "checks": ["packages/protocol/runtime_tests.blood#runtime-events:"],
+    "inputHash": "ecaf1411ada15118e43aae3b4385209223aa16c0e8d5b9991b9afb98ef96354c"
+  },
+  "fixture:rich-request-events": {
+    "complete": true,
+    "features": ["fixture:rich-request-events"],
+    "implementation": ["packages/protocol/runtime.blood", "packages/protocol/remote.blood"],
+    "checks": ["packages/protocol/runtime_tests.blood#rich-request-events:"],
+    "inputHash": "ca3b3a323f5d6f95ec95f21f60c0fe7b72de0cf5d457730079447727464fd7a5"
+  },
+  "fixture:rich-content-blocks": {
+    "complete": true,
+    "features": ["fixture:rich-content-blocks"],
+    "implementation": ["packages/protocol/content.blood"],
+    "checks": ["packages/protocol/content_tests.blood#rich-content-blocks:"],
+    "inputHash": "348a2d0fd82879ab5ef027cb33dc05e07b44656297c6c1cf29c27766234743c9"
+  },
+  "fixture:rich-image-markers": {
+    "complete": true,
+    "features": ["fixture:rich-image-markers"],
+    "implementation": ["packages/protocol/content.blood"],
+    "checks": ["packages/protocol/content_tests.blood#rich-image-markers:"],
+    "inputHash": "5b55a526326a50770529d81239ca8b1ccaeec25f4182546d46a0871e4f85ed93"
+  },
+  "fixture:omitted-field": {
+    "complete": true,
+    "features": ["fixture:omitted-field"],
+    "implementation": ["packages/protocol/content.blood"],
+    "checks": ["packages/protocol/content_tests.blood#omitted-field:"],
+    "inputHash": "667f76a8ed9b4d1d0c32b738934dd9863f20c117eb9531431d3441955099799e"
+  },
+  "fixture:image-ref": {
+    "complete": true,
+    "features": ["fixture:image-ref"],
+    "implementation": ["packages/protocol/content.blood"],
+    "checks": ["packages/protocol/content_tests.blood#image-ref:"],
+    "inputHash": "e000c7445fc5f637287f63fb731952b47e8b5b9cf781a92ac2541ebe2ba45863"
+  },
+  "fixture:rich-inline-visuals": {
+    "complete": true,
+    "features": ["fixture:rich-inline-visuals"],
+    "implementation": ["packages/protocol/visuals.blood", "packages/protocol/resources.blood"],
+    "checks": ["packages/protocol/visuals_tests.blood#rich-inline-visuals:"],
+    "inputHash": "a5f4d87a92211a1df85dd7ec3a6b65a3134fab85d34653239f0263d497dd6949"
+  },
+  "fixture:rich-mcp-apps": {
+    "complete": true,
+    "features": ["fixture:rich-mcp-apps"],
+    "implementation": ["packages/protocol/visuals.blood", "packages/protocol/resources.blood"],
+    "checks": ["packages/protocol/visuals_tests.blood#rich-mcp-apps:"],
+    "inputHash": "42fed420715f1921967d1802609e7403bb604b9128cf09e67edbb8ef45d54c59"
+  },
+  "fixture:attachment-boundaries": {
+    "complete": true,
+    "features": ["fixture:attachment-boundaries"],
+    "implementation": ["packages/protocol/visuals.blood", "packages/protocol/resources.blood"],
+    "checks": ["packages/protocol/visuals_tests.blood#attachment-boundaries:"],
+    "inputHash": "3ad3ce33fa1a4fe3864bc9593d8ee5583304fcc2e11920915039d6ee876650f4"
+  },
+  "fixture:checkpoint-turn-sequences": {
+    "complete": true,
+    "features": ["fixture:checkpoint-turn-sequences"],
+    "implementation": ["packages/protocol/checkpoint.blood"],
+    "checks": ["packages/protocol/checkpoint_tests.blood#checkpoint-turn-sequences:"],
+    "inputHash": "04613da9238378d80eb6c3ffd799286cc3411f07e73a71f0ad124dfba404e92d"
+  },
+  "fixture:rich-stream-cases": {
+    "complete": true,
+    "features": ["fixture:rich-stream-cases"],
+    "implementation": [
+      "packages/state/timeline.blood",
+      "packages/state/history.blood",
+      "packages/state/stream.blood"
+    ],
+    "checks": ["packages/state/timeline_tests.blood#rich-stream-cases:"],
+    "inputHash": "a5713cd5f12bd21096596000f0731463992eb521e09b3823a211e9497d30a8f4"
+  },
+  "fixture:content-delta-replacement": {
+    "complete": true,
+    "features": ["fixture:content-delta-replacement"],
+    "implementation": [
+      "packages/state/timeline.blood",
+      "packages/state/history.blood",
+      "packages/state/stream.blood"
+    ],
+    "checks": ["packages/state/timeline_tests.blood#content-delta-replacement:"],
+    "inputHash": "ada79712cf566e1af467757af69aee9427347fe55bc5bf8b0596198fc8691e35"
+  },
+  "fixture:rich-persisted-transcript": {
+    "complete": true,
+    "features": ["fixture:rich-persisted-transcript"],
+    "implementation": [
+      "packages/state/timeline.blood",
+      "packages/state/history.blood",
+      "packages/state/stream.blood"
+    ],
+    "checks": ["packages/state/timeline_tests.blood#rich-persisted-transcript:"],
+    "inputHash": "fb2bf422095aee99c50d76e36d4995440218f9afdd2909c8c968ee31e8f9a12e"
+  },
+  "fixture:thread-history": {
+    "complete": true,
+    "features": ["fixture:thread-history"],
+    "implementation": [
+      "packages/state/timeline.blood",
+      "packages/state/history.blood",
+      "packages/state/stream.blood"
+    ],
+    "checks": ["packages/state/timeline_tests.blood#thread-history:"],
+    "inputHash": "d2b69f5aad2d1a8de7583d7acb904b46958085dc4fa006d5a73140816d2d009a"
+  },
+  "fixture:thread-pending-steer-envelope": {
+    "complete": true,
+    "features": ["fixture:thread-pending-steer-envelope"],
+    "implementation": [
+      "packages/state/controls.blood",
+      "packages/state/events.blood",
+      "packages/protocol/followup.blood"
+    ],
+    "checks": ["packages/state/followup_tests.blood#thread-pending-steer-envelope:"],
+    "inputHash": "06b253245da508133a1a63348497d15f054ecf5f62924f2cf196946d013dfe40"
+  },
+  "fixture:thread-follow-up-queue-envelope": {
+    "complete": true,
+    "features": ["fixture:thread-follow-up-queue-envelope"],
+    "implementation": [
+      "packages/state/controls.blood",
+      "packages/state/events.blood",
+      "packages/protocol/followup.blood"
+    ],
+    "checks": ["packages/state/followup_tests.blood#thread-follow-up-queue-envelope:"],
+    "inputHash": "847959e5719b1c637764da78440d8b848b9c8a062089dc821ddee2f080e369eb"
+  },
+  "replacement": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/timeline.blood",
+      "packages/state/stream.blood",
+      "packages/protocol/runtime.blood"
+    ],
+    "checks": ["packages/state/timeline_tests.blood#content-delta-replacement:"],
+    "suites": {
+      "protocol/remote/v3/contentDeltaReplacement.test.ts": {
+        "digest": "f30b242c747376e26b8992df667a3a8c03059f6b799a0d298e3109642759fe4e",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "rich-runtime": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/checkpoint.blood",
+      "packages/protocol/content.blood",
+      "packages/protocol/followup.blood",
+      "packages/protocol/remote.blood",
+      "packages/protocol/resources.blood",
+      "packages/protocol/runtime.blood",
+      "packages/protocol/visuals.blood",
+      "packages/state/controls.blood",
+      "packages/state/events.blood",
+      "packages/state/history.blood",
+      "packages/state/stream.blood",
+      "packages/state/terminal.blood",
+      "packages/state/timeline.blood",
+      "packages/protocol/followup.blood"
+    ],
+    "checks": [
+      "packages/protocol/visuals_tests.blood#rich-mcp-apps:",
+      "packages/protocol/visuals_tests.blood#rich-inline-visuals:",
+      "packages/protocol/content_tests.blood#rich-content-blocks:",
+      "packages/state/timeline_tests.blood#rich-persisted-transcript:",
+      "packages/state/timeline_tests.blood#rich-stream-cases:",
+      "packages/protocol/runtime_tests.blood#rich-request-events:",
+      "packages/state/followup_tests.blood#thread-pending-steer-envelope:",
+      "packages/protocol/content_tests.blood#rich-image-markers:",
+      "packages/state/terminal_tests.blood#terminal-cursor-sequence:",
+      "packages/protocol/visuals_tests.blood#attachment-boundaries:",
+      "packages/protocol/checkpoint_tests.blood#checkpoint-turn-sequences:",
+      "packages/state/timeline_tests.blood#thread-history:",
+      "packages/protocol/content_tests.blood#image-ref:",
+      "packages/protocol/content_tests.blood#omitted-field:",
+      "packages/protocol/checkpoint_tests.blood#all rich transcript fixtures are plain"
+    ],
+    "suites": {
+      "protocol/remote/v3/rich-chat-fixtures.test.ts": {
+        "digest": "7f3e972bd9abba05a1866c943d35fba9f4253928844e2572ddc7f45f37031b93",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      }
+    }
+  },
+  "runtime-core": {
+    "complete": true,
+    "features": ["ws-server:pong"],
+    "implementation": [
+      "packages/state/connection.blood",
+      "packages/state/workspace.blood",
+      "packages/state/history.blood",
+      "packages/protocol/auth.blood",
+      "packages/protocol/runtime.blood"
+    ],
+    "checks": [
+      "packages/protocol/auth_tests.blood#environment:",
+      "packages/protocol/auth_tests.blood#pairing-token-request:",
+      "packages/protocol/auth_tests.blood#pairing-token-response:",
+      "packages/state/connection_tests.blood#shell-snapshot:",
+      "packages/state/timeline_tests.blood#thread-history:",
+      "packages/protocol/runtime_tests.blood#runtime-events:",
+      "packages/protocol/runtime_tests.blood#ws-event:",
+      "packages/protocol/runtime_tests.blood#ws-pong:",
+      "packages/state/connection_tests.blood#ws-resync-required:",
+      "packages/state/connection_tests.blood#ws-ready:"
+    ],
+    "suites": {
+      "protocol/remote/v3/conformance.test.ts": {
+        "digest": "4fc07c6cb933fd3b1577645b5257c9f7eda4c3c6930c87e6f64f7a618ad16952",
+        "cases": [5]
+      }
+    }
+  },
+  "runtime-interest": {
+    "complete": true,
+    "features": ["ws-client:thread-item-interests"],
+    "implementation": [
+      "packages/state/chat.blood",
+      "packages/state/controls.blood",
+      "packages/state/events.blood"
+    ],
+    "checks": [
+      "packages/state/chat_tests.blood#replay only the suffix",
+      "packages/state/chat_tests.blood#selection while loading"
+    ]
+  },
+  "chat": {
+    "complete": false,
+    "features": [
+      "http:thread-history",
+      "http:thread-command",
+      "http:thread-send",
+      "event:thread-runtime-event",
+      "event:thread-runtime-events",
+      "event:thread-runtime-events-multi"
+    ],
+    "implementation": [
+      "packages/state/connection.blood",
+      "packages/state/chat.blood",
+      "packages/state/timeline.blood"
+    ],
+    "checks": [
+      "packages/state/chat_tests.blood#only launch installed models",
+      "packages/state/chat_tests.blood#replay only the suffix",
+      "packages/state/chat_tests.blood#selection while loading"
+    ]
   }
 }
