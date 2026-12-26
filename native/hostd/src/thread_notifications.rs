@@ -29,6 +29,8 @@ fn classify(old: (&str, &str), new: (&str, &str)) -> Option<&'static str> {
     match next {
         "error" => (previous != next).then_some("error"),
         "needs_approval" | "needs_reply" => (previous != next).then_some("needsAttention"),
+        // Opening or resuming a session can reach idle without running a turn.
+        "idle" if old.0 == "launching" => None,
         _ => (old.0 != new.0
             && matches!(
                 old.0,

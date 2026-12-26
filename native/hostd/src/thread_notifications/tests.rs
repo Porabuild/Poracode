@@ -27,6 +27,9 @@ fn state(status: &str, attention: &str) -> Value {
 #[test]
 fn only_real_transitions_are_classified() {
     let cases = [
+        (("launching", "none"), ("idle", "none"), None),
+        (("launching", "none"), ("finished", "none"), Some("done")),
+        (("launching", "none"), ("error", "none"), Some("error")),
         (("working", "working"), ("finished", "none"), Some("done")),
         (("working", "none"), ("idle", "none"), Some("done")),
         (("idle", "none"), ("finished", "none"), None),
