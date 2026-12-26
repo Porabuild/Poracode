@@ -33,3 +33,27 @@ uint32_t pc_executable_path(uint8_t *out, size_t n) {
     return size > 0 && (size_t)size < n ? (uint32_t)size : 0;
 #endif
 }
+
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
+uint32_t pc_preferred_locale(uint8_t *out, size_t n) {
+#ifdef __APPLE__
+    CFArrayRef tags = CFLocaleCopyPreferredLanguages();
+    if (!tags) return 0;
+    int ok = CFArrayGetCount(tags) > 0 &&
+             CFStringGetCString(CFArrayGetValueAtIndex(tags, 0), (char *)out, n, kCFStringEncodingUTF8);
+    CFRelease(tags);
+    return ok ? (uint32_t)strlen((const char *)out) : 0;
+#elif defined(_WIN32)
+    wchar_t tag[LOCALE_NAME_MAX_LENGTH];
+    int length = GetUserDefaultLocaleName(tag, LOCALE_NAME_MAX_LENGTH);
+    if (length <= 1) return 0;
+    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, tag, length-1, (char *)out, (int)n, NULL, NULL);
+#else
+    (void)out;
+    (void)n;
+    return 0;
+#endif
+}

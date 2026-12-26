@@ -1,0 +1,29 @@
+namespace state
+
+test "locale resolution matches explicit and preferred language ordering on every client" {
+    assert resolve_locale("ja", ["en-US"]) == "ja"
+    assert resolve_locale("system", ["zh-CN"]) == "zh-CN"
+    assert resolve_locale("system", ["pt-BR"]) == "pt-BR"
+    assert resolve_locale("system", ["de-AT"]) == "de"
+    assert resolve_locale("system", ["uk-UA"]) == "uk"
+    assert resolve_locale("system", ["zh-Hans-CN"]) == "zh-CN"
+    assert resolve_locale("system", ["pt-PT"]) == "pt-BR"
+    assert resolve_locale("system", ["it-IT"]) == "en"
+    assert resolve_locale("system", ["DE"]) == "de"
+    assert resolve_locale("system", ["pt_BR"]) == "pt-BR"
+    assert resolve_locale("system", [" de "]) == "de"
+    assert resolve_locale("system", ["it-IT", "de-DE"]) == "de"
+    assert resolve_locale("system", []) == "en"
+    assert resolve_locale("unsupported", ["fr-CA"]) == "fr"
+}
+
+test "wrong locale, partial or future message catalogs never replace the active catalog" {
+    assert try { let _ = Catalog.parse("{\"format\":1,\"locale\":\"de\",\"messages\":{}}", "de")?; false }
+        catch { protocol.Rejection.Invalid => true, _ => ? }
+    assert try { let _ = Catalog.parse("{\"format\":2,\"locale\":\"de\",\"messages\":{}}", "de")?; false }
+        catch { protocol.Rejection.Version => true, _ => ? }
+    assert try { let _ = Catalog.parse("{\"format\":1,\"locale\":\"fr\",\"messages\":{}}", "de")?; false }
+        catch { protocol.Rejection.Version => true, _ => ? }
+    let c = Catalog.source()
+    assert c.text("New thread") == "New thread"
+}

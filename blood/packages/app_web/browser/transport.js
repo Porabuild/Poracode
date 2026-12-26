@@ -21,6 +21,20 @@ export function bridge(exports, handle, guard, reserve) {
         exports.poracode_configure(handle, dark, ptr, n),
       );
     },
+    preferred() {
+      const input = encoder.encode(JSON.stringify(navigator.languages));
+      return guard(() => {
+        if (input.length > 4096) return "en";
+        const ptr = reserve(4160);
+        new Uint8Array(exports.memory.buffer, ptr, input.length).set(input);
+        const length = exports.poracode_preferred(ptr, input.length, ptr + 4096, 64);
+        if (!length || length > 64) throw Error("No matching language");
+        return decoder.decode(new Uint8Array(exports.memory.buffer, ptr + 4096, length));
+      });
+    },
+    catalog(bytes) {
+      return transfer(bytes, (ptr, n) => exports.poracode_catalog(handle, ptr, n));
+    },
     pair(link) {
       return transfer(encoder.encode(link), (ptr, n) => exports.poracode_pair(handle, ptr, n));
     },
@@ -89,7 +103,7 @@ async function bounded(response) {
   return bytes;
 }
 
-export function transport(port, redraw, options) {
+export async function transport(port, redraw, options) {
   let socket;
   let closed = false;
   let scheduled = false;
@@ -183,6 +197,11 @@ export function transport(port, redraw, options) {
     n.toString(16).padStart(2, "0"),
   ).join("");
   if (!port.configure(options.dark, seed)) throw Error("Could not initialize the application");
+  const language = port.preferred();
+  const response = await fetch(new URL("./locales/" + language + ".json", import.meta.url));
+  if (!response.ok || !port.catalog(await bounded(response)))
+    throw Error("Invalid message catalog");
+  document.documentElement.lang = language;
   if (options.link) {
     port.pair(options.link);
     options.link = "";

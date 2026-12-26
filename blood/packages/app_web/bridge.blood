@@ -53,3 +53,28 @@ pub fn receive(handle: u64, epoch: u64, serial: u64, socket: bool, code: u32, by
     s.surface.win.invalidate()
     ok
 }
+
+@export("poracode_preferred")
+pub fn preferred(bytes: [u8], mut result: [u8]) -> u32 {
+    if bytes.len() > 4096 { return 0 }
+    let input = std.text.from_utf8_slice(bytes) ?? "[]"
+    let languages = std.json.decode<Vec<str>>(input) ?? []
+    let value = state.resolve_locale("system", languages)
+    if value.len() > result.len() { return 0 }
+    for i in 0..value.len() { result[i] = value.byte(i) }
+    value.len().to_u32()
+}
+
+@export("poracode_catalog")
+pub fn catalog(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 4194304 { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let lang = std.json.Cursor.new(text).str_or("locale", "") ?? ""
+    let parsed: Option<state.Catalog> = try state.Catalog.parse(text, lang)
+    let .Some(value) = parsed else { return false }
+    s.model.catalog = move value
+    s.surface.win.invalidate()
+    true
+}

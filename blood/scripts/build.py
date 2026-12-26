@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import tempfile
 
+import catalogs
+
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
 CACHE = Path(os.environ.get("BLOOD_PKG_CACHE",
@@ -55,8 +57,10 @@ def runtime(name):
         src = 'import { transport } from "./transport.js";\n' + src
         src = replace(src, "  function teardown() {", "  let remote\n  function teardown() {\n    remote?.close()")
         src = replace(src, "      sync(frame, type === ev.down)", "      sync(frame, type === ev.down)\n      remote?.frame()")
-        src = replace(src, "    teardown.announce = announcer.announce",
-                      "    remote = transport(ui.port, () => send(), opts)\n    teardown.announce = announcer.announce")
+        # Locale fetch is asynchronous. Install input handlers and ResizeObserver
+        # only after the model is ready so the first frame cannot race hydration.
+        src = replace(src, "    const hasTabIndex =",
+                      "    remote = await transport(ui.port, () => send(), opts)\n    const hasTabIndex =")
 
         boot = "if (typeof document !== 'undefined' && document.getElementById('surface')) {\n  start().catch(fail)\n}"
         src = replace(src, boot, "")
@@ -93,10 +97,13 @@ def web():
         for asset in sorted(stage.iterdir()):
             digest.update(asset.name.encode())
             digest.update(hashlib.sha256(asset.read_bytes()).digest())
+        summary = catalogs.export(stage / "locales")
+        digest.update(json.dumps(summary, sort_keys=True).encode())
         worker = stage / "service-worker.js"
         key = digest.hexdigest()[:20]
         bundle = stage / "assets" / key
         bundle.mkdir(parents=True)
+        (stage / "locales").rename(bundle / "locales")
         (stage / "icons").mkdir()
         (stage / "icon.png").rename(stage / "icons/icon.png")
         for file in list(stage.iterdir()):
@@ -127,6 +134,7 @@ def desktop():
     output = dest / ("Poracode.exe" if os.name == "nt" else "Poracode")
     blood("build", "shell_desktop.main", "-o", str(output))
     stage_helpers(dest)
+    catalogs.export(dest / "locales")
     print(f"{output} ({output.stat().st_size} bytes)")
 
 

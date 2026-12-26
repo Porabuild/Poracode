@@ -47,7 +47,7 @@ test("one live host converges native, desktop browser and compact Wasm projectio
       const [desktop] = pages;
       await desktop.getByRole("button", { name: "Add Project", exact: true }).first().focus();
       await desktop.keyboard.press("Enter");
-      await desktop.getByRole("textbox", { name: "Folder path" }).fill(web);
+      await desktop.getByRole("textbox", { name: "Folder path on the server" }).fill(web);
       await desktop.getByRole("button", { name: "Add Project", exact: true }).last().focus();
       const executable = join(
         repo,

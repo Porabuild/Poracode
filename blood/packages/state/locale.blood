@@ -1,0 +1,46 @@
+namespace state
+
+/// Match the renderer's explicit, exact, base-language and unique-region
+/// decisions. Keep operating-system environment syntax out of this module.
+pub fn resolve_locale(setting: str, preferred: Vec<str>) -> str {
+    if language(std.text.ascii_lower_str(setting)) is .Some(explicit) && explicit == setting { return explicit.clone() }
+    for value in preferred {
+        let tag = std.text.ascii_lower_str(value.trim().replace("_", "-"))
+        if language(tag) is .Some(exact) { return exact.clone() }
+        let base = tag.find("-") ?? tag.len()
+        if language(tag[0..base]) is .Some(regional) { return regional.clone() }
+    }
+    "en"
+}
+
+pub struct Catalog {
+    pub locale: str
+    priv messages: Map<str, str>
+}
+
+pub fn Catalog.source() -> Catalog { Catalog { locale: "en", messages: Map.new() } }
+
+pub fn Catalog.parse(value: str, expected: str) -> Catalog fails { protocol.Rejection, std.json.Bad } {
+    if value.len() > 4194304 { fail .Limit }
+    let root = std.json.Cursor.new(value)
+    let locale = protocol.required(root, "locale")?
+    if root.field("format")?.as_u64()? != 1 || locale != expected ||
+        language(std.text.ascii_lower_str(locale)) != .Some(locale.clone()) { fail .Version }
+    let source = root.field("messages")?
+    let entries: Map<str, str> = Map.new()
+    while source.next_field()? is .Some(item) {
+        let key = item.key_str()?
+        let text = item.value.as_str()?
+        if key.is_empty() || text.is_empty() || entries.contains(key) || entries.len() >= MESSAGE_COUNT {
+            fail .Invalid
+        }
+        entries.insert(move key, move text)
+    }
+    if entries.len() != MESSAGE_COUNT { fail .Invalid }
+    Catalog { locale: move locale, messages: move entries }
+}
+
+pub fn Catalog.text(c: Catalog, key: str) -> view str from { c, key } {
+    if c.messages.get_view(key) is .Some(value) { return value }
+    key
+}

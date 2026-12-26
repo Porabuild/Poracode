@@ -20,6 +20,7 @@ pub enum Msg {
 }
 
 pub struct Model {
+    pub catalog: state.Catalog = state.Catalog.source()
     pub theme: hero.theme.Theme
     pub managed: bool = false
     pub surface: Surface
@@ -53,7 +54,7 @@ impl ui.App<Msg> for Model {
             hero.page(mut v, "loading", t) { mut v =>
                 app_icon(mut v)
                 if s.connection.phase == .Refused {
-                    hero.text(mut v, "error", "Could not connect to the server.", t, hero.Text {})
+                    hero.text(mut v, "error", s.catalog.text("Connection failed."), t, hero.Text {})
                 }
             }
             return
@@ -65,21 +66,21 @@ impl ui.App<Msg> for Model {
                 app_icon(mut v)
                 v.col("brand", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
                     wordmark(mut v, t, if small { 28.0 } else { 48.0 })
-                    hero.text(mut v, "sync", "Pair with Poracode on your desktop to sync threads, projects, and settings.", t,
+                    hero.text(mut v, "sync", s.catalog.text("Pair with Poracode on your desktop to sync threads, projects, and settings."), t,
                         hero.Text { size: 14.0, line_height: 24.0, width: .Fixed(std.f32.min(w, 384.0)), muted: true, align: .Center })
                 }
                 if small && !s.manual {
-                    hero.button(mut v, "manual", "Other ways to connect", t, hero.Button { variant: .Secondary, full_width: true }, Msg.Manual)
+                    hero.button(mut v, "manual", s.catalog.text("Other ways to connect"), t, hero.Button { variant: .Secondary, full_width: true }, Msg.Manual)
                 } else {
                     v.row("link", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         let busy = s.connection.phase == .Discovering || s.connection.phase == .Pairing
-                        hero.input(mut v, "url", "Paste pairing URL…", s.link, t, hero.Input { size: .Lg, invalid: s.invalid, disabled: busy }) { move value => .EditLink(move value) }
-                        hero.button(mut v, "connect", if busy { "Pairing…" } else { "Connect" }, t, hero.Button { size: .Lg, variant: .Tertiary, disabled: s.link.trim().is_empty(), pending: busy }, Msg.Connect)
+                        hero.input(mut v, "url", s.catalog.text("Paste pairing URL…"), s.link, t, hero.Input { size: .Lg, invalid: s.invalid, disabled: busy }) { move value => .EditLink(move value) }
+                        hero.button(mut v, "connect", if busy { s.catalog.text("Pairing…") } else { s.catalog.text("Connect") }, t, hero.Button { size: .Lg, variant: .Tertiary, disabled: s.link.trim().is_empty(), pending: busy }, Msg.Connect)
                     }
-                    if s.invalid { hero.field_error(mut v, "error", "Enter the pairing URL shown on your desktop.", t) }
-                    else if s.connection.phase == .Refused { hero.field_error(mut v, "error", "Could not connect to the server.", t) }
+                    if s.invalid { hero.field_error(mut v, "error", s.catalog.text("Enter the pairing URL shown on your desktop."), t) }
+                    else if s.connection.phase == .Refused { hero.field_error(mut v, "error", s.catalog.text("Connection failed."), t) }
                 }
-                hero.text(mut v, "help", "Open Settings → Remote Access in Poracode on your desktop, then copy the pairing URL shown there.", t,
+                hero.text(mut v, "help", s.catalog.text("Open Settings → Remote Access in Poracode on your desktop, then copy the pairing URL shown there."), t,
                     hero.Text { size: 12.0, line_height: 20.0, width: .Fixed(std.f32.min(w, 384.0)), muted: true, align: .Center })
             }
         }
