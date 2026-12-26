@@ -13,6 +13,7 @@ pub struct Thread {
     pub project: str
     pub title: str
     pub provider: str
+    pub directories: protocol.WorkspaceRead = protocol.WorkspaceRead {}
     pub worktree: str = ""
     pub config: str = ""
     pub error: str = ""
@@ -54,6 +55,7 @@ pub fn thread(row: std.json.Cursor) -> Thread fails { std.json.Bad, protocol.Rej
     Thread {
         id: protocol.required(row, "id")?, project: row.str_or("projectId", "")?
         title: row.str_or("title", "")?, provider: row.str_or("agentKind", "")?
+        directories: protocol.workspace_read(row)?
         done: row.bool_or("done", false)?, archived: row.bool_or("archived", false)?, starred: row.bool_or("starred", false)?
         worktree: row.str_or("worktreePath", "")?, config: protocol.field_json(row, "config")?, error: row.str_or("errorMessage", "")?
         presentation: row.str_or("presentationMode", "")?, status: row.str_or("status", "")?

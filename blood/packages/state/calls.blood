@@ -55,13 +55,15 @@ pub fn Connection.complete_call(mut s: Connection, serial: u64, code: u64, data:
             job.error = error.str_or("code", "host-error") ?? "host-error"
             return
         }
-        let result: Option<str> = try protocol.call_result(job.name, data)
-        let .Some(raw) = result else { job.error = "invalid-envelope"; return }
-        let value = if !raw.is_empty() && s.contract is .Some(graph) {
-            let checked: Option<str> = try graph.project("procedure.${job.name}.result", raw)
-            let .Some(projected) = checked else { job.error = "invalid-result"; return }
-            move projected
-        } else { move raw }
+        let value = if s.contract is .Some(graph) {
+            let inspected: Option<str> = try graph.procedure_result(job.name, data)
+            let .Some(checked) = inspected else { job.error = "invalid-result"; return }
+            move checked
+        } else {
+            let result: Option<str> = try protocol.call_result(job.name, data)
+            let .Some(raw) = result else { job.error = "invalid-envelope"; return }
+            move raw
+        }
         if value.len() > 67108864 - s.retained { job.error = "over-budget"; return }
         s.retained += value.len()
         job.data = move value

@@ -207,9 +207,21 @@
         "uses result wrappers for JSON procedures and exact empty objects for void procedures",
         "matches exact route paths and keeps path-injected ids out of JSON bodies"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["project-pack"],
+        "2": ["project-command-requests"],
+        "3": ["project-update-semantics"],
+        "4": ["project-command-responses"],
+        "5": ["project-settings"],
+        "6": ["project-notes"],
+        "7": ["project-workspace"],
+        "8": ["project-browse-host-directory"],
+        "9": ["project-detect-setup-script"],
+        "10": ["project-procedure-envelopes"],
+        "11": ["project-route-projections"]
+      },
+      "verifiedCases": 11,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/replay-git-state-parity.test.ts",
@@ -317,9 +329,14 @@
         "enforces entry and source execution-path limits before deduplication",
         "does not expose saved read fields as a launch input or grant capability"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["workspace-grants"],
+        "2": ["workspace-grants"],
+        "3": ["workspace-grants"],
+        "4": ["workspace-grants"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/main/appQuitCleanup.test.ts",

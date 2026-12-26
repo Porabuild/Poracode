@@ -737,62 +737,62 @@
     {
       "id": "fixture:project-browse-host-directory",
       "digest": "4d2c71b2a3a04a0bdff506437052d5860656e123e30b8ce2de73798545222afe",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-browse-host-directory"]
     },
     {
       "id": "fixture:project-command-requests",
       "digest": "006a3812d2cb45f7a14c5fa488f6911f5aafcd909c90d8eb67ca2a8ea97a4235",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-command-requests"]
     },
     {
       "id": "fixture:project-command-responses",
       "digest": "32bb8953509cc0d375de72f5670d3054b521d9e7e1897a9af9c903d90b014d4c",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-command-responses"]
     },
     {
       "id": "fixture:project-detect-setup-script",
       "digest": "4c9f1579fc7dbc97b693528a8c2a9ac2a5d11c9aa97bfc50ced9f8954d32aa42",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-detect-setup-script"]
     },
     {
       "id": "fixture:project-notes",
       "digest": "85fc87855c1fa53b1c92aad735af80591d2cfa5098e462d090ed0ef3c7462a08",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-notes"]
     },
     {
       "id": "fixture:project-procedure-envelopes",
       "digest": "b412d6fb92f780698b79a119579276d4bf4bed6f2fefc120809c6a5702154353",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-procedure-envelopes"]
     },
     {
       "id": "fixture:project-route-projections",
       "digest": "e726dc88411aac0fc4df8c3e06dcfae2b6a2c4d95a4c4ea04e4502b575bf4dd8",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-route-projections"]
     },
     {
       "id": "fixture:project-settings",
       "digest": "6672b96e832c25b59fb8467612c4a6a6a4250b0ffc3f8f50d1a2111260fa18c2",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-settings"]
     },
     {
       "id": "fixture:project-update-semantics",
       "digest": "ca1e3d8fada6e2d37523b7989fde60f2aa6a13583d444a0e3e57d5652133999b",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-update-semantics"]
     },
     {
       "id": "fixture:project-workspace",
       "digest": "8d2696a45b9b49544641b7c1eab5bfed54a527e5f0c75d3a1f393f80c4468a01",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["project-workspace"]
     },
     {
       "id": "fixture:replay-git-state-parity-tape",
@@ -923,8 +923,8 @@
     {
       "id": "fixture:workspace-grant-read-projections",
       "digest": "de6842b895d7264908e44b0d0f53000446217b93abc8b29a424608b430813bfc",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["workspace-grants"]
     },
     {
       "id": "fixture:ws-client-terminal-watch-cursor-sync-v1",

@@ -1,4 +1,5 @@
 """Integrity checks for the inventory and proof registry, independent of progress."""
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -26,6 +27,21 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(self.tests["inventory"]["main"], 131)
         self.assertEqual(self.tests["inventory"]["protocol"], 17)
         self.assertTrue(all(row["cases"] for row in self.suites.values()))
+
+    def test_project_fixture_pack_is_available_to_both_native_clients(self):
+        names = ["browse-host-directory", "command-requests", "command-responses",
+                 "detect-setup-script", "notes", "procedure-envelopes", "route-projections",
+                 "settings", "update-semantics", "workspace"]
+        files = sorted((parity.V3 / "fixtures").glob("project-*.json"))
+        self.assertEqual([path.stem for path in files], ["project-" + name for name in names])
+        for path in files:
+            text = path.read_text(encoding="utf-8")
+            self.assertFalse(text.startswith("\ufeff"))
+            self.assertEqual(json.loads(json.dumps(json.loads(text), allow_nan=False)), json.loads(text))
+        android = parity.REPO / "android/app/build.gradle.kts"
+        ios = parity.REPO / "ios/App/AppTests/ProtocolDecodingTests.swift"
+        self.assertIn('rootProject.projectDir.resolve("../protocol/remote/v3")', android.read_text())
+        self.assertIn(r'.appendingPathComponent("protocol/remote/v3/fixtures/\(name)")', ios.read_text())
 
     def test_stale_reference_or_missing_check_is_rejected(self):
         proof = parity.read(parity.EVIDENCE)["unicode"]

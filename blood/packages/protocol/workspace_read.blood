@@ -1,0 +1,90 @@
+namespace protocol
+
+/// This projection has no launch or authorization operation. Absence and
+/// an explicit empty replacement are different states on older hosts.
+pub struct WorkspaceRead {
+    pub directories: Option<Vec<Location>> = .None
+    pub revision: Option<u64> = .None
+}
+
+pub struct ProjectionIssue {
+    pub code: str
+    pub field: str
+    pub index: Option<u64> = .None
+    pub key: str = ""
+    pub discriminator: str = ""
+}
+
+priv fn check_root(row: std.json.Cursor, index: u64, mut issues: Vec<ProjectionIssue>) fails { std.json.Bad } {
+    let bad = ProjectionIssue { field: "additionalDirectories", index: .Some(index), code: "invalid_type" }
+    if !(row.kind()? is .Object) { issues.push(move bad); return }
+    let kind = row.str_or("kind", "") ?? ""
+    if kind != "wsl" && kind != "posix" && kind != "windows" {
+        issues.push(ProjectionIssue { code: "invalid_union", key: "kind", discriminator: "kind", ..bad })
+        return
+    }
+    for key in ["path", "distro", "linuxPath", "uncPath", "remoteServerId"] {
+        if key == "path" && kind == "wsl" { continue }
+        if key != "path" && key != "remoteServerId" && kind != "wsl" { continue }
+        let field = row.get_field(key)?
+        if key == "remoteServerId" && field.is_none() { continue }
+        if field is .Some(value) && value.kind()? is .Str {
+            let text = value.as_str()?
+            if text.is_empty() {
+                issues.push(ProjectionIssue { code: "too_small", key: key.clone(), ..bad.clone() })
+            } else if (key == "path" || key == "linuxPath") && !bounded_length(text, 1, 4096) {
+                issues.push(ProjectionIssue { code: "too_big", key: key.clone(), ..bad.clone() })
+            }
+        } else { issues.push(ProjectionIssue { key: key.clone(), ..bad.clone() }) }
+    }
+}
+
+pub fn workspace_issues(row: std.json.Cursor) -> Vec<ProjectionIssue> fails { std.json.Bad } {
+    let errors: Vec<ProjectionIssue> = []
+    if row.get_field("additionalDirectories")? is .Some(items) {
+        if !(items.kind()? is .Array) {
+            errors.push(ProjectionIssue { field: "additionalDirectories", code: "invalid_type" })
+        } else {
+            let index = 0u64
+            let roots = items
+            while roots.next_elem()? is .Some(item) {
+                if index == 16 {
+                    errors.push(ProjectionIssue { field: "additionalDirectories", code: "too_big" })
+                    break
+                }
+                check_root(item, index, mut errors)?
+                index += 1
+            }
+        }
+    }
+    if row.get_field("workspaceGrantRevision")? is .Some(field) {
+        let issue = ProjectionIssue { field: "workspaceGrantRevision", code: "invalid_type" }
+        if !(field.kind()? is .Number) { errors.push(move issue) }
+        else {
+            let n = field.as_f64()?
+            if !n.is_finite() || n.trunc() != n { errors.push(move issue) }
+            else if n < 0.0 { errors.push(ProjectionIssue { code: "too_small", ..issue }) }
+            else if n > 9007199254740991.0 {
+                // Both integer safety and the explicit maximum report an issue.
+                errors.push(ProjectionIssue { code: "too_big", ..issue.clone() })
+                errors.push(ProjectionIssue { code: "too_big", ..issue })
+            }
+        }
+    }
+    move errors
+}
+
+pub fn workspace_read(row: std.json.Cursor) -> WorkspaceRead fails { std.json.Bad, Rejection } {
+    if !workspace_issues(row)?.is_empty() { fail .Invalid }
+    let view_data = WorkspaceRead {}
+    if row.get_field("additionalDirectories")? is .Some(items) {
+        let roots = items
+        let directories: Vec<Location> = []
+        while roots.next_elem()? is .Some(item) { directories.push(location(item)?) }
+        view_data.directories = .Some(move directories)
+    }
+    if row.get_field("workspaceGrantRevision")? is .Some(revision) {
+        view_data.revision = .Some(revision.as_f64()?.to_u64())
+    }
+    move view_data
+}

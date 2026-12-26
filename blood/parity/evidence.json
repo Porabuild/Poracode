@@ -1063,5 +1063,206 @@
         "cases": [1, 2, 3]
       }
     }
+  },
+  "project-pack": {
+    "complete": true,
+    "features": [],
+    "implementation": ["scripts/check_parity.py"],
+    "checks": [
+      "tests/parity_test.py#test_project_fixture_pack_is_available_to_both_native_clients"
+    ],
+    "suites": {
+      "protocol/remote/v3/project-fixtures.test.ts": {
+        "digest": "014669819845eb98eba4a6e1db06e1a30c45a15e2a5da56ea7908527bfe5d1d8",
+        "cases": [1]
+      }
+    }
+  },
+  "project-command-requests": {
+    "complete": true,
+    "features": ["fixture:project-command-requests"],
+    "implementation": [
+      "packages/protocol/dispatch.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/contract.blood"
+    ],
+    "checks": ["packages/protocol/project_tests.blood#project-command-requests:"],
+    "inputHash": "006a3812d2cb45f7a14c5fa488f6911f5aafcd909c90d8eb67ca2a8ea97a4235",
+    "suites": {
+      "protocol/remote/v3/project-fixtures.test.ts": {
+        "digest": "014669819845eb98eba4a6e1db06e1a30c45a15e2a5da56ea7908527bfe5d1d8",
+        "cases": [2]
+      }
+    }
+  },
+  "project-update-semantics": {
+    "complete": true,
+    "features": ["fixture:project-update-semantics"],
+    "implementation": [
+      "packages/protocol/dispatch.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/contract.blood"
+    ],
+    "checks": ["packages/protocol/project_tests.blood#project-update-semantics:"],
+    "inputHash": "ca1e3d8fada6e2d37523b7989fde60f2aa6a13583d444a0e3e57d5652133999b",
+    "suites": {
+      "protocol/remote/v3/project-fixtures.test.ts": {
+        "digest": "014669819845eb98eba4a6e1db06e1a30c45a15e2a5da56ea7908527bfe5d1d8",
+        "cases": [3]
+      }
+    }
+  },
+  "project-command-responses": {
+    "complete": true,
+    "features": ["fixture:project-command-responses"],
+    "implementation": [
+      "packages/protocol/dispatch.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/contract.blood"
+    ],
+    "checks": ["packages/protocol/project_tests.blood#project-command-responses:"],
+    "inputHash": "32bb8953509cc0d375de72f5670d3054b521d9e7e1897a9af9c903d90b014d4c",
+    "suites": {
+      "protocol/remote/v3/project-fixtures.test.ts": {
+        "digest": "014669819845eb98eba4a6e1db06e1a30c45a15e2a5da56ea7908527bfe5d1d8",
+        "cases": [4]
+      }
+    }
+  },
+  "project-settings": {
+    "complete": true,
+    "features": ["fixture:project-settings"],
+    "implementation": [
+      "packages/protocol/dispatch.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/contract.blood"
+    ],
+    "checks": ["packages/protocol/project_tests.blood#project-settings:"],
+    "inputHash": "6672b96e832c25b59fb8467612c4a6a6a4250b0ffc3f8f50d1a2111260fa18c2",
+    "suites": {
+      "protocol/remote/v3/project-fixtures.test.ts": {
+        "digest": "014669819845eb98eba4a6e1db06e1a30c45a15e2a5da56ea7908527bfe5d1d8",
+        "cases": [5]
+      }
+    }
+  },
+  "project-notes": {
+    "complete": true,
+    "features": ["fixture:project-notes"],
+    "implementation": [
+      "packages/protocol/dispatch.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/contract.blood"
+    ],
+    "checks": ["packages/protocol/project_tests.blood#project-notes:"],
+    "inputHash": "85fc87855c1fa53b1c92aad735af80591d2cfa5098e462d090ed0ef3c7462a08",
+    "suites": {
+      "protocol/remote/v3/project-fixtures.test.ts": {
+        "digest": "014669819845eb98eba4a6e1db06e1a30c45a15e2a5da56ea7908527bfe5d1d8",
+        "cases": [6]
+      }
+    }
+  },
+  "project-workspace": {
+    "complete": true,
+    "features": ["fixture:project-workspace"],
+    "implementation": [
+      "packages/protocol/dispatch.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/contract.blood"
+    ],
+    "checks": ["packages/protocol/project_calls_tests.blood#project-workspace:"],
+    "inputHash": "8d2696a45b9b49544641b7c1eab5bfed54a527e5f0c75d3a1f393f80c4468a01",
+    "suites": {
+      "protocol/remote/v3/project-fixtures.test.ts": {
+        "digest": "014669819845eb98eba4a6e1db06e1a30c45a15e2a5da56ea7908527bfe5d1d8",
+        "cases": [7]
+      }
+    }
+  },
+  "project-browse-host-directory": {
+    "complete": true,
+    "features": ["fixture:project-browse-host-directory"],
+    "implementation": [
+      "packages/protocol/dispatch.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/contract.blood"
+    ],
+    "checks": ["packages/protocol/project_calls_tests.blood#project-browse-host-directory:"],
+    "inputHash": "4d2c71b2a3a04a0bdff506437052d5860656e123e30b8ce2de73798545222afe",
+    "suites": {
+      "protocol/remote/v3/project-fixtures.test.ts": {
+        "digest": "014669819845eb98eba4a6e1db06e1a30c45a15e2a5da56ea7908527bfe5d1d8",
+        "cases": [8]
+      }
+    }
+  },
+  "project-detect-setup-script": {
+    "complete": true,
+    "features": ["fixture:project-detect-setup-script"],
+    "implementation": [
+      "packages/protocol/dispatch.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/contract.blood"
+    ],
+    "checks": ["packages/protocol/project_calls_tests.blood#project-detect-setup-script:"],
+    "inputHash": "4c9f1579fc7dbc97b693528a8c2a9ac2a5d11c9aa97bfc50ced9f8954d32aa42",
+    "suites": {
+      "protocol/remote/v3/project-fixtures.test.ts": {
+        "digest": "014669819845eb98eba4a6e1db06e1a30c45a15e2a5da56ea7908527bfe5d1d8",
+        "cases": [9]
+      }
+    }
+  },
+  "project-procedure-envelopes": {
+    "complete": true,
+    "features": ["fixture:project-procedure-envelopes"],
+    "implementation": [
+      "packages/protocol/dispatch.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/contract.blood"
+    ],
+    "checks": ["packages/protocol/project_calls_tests.blood#project-procedure-envelopes:"],
+    "inputHash": "b412d6fb92f780698b79a119579276d4bf4bed6f2fefc120809c6a5702154353",
+    "suites": {
+      "protocol/remote/v3/project-fixtures.test.ts": {
+        "digest": "014669819845eb98eba4a6e1db06e1a30c45a15e2a5da56ea7908527bfe5d1d8",
+        "cases": [10]
+      }
+    }
+  },
+  "project-route-projections": {
+    "complete": true,
+    "features": ["fixture:project-route-projections"],
+    "implementation": [
+      "packages/protocol/dispatch.blood",
+      "packages/protocol/validate.blood",
+      "packages/state/contract.blood"
+    ],
+    "checks": ["packages/protocol/project_calls_tests.blood#project-route-projections:"],
+    "inputHash": "e726dc88411aac0fc4df8c3e06dcfae2b6a2c4d95a4c4ea04e4502b575bf4dd8",
+    "suites": {
+      "protocol/remote/v3/project-fixtures.test.ts": {
+        "digest": "014669819845eb98eba4a6e1db06e1a30c45a15e2a5da56ea7908527bfe5d1d8",
+        "cases": [11]
+      }
+    }
+  },
+  "workspace-grants": {
+    "complete": true,
+    "features": ["fixture:workspace-grant-read-projections"],
+    "implementation": ["packages/protocol/workspace_read.blood", "packages/state/workspace.blood"],
+    "checks": [
+      "packages/protocol/workspace_read_tests.blood#workspace-grant-read-projections: retain absent fields",
+      "packages/protocol/workspace_read_tests.blood#workspace-grant-read-projections: malformed fields",
+      "packages/protocol/workspace_read_tests.blood#workspace-grant-read-projections: structural bounds"
+    ],
+    "inputHash": "de6842b895d7264908e44b0d0f53000446217b93abc8b29a424608b430813bfc",
+    "suites": {
+      "protocol/remote/v3/workspace-grant-read-projections.test.ts": {
+        "digest": "e29a4f40a59f203e8f60b55b2dc42662bada982bf30b77a061587ea9ee53055b",
+        "cases": [1, 2, 3, 4]
+      }
+    }
   }
 }

@@ -15,7 +15,7 @@ pub fn Connection.project_command(s: Connection, operation: str, source: str) ->
     if operation == "settings-write" && s.contract.is_none() { fail .Version }
     if s.contract is .Some(graph) {
         if operation == "procedure-call" || operation == "thread-runtime-procedure" {
-            let payload: Option<str> = try procedure_payload(graph, source)
+            let payload: Option<str> = try graph.procedure_body(source)
             let .Some(projected) = payload else { fail .Invalid }
             return move projected
         }
@@ -27,13 +27,6 @@ pub fn Connection.project_command(s: Connection, operation: str, source: str) ->
         }
     }
     source.clone()
-}
-
-priv fn procedure_payload(graph: protocol.Schema, source: str) -> str fails { std.json.Bad, protocol.Rejection } {
-    let name = protocol.call_name(source)?
-    let data = protocol.field_json(std.json.Cursor.new(source), "payload")?
-    let body = graph.project("procedure.$name.request", data)?
-    protocol.call_body(name, body)?
 }
 
 pub fn Connection.publish_settings(mut s: Connection, op: str, data: str) fails { std.json.Bad, protocol.Rejection } {

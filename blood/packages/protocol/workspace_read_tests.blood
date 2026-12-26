@@ -1,0 +1,115 @@
+namespace protocol
+
+priv fn find_property(graph: Schema, name: str, field: str) -> u64 {
+    let .Some(root) = graph.entries.get_view(name) else { return 0 }
+    for f in graph.document.rules[root.to_owned() - 1].fields {
+        if f.name == field { return f.rule }
+    }
+    0
+}
+
+priv fn root_set(path: str, count: u64) -> str {
+    let value = "{\"additionalDirectories\":["
+    let root = "{\"kind\":\"posix\",\"path\":${std.json.encode(path)}}"
+    for i in 0..count {
+        if i > 0 { value.push(",") }
+        value.push(root)
+    }
+    value.push("]}")
+    move value
+}
+
+test "workspace-grant-read-projections: retain absent fields and exact read order without inferring access" {
+    let source = provide { std.sys.Host } { fixture("workspace-grant-read-projections")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let thread = find_property(schema, "route.thread-history.response", "thread")
+    assert thread != 0
+    let valid = std.json.Cursor.new(source).field("valid")?
+    for id in ["legacy", "empty", "unicode-ordered", "windows", "wsl", "roots-only", "revision-only"] {
+        let .Some(row) = valid.next_elem()? else { assert false; return }
+        assert required(row, "id")? == id
+        let input = row.field("thread")?
+        let read = workspace_read(input)?
+        let visit = Visit {}
+        let wire = validate_value(schema, thread, input, mut visit)?
+        let parsed = std.json.Cursor.new(wire)
+        let again = validate_value(schema, thread, parsed, mut visit)?
+        assert same_json(parsed, std.json.Cursor.new(again))?
+        for field in ["additionalDirectories", "workspaceGrantRevision"] {
+            if input.get_field(field)? is .Some(original) { assert same_json(original, parsed.field(field)?)? }
+            else { assert parsed.get_field(field)?.is_none() }
+        }
+        assert read.revision == input.opt_u64("workspaceGrantRevision")?
+        if read.directories is .Some(values) {
+            let entries = input.field("additionalDirectories")?
+            for location in values {
+                let .Some(original) = entries.next_elem()? else { assert false; return }
+                assert location.kind == required(original, "kind")?
+                assert location.path == required(original, if location.kind == "wsl" { "linuxPath" } else { "path" })?
+                assert location.unc == original.str_or("uncPath", "")? && location.distro == original.str_or("distro", "")?
+                assert location.remote == original.str_or("remoteServerId", "")?
+            }
+            assert entries.next_elem()?.is_none()
+        } else { assert input.get_field("additionalDirectories")?.is_none() }
+    }
+    assert valid.next_elem()?.is_none()
+    for field in ["additionalDirectories", "workspaceGrantRevision"] {
+        assert find_property(schema, "procedure.startThread.request", field) == 0
+    }
+    let capabilities = find_property(schema, "route.environment.response", "capabilities")
+    assert capabilities != 0
+    assert !schema.document.rules[capabilities - 1].fields.any { entry => entry.name == "threadWorkspaceGrants" }
+}
+
+test "workspace-grant-read-projections: malformed fields produce exact diagnostic codes, paths and discriminator" {
+    let source = provide { std.sys.Host } { fixture("workspace-grant-read-projections")? }
+    let invalid = std.json.Cursor.new(source).field("invalid")?
+    let count = 0u64
+    while invalid.next_elem()? is .Some(row) {
+        let id = required(row, "id")?
+        let data = row.field("fields")?
+        let issues = workspace_issues(data)?
+        let rejected: Option<WorkspaceRead> = try workspace_read(data)
+        assert rejected.is_none()
+        let (code, key) = match id {
+            "null-roots" | "object-roots" => ("invalid_type", "")
+            "null-location" => ("invalid_type", "")
+            "unknown-kind" => ("invalid_union", "kind")
+            "empty-path" => ("too_small", "path")
+            "numeric-path" => ("invalid_type", "path")
+            "missing-wsl-unc" => ("invalid_type", "uncPath")
+            "null-host-id" => ("invalid_type", "remoteServerId")
+            "empty-host-id" => ("too_small", "remoteServerId")
+            "null-revision" | "fractional-revision" | "string-revision" | "bool-revision" => ("invalid_type", "")
+            "negative-revision" => ("too_small", "")
+            "unsafe-revision" => ("too_big", "")
+            _ => { assert false; return }
+        }
+        let fields = if id.ends_with("-revision") { "workspaceGrantRevision" } else { "additionalDirectories" }
+        assert issues.len() == (if id == "unsafe-revision" { 2u64 } else { 1u64 })
+        for item in issues {
+            assert item.field == fields && item.code == code && item.key == key
+            if !key.is_empty() || id == "null-location" { assert item.index == .Some(0) }
+            else { assert item.index.is_none() }
+            assert item.discriminator == (if id == "unknown-kind" { "kind" } else { "" })
+        }
+        count += 1
+    }
+    assert count == 15
+}
+
+test "workspace-grant-read-projections: structural bounds precede deduplication and do not impose host admission policy" {
+    for (sample, n, expected) in [
+        ("/root", 16u64, true), ("/root", 17u64, false), (std.text.repeat("😀", 4096), 1u64, true)
+        (std.text.repeat("x", 4097), 1u64, false), (std.text.repeat("x", 4096), 16u64, true)
+    ] {
+        let body = root_set(sample, n)
+        let checked: Option<WorkspaceRead> = try workspace_read(std.json.Cursor.new(body))
+        assert checked.is_some() == expected
+        if checked is .Some(read) {
+            let .Some(roots) = read.directories else { assert false; return }
+            assert roots.len() == n && roots.all { entry => entry.path == sample }
+        }
+    }
+}

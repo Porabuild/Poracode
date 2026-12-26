@@ -1,0 +1,169 @@
+namespace protocol
+
+priv fn project_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let source = fixture("project-$name")?
+    assert source.len() < 3 || source.byte(0) != 239 || source.byte(1) != 187 || source.byte(2) != 191
+    let encoded = std.json.Value.parse(source)?.encode()
+    assert same_json(std.json.Cursor.new(source), std.json.Cursor.new(encoded))?
+    move source
+}
+
+priv fn check_projection(s: Schema, name: str, data: std.json.Cursor) -> str fails { std.json.Bad, Rejection } {
+    let projected = s.project(name, wire_value(data)?)?
+    assert same_json(data, std.json.Cursor.new(projected))?
+    move projected
+}
+
+priv fn verify_ubuntu(data: std.json.Cursor) fails { std.json.Bad, Rejection } {
+    let l = location(data)?
+    assert l.kind == "wsl" && l.distro == "Ubuntu-24.04"
+    assert l.path == "/home/zoë/项目" && l.unc == "\\\\wsl.localhost\\Ubuntu-24.04\\home\\zoë\\项目"
+    let .Some(parsed) = wsl_directory(l.unc) else { assert false; return }
+    assert parsed.distro == l.distro && parsed.path == l.path
+}
+
+test "project-command-requests: validate each discriminator including both clone sources exactly once" {
+    let source = provide { std.sys.Host } { project_fixture("command-requests")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let rows = std.json.Cursor.new(source).field("cases")?
+    let variants: Vec<str> = []
+    let unique = Set.new<str>()
+    while rows.next_elem()? is .Some(row) {
+        let wire = check_projection(schema, "route.project-command.request", row.field("request")?)?
+        let data = std.json.Cursor.new(wire)
+        let kind = required(data, "kind")?
+        let name = if kind == "clone" {
+            let origin = required(data.field("source")?, "kind")?
+            "clone:$origin"
+        } else { move kind }
+        assert unique.insert(name.clone())
+        variants.push(move name)
+    }
+    assert variants == ["add-existing", "create", "clone:url", "clone:github", "update", "relocate", "remove"]
+}
+
+test "project-update-semantics: missing fields, explicit null, false and empty values stay distinct" {
+    let source = provide { std.sys.Host } { project_fixture("update-semantics")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let input = std.json.Cursor.new(source)
+    let rows = input.field("accepted")?
+    let count = 0u64
+    let fields = ["scripts", "searchSettings", "worktreeLocation", "mcpServers"]
+    let empty = ["{\"actions\":[]}", "{\"exclude\":{}}", "{}", "[]"]
+    while rows.next_elem()? is .Some(entry) {
+        let projected = check_projection(schema, "route.project-command.request", entry.field("request")?)?
+        let patch = std.json.Cursor.new(projected).field("patch")?
+        assert same_json(patch, entry.field("request")?.field("patch")?)?
+        if count == 0 {
+            assert required(entry, "id")? == "all-missing"
+            for name in fields { assert patch.get_field(name)?.is_none() }
+            assert patch.get_field("name")?.is_none() && patch.get_field("disabled")?.is_none()
+        } else if count < 9 {
+            let i = (count - 1) / 2
+            let field = fields[i]
+            assert required(entry, "field")? == field
+            let value = patch.field(field)?
+            if count % 2 == 1 {
+                assert required(entry, "state")? == "null" && value.kind()? is .Null
+            } else {
+                assert required(entry, "state")? == "value" && same_json(value, std.json.Cursor.new(empty[i]))?
+            }
+            assert patch.decode<std.json.Value>()?.len() == 1
+        }
+        count += 1
+    }
+    assert count == 11
+    let rejected = input.field("rejected")?
+    for field in ["name","disabled"] {
+        let .Some(entry) = rejected.next_elem()? else { assert false; return }
+        assert required(entry, "field")? == field && required(entry, "state")? == "null"
+        let request = field_json(entry, "request")?
+        let parsed: Option<str> = try schema.project("route.project-command.request", request)
+        assert parsed.is_none()
+    }
+    assert rejected.next_elem()?.is_none()
+}
+
+test "project-command-responses: affected project optionality and Windows, POSIX and WSL locations" {
+    let source = provide { std.sys.Host } { project_fixture("command-responses")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let rows = std.json.Cursor.new(source).field("cases")?
+    let kinds: Vec<str> = []
+    for id in ["with-affected-project", "without-affected-project"] {
+        let .Some(entry) = rows.next_elem()? else { assert false; return }
+        assert required(entry, "id")? == id
+        let wire = check_projection(schema, "route.project-command.response", entry.field("response")?)?
+        let response = std.json.Cursor.new(wire)
+        let projects = response.field("projects")?
+        while projects.next_elem()? is .Some(project) {
+            let place = project.field("location")?
+            let kind = required(place, "kind")?
+            if kind == "wsl" { verify_ubuntu(place)? }
+            kinds.push(move kind)
+            if kinds.len() == 2 { assert same_json(project, response.field("project")?)? }
+        }
+        if id == "with-affected-project" {
+            let project = response.field("project")?
+            for key in ["remoteServerId", "remoteId", "workspaceId", "disabled", "lastDraftConfig"] {
+                assert project.get_field(key)?.is_some()
+            }
+        } else { assert response.get_field("project")?.is_none() }
+    }
+    assert rows.next_elem()?.is_none() && kinds == ["windows", "posix", "wsl"]
+}
+
+test "project-settings: omitted server settings and the three declared transports" {
+    let source = provide { std.sys.Host } { project_fixture("settings")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let rows = std.json.Cursor.new(source).field("cases")?
+    for id in ["omitted", "all-transports"] {
+        let .Some(entry) = rows.next_elem()? else { assert false; return }
+        assert required(entry, "id")? == id
+        let wire = schema.project("route.project-settings.response", field_json(entry, "response")?)?
+        let parsed = std.json.Cursor.new(wire)
+        if id == "omitted" {
+            assert entry.field("response")?.get_field("mcpServers")?.is_none()
+            assert same_json(parsed, std.json.Cursor.new("{\"mcpServers\":[]}"))?
+            continue
+        }
+        let servers = parsed.field("mcpServers")?
+        for kind in ["stdio", "http", "sse"] {
+            let .Some(item) = servers.next_elem()? else { assert false; return }
+            assert required(item.field("transport")?, "type")? == kind
+        }
+        assert servers.next_elem()?.is_none()
+    }
+    assert rows.next_elem()?.is_none()
+}
+
+test "project-notes: retain null notes, opaque editor data and stable todo order on both paths" {
+    let source = provide { std.sys.Host } { project_fixture("notes")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let input = std.json.Cursor.new(source)
+    let reads = input.field("readCases")?
+    let writes = input.field("writeCases")?
+    let .Some(empty) = reads.next_elem()? else { assert false; return }
+    let response = check_projection(schema, "route.project-notes-read.response", empty.field("response")?)?
+    assert std.json.Cursor.new(response).field("notes")?.kind()? is .Null
+    let .Some(read) = reads.next_elem()? else { assert false; return }
+    let .Some(write) = writes.next_elem()? else { assert false; return }
+    let content = check_projection(schema, "route.project-notes-read.response", read.field("response")?)?
+    let notes = std.json.Cursor.new(content).field("notes")?
+    assert same_json(notes.field("doc")?, read.field("response")?.field("notes")?.field("doc")?)?
+    let body = check_projection(schema, "route.project-notes-write.request", write.field("body")?)?
+    let data = std.json.Cursor.new(body)
+    assert data.get_field("projectId")?.is_none() && same_json(data.field("doc")?, write.field("body")?.field("doc")?)?
+    assert reads.next_elem()?.is_none() && writes.next_elem()?.is_none()
+    let received: Vec<str> = []
+    let sent: Vec<str> = []
+    let one = notes.field("todos")?
+    let two = data.field("todos")?
+    while one.next_elem()? is .Some(todo) { received.push(required(todo, "id")?) }
+    while two.next_elem()? is .Some(todo) { sent.push(required(todo, "id")?) }
+    assert received == ["todo-first", "todo-second"] && sent == ["todo-a", "todo-b", "todo-c"]
+}
