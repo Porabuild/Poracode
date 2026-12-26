@@ -12,7 +12,7 @@ const AT: &str = "2026-01-01T00:00:00.000Z";
 struct Host {
     server: AppControlsMcpServer,
     requests: Receiver<(String, Value)>,
-    _durable: Arc<DurableServices>,
+    durable: Arc<DurableServices>,
     _lease: OwnerLease,
     _dir: tempfile::TempDir,
 }
@@ -63,7 +63,7 @@ fn host(reply: impl FnMut(&str) -> Result<Value, &'static str> + Send + 'static)
     Host {
         server,
         requests,
-        _durable: durable,
+        durable,
         _lease: lease,
         _dir: dir,
     }
@@ -161,6 +161,125 @@ fn a_mistyped_guard_or_foreign_worktree_is_refused_before_any_source_host_call()
 }
 
 #[test]
+fn a_merge_through_app_controls_finishes_the_worktree_after_the_turn_without_polling() {
+    let mut merged = false;
+    let host = host(move |method| {
+        Ok(match method {
+            "forgeCreatePr" => json!({"number": 7}),
+            "forgeMergePr" => {
+                merged = true;
+                Value::Null
+            }
+            "forgeGetPrDetails" => {
+                let mut result = details(if merged { "merged" } else { "open" });
+                result["pr"]["source"] = json!({"repository": "o/r"});
+                result["pr"]["url"] = json!("https://github.com/o/r/pull/7");
+                result
+            }
+            _ => json!({}),
+        })
+    });
+    let db = &host.server.db;
+    let events = &host.server.events;
+    let thread = || {
+        db.execute_op("read_thread", &json!({"id": "t"}))
+            .expect("thread")
+    };
+    let mut active = thread();
+    active["status"] = json!("working");
+    db.upsert_thread(&active, 0, events).expect("working");
+    host.call(
+        "gh_create_pr",
+        json!({"branch": "feature", "baseBranch": "main", "title": "T", "body": "B"}),
+    )
+    .expect("create");
+    assert_eq!(thread()["prNumber"], 7);
+    let snapshot = events.git_snapshot();
+    let key = snapshot["pullRequests"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .expect("observed PR");
+    assert_eq!(snapshot["pullRequests"][key]["data"]["state"], "open");
+    host.durable.start_background_loops().expect("start");
+    host.call("gh_merge_pr", json!({"prNumber": 7}))
+        .expect("merge");
+    assert_eq!(
+        events.git_snapshot()["pullRequests"][key]["data"]["state"],
+        "merged"
+    );
+    host.call("gh_get_pr", json!({"prNumber": 7}))
+        .expect("read back");
+    let wait_for = |name| loop {
+        let (method, _) = host
+            .requests
+            .recv_timeout(Duration::from_secs(10))
+            .expect("host action");
+        if method == name {
+            break;
+        }
+    };
+    // The base checkout refresh follows the merge worker's pass over the threads.
+    wait_for("gitProjectSnapshot");
+    assert_eq!(thread()["done"], false);
+    events.publish(json!({"type": "thread-state", "threadId": "t", "status": "idle"}));
+    wait_for("closeThread");
+    assert_eq!(thread()["done"], true);
+    host.durable.shutdown();
+}
+
+#[test]
+fn a_worktree_pr_and_a_project_pr_with_the_same_number_do_not_form_a_merge() {
+    let mut created = true;
+    let host = host(move |method| {
+        Ok(match method {
+            "forgeCreatePr" => {
+                json!({"number": 7, "state": "open", "source": {"repository": "fork/r"}})
+            }
+            "forgeGetPrDetails" => {
+                let mut result = details(if created { "open" } else { "merged" });
+                result["pr"]["source"]["repository"] =
+                    json!(if created { "fork/r" } else { "o/r" });
+                created = false;
+                result
+            }
+            _ => json!({}),
+        })
+    });
+    host.call(
+        "gh_create_pr",
+        json!({"branch": "feature", "baseBranch": "main", "title": "T", "body": "B"}),
+    )
+    .expect("create");
+    host.call("gh_get_pr", json!({"prNumber": 7}))
+        .expect("read");
+    assert!(host.server.events.take_merged_pulls().is_empty());
+}
+
+#[test]
+fn review_reads_link_the_newest_local_pull_request_on_a_reused_branch() {
+    let mut reads = [6, 7, 6, 8].into_iter();
+    let host = host(move |method| {
+        assert_eq!(method, "forgeGetPrDetails");
+        let number = reads.next().expect("requested PR");
+        let mut result = details("open");
+        result["pr"]["number"] = json!(number);
+        result["pr"]["isCrossRepository"] = json!(number == 8);
+        Ok(result)
+    });
+    for number in [6, 7, 6, 8] {
+        host.call("gh_get_pr", json!({"prNumber": number}))
+            .expect("read");
+    }
+    let snapshot = host.server.events.git_snapshot();
+    let aliases = snapshot["pullRequestKeyByBranch"].as_object().unwrap();
+    assert_eq!(aliases.len(), 1);
+    let key = aliases.values().next().unwrap().as_str().unwrap();
+    assert_eq!(snapshot["pullRequests"][key]["ref"]["prNumber"], 7);
+}
+
+#[test]
 fn merges_pick_the_guarded_and_auto_merge_commands() {
     let host = host(|method| {
         Ok(match method {
@@ -177,6 +296,7 @@ fn merges_pick_the_guarded_and_auto_merge_commands() {
         )
         .expect("merge");
     assert_eq!(merged["merged"], true);
+    assert!(host.server.events.take_merged_pulls().is_empty());
     let sent = host.sent();
     assert_eq!(sent[0].0, "forgeMergePrAtHead");
     assert_eq!(sent[0].1["expectedHeadSha"], sha.as_str());
@@ -197,7 +317,7 @@ fn merges_pick_the_guarded_and_auto_merge_commands() {
 #[test]
 fn gateway_creation_refreshes_the_selected_checkout_even_if_readback_fails() {
     let host = host(|method| match method {
-        "forgeCreatePr" => Ok(json!({"number": 7})),
+        "forgeCreatePr" => Ok(json!({"number": 7, "state": "open"})),
         "forgeGetPrDetails" => Err("unavailable"),
         _ => Err("unexpected call"),
     });
@@ -212,6 +332,11 @@ fn gateway_creation_refreshes_the_selected_checkout_even_if_readback_fails() {
         )
         .expect("create");
     assert!(result["syncWarning"].is_string());
+    assert!(host.server.events.read_git(|model| {
+        model
+            .section("pullRequests")
+            .any(|(_, entry)| entry["data"]["number"] == 7 && entry["data"]["state"] == "open")
+    }));
     let activities: Vec<_> = events
         .try_iter()
         .filter_map(|message| match message {
@@ -301,6 +426,7 @@ fn waiting_reads_until_the_checks_and_the_merge_queue_settle() {
     assert_eq!(result["checksSummary"]["passed"], 1);
     assert_eq!(result["mergeQueueOutcome"], "merged");
     assert_eq!(result["pr"]["state"], "merged");
+    assert_eq!(host.server.events.take_merged_pulls().len(), 1);
 }
 
 #[test]

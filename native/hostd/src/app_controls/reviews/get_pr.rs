@@ -131,7 +131,7 @@ impl ReviewCall<'_> {
     }
 
     fn observe(&self) -> Result<Value, String> {
-        self.forge("forgeGetPrDetails", json!({ "prNumber": self.pr_number() }))
+        self.read_pr(&self.args["prNumber"])
     }
 
     fn checks(&self, branch: &Value) -> Result<Vec<Value>, String> {

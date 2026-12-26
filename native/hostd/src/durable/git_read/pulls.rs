@@ -28,17 +28,18 @@ pub(super) fn usable_branch(branch: &str) -> bool {
 }
 
 impl DurableServices {
-    /// A pull request a watch check read. Clients that are not the desktop
-    /// window learn of it, and of its merge, only through the read model.
-    pub(in crate::durable) fn apply_observed_pull_request(
+    /// PR Watch and app controls can see an entire pull request lifetime
+    /// between polls. Feed both through the same merge detection as polling.
+    pub(crate) fn apply_observed_pull_request(
         &self,
-        watch: &Value,
+        project_id: &Value,
+        head_branch: &Value,
         pr: &Value,
         details: Option<&Value>,
     ) {
         let (Some(project), Some(branch), Some(number)) = (
-            watch["projectId"].as_str(),
-            watch["headBranch"].as_str(),
+            project_id.as_str(),
+            head_branch.as_str().filter(|branch| usable_branch(branch)),
             pr["number"].as_u64(),
         ) else {
             return;
@@ -135,8 +136,8 @@ impl Project<'_> {
         entry
     }
 
-    /// One observed reading. The branch keeps a different pull request it
-    /// already names: that one is newer work.
+    /// A reused branch belongs to its newest pull request. A fork's branch
+    /// name alone cannot identify a local checkout.
     fn publish_observed(&self, branch: &str, number: u64, data: &Value, details: Option<&Value>) {
         let key = self.pull_request_key(number);
         let alias = self.branch_key(branch);
@@ -150,11 +151,8 @@ impl Project<'_> {
                 entry["freshness"]["details"] = json!(at);
             }
             let mut patch = json!({ "pullRequests": { (key.as_str()): entry } });
-            let owns = model
-                .entry("pullRequestKeyByBranch", &alias)
-                .and_then(Value::as_str)
-                .is_none_or(|current| current == key);
-            if owns {
+            let current = aliased(model, &alias).and_then(|pr| pr["data"]["number"].as_u64());
+            if current <= Some(number) && data["isCrossRepository"] != true {
                 patch["pullRequestKeyByBranch"] = json!({ (alias.as_str()): key });
                 patch["targets"] = self.link_branch(model, branch, &json!(key));
             }

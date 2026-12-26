@@ -79,9 +79,14 @@ impl GitModel {
                 for (key, value) in entries {
                     if name == "pullRequests"
                         && value["data"]["state"] == "merged"
-                        && records
-                            .get(key)
-                            .is_some_and(|old| old["data"]["state"] != "merged")
+                        && let Some(old) = records.get(key)
+                        && old["data"]["state"] != "merged"
+                        // A worktree and the project root can track different remotes.
+                        && ["host", "repository"].iter().all(|field| {
+                            let before = &old["data"]["source"][*field];
+                            let after = &value["data"]["source"][*field];
+                            before.is_null() || after.is_null() || before == after
+                        })
                     {
                         self.merged.push(key.clone());
                     }

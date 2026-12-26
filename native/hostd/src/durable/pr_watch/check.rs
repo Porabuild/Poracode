@@ -271,7 +271,7 @@ impl DurableServices {
     /// reading a pull request once the checks settle, so a merge would otherwise
     /// not show; other clients read it from the git model.
     fn publish_pr_status(&self, watch: &Value, pr: &Value, details: Option<&Value>) {
-        self.apply_observed_pull_request(watch, pr, details);
+        self.apply_observed_pull_request(&watch["projectId"], &watch["headBranch"], pr, details);
         let mut event = event_target(watch);
         event["headBranch"] = watch["headBranch"].clone();
         event["pr"] = pr.clone();
