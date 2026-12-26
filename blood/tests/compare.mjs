@@ -1,6 +1,8 @@
 import { strict as assert } from "node:assert";
 import sharp from "sharp";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { writeFile } from "node:fs/promises";
 
 sharp.concurrency(2);
@@ -103,7 +105,35 @@ export async function sheet(dir, title, captures, mode) {
       const i = captures.findIndex((c) => c.label === label);
       return items.slice(i * 2, i * 2 + 2).map((item) => ({ ...item, left: n * width }));
     });
-    await combine(target === targets[0] ? "electron-native" : kind + "-pwa", 2, layers);
+    const name = target === targets[0] ? "electron-native" : kind + "-pwa";
+    await combine(name, 2, layers);
+    const files = [source, target].map((label) => captures.find((c) => c.label === label).file);
+    const trees =
+      target === "Blood Wasm"
+        ? ["--ref-tree", join(dir, "react.json"), "--after-tree", join(dir, "wasm.json")]
+        : [];
+    const report = execFileSync(
+      "uv",
+      [
+        "run",
+        "--no-project",
+        "--with",
+        "pillow",
+        "python",
+        fileURLToPath(new URL("../scripts/ui_diff.py", import.meta.url)),
+        ...files,
+        "--scale",
+        "2",
+        "--previous",
+        join(dir, name, "summary.json"),
+        "--out",
+        join(dir, name),
+        ...trees,
+      ],
+      { encoding: "utf8" },
+    );
+    await writeFile(join(dir, name, "boxes.txt"), report);
+    console.log(name, report.split("\n", 1)[0]);
   }
   await combine("comparison", captures.length, items);
   await combine("difference", captures.length - references.size, differences);

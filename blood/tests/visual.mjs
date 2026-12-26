@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { chromium } from "playwright";
 import { repo, isolated } from "./host.mjs";
 import { sheet } from "./compare.mjs";
+import { captureControls } from "./visual-controls.mjs";
 
 const [manifest, scenes, dimensions, themes] = process.argv.slice(2);
 const session = JSON.parse(await readFile(manifest, "utf8"));
@@ -327,6 +328,7 @@ async function browserCapture(client, dir, scene) {
     ),
   );
   await page.screenshot({ path: file });
+  await captureControls(page, file, reference);
   if (!reference && rich(scene)) {
     const lines = button(page, "Wrap lines");
     await lines.waitFor({ timeout: 4000 });
