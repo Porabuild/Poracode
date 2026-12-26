@@ -61,7 +61,7 @@ async function nativeCapture(thread, selected) {
         const dir = join(root, scene, theme, size);
         await mkdir(dir, { recursive: true });
         const file = join(dir, "desktop.png");
-        const plan = { width, height, scene, theme, file };
+        const plan = { width, height, scene, theme, file, tree: join(dir, "desktop.json") };
         if (buttons[scene]) {
           plan.script = join(profile, scene + ".json");
           await writeFile(
@@ -89,7 +89,7 @@ async function nativeCapture(thread, selected) {
     env,
     timeout: 30000 + plans.length * 2000,
   });
-  assert.equal(task.status, 0, "Desktop capture failed " + task.stderr.toString().slice(-160));
+  assert.equal(task.status, 0, "Desktop capture failed " + task.stderr.toString().slice(0, 320));
   assert.ok(task.stdout.toString().includes("Managed session connected."));
 }
 
@@ -418,6 +418,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
     await electron.waitForTimeout(360);
     const file = join(dir, "electron.png");
     await electron.screenshot({ path: file });
+    await captureControls(electron, file, true);
     return { file, label: "Electron" };
   } finally {
     await electron.keyboard.press("Escape");

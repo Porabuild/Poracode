@@ -1,8 +1,7 @@
 import { strict as assert } from "node:assert";
 import sharp from "sharp";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { inspectPair } from "./ui-diff.mjs";
 import { writeFile } from "node:fs/promises";
 
 sharp.concurrency(2);
@@ -108,32 +107,12 @@ export async function sheet(dir, title, captures, mode) {
     const name = target === targets[0] ? "electron-native" : kind + "-pwa";
     await combine(name, 2, layers);
     const files = [source, target].map((label) => captures.find((c) => c.label === label).file);
-    const trees =
-      target === "Blood Wasm"
-        ? ["--ref-tree", join(dir, "react.json"), "--after-tree", join(dir, "wasm.json")]
-        : [];
-    const report = execFileSync(
-      "uv",
-      [
-        "run",
-        "--no-project",
-        "--with",
-        "pillow",
-        "python",
-        fileURLToPath(new URL("../scripts/ui_diff.py", import.meta.url)),
-        ...files,
-        "--scale",
-        "2",
-        "--previous",
-        join(dir, name, "summary.json"),
-        "--out",
-        join(dir, name),
-        ...trees,
-      ],
-      { encoding: "utf8" },
-    );
-    await writeFile(join(dir, name, "boxes.txt"), report);
-    console.log(name, report.split("\n", 1)[0]);
+    const { status, report, summary } = await inspectPair(files, join(dir, name), 2);
+    console.log(name, "exit=" + status, report.split("\n", 2).join(" "));
+    if (status) process.exitCode = status;
+    result[target].visualExit = status;
+    result[target].missingControls = summary.missing_ctrl_count;
+    result[target].extraControls = summary.extra_ctrl_count;
   }
   await combine("comparison", captures.length, items);
   await combine("difference", captures.length - references.size, differences);

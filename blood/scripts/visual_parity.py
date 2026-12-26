@@ -27,6 +27,9 @@ def run(args, *, env, label):
     path = TMP / f"visual-{label}.log"
     with path.open("w") as log:
         proc = subprocess.run(args, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)
+    if proc.returncode == 2 and label == "capture":
+        print(path.read_text().strip())
+        raise SystemExit(2)
     if proc.returncode:
         raise RuntimeError(f"{label} exited {proc.returncode}. See {path.relative_to(REPO)}")
 

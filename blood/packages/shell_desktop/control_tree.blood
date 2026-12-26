@@ -1,0 +1,56 @@
+namespace shell_desktop
+
+@derive(std.Json)
+priv struct Control {
+    role: str
+    label: str
+    text: str = ""
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+/// Project the same visible hit rectangles and semantic names as ui.web.
+/// Exclude field values and inherited controls underneath modal backdrops.
+priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h: f32) -> Vec<Control> {
+    let capacity = std.num.max<u64>(scene.slab.v.decl.len(),scene.slab.shown.ghost_cap)
+    let mirror = ui.engine.Projected { hits:Vec.with_capacity<ui.engine.Hit>(capacity), runs:[], quads:[] }
+    scene.project_controls(mut mirror)
+    let bytes = scene.a11y.curr.name_bytes()
+    let list: Vec<Control> = []
+    let modal = mirror.hits.any { entry => entry.overlay && entry.blocks }
+    for hit in mirror.hits {
+        if !(hit.kind is .Button) || (modal && !hit.overlay) { continue }
+        let .Some(node) = scene.a11y.node(hit.id) else { continue }
+        let at = hit.at
+        if at.x >= w || at.y >= h || at.w <= 0.0 || at.h <= 0.0 ||
+            at.x + at.w <= 0.0 || at.y + at.h <= 0.0 { continue }
+        let role = match node.role { .TextField => "textbox", .Switch => "switch", _ => "button" }
+        let first = node.label_at.to_u64()
+        let end = first + node.label_len.to_u64()
+        if end > bytes.len() { continue }
+        let label = std.text.from_utf8_slice(bytes[first..end]) ?? ""
+        list.push(Control { role, label:move label, x:at.x, y:at.y, w:at.w, h:at.h })
+    }
+    move list
+}
+
+/// hero.capture leaves the app at its final scripted state. Measure that
+/// state using the native Retina font and clip pipeline, never outline text.
+pub fn write_controls(mut model: ui_app.Model, size: hero.capture.Size, path: str)
+    needs { ui.WindowHost, std.sys.Fs } fails { Startup } {
+    let w = size.width.to_f32()
+    let h = size.height.to_f32()
+    let platform = ui.Window.open(w,h,"Poracode",if model.theme.is_dark() { .Dark } else { .Light },
+        .Headless { scale:.Retina2x })
+    if !platform.is_open() { fail .Install }
+    defer platform.close()
+    let scene = ui.Scene.open<ui_app.Msg>(512,w,h)
+    defer scene.close()
+    scene.prefer(.Instant)
+    scene.input(mut model,.Tick(1000000000))
+    let _ = scene.step_host_with(model,mut platform) { state,mut v => ui.App.draw(state,mut v) }
+    let data = std.json.encode(controls(scene,w,h))
+    std.sys.Fs.write_atomic(path,data) catch { std.sys.IoError { .. } => fail .Install }
+}

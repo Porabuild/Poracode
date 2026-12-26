@@ -1,0 +1,132 @@
+import { strict as assert } from "node:assert";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import sharp from "sharp";
+import { inspectPair } from "./ui-diff.mjs";
+
+sharp.concurrency(1);
+
+function fixture(w, h) {
+  const data = Buffer.alloc(w * h * 3);
+  return {
+    paint(x, y, width, height, rgb) {
+      for (let j = 0; j < height; j++)
+        for (let i = 0; i < width; i++) {
+          const offset = ((j + y) * w + i + x) * 3;
+          data.writeUIntBE(rgb, offset, 3);
+        }
+    },
+    save(file) {
+      return sharp(data, { raw: { width: w, height: h, channels: 3 } })
+        .png()
+        .toFile(file);
+    },
+  };
+}
+
+async function pair(t, width = 380, height = 160) {
+  const root = new URL("../../tmp/blood/", import.meta.url);
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(new URL("diff-", root));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ref = fixture(width, height),
+    after = fixture(width, height);
+  const check = async (left = [], right = [], scale = 1) => {
+    const files = [join(dir, "ref.png"), join(dir, "after.png")];
+    await ref.save(files[0]);
+    await after.save(files[1]);
+    for (const [i, tree] of [left, right].entries())
+      await writeFile(files[i].replace(/\.png$/u, ".json"), JSON.stringify(tree));
+    return inspectPair(files, join(dir, "out"), scale);
+  };
+  return { ref, after, check, dir: join(dir, "out") };
+}
+
+test("native visual gate retains the strict masks, shift, box extent, noise floor and artifacts", async (t) => {
+  const { ref, after, check, dir } = await pair(t);
+  ref.paint(20, 32, 10, 10, 0xff0000);
+  after.paint(90, 32, 30, 10, 0x008000);
+  ref.paint(160, 32, 50, 10, 0xffffff);
+  after.paint(160, 35, 50, 10, 0xffffff);
+  ref.paint(280, 10, 11, 1, 0xffffff);
+  ref.paint(300, 70, 16, 11, 0x080808);
+  const { summary: s, status } = await check();
+  assert.equal(status, 2);
+  assert.equal(s.active_diff_px, 711);
+  assert.equal(s.aa_suppressed_px, 0);
+  assert.equal(s.boxes.length, 3);
+  const [missing, extra, moved] = s.boxes;
+  assert.equal(missing.kind, "MISSING");
+  assert.deepEqual([missing.ref_px, missing.after_px], [100, 0]);
+  assert.equal(extra.kind, "EXTRA");
+  assert.deepEqual([extra.ref_px, extra.after_px], [0, 300]);
+  assert.deepEqual([moved.x, moved.y, moved.w, moved.h], [160, 32, 50, 13]);
+  assert.equal(moved.dy, 3);
+  assert.ok(Math.abs(moved.iou - 7 / 13) < 0.0001);
+  assert.ok(Math.abs(moved.fg_mae - (255 * 6) / 13) < 0.001);
+  const output = await readdir(dir);
+  assert.ok(
+    ["boxes.png", "boxes.txt", "crops.png", "summary.json"].every((f) => output.includes(f)),
+  );
+  const boxes = await sharp(join(dir, "boxes.png")).metadata();
+  assert.ok(boxes.width >= 760 && boxes.height >= 160);
+  const tiles = await sharp(join(dir, "crops.png")).metadata();
+  assert.ok(tiles.width >= 300 && tiles.height >= 86);
+});
+
+test("dilation clips to the image and keeps distinct clusters more than 16 pixels apart", async (t) => {
+  const { ref, check } = await pair(t, 128, 40);
+  for (const x of [0, 20, 41, 124]) ref.paint(x, 1, 4, 5, 0xffffff);
+  const { summary: s } = await check();
+  assert.deepEqual(
+    s.boxes.map((b) => [b.x, b.y, b.w, b.h, b.diff_px]).sort((a, b) => a[0] - b[0]),
+    [
+      [0, 1, 24, 5, 40],
+      [41, 1, 4, 5, 20],
+      [124, 1, 4, 5, 20],
+    ],
+  );
+});
+
+test("DPR maps controls to visual boxes and a reference change invalidates prior deltas", async (t) => {
+  const { ref, after, check } = await pair(t);
+  const tree = [{ role: "button", label: "Save", x: 75, y: 10, w: 15, h: 20 }];
+  ref.paint(152, 25, 15, 18, 0xff0000);
+  const before = await check(tree, tree, 2);
+  assert.deepEqual(before.summary.boxes[0].controls_ref, ["Save"]);
+  assert.deepEqual(before.summary.boxes[0].controls_after, ["Save"]);
+  after.paint(152, 25, 15, 18, 0xff0000);
+  const fixed = await check(tree, tree, 2);
+  assert.equal(fixed.status, 0);
+  assert.equal(fixed.summary.trend.comparable, true);
+  assert.match(fixed.report, /pixels=0\(-270\)/u);
+  assert.match(fixed.report, /MISSING=0\(-1\)/u);
+  ref.paint(0, 0, 45, 20, 0xff0000);
+  assert.equal((await check(tree, tree, 2)).summary.trend.comparable, false);
+});
+
+test("duplicate names consume the closest exact matches before reporting text changes", async (t) => {
+  const { check } = await pair(t);
+  const row = (label, text = "", x = 0) => ({ role: "button", label, text, x, y: 0, w: 24, h: 24 });
+  const before = [
+    row("Pin", "one"),
+    row("Pin", "two", 70),
+    row("Send"),
+    row("Copy"),
+    row("Copy", "", 75),
+  ];
+  const after = [row("Pin", "two"), row("Pin", "three", 50), row("Remove"), row("Copy", "", 70)];
+  const { summary: s, status } = await check(before, { controls: after });
+  assert.equal(status, 2);
+  assert.equal(s.boxes.length, 0);
+  assert.equal(s.missing_ctrl_count, 2);
+  assert.equal(s.extra_ctrl_count, 1);
+  assert.equal(s.text_mismatch_count, 1);
+  const mismatch = s.tree_findings.find((r) => r.kind === "TEXT_MISMATCH");
+  assert.deepEqual([mismatch.ref_text, mismatch.after_text], ["one", "three"]);
+  const missing = s.tree_findings.filter((r) => r.kind === "MISSING_CONTROL");
+  assert.ok(missing.some((r) => r.name === "Send"));
+  assert.ok(missing.some((r) => r.name === "Copy" && r.x === 0));
+  assert.ok(s.tree_findings.some((r) => r.kind === "EXTRA_CONTROL" && r.name === "Remove"));
+});

@@ -6,6 +6,7 @@ namespace shell_desktop
 priv struct Shot {
     scene: str
     file: str
+    tree: str = ""
     script: str = ""
     theme: str
     width: u64
@@ -51,6 +52,10 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
         if !shot.script.is_empty() { prime_layout(mut copy, size)? }
         let status = hero.capture.run<ui_app.Model, ui_app.Msg>("Poracode", size, options, mut copy)
         if status != 0 { return status }
+        if !shot.tree.is_empty() {
+            if !shot.tree.ends_with(".json") { fail .Install }
+            write_controls(mut copy,size,shot.tree)?
+        }
     }
     0
 }
