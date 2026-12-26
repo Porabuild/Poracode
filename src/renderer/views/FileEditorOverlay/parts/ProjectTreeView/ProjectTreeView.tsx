@@ -8,7 +8,10 @@ import { ContextMenu, PixelLoader } from "@/renderer/components/common";
 import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
 import { getEntryIconUrl } from "@/renderer/components/common/fileIcons";
 import { MobilePageBottomAction } from "@/renderer/components/layout/MobilePageBottomActions";
-import { panelHeaderIconButtonClass } from "@/renderer/components/layout/sidebarChrome";
+import {
+  panelHeaderIconButtonClass,
+  sidebarBodyScrollClass,
+} from "@/renderer/components/layout/sidebarChrome";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import { useKeyboardVisibilityOffset } from "@/renderer/components/mobileComposer/useKeyboardOffset";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
@@ -217,7 +220,11 @@ export function ProjectTreeView(props: {
         ) : null}
 
         {!props.compact || compactSearchOpen ? (
-          <div className="m-project-tree__toolbar flex items-center gap-1.5 px-0 pb-1 pt-1">
+          <div
+            className={`m-project-tree__toolbar flex items-center gap-1.5 px-0 pb-1 ${
+              props.compact ? "pt-1" : "pt-0"
+            }`}
+          >
             <div
               data-poracode-find-scope="tree"
               className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-3xl bg-[color-mix(in_oklab,var(--foreground)_4%,transparent)] px-2.5 text-muted transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] hover:text-foreground focus-within:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)] focus-within:text-foreground"
@@ -294,9 +301,11 @@ export function ProjectTreeView(props: {
 
         <div
           ref={setScrollContainer}
-          className={`poracode-project-tree-scroll min-h-0 flex-1 overflow-auto px-0 py-1 ${
-            rootIsDropTarget ? "ring-1 ring-inset ring-accent/40" : ""
-          }`}
+          className={`poracode-project-tree-scroll py-1 ${
+            props.compact
+              ? "min-h-0 flex-1 overflow-auto px-0"
+              : sidebarBodyScrollClass({ overflowX: "auto" })
+          } ${rootIsDropTarget ? "ring-1 ring-inset ring-accent/40" : ""}`}
           style={scrollFadeStyle}
         >
           {tree.searchQuery.trim() ? (

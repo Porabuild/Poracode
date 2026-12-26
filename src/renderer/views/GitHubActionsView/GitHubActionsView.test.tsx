@@ -219,7 +219,7 @@ describe("GitHubActionsView", () => {
 
     const trigger = await screen.findByRole("button", { name: "Project" });
     expect(trigger).toHaveTextContent(project.name);
-    expect(trigger).toHaveClass("text-sm");
+    expect(trigger).toHaveClass("text-xs");
     expect(trigger).not.toHaveClass("font-mono");
     expect(trigger.querySelector(".lucide-folder-open")).not.toBeNull();
     expect(bridge.ghListWorkflows).toHaveBeenCalledWith({
@@ -334,7 +334,7 @@ describe("GitHubActionsView", () => {
       expect(machineTrigger).toHaveTextContent("MacBook 16");
       // Side by side in one row, built from the same control recipe.
       expect(machineTrigger.parentElement).toBe(projectTrigger.parentElement);
-      for (const name of ["h-8", "rounded-3xl", "text-sm", "text-muted"]) {
+      for (const name of ["h-8", "rounded-3xl", "text-xs", "text-muted"]) {
         expect(projectTrigger).toHaveClass(name);
         expect(machineTrigger).toHaveClass(name);
       }

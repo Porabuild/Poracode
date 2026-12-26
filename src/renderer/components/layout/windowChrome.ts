@@ -12,15 +12,15 @@ export function hasNativeWindowChrome(): boolean {
 
 /** Hidden-inset traffic lights exist only in the Electron macOS window. */
 export function hasMacWindowChrome(): boolean {
-  return isMac() && hasNativeWindowChrome();
+  return hasNativeWindowChrome() && isMac();
 }
 
 /** titleBarOverlay window buttons exist only in the Electron Windows window. */
 export function hasWindowsWindowChrome(): boolean {
-  return isWindows() && hasNativeWindowChrome();
+  return hasNativeWindowChrome() && isWindows();
 }
 
 /** titleBarOverlay window buttons exist on non-macOS Electron windows (Windows and Linux). */
 export function hasRightWindowChrome(): boolean {
-  return !isMac() && hasNativeWindowChrome();
+  return hasNativeWindowChrome() && !isMac();
 }

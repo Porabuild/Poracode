@@ -209,13 +209,14 @@ const repositoryScopes: Record<(typeof repositoryProcedures)[number], string> = 
   moveThreadToRepositoryWorktree: "session:operate",
   restoreRepositoryBranch: "session:operate",
 };
+const beforeWslProjectParent = (line: string) => !line.startsWith("resolveWslProjectParent:");
 const beforeRepositories = (line: string) =>
-  !repositoryProcedures.some((name) => line.startsWith(name + ":"));
+  beforeWslProjectParent(line) && !repositoryProcedures.some((name) => line.startsWith(name + ":"));
 const beforeGitTools = (line: string) => !gitTools.some((name) => line.startsWith(name + ":"));
 const beforeMergeQueueAndStacks = (line: string) =>
   beforeRepositories(line) &&
   !mergeQueueAndStackProcedures.some((name) => line.startsWith(name + ":"));
-const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:943be2a9c19981293c0bf33a5770088db1fbf0be9c41cfb45165a72ef1561a95`;
+const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:6e21f17ea40c3336211c381d026f98e80649b0006cc4e1ec5dacc6b827d2ebf4`;
 
 const preWorkspaceTerminalMap = (line: string) =>
   beforeGitTools(line) &&
@@ -225,6 +226,18 @@ const preWorkspaceTerminalMap = (line: string) =>
   );
 
 describe("IPC procedure map versioning", () => {
+  it("adds a local WSL folder probe without changing existing procedures", () => {
+    const previous = ipcProcedureMapFingerprint()
+      .split("\n")
+      .filter(beforeWslProjectParent)
+      .join("\n");
+    expect(createHash("sha256").update(previous).digest("hex")).toBe(
+      "943be2a9c19981293c0bf33a5770088db1fbf0be9c41cfb45165a72ef1561a95",
+    );
+    expect(ipcProcedureMap.resolveWslProjectParent.transport).toBe("supervisor");
+    expect(isRemoteProcedure("resolveWslProjectParent")).toBe(false);
+  });
+
   it("keeps the previous map intact and Git tool procedures off remote transports", () => {
     const previous = ipcProcedureMapFingerprint()
       .split("\n")

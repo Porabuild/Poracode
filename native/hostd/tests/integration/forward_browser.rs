@@ -42,9 +42,9 @@ fn request(
     raw.push_str("\r\n");
     raw.push_str(body);
     stream.write_all(raw.as_bytes()).expect("write request");
-    let mut response = String::new();
-    stream.read_to_string(&mut response).expect("read response");
-    let (head, body) = response.split_once("\r\n\r\n").expect("response headers");
+    // Windows can reset the socket after the complete HTTP response. Read
+    // through its framing so a truncated response still fails.
+    let head = read_head(&mut stream);
     let status = head
         .lines()
         .next()
@@ -54,34 +54,38 @@ fn request(
         .expect("status code")
         .parse()
         .expect("numeric status");
-    let body = if head
+    let mut reader = BufReader::new(stream);
+    let mut body = Vec::new();
+    if head
         .to_ascii_lowercase()
         .contains("transfer-encoding: chunked")
     {
-        let mut input = body.as_bytes();
-        let mut decoded = Vec::new();
         loop {
-            let line_end = input
-                .windows(2)
-                .position(|w| w == b"\r\n")
-                .expect("chunk size line");
-            let size = std::str::from_utf8(&input[..line_end]).expect("chunk size UTF-8");
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("chunk size line");
+            let size = line.strip_suffix("\r\n").expect("chunk size terminator");
             let size = usize::from_str_radix(size.split(';').next().expect("chunk size"), 16)
                 .expect("valid chunk size");
-            input = &input[line_end + 2..];
+            let start = body.len();
+            body.resize(start + size, 0);
+            reader.read_exact(&mut body[start..]).expect("chunk data");
+            let mut end = [0; 2];
+            reader.read_exact(&mut end).expect("chunk terminator");
+            assert_eq!(&end, b"\r\n");
             if size == 0 {
                 break;
             }
-            assert!(input.len() >= size + 2, "truncated chunk");
-            decoded.extend_from_slice(&input[..size]);
-            assert_eq!(&input[size..size + 2], b"\r\n");
-            input = &input[size + 2..];
         }
-        String::from_utf8(decoded).expect("response UTF-8")
     } else {
-        body.to_owned()
-    };
-    (status, head.to_owned(), body)
+        let length = header(&head, "content-length").parse().expect("length");
+        body.resize(length, 0);
+        reader.read_exact(&mut body).expect("response body");
+    }
+    (
+        status,
+        head,
+        String::from_utf8(body).expect("response UTF-8"),
+    )
 }
 
 fn header<'a>(head: &'a str, name: &str) -> &'a str {

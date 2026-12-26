@@ -1324,6 +1324,11 @@ fn worded_refusals_and_conflicts_keep_their_message() {
             "supervisor_bridge_error",
             "Git is not installed or not on PATH.",
         ),
+        (
+            502,
+            "supervisor_bridge_error",
+            "The selected WSL project folder is unavailable.",
+        ),
     ] {
         let response = public_errors::withhold_internal_detail(
             "test",

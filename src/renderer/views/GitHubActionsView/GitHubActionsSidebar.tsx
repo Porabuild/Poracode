@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button, Tooltip } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ArrowLeft, PanelLeft, PanelLeftClose, Pin, Play, UserRound, Workflow } from "lucide-react";
@@ -14,10 +14,14 @@ import {
   overlaySidebarColumnClass,
   overlaySidebarSurfaceClass,
   sidebarBodyScrollClass,
+  sidebarControlStackClass,
   sidebarFooterNavClass,
+  sidebarIconRailClass,
   sidebarIconRailFooterClass,
 } from "@/renderer/components/layout/sidebarChrome";
+import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
+import { SIDEBAR_MIN_WIDTH } from "@/renderer/views/MainView/parts/AppShell/parts/useResizablePanels";
 import { ActionsSearchInput } from "./ActionsSearchInput";
 import { formatWorkflowPath, sortAndFilterWorkflows } from "./gitHubActionsFormat";
 import { GitHubActionsProjectPicker } from "./GitHubActionsProjectPicker";
@@ -27,6 +31,8 @@ import { GitHubActionsProjectPicker } from "./GitHubActionsProjectPicker";
    wash that stays visible on both idle and active rows. */
 const workflowIconButtonHoverClass =
   "hover:bg-[color:color-mix(in_oklab,var(--foreground)_12%,transparent)]";
+const hiddenWorkflowActionClass =
+  "w-0 text-muted opacity-0 group-hover:w-6 group-hover:opacity-100 group-has-[:focus-visible]:w-6 group-has-[:focus-visible]:opacity-100 hover:text-foreground";
 
 function WorkflowRow(props: {
   workflow: GitHubActionsWorkflow;
@@ -42,48 +48,48 @@ function WorkflowRow(props: {
 
   return (
     <div
-      className={`group relative flex min-w-0 items-center rounded-3xl transition-colors ${
+      className={`group relative flex w-full min-w-0 items-center rounded-3xl transition-colors ${
         selected
           ? "bg-[var(--row-active)] text-foreground"
           : "text-muted hover:bg-[var(--row-hover)] hover:text-foreground"
       }`}
     >
-      <Button
-        variant="ghost"
-        className={`h-auto min-w-0 flex-1 justify-start rounded-3xl bg-transparent py-1.5 pl-2.5 text-left hover:bg-transparent ${
-          isPinned
-            ? "pr-8 group-hover:pr-14 group-focus-within:pr-14"
-            : "pr-2.5 group-hover:pr-14 group-focus-within:pr-14"
-        }`}
+      <button
+        type="button"
+        className="flex min-w-0 flex-1 cursor-default flex-col gap-0.5 rounded-3xl px-2 py-1 text-left outline-none focus-visible:focus-ring"
         {...(selected ? { "aria-current": "page" as const } : {})}
-        onPress={() => props.onSelect(workflow.id)}
+        onClick={() => props.onSelect(workflow.id)}
       >
-        <span className="min-w-0 flex-1">
-          <span
-            className={`block truncate text-xs font-medium ${selected ? "text-foreground" : ""}`}
-          >
-            {workflow.name}
-          </span>
-          <span
-            className="mt-0.5 block truncate font-mono text-[10px] text-muted"
-            title={workflow.path}
-          >
-            {displayPath}
-          </span>
+        <span
+          className={`block h-[18px] w-full truncate text-xs font-medium leading-[18px] ${
+            selected ? "text-foreground" : ""
+          }`}
+        >
+          {workflow.name}
         </span>
-      </Button>
+        <span
+          className="block h-[18px] w-full truncate font-mono text-[10px] leading-[18px] text-muted"
+          title={workflow.path}
+        >
+          {displayPath}
+        </span>
+      </button>
 
-      <div className="pointer-events-none absolute right-1 top-1/2 flex -translate-y-1/2 items-center">
+      <div
+        className={`flex shrink-0 items-center gap-0 transition-[padding,gap] group-hover:gap-0.5 group-has-[:focus-visible]:gap-0.5 ${
+          isPinned ? "pr-1" : "pr-0 group-hover:pr-1 group-has-[:focus-visible]:pr-1"
+        }`}
+      >
         <Tooltip delay={400}>
           <Button
             isIconOnly
             size="sm"
             variant="ghost"
-            className={`pointer-events-auto size-6 min-w-0 text-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${workflowIconButtonHoverClass} hover:text-foreground`}
+            className={`h-6 min-w-0 overflow-hidden p-0 transition-[width,opacity,color,background-color] ${workflowIconButtonHoverClass} ${hiddenWorkflowActionClass}`}
             aria-label={t`Run workflow`}
             onPress={() => props.onRun(workflow.id)}
           >
-            <Play className="size-3" />
+            <Play className="size-3.5" />
           </Button>
           <Tooltip.Content placement="top">
             <Trans>Run workflow</Trans>
@@ -94,15 +100,13 @@ function WorkflowRow(props: {
             isIconOnly
             size="sm"
             variant="ghost"
-            className={`pointer-events-auto size-6 min-w-0 transition-opacity ${workflowIconButtonHoverClass} ${
-              isPinned
-                ? "text-accent opacity-100"
-                : "text-muted opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:text-foreground"
+            className={`h-6 min-w-0 overflow-hidden p-0 transition-[width,opacity,color,background-color] ${workflowIconButtonHoverClass} ${
+              isPinned ? "w-6 text-accent opacity-100" : hiddenWorkflowActionClass
             }`}
             aria-label={isPinned ? t`Unpin workflow` : t`Pin workflow`}
             onPress={() => props.onTogglePin(workflow.id)}
           >
-            <Pin className={`size-3 ${isPinned ? "fill-current" : ""}`} />
+            <Pin className={`size-3.5 ${isPinned ? "fill-current" : ""}`} />
           </Button>
           <Tooltip.Content placement="top">
             {isPinned ? <Trans>Unpin workflow</Trans> : <Trans>Pin workflow</Trans>}
@@ -131,6 +135,11 @@ export function GitHubActionsSidebar(props: {
 }) {
   const { t } = useLingui();
   const { isCollapsed, collapse, expand } = useSidebar();
+  const scrollContentRef = useRef<HTMLDivElement>(null);
+  const { setScrollContainer, scrollFadeStyle } = useScrollFade<HTMLDivElement>({
+    contentRef: scrollContentRef,
+    maxFadePx: 10,
+  });
   const [query, setQuery] = useState("");
   const [prevProjectId, setPrevProjectId] = useState(props.selectedProjectId);
   if (prevProjectId !== props.selectedProjectId) {
@@ -166,7 +175,7 @@ export function GitHubActionsSidebar(props: {
   return (
     <div className={`relative h-full ${overlaySidebarSurfaceClass}`}>
       {isCollapsed && (
-        <div className="absolute inset-0 z-10 flex h-full min-h-0 flex-col items-start gap-3 pb-1 pl-2 pt-0">
+        <div className={sidebarIconRailClass()}>
           <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
             {railWorkflows.length === 0 ? (
               <SidebarButton
@@ -217,119 +226,128 @@ export function GitHubActionsSidebar(props: {
       )}
 
       <div
-        className={`${overlaySidebarColumnClass} gap-0 transition-opacity duration-150 ${
+        className={`${overlaySidebarColumnClass} transition-opacity duration-150 ${
           isCollapsed ? "invisible opacity-0" : "opacity-100 delay-100"
         }`}
+        style={{ minWidth: SIDEBAR_MIN_WIDTH }}
       >
-        {selectedProject ? (
-          <div className="shrink-0 space-y-1.5 pb-2 pt-1">
-            <GitHubActionsProjectPicker
-              projects={props.projects}
-              selectedProject={selectedProject}
-              onSelectProject={props.onSelectProject}
-            />
-
-            {effectiveAccount ? (
-              <div className="flex h-7 w-full min-w-0 items-center gap-2 rounded-3xl px-2 text-xs text-muted">
-                <UserRound className="size-3.5 shrink-0" aria-hidden />
-                <span className="min-w-0 truncate">{effectiveAccount.login}</span>
-                {accountHostIsAmbiguous ? (
-                  <span className="min-w-0 shrink truncate text-[11px] text-muted/60">
-                    {effectiveAccount.host}
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-
-            {props.workflows.length > 0 ? (
-              <ActionsSearchInput
-                value={query}
-                onChange={setQuery}
-                ariaLabel={t`Search workflows`}
-                placeholder={t`Search workflows`}
-                clearLabel={t`Clear workflow search`}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {selectedProject ? (
+            <div className={sidebarControlStackClass}>
+              <GitHubActionsProjectPicker
+                projects={props.projects}
+                selectedProject={selectedProject}
+                onSelectProject={props.onSelectProject}
               />
-            ) : null}
-          </div>
-        ) : null}
 
-        <div className={sidebarBodyScrollClass()}>
-          {props.loading && props.workflows.length === 0 ? (
-            <>
-              <div className="sr-only" role="status">
-                {t`Loading workflows`}
-              </div>
-              <div className="space-y-1.5 px-1 py-1" aria-hidden>
-                {Array.from({ length: 6 }, (_, index) => (
-                  <div
-                    key={index}
-                    className="content-surface flex flex-col gap-1.5 px-2.5 py-2 opacity-60"
-                  >
-                    <div className="h-3 w-3/4 rounded bg-foreground/[0.08]" />
-                    <div className="h-2.5 w-1/2 rounded bg-foreground/[0.05]" />
-                  </div>
-                ))}
-              </div>
-            </>
-          ) : (
-            <nav className="space-y-3 pb-2" aria-label={t`Workflows`}>
-              {pinnedWorkflows.length > 0 ? (
-                <section className="space-y-0.5">
-                  <h2 className="px-2 pb-0.5 text-[11px] font-medium text-muted">
-                    <Trans>Pinned</Trans>{" "}
-                    <span className="font-normal tabular-nums text-muted/70">
-                      {pinnedWorkflows.length}
+              {effectiveAccount ? (
+                <div className="flex h-7 w-full min-w-0 items-center gap-2 rounded-3xl px-2 text-xs text-muted">
+                  <UserRound className="size-3.5 shrink-0" aria-hidden />
+                  <span className="min-w-0 truncate">{effectiveAccount.login}</span>
+                  {accountHostIsAmbiguous ? (
+                    <span className="min-w-0 shrink truncate text-[11px] text-muted/60">
+                      {effectiveAccount.host}
                     </span>
-                  </h2>
-                  {pinnedWorkflows.map((workflow) => (
-                    <WorkflowRow
-                      key={workflow.id}
-                      workflow={workflow}
-                      selected={workflow.id === props.selectedWorkflowId}
-                      isPinned
-                      onSelect={props.onSelect}
-                      onRun={props.onRun}
-                      onTogglePin={props.onTogglePin}
-                    />
-                  ))}
-                </section>
-              ) : null}
-
-              {otherWorkflows.length > 0 ? (
-                <section className="space-y-0.5">
-                  {pinnedWorkflows.length > 0 ? (
-                    <h2 className="px-2 pb-0.5 text-[11px] font-medium text-muted">
-                      <Trans>All workflows</Trans>{" "}
-                      <span className="font-normal tabular-nums text-muted/70">
-                        {otherWorkflows.length}
-                      </span>
-                    </h2>
                   ) : null}
-                  {otherWorkflows.map((workflow) => (
-                    <WorkflowRow
-                      key={workflow.id}
-                      workflow={workflow}
-                      selected={workflow.id === props.selectedWorkflowId}
-                      isPinned={false}
-                      onSelect={props.onSelect}
-                      onRun={props.onRun}
-                      onTogglePin={props.onTogglePin}
-                    />
-                  ))}
-                </section>
+                </div>
               ) : null}
-            </nav>
-          )}
 
-          {!props.loading && props.workflows.length === 0 ? (
-            <EmptyState density="compact">
-              <Trans>No active workflows found.</Trans>
-            </EmptyState>
-          ) : props.workflows.length > 0 && filteredWorkflows.length === 0 ? (
-            <EmptyState density="compact">
-              <Trans>No matching workflows.</Trans>
-            </EmptyState>
+              {props.workflows.length > 0 ? (
+                <ActionsSearchInput
+                  value={query}
+                  onChange={setQuery}
+                  ariaLabel={t`Search workflows`}
+                  placeholder={t`Search workflows`}
+                  clearLabel={t`Clear workflow search`}
+                />
+              ) : null}
+            </div>
           ) : null}
+
+          <div
+            ref={setScrollContainer}
+            className={`${sidebarBodyScrollClass()} pb-2`}
+            style={scrollFadeStyle}
+          >
+            <div ref={scrollContentRef}>
+              {props.loading && props.workflows.length === 0 ? (
+                <>
+                  <div className="sr-only" role="status">
+                    {t`Loading workflows`}
+                  </div>
+                  <div className="space-y-1.5 px-1 py-1" aria-hidden>
+                    {Array.from({ length: 6 }, (_, index) => (
+                      <div
+                        key={index}
+                        className="content-surface flex flex-col gap-1.5 px-2.5 py-2 opacity-60"
+                      >
+                        <div className="h-3 w-3/4 rounded bg-foreground/[0.08]" />
+                        <div className="h-2.5 w-1/2 rounded bg-foreground/[0.05]" />
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <nav className="space-y-3" aria-label={t`Workflows`}>
+                  {pinnedWorkflows.length > 0 ? (
+                    <section className="space-y-0.5">
+                      <h2 className="px-2 pb-0.5 text-[11px] font-medium text-muted">
+                        <Trans>Pinned</Trans>{" "}
+                        <span className="font-normal tabular-nums text-muted/70">
+                          {pinnedWorkflows.length}
+                        </span>
+                      </h2>
+                      {pinnedWorkflows.map((workflow) => (
+                        <WorkflowRow
+                          key={workflow.id}
+                          workflow={workflow}
+                          selected={workflow.id === props.selectedWorkflowId}
+                          isPinned
+                          onSelect={props.onSelect}
+                          onRun={props.onRun}
+                          onTogglePin={props.onTogglePin}
+                        />
+                      ))}
+                    </section>
+                  ) : null}
+
+                  {otherWorkflows.length > 0 ? (
+                    <section className="space-y-0.5">
+                      {pinnedWorkflows.length > 0 ? (
+                        <h2 className="px-2 pb-0.5 text-[11px] font-medium text-muted">
+                          <Trans>All workflows</Trans>{" "}
+                          <span className="font-normal tabular-nums text-muted/70">
+                            {otherWorkflows.length}
+                          </span>
+                        </h2>
+                      ) : null}
+                      {otherWorkflows.map((workflow) => (
+                        <WorkflowRow
+                          key={workflow.id}
+                          workflow={workflow}
+                          selected={workflow.id === props.selectedWorkflowId}
+                          isPinned={false}
+                          onSelect={props.onSelect}
+                          onRun={props.onRun}
+                          onTogglePin={props.onTogglePin}
+                        />
+                      ))}
+                    </section>
+                  ) : null}
+                </nav>
+              )}
+
+              {!props.loading && props.workflows.length === 0 ? (
+                <EmptyState density="compact">
+                  <Trans>No active workflows found.</Trans>
+                </EmptyState>
+              ) : props.workflows.length > 0 && filteredWorkflows.length === 0 ? (
+                <EmptyState density="compact">
+                  <Trans>No matching workflows.</Trans>
+                </EmptyState>
+              ) : null}
+            </div>
+          </div>
         </div>
 
         <div className={sidebarFooterNavClass}>

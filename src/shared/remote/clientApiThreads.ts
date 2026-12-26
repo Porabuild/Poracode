@@ -104,6 +104,7 @@ import { RemoteClientHostApi } from "./clientApiHost";
 import { RemoteClientError } from "./clientErrors";
 import { parseResponse } from "./clientParse";
 import {
+  CLONE_REMOTE_REQUEST_TIMEOUT_MS,
   LONG_REMOTE_REQUEST_TIMEOUT_MS,
   THREAD_START_REMOTE_REQUEST_TIMEOUT_MS,
   WORKTREE_ADD_REMOTE_REQUEST_TIMEOUT_MS,
@@ -1012,13 +1013,15 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
           body: { procedure, payload },
           ...(receiptGuardedStart || procedure === "ensureThreadRunning"
             ? { timeoutMs: THREAD_START_REMOTE_REQUEST_TIMEOUT_MS }
-            : procedure === "gitAddWorktree"
-              ? { timeoutMs: WORKTREE_ADD_REMOTE_REQUEST_TIMEOUT_MS }
-              : isRemoteAgentUpdateProcedure(procedure)
-                ? { timeoutMs: AGENT_UPDATE_REQUEST_TIMEOUT_MS }
-                : "timeout" in spec && spec.timeout === "long"
-                  ? { timeoutMs: LONG_REMOTE_REQUEST_TIMEOUT_MS }
-                  : {}),
+            : procedure === "cloneRepo"
+              ? { timeoutMs: CLONE_REMOTE_REQUEST_TIMEOUT_MS }
+              : procedure === "gitAddWorktree"
+                ? { timeoutMs: WORKTREE_ADD_REMOTE_REQUEST_TIMEOUT_MS }
+                : isRemoteAgentUpdateProcedure(procedure)
+                  ? { timeoutMs: AGENT_UPDATE_REQUEST_TIMEOUT_MS }
+                  : "timeout" in spec && spec.timeout === "long"
+                    ? { timeoutMs: LONG_REMOTE_REQUEST_TIMEOUT_MS }
+                    : {}),
         },
       );
       const resultSchema = ipcProcedureMap[procedure].resultSchema;

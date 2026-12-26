@@ -85,7 +85,7 @@ impl ForgeService {
         Ok(json!({ "repos": repos }))
     }
 
-    /// `gh repo clone` as the account that listed the repository.
+    /// Clone as the account that listed the repository.
     pub(in crate::native_supervisor) fn clone_github(
         &self,
         parent: &Value,
@@ -94,8 +94,26 @@ impl ForgeService {
         name: &str,
     ) -> Result<(), String> {
         let place = Place::from_location(parent)?;
-        let mut invocation = Invocation::new("gh", &["repo", "clone", name_with_owner, name]);
         let (host, login) = clone_account(account)?;
+        if matches!(place, Place::Wsl { .. }) {
+            // gh can default to SSH, which uses a different identity and may
+            // wait for a host-key prompt that the clone dialog cannot answer.
+            let valid = |part: &str| {
+                !matches!(part, "" | "." | "..")
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            };
+            if !name_with_owner
+                .split_once('/')
+                .is_some_and(|(owner, repo)| valid(owner) && valid(repo))
+            {
+                return Err("The repository or folder name is not valid.".to_owned());
+            }
+            let url = format!("https://{}/{name_with_owner}.git", gh_host(host)?);
+            return self.github_clone_git(&place, host, login, &["clone", "--", &url, name]);
+        }
+        let mut invocation = Invocation::new("gh", &["repo", "clone", name_with_owner, name]);
         invocation.env = self.gh_account_env(&place, host, login)?;
         invocation.timeout = Duration::from_secs(600);
         self.run_tool(&place, &invocation).map(drop)
@@ -109,20 +127,35 @@ impl ForgeService {
     ) -> Result<(), String> {
         let place = Place::from_location(checkout)?;
         let (host, login) = clone_account(account)?;
-        let env = self.gh_account_env(&place, host, login)?;
+        self.github_clone_git(
+            &place,
+            host,
+            login,
+            &crate::native_supervisor::git_workspace::DOWNLOAD_SUBMODULES,
+        )
+    }
+
+    fn github_clone_git(
+        &self,
+        place: &Place,
+        host: &str,
+        login: &str,
+        command: &[&str],
+    ) -> Result<(), String> {
+        let env = self.gh_account_env(place, host, login)?;
         let host = gh_host(host)?;
         // As gh does for the clone: only this host gets the account's token.
         let key = format!("credential.https://{host}.helper=");
         let helper = format!("{key}!gh auth git-credential");
         let mut args = vec!["-c", &key, "-c", &helper];
-        args.extend(crate::native_supervisor::git_workspace::DOWNLOAD_SUBMODULES);
+        args.extend_from_slice(command);
         let mut invocation = Invocation::new("git", &args);
         invocation.env = env;
         invocation
             .env
             .push(("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()));
         invocation.timeout = Duration::from_secs(600);
-        self.run_tool(&place, &invocation).map(drop)
+        self.run_tool(place, &invocation).map(drop)
     }
 
     pub(super) fn run_gh(&self, repo: &ResolvedRepo, args: &[&str]) -> Result<String, String> {

@@ -20,10 +20,10 @@ export function AutomationList(props: {
   onSelect: (id: string) => void;
 }) {
   return (
-    <div className="space-y-4">
+    <div className="space-y-2.5">
       {props.groups.map((group) => (
         <section key={group.id} className="space-y-0.5">
-          <h2 className="px-2.5 pb-1 text-xs font-medium text-muted">
+          <h2 className="px-2 py-1 text-xs font-medium text-muted">
             {groupTitles[group.id]}{" "}
             <span className="font-normal tabular-nums text-muted/70">{group.tasks.length}</span>
           </h2>
@@ -44,7 +44,7 @@ export function AutomationList(props: {
         </EmptyState>
       ) : null}
       {props.hiddenByWorkspaceCount > 0 ? (
-        <p className="px-2.5 text-xs text-muted">
+        <p className="px-2 text-xs text-muted">
           <Plural
             value={props.hiddenByWorkspaceCount}
             one="# automation belongs to a project in another workspace."

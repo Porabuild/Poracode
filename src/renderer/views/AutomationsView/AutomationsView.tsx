@@ -20,8 +20,14 @@ import {
   useMobileBackHandler,
 } from "@/renderer/components/common/mobileSheetStack";
 import { RemoteServerPicker } from "@/renderer/components/common/RemoteServerPicker";
+import { sidebarRowClass } from "@/renderer/components/common/SidebarButton";
 import { pushEscapeHandler } from "@/renderer/components/layout/overlayEscapeStack";
 import { PageLayout } from "@/renderer/components/layout/PageLayout";
+import {
+  sidebarBodyScrollClass,
+  sidebarControlStackClass,
+} from "@/renderer/components/layout/sidebarChrome";
+import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useProjectIdsHiddenByWorkspace } from "@/renderer/state/workspaceSelectors";
@@ -97,6 +103,11 @@ export function AutomationsView(props: {
   const [deleting, setDeleting] = useState<ScheduledTask | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const scrollContentRef = useRef<HTMLDivElement>(null);
+  const { setScrollContainer, scrollFadeStyle } = useScrollFade<HTMLDivElement>({
+    contentRef: scrollContentRef,
+    maxFadePx: 10,
+  });
 
   useEffect(() => {
     const timer = window.setTimeout(() => setResultSearch(resultQuery.trim()), 250);
@@ -335,9 +346,9 @@ export function AutomationsView(props: {
       />
     ) : null;
 
-  const list = (
-    <div className={compact ? "space-y-3" : "flex h-full min-h-0 flex-col gap-3"}>
-      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5">
+  const listHeader = (
+    <div className={compact ? "space-y-3" : sidebarControlStackClass}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionTabs
           value={section}
           unreadCount={unreadCount}
@@ -357,78 +368,93 @@ export function AutomationsView(props: {
         )}
       </div>
       {!compact && host.hasPairedMachines ? (
-        <div className="px-2.5">
-          <RemoteServerPicker
-            value={host.remoteKey ?? null}
-            includeLocal={!isRemoteSession()}
-            onChange={switchMachine}
+        <RemoteServerPicker
+          value={host.remoteKey ?? null}
+          includeLocal={!isRemoteSession()}
+          triggerClassName="flex w-full min-w-0"
+          buttonClassName={`${sidebarRowClass({ size: "xs" })} h-8 justify-start [&>svg:last-child]:ml-auto`}
+          onChange={switchMachine}
+        />
+      ) : null}
+      {section === "scheduled" ? (
+        tasks.length === 0 ? null : (
+          <TextField
+            aria-label={t`Search automations`}
+            className="min-w-0 flex-1"
+            value={query}
+            onChange={setQuery}
+          >
+            <Input
+              {...(compact ? {} : { className: "h-8 text-xs" })}
+              placeholder={t`Search automations`}
+            />
+          </TextField>
+        )
+      ) : (
+        <div className="flex items-center gap-1">
+          <TextField
+            aria-label={t`Search results`}
+            className="min-w-0 flex-1"
+            value={resultQuery}
+            onChange={(value) => {
+              setResultQuery(value);
+              snapshot.resetPages();
+            }}
+          >
+            <Input
+              {...(compact ? {} : { className: "h-8 text-xs" })}
+              placeholder={t`Search results`}
+            />
+          </TextField>
+          <ResultsFilterMenu
+            value={resultFilter}
+            onChange={(filter) => {
+              setResultFilter(filter);
+              setOpenedRun(null);
+              snapshot.resetPages();
+            }}
           />
         </div>
-      ) : null}
-      <div className="flex items-center gap-1 px-2.5">
-        {section === "scheduled" ? (
-          tasks.length === 0 ? null : (
-            <TextField
-              aria-label={t`Search automations`}
-              className="min-w-0 flex-1"
-              value={query}
-              onChange={setQuery}
-            >
-              <Input placeholder={t`Search automations`} />
-            </TextField>
-          )
-        ) : (
-          <>
-            <TextField
-              aria-label={t`Search results`}
-              className="min-w-0 flex-1"
-              value={resultQuery}
-              onChange={(value) => {
-                setResultQuery(value);
-                snapshot.resetPages();
-              }}
-            >
-              <Input placeholder={t`Search results`} />
-            </TextField>
-            <ResultsFilterMenu
-              value={resultFilter}
-              onChange={(filter) => {
-                setResultFilter(filter);
-                setOpenedRun(null);
-                snapshot.resetPages();
-              }}
+      )}
+    </div>
+  );
+
+  const list = (
+    <div className={compact ? "space-y-3" : "flex h-full min-h-0 flex-col"}>
+      {listHeader}
+      <div
+        {...(compact ? {} : { ref: setScrollContainer, style: scrollFadeStyle })}
+        className={compact ? "" : `${sidebarBodyScrollClass()} pb-2`}
+      >
+        <div {...(compact ? {} : { ref: scrollContentRef })}>
+          {section === "results" ? (
+            <ResultsList
+              runs={
+                loading && runs.length === 0 && !loadError ? null : withOpenRun(runs, openRun.run)
+              }
+              filter={resultFilter}
+              hasQuery={resultQuery.trim() !== ""}
+              selectedId={openedRun?.id ?? null}
+              automationName={automationName}
+              hasMore={snapshot.hasMore}
+              loadingMore={loading}
+              onLoadMore={snapshot.loadMore}
+              onOpen={viewRun}
             />
-          </>
-        )}
-      </div>
-      <div className={compact ? "" : "min-h-0 flex-1 overflow-y-auto pb-4"}>
-        {section === "results" ? (
-          <ResultsList
-            runs={
-              loading && runs.length === 0 && !loadError ? null : withOpenRun(runs, openRun.run)
-            }
-            filter={resultFilter}
-            hasQuery={resultQuery.trim() !== ""}
-            selectedId={openedRun?.id ?? null}
-            automationName={automationName}
-            hasMore={snapshot.hasMore}
-            loadingMore={loading}
-            onLoadMore={snapshot.loadMore}
-            onOpen={viewRun}
-          />
-        ) : initialLoading ? (
-          <div className="flex justify-center py-10 text-muted">
-            <PixelLoader size="md" aria-label={t`Loading automations`} />
-          </div>
-        ) : tasks.length > 0 ? (
-          <AutomationList
-            groups={groups}
-            selectedId={editing && !editing.draft.id ? null : (selected?.id ?? null)}
-            hiddenByWorkspaceCount={tasks.length - workspaceTasks.length}
-            projectName={projectName}
-            onSelect={select}
-          />
-        ) : null}
+          ) : initialLoading ? (
+            <div className="flex justify-center py-10 text-muted">
+              <PixelLoader size="md" aria-label={t`Loading automations`} />
+            </div>
+          ) : tasks.length > 0 ? (
+            <AutomationList
+              groups={groups}
+              selectedId={editing && !editing.draft.id ? null : (selected?.id ?? null)}
+              hiddenByWorkspaceCount={tasks.length - workspaceTasks.length}
+              projectName={projectName}
+              onSelect={select}
+            />
+          ) : null}
+        </div>
       </div>
     </div>
   );

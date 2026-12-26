@@ -507,6 +507,30 @@ fn copy_file_atomic(src: &Path, dest: &Path) -> Result<(), String> {
     result
 }
 
+fn create_staging_root(root: &Path) -> io::Result<()> {
+    // After --terminate the distro can already run commands while Windows
+    // still returns ERROR_INVALID_FUNCTION for its old UNC connection.
+    #[cfg(windows)]
+    if root.to_str().and_then(parse_wsl_unc_path).is_some() {
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut delay = Duration::from_millis(100);
+        loop {
+            match fs::create_dir_all(root) {
+                Err(error) if error.raw_os_error() == Some(1) && Instant::now() < deadline => {
+                    std::thread::sleep(
+                        delay.min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                    delay = (delay * 2).min(Duration::from_secs(2));
+                }
+                result => return result,
+            }
+        }
+    }
+    fs::create_dir_all(root)
+}
+
 /// Stage helper artifacts atomically into `<staging_root>/<content_key>/<name>`.
 ///
 /// Identical byte sets share the same content key and are reused without
@@ -528,7 +552,7 @@ pub fn stage_helpers(
     }
 
     let content_key = compute_staging_content_key(artifacts)?;
-    fs::create_dir_all(staging_root)
+    create_staging_root(staging_root)
         .map_err(|error| format!("create staging root '{}': {error}", staging_root.display()))?;
     let generation_dir = staging_root.join(&content_key);
 
