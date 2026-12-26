@@ -12832,9 +12832,12 @@
       "domain": "src/renderer/components/thread",
       "digest": "e3e90079767bfedcba56907c8d86e3e77a69a56a1a696885efeb6de6173b0765",
       "cases": ["uses version one of the presentation-only fixture", "$name"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["rich-activity-categories"],
+        "2": ["rich-activity-categories"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/shikiClient.highlight.test.ts",

@@ -14,7 +14,9 @@ assert.equal(session.state, "ready");
 assert.equal(await realpath(session.root), await realpath(dirname(manifest)));
 assert.equal(await realpath(session.repoRoot), await realpath(repo));
 const root = join(repo, "tmp/pr-shots/blood");
-const onThread = (scene) => ["thread", "thread-open", "git", "diff"].includes(scene);
+const rich = (scene) => scene === "tools";
+const threadName = (scene) => (rich(scene) ? "Workspace review" : "Fork smoke source");
+const onThread = (scene) => rich(scene) || ["thread", "thread-open", "git", "diff"].includes(scene);
 const gitPane = (scene) => scene === "git" || scene === "diff";
 let profile;
 const buttons = {
@@ -40,7 +42,7 @@ async function link() {
   return url;
 }
 
-async function nativeCapture(thread) {
+async function nativeCapture(thread, selected) {
   const executable = join(
     repo,
     "dist/desktop-blood",
@@ -48,7 +50,6 @@ async function nativeCapture(thread) {
   );
   const env = isolated(profile);
   const plans = [];
-  const selected = scenes.split(",");
   if (selected.some(onThread)) env.PORACODE_CAPTURE_THREAD_ID = thread;
   if (selected.some(gitPane))
     env.PORACODE_CAPTURE_PANE = selected.includes("diff") ? "diff" : "git";
@@ -100,12 +101,12 @@ async function press(page, target) {
   await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
 
-function referenceThread(page) {
+function referenceThread(page, title = "Fork smoke source") {
   // The collapsed desktop rail exposes the thread title as its accessible
   // name. A phone and a wide sidebar also paint a visible text label.
   return page
-    .getByText("Fork smoke source", { exact: true })
-    .or(page.getByRole("button", { name: "Fork smoke source", exact: true }))
+    .getByText(title, { exact: true })
+    .or(page.getByRole("button", { name: title, exact: true }))
     .filter({ visible: true })
     .first();
 }
@@ -197,9 +198,12 @@ async function browserCapture(client, dir, scene) {
       await page.mouse.click(viewport.width / 2, 80);
       await button(page, "Collapse composer").waitFor({ state: "hidden", timeout: 7000 });
     }
-    if (!onThread(client.current)) {
+    if (!onThread(client.current) || rich(client.current) !== rich(scene)) {
+      if (onThread(client.current) && compact) await select("Return to app");
       if (await button(page, "Collapse composer").isVisible()) await select("Collapse composer");
-      const row = reference ? referenceThread(page) : button(page, "Fork smoke source");
+      const row = reference
+        ? referenceThread(page, threadName(scene))
+        : button(page, threadName(scene));
       const loaded = page.waitForResponse(
         (r) => new URL(r.url()).pathname.endsWith("/history") && r.ok(),
         { timeout: 12000 },
@@ -258,6 +262,28 @@ async function browserCapture(client, dir, scene) {
           .waitFor({ timeout: 7000 });
     }
   }
+  if (rich(scene)) {
+    if (reference)
+      await page
+        .getByText("Check the draft handling.", { exact: true })
+        .filter({ visible: true })
+        .first()
+        .waitFor({ timeout: 7500 });
+    else {
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector(".semantic-text")
+            ?.textContent?.includes("Check the draft handling."),
+        null,
+        { timeout: 7500 },
+      );
+      await page
+        .getByRole("button", { name: /src\/App\.tsx/ })
+        .first()
+        .waitFor({ timeout: 7500 });
+    }
+  }
   client.current = scene;
   await page.mouse.move(viewport.width - 2, 2);
   await page.waitForTimeout(330);
@@ -291,13 +317,13 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await hidePanel.waitFor({ state: "hidden", timeout: 7000 });
     }
     if (onThread(scene)) {
-      await electron.evaluate(async () => {
+      await electron.evaluate(async (name) => {
         const navigation = await window.__poracodeDev.loadThreadNavigation();
         const thread = window.__poracodeDev.stores.app
           .getState()
-          .threads.find((t) => t.title === "Fork smoke source");
+          .threads.find((t) => t.title === name);
         await navigation.openThread(thread.id);
-      });
+      }, threadName(scene));
       await launch.waitFor({ state: "detached", timeout: 7000 });
       if (gitPane(scene)) {
         await electron.evaluate(() => {
@@ -367,7 +393,19 @@ async function main() {
   const browser = await chromium.launch();
   try {
     if (seed) await writeFile(hello, original + "\n" + marker + "\n");
-    await nativeCapture(thread);
+    const selected = scenes.split(",");
+    const regular = selected.filter((x) => !rich(x));
+    if (regular.length) await nativeCapture(thread, regular);
+    if (selected.some(rich)) {
+      const sample = await electron.evaluate(
+        () =>
+          window.__poracodeDev.stores.app
+            .getState()
+            .threads.find((t) => t.title === "Workspace review")?.id,
+      );
+      assert.ok(sample, "Run the seeded visual harness to capture the tools scene");
+      await nativeCapture(sample, selected.filter(rich));
+    }
     for (const mode of themes.split(",")) {
       for (const size of dimensions.split(",")) {
         const [width, height] = size.split("x").map(Number);

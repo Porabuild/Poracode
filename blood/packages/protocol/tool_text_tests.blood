@@ -1,0 +1,149 @@
+namespace protocol
+
+priv fn read_catalog() -> ToolCatalog needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Rejection } {
+    let source = fixture("client-tool-presentation-catalog")?
+    let schema = Schema.load(rules_data()?)?
+    schema.tool_catalog(source)?
+}
+
+priv fn selector(layout: str, label: str) -> str fails { std.json.Bad, Rejection } {
+    let sections = std.json.Cursor.new(layout).field("sections")?
+    while sections.next_elem()? is .Some(entry) {
+        if entry.str_or("label","")? == label { return field_json(entry,"source")? }
+    }
+    fail .Invalid
+}
+
+test "client-tool-text-projection: preserve all payloads and project complete arguments, results and stream sources" {
+    let source = provide { std.sys.Host } { fixture("client-tool-text-projection")? }
+    let catalog = provide { std.sys.Host } { read_catalog()? }
+    let file = std.json.Cursor.new(source)
+    assert file.field("version")?.as_u64()? == 1
+    let entries = file.field("cases")?
+    let count = 0u64
+    while entries.next_elem()? is .Some(row) {
+        let selection = required(row, "selection")?
+        let query = match selection {
+            "args" | "result" => selector(catalog.layout("tool_call").to_owned(), selection)?
+            "source" => field_json(row, "source")?
+            _ => { assert false; return }
+        }
+        let doc = ToolDocument {}
+        if row.get_field("payload")? is .Some(payload) { doc.payload = payload.decode<std.json.Value>()? }
+        if row.get_field("streams")? is .Some(streams) { doc.streams = streams.decode<std.json.Value>()? }
+        let original = doc.payload.encode()
+        let projected = project_text(doc, std.json.Cursor.new(query))?
+        let expected = row.field("expected")?.decode<ToolText>()?
+        assert projected.text == expected.text
+        assert projected.language == expected.language
+        assert doc.payload.encode() == original
+        count += 1
+    }
+    assert count == 23
+}
+
+test "client-tool-presentation-catalog: bound the seven typed layouts and preserve unrecognized connection metadata" {
+    let source = provide { std.sys.Host } { fixture("client-tool-presentation-catalog")? }
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let catalog = schema.tool_catalog(source)?
+    let data = std.json.Cursor.new(source)
+    assert data.field("version")?.as_u64()? == 1 && data.decode<std.json.Value>()?.encode().len() < 16384
+    let ids = ["command_execution","file_change","tool_call","dynamic_tool_call","mcp_tool_call","web_search","image_view"]
+    let rows = data.field("itemTypes")?
+    for id in ids {
+        let .Some(entry) = rows.next_elem()? else { assert false; return }
+        assert entry.field("itemType")?.as_str()? == id
+        let definition = catalog.layout(id)
+        assert !definition.is_empty() && definition.len() <= 4096
+        assert same_json(std.json.Cursor.new(definition),entry.field("presentation")?)?
+    }
+    assert catalog.layouts.len() == 7 && rows.next_elem()?.is_none()
+    assert catalog.layout("assistant_message").is_empty()
+    let older = "{\"protocolVersion\":17,\"desktopId\":\"fixture-host\",\"label\":\"Fixture\",\"appVersion\":\"1.0\",\"auth\":{\"policy\":\"remote-reachable\",\"bootstrapMethods\":[\"one-time-token\"],\"sessionMethods\":[\"bearer-access-token\"],\"scopes\":[\"session:read\"]},\"endpoints\":{\"httpBaseUrl\":\"http://127.0.0.1:3100\",\"wsBaseUrl\":\"ws://127.0.0.1:3100\"}"
+    assert environment("$older}")?.tool_presentation.is_empty()
+    let future = "{\"version\":2,\"futureLayout\":{\"opaque\":[false,\"retained\"]}}"
+    for layout in [future.clone(),source] {
+        let descriptor = environment("$older,\"toolPresentation\":$layout}")?
+        assert same_json(std.json.Cursor.new(descriptor.tool_presentation),std.json.Cursor.new(layout))?
+    }
+    let invalid = "{\"version\":1,\"itemTypes\":[{\"itemType\":\"example\",\"presentation\":{\"version\":1,\"sections\":["
+    let path = "${std.text.repeat("\"x\",", 12)}\"x\""
+    for section in ["{\"kind\":\"execute\",\"source\":{}}", "{\"kind\":\"code\",\"source\":{\"root\":\"payload\",\"path\":[$path],\"format\":\"value\"}}"] {
+        let result: Option<ToolCatalog> = try schema.tool_catalog("$invalid$section]}}]}")
+        assert result.is_none()
+    }
+    let unknown: Option<ToolCatalog> = try schema.tool_catalog(future)
+    assert unknown.is_none()
+}
+
+test "client-tool-presentation-catalog: use streamed terminal output, structured arguments and complete result precedence" {
+    let catalog = provide { std.sys.Host } { read_catalog()? }
+    let base = "{\"command\":\"node app.js\",\"result\":{\"content\":\"preview\",\"detailedContent\":\"complete result\"}}"
+    let doc = ToolDocument {
+        payload: std.json.Value.parse(base)?
+        streams: std.json.Value.parse("{\"command_output\":\"\\u001b[31mhello\\u001b[0m\\nend\"}")?
+    }
+    let command = catalog.layout("command_execution").to_owned()
+    let shown = tool_display(command, doc)?
+    assert shown.title == "node app.js" && shown.label == "run" && shown.sections.len() == 2
+    assert shown.sections[0].prefix == "\x24 " && shown.sections[0].part.text == "node app.js"
+    assert shown.sections[1].part == ToolText { text: "hello\nend" }
+    doc.streams = .Null
+    assert tool_display(command, doc)?.sections[1].part.text == "complete result"
+    assert doc.payload.encode() == base
+    doc.payload = std.json.Value.parse("{\"name\":\"arbitrary.tool\",\"args\":false,\"result\":{\"text\":\"response\"}}")?
+    for kind in ["tool_call","dynamic_tool_call","mcp_tool_call"] {
+        let body = tool_display(catalog.layout(kind).to_owned(), doc)?
+        assert body.title == "arbitrary.tool" && body.sections.len() == 2
+        assert body.sections[0].label == "args" && body.sections[0].part == ToolText { text: "false", language: "json" }
+        assert body.sections[1].label == "result" && body.sections[1].part.text == "response"
+    }
+}
+
+test "client-tool-presentation-catalog: prefer a unified patch or file stream over redundant arguments" {
+    let catalog = provide { std.sys.Host } { read_catalog()? }
+    let layout = catalog.layout("file_change").to_owned()
+    let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n"
+    for kind in ["create","edit","delete"] {
+        let start = "{\"path\":\"x\",\"changeKind\":\"$kind\",\"args\":{\"path\":\"x\"},\"result\":"
+        let doc = ToolDocument { payload: std.json.Value.parse("$start${std.json.encode(patch)}}")? }
+        let file = tool_display(layout, doc)?
+        assert file.label == kind && file.path && file.title == "x"
+        assert file.sections.len() == 1 && file.sections[0].part.language == "diff" && file.sections[0].part.text == patch
+        doc.payload = std.json.Value.parse("$start\"saved\"}")?
+        let fallback = tool_display(layout, doc)?
+        assert fallback.sections.len() == 2 && fallback.sections[0].label == "args" && fallback.sections[1].label == "result"
+        doc.streams = std.json.Value.parse("{\"file_change_output\":\"complete output\"}")?
+        let streamed = tool_display(layout, doc)?
+        assert streamed.sections.len() == 1 && streamed.sections[0].part.text == "complete output"
+    }
+    assert terminal_text("\x1b]title\x07one\x1b[4;2Htwo\x1b[3Cend\x1b]name\x1b\\")? == "one\ntwo   end"
+    assert terminal_text("\x1b[99999999C")?.len() == 8192
+    assert !unified_diff("diff --git a/b b/b\n@@ -1, +2 @@")
+}
+
+test "tool references accept only own exact keys, use the latest value and never retain the document" {
+    let catalog = provide { std.sys.Host } { read_catalog()? }
+    let query = selector(catalog.layout("tool_call").to_owned(),"result")?
+    let args = selector(catalog.layout("tool_call").to_owned(), "args")?
+    assert query.len() < 1024 && args.len() < 256
+    let source = std.json.Cursor.new(query)
+    let doc = ToolDocument { payload: std.json.Value.parse("{\"result\":{\"content\":\"preview\",\"detailedContent\":\"first\"}}")? }
+    assert project_text(doc,source)?.text == "first"
+    let complete = std.text.repeat("東京🧭\n", 100000)
+    doc.payload = std.json.Value.parse("{\"result\":{\"content\":\"preview\",\"detailedContent\":${std.json.encode(complete)}}}")?
+    assert project_text(doc, source)?.text == complete && query == selector(catalog.layout("tool_call").to_owned(),"result")?
+    doc.payload = std.json.Value.parse("{\"__proto__\":{\"result\":\"ignored\"}}")?
+    assert project_text(doc, source)? == ToolText {}
+    for revision in ["initial", "updated"] {
+        doc.payload = std.json.Value.parse("{\"result\":{\"text\":\"$revision\"}}")?
+        assert project_text(doc, source)?.text == revision
+    }
+    let array = std.json.Value.parse("[\"entry\"]")?
+    for key in ["01", " 0", "0e0", "-1", "-0", "length", "__proto__"] {
+        assert tool_value(array, [.Str(key.clone())],0)?.is_none()
+    }
+    assert tool_value(array, [.Str("0")],0)?.is_some()
+    assert tool_value(array, [std.json.Value.from_i64(0)],0)?.is_some()
+}

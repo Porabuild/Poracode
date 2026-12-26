@@ -1408,5 +1408,147 @@
         "cases": [15]
       }
     }
+  },
+  "client-presentation-input": {
+    "complete": true,
+    "features": ["fixture:client-presentation-input"],
+    "implementation": [
+      "packages/protocol/presentation_input.blood",
+      "packages/protocol/tool_catalog.blood",
+      "packages/protocol/terminal_text.blood",
+      "packages/protocol/tool_text.blood",
+      "packages/protocol/advisory.blood",
+      "packages/protocol/activity.blood",
+      "packages/state/tools.blood",
+      "packages/ui_app/tool_rows.blood"
+    ],
+    "checks": [
+      "packages/protocol/presentation_input_tests.blood#client-presentation-input:",
+      "packages/ui_app/tool_rows_tests.blood#native and web timelines"
+    ],
+    "inputHash": "ab0bea3406f30a35718ff8266d2c89f04941402f40c572980b08485d1e6f0c38"
+  },
+  "client-resolved-tool-body": {
+    "complete": true,
+    "features": ["fixture:client-resolved-tool-body"],
+    "implementation": [
+      "packages/protocol/presentation_input.blood",
+      "packages/protocol/tool_catalog.blood",
+      "packages/protocol/terminal_text.blood",
+      "packages/protocol/tool_text.blood",
+      "packages/protocol/advisory.blood",
+      "packages/protocol/activity.blood",
+      "packages/state/tools.blood",
+      "packages/ui_app/tool_rows.blood"
+    ],
+    "checks": [
+      "packages/protocol/advisory_tests.blood#client-resolved-tool-body:",
+      "packages/ui_app/tool_rows_tests.blood#native and web timelines"
+    ],
+    "inputHash": "ab7478d823f29efb15cdee1a1b3fb14364ccadefa371123db0bbabc43b8b6941"
+  },
+  "client-tool-presentation-catalog": {
+    "complete": true,
+    "features": ["fixture:client-tool-presentation-catalog"],
+    "implementation": [
+      "packages/protocol/presentation_input.blood",
+      "packages/protocol/tool_catalog.blood",
+      "packages/protocol/terminal_text.blood",
+      "packages/protocol/tool_text.blood",
+      "packages/protocol/advisory.blood",
+      "packages/protocol/activity.blood",
+      "packages/state/tools.blood",
+      "packages/ui_app/tool_rows.blood"
+    ],
+    "checks": [
+      "packages/protocol/tool_text_tests.blood#client-tool-presentation-catalog:",
+      "packages/ui_app/tool_rows_tests.blood#native and web timelines"
+    ],
+    "inputHash": "0bc5a5e3aab655c5b63458d88b7b0355fd3d949bacfe3e585ff9dac82238c0ed"
+  },
+  "client-tool-text-projection": {
+    "complete": true,
+    "features": ["fixture:client-tool-text-projection"],
+    "implementation": [
+      "packages/protocol/presentation_input.blood",
+      "packages/protocol/tool_catalog.blood",
+      "packages/protocol/terminal_text.blood",
+      "packages/protocol/tool_text.blood",
+      "packages/protocol/advisory.blood",
+      "packages/protocol/activity.blood",
+      "packages/state/tools.blood",
+      "packages/ui_app/tool_rows.blood"
+    ],
+    "checks": [
+      "packages/protocol/tool_text_tests.blood#client-tool-text-projection:",
+      "packages/ui_app/tool_rows_tests.blood#native and web timelines"
+    ],
+    "inputHash": "965d7e23e4e14f541ed92b56fbec131adddf80fe39fdfd8ebca9878e3b6d4de2"
+  },
+  "rich-activity-categories": {
+    "complete": true,
+    "features": ["fixture:rich-activity-categories"],
+    "implementation": [
+      "packages/protocol/presentation_input.blood",
+      "packages/protocol/tool_catalog.blood",
+      "packages/protocol/terminal_text.blood",
+      "packages/protocol/tool_text.blood",
+      "packages/protocol/advisory.blood",
+      "packages/protocol/activity.blood",
+      "packages/state/tools.blood",
+      "packages/ui_app/tool_rows.blood"
+    ],
+    "checks": [
+      "packages/protocol/activity_tests.blood#rich-activity-categories:",
+      "packages/ui_app/tool_rows_tests.blood#native and web timelines"
+    ],
+    "inputHash": "bc6ef26a28052eddfaad7574e468f3eb125d13e8774224431746f7e0ddf59406",
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/richActivityCategories.test.ts": {
+        "digest": "e3e90079767bfedcba56907c8d86e3e77a69a56a1a696885efeb6de6173b0765",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "rich-plan-tool-body": {
+    "complete": true,
+    "features": ["fixture:rich-plan-tool-body"],
+    "implementation": [
+      "packages/protocol/presentation_input.blood",
+      "packages/protocol/tool_catalog.blood",
+      "packages/protocol/terminal_text.blood",
+      "packages/protocol/tool_text.blood",
+      "packages/protocol/advisory.blood",
+      "packages/protocol/activity.blood",
+      "packages/state/tools.blood",
+      "packages/ui_app/tool_rows.blood"
+    ],
+    "checks": [
+      "packages/protocol/activity_tests.blood#rich-plan-tool-body:",
+      "packages/ui_app/tool_rows_tests.blood#native and web timelines"
+    ],
+    "inputHash": "8e36347626ea73f467723e1cd74cfcc45cdb714e4318e8311cb4beb6d5b09807"
+  },
+  "client-transient-tool-presentations": {
+    "complete": true,
+    "features": ["fixture:client-transient-tool-presentations", "http:thread-item-presentations"],
+    "implementation": [
+      "packages/protocol/presentation_input.blood",
+      "packages/protocol/tool_catalog.blood",
+      "packages/protocol/terminal_text.blood",
+      "packages/protocol/tool_text.blood",
+      "packages/protocol/advisory.blood",
+      "packages/protocol/activity.blood",
+      "packages/state/tools.blood",
+      "packages/ui_app/tool_rows.blood",
+      "packages/state/connection.blood"
+    ],
+    "checks": [
+      "packages/state/tools_tests.blood#client-transient-tool-presentations:",
+      "packages/state/tools_tests.blood#advisory reads are bounded",
+      "packages/state/tools_tests.blood#a presentation request never grows",
+      "packages/ui_app/tool_rows_tests.blood#native and web timelines"
+    ],
+    "inputHash": "4497fc7cb8e168ee43329d4889c31297c0c95bfcbe418cccbbf28ba16f50dc8b"
   }
 }

@@ -1,0 +1,93 @@
+"""Seed a disposable mock profile before launching the sole managed writer."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import time
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPTS = REPO / ".agents/skills/interactive-testing/scripts"
+FIXTURES = REPO / "protocol/remote/v3/fixtures"
+
+
+def seed(root: Path, env: dict[str, str], rich: bool):
+    # This function only operates on a fresh directory made by this run.
+    root.mkdir(exist_ok=False)
+    for name in ("project", "home", "local-app-data", "roaming-app-data", "artifacts"):
+        (root / name).mkdir()
+    project = root / "project"
+    data = root / "data"
+    (project / "hello.txt").write_text("fixture data\n", encoding="utf-8")
+    (project / "README.md").write_text("# Workspace\n\nUse the selected worktree.\n", encoding="utf-8")
+
+    def git(*args):
+        subprocess.run(["git", *args], env=env, cwd=project, check=True, capture_output=True)
+
+    git("init", "--quiet", "-b", "master")
+    git("add", "hello.txt", "README.md")
+    git("-c", "user.name=Example", "-c", "user.email=example@invalid.test", "commit", "-qm", "Initial project")
+    subprocess.run(["node", "--no-warnings", str(SCRIPTS / "seed-poracode-smoke-db.mjs"),
+                    "--baseDir", str(data), "--projectDir", str(project), "--fork-fixture", "--reset"],
+                   env=env, cwd=REPO, check=True, capture_output=True)
+    db = sqlite3.connect(data / "state.sqlite")
+    try:
+        with db:
+            date = "2026-10-20T10:02:02.000Z"
+            db.execute("UPDATE threads SET created_at=?, updated_at=?", (date, date))
+            db.execute("UPDATE projects SET created_at=?", (date,))
+            if rich:
+                seed_tools(db, date)
+    finally:
+        db.close()
+
+
+def seed_tools(db: sqlite3.Connection, date: str):
+    sample = json.loads((FIXTURES / "client-transient-tool-presentations.json").read_text())
+    events = sample["events"]
+    command = {**events[0]["payload"], **events[2]["payload"]}
+    db.execute("""INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention,
+                can_resume_with_config, presentation_mode, created_at, updated_at, sort_order)
+                SELECT 'sample-tools', project_id, 'Workspace review', agent_kind, config,
+                'inactive', 'none', 1, 'gui', ?, ?, 1 FROM threads WHERE id='smoke-fork-source'""",
+               (date, date))
+    rows = [
+        ("request", "user_message", {"content": [{"kind": "text", "text": "Check the draft handling."}]}, {}),
+        ("read", "command_execution", command, {"command_output": events[1]["delta"]}),
+        ("search", "mcp_tool_call", events[3]["payload"], {}),
+        ("edit", "file_change", {"path": "hello.txt", "changeKind": "edit", "status": "success",
+                                 "diffSummary": {"added": 2, "removed": 0}},
+         {"file_change_output": "diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1,3 @@\n fixture data\n+\n+Use the worktree selected in the draft.\n"}),
+        ("reply", "assistant_message", None,
+         {"assistant_text": "The **draft** stays with its worktree.\n\n- Preserve the selection\n- Keep the message\n\n```ts\nconst draft = drafts.get(threadId)\n```"}),
+    ]
+    for pos, (key, kind, payload, streams) in enumerate(rows):
+        db.execute("""INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams)
+                     VALUES ('sample-tools', ?, ?, ?, 'completed', ?, ?)""",
+                   (key, pos, kind, None if payload is None else json.dumps(payload), json.dumps(streams)))
+    db.execute("""INSERT INTO thread_completed_turns VALUES ('sample-tools',0,'2026-10-20T10:02:00.000Z',?,'reply')""",
+               (date,))
+
+
+def launch(root: Path, env: dict[str,str], log: Path):
+    with log.open("w") as stream:
+        return subprocess.Popen(["node", str(SCRIPTS / "run-poracode-smoke.mjs"), "--launch-only",
+                                 "--new", "--mode", "mock", "--root", str(root), "--reuse-fixture"],
+                                cwd=REPO, env=env, stdin=subprocess.DEVNULL,
+                                stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+
+
+def ready(owner: subprocess.Popen, session: Path):
+    deadline = time.monotonic() + 180
+    while owner.poll() is None and time.monotonic() < deadline:
+        if session.is_file():
+            descriptor = json.loads(session.read_text())
+            if descriptor["ownerPid"] != owner.pid:
+                raise RuntimeError("The mock owner changed")
+            if descriptor["state"] == "ready":
+                return
+            if descriptor["state"] == "failed":
+                break
+        time.sleep(0.25)
+    raise RuntimeError("The managed mock app did not become ready. See tmp/blood/visual-launch.log")

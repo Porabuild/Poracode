@@ -21,6 +21,7 @@ pub fn Connection.follow(mut s: Connection, id: str) fails { protocol.Rejection 
 pub fn Connection.read_thread(mut s: Connection, id: str) fails { protocol.Rejection } {
     if id.is_empty() || s.socket == 0 { fail .Invalid }
     let path = "/api/threads/${protocol.encode_param(id)}/history?runtimePage=1"
+    if s.descriptor is .Some(host) && host.runtime_notices { path.push("&notices=v1") }
     s.enqueue("thread-history", Command { path: move path })?
     s.history_read = s.next_id
     if s.timeline.thread != id { s.timeline = Timeline.new(id, s.nonce) }
@@ -59,6 +60,7 @@ pub fn Connection.publish_history(mut s: Connection, serial: u64, data: str)
         next.batch(std.json.Cursor.new(batch.events))?
         next.seq = batch.seq
     }
+    next.project_tools(s.tools)
     s.timeline = move next
     s.refresh_control()
     s.backlog.clear()
@@ -93,6 +95,7 @@ pub fn Connection.runtime_batch(mut s: Connection, id: str, seq: u64, events: st
     if seq <= s.timeline.cut { return }
     s.timeline.batch(std.json.Cursor.new(events))?
     s.timeline.seq = seq
+    s.timeline.project_tools(s.tools)
 }
 
 /// Request IDs are operation identities. A retry of the same serialized

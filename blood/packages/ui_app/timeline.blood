@@ -1,7 +1,12 @@
 namespace ui_app
 
-priv fn block(s: Model, mut v: ui.View<Msg>, item: state.Item, max_width: f32) {
+priv fn block(s: Model, mut v: ui.View<Msg>, position: u64, item: state.Item, max_width: f32) {
     let t = s.theme
+    if item.tool is .Some(tool) && (!tool.display.title.is_empty() || tool.plan.is_some() ||
+        !s.connection.tools.layout(item.kind).is_empty()) {
+        tool_row(s, mut v, position, item, tool)
+        return
+    }
     let mine = item.kind == "user_message"
     let thought = item.kind == "reasoning"
     let spoken = mine || item.kind == "assistant_message"
@@ -64,7 +69,7 @@ pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32, inset: f32) {
                 hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { muted: true })
             }
             for i in 0..data.items.len() {
-                v.col_at("item", i, ui.Box {}) { mut v => block(s, mut v, data.items[i], width) }
+                v.col_at("item", i, ui.Box {}) { mut v => block(s, mut v, i, data.items[i], width) }
             }
             if s.connection.sending && s.connection.sending_to == data.thread {
                 hero.text(mut v, "pending", s.connection.pending_prompt, t,

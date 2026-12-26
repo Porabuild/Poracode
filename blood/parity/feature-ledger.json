@@ -617,8 +617,8 @@
     {
       "id": "fixture:client-presentation-input",
       "digest": "ab0bea3406f30a35718ff8266d2c89f04941402f40c572980b08485d1e6f0c38",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["client-presentation-input"]
     },
     {
       "id": "fixture:client-provider-order",
@@ -629,26 +629,26 @@
     {
       "id": "fixture:client-resolved-tool-body",
       "digest": "ab7478d823f29efb15cdee1a1b3fb14364ccadefa371123db0bbabc43b8b6941",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["client-resolved-tool-body"]
     },
     {
       "id": "fixture:client-tool-presentation-catalog",
       "digest": "0bc5a5e3aab655c5b63458d88b7b0355fd3d949bacfe3e585ff9dac82238c0ed",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["client-tool-presentation-catalog"]
     },
     {
       "id": "fixture:client-tool-text-projection",
       "digest": "965d7e23e4e14f541ed92b56fbec131adddf80fe39fdfd8ebca9878e3b6d4de2",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["client-tool-text-projection"]
     },
     {
       "id": "fixture:client-transient-tool-presentations",
       "digest": "4497fc7cb8e168ee43329d4889c31297c0c95bfcbe418cccbbf28ba16f50dc8b",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["client-transient-tool-presentations"]
     },
     {
       "id": "fixture:client-workflow-liveness",
@@ -809,8 +809,8 @@
     {
       "id": "fixture:rich-activity-categories",
       "digest": "bc6ef26a28052eddfaad7574e468f3eb125d13e8774224431746f7e0ddf59406",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["rich-activity-categories"]
     },
     {
       "id": "fixture:rich-content-blocks",
@@ -845,8 +845,8 @@
     {
       "id": "fixture:rich-plan-tool-body",
       "digest": "8e36347626ea73f467723e1cd74cfcc45cdb714e4318e8311cb4beb6d5b09807",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["rich-plan-tool-body"]
     },
     {
       "id": "fixture:rich-request-events",
@@ -1835,8 +1835,8 @@
       "id": "http:thread-item-presentations",
       "method": "POST",
       "path": "/api/threads/{threadId}/item-presentations",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["client-transient-tool-presentations"]
     },
     {
       "id": "http:thread-list",

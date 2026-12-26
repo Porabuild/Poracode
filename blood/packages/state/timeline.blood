@@ -12,6 +12,7 @@ pub struct Item {
     pub worked_label: str = ""
     pub streams: Vec<Stream> = []
     pub blocks: Vec<protocol.Block> = []
+    pub tool: Option<ToolView> = .None
     pub authoritative: bool = false
     pub revision: u64 = 0
 }
@@ -41,6 +42,8 @@ pub struct Timeline {
     pub warning: str = ""
     pub pending_steer: Option<protocol.Staged> = .None
     pub followups: Option<protocol.QueueState> = .None
+    pub needs_advice: bool = false
+    priv changed_items: Vec<str> = []
     pub loading: bool = false
     priv positions: std.SecureMap<str, u64>
 }
@@ -61,6 +64,7 @@ pub fn Timeline.index(t: Timeline, id: str) -> Option<u64> {
 pub fn Timeline.append(mut t: Timeline, move item: Item) fails { protocol.Rejection } {
     if t.items.len() >= 100000 { fail .Limit }
     if t.positions.contains(item.id) { return }
+    if tool_candidate(item.kind) { t.changed_items.push(item.id.clone()) }
     t.positions.insert(item.id.clone(), t.items.len())
     t.items.push(move item)
     t.revision += 1
@@ -204,6 +208,7 @@ priv fn apply_item(mut t: Timeline, e: protocol.RuntimeEvent) fails { std.json.B
         }
         t.items[index].status = "completed"
     } else if t.items[index].status != "completed" { t.items[index].status = "updated" }
+    if tool_candidate(t.items[index].kind) { t.changed_items.push(e.item.clone()) }
     t.items[index].revision += 1
     t.revision += 1
 }

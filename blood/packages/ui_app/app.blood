@@ -22,6 +22,8 @@ pub enum Msg {
     Interrupt
     OpenComposer
     CloseComposer
+    ExpandTool { position: u64, revision: u64 }
+    ToolRows { position: u64, revision: u64, row: Option<u64> }
     ExpandError
     HideError
     Show { menu: Menu }
@@ -179,6 +181,8 @@ impl ui.App<Msg> for Model {
                 s.composer.expanded = false
                 cmds.focus(ui.Id.none())
             }
+            .ExpandTool { position, revision } => s.connection.expand_tool(position,revision)
+            .ToolRows { position, revision, row } => s.connection.timeline.reveal(position,revision,row)
             .ExpandError => {
                 s.error_expanded = !s.error_expanded
                 if s.error_expanded { s.composer.expanded = true }

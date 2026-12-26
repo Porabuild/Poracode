@@ -12,11 +12,13 @@ import shutil
 import subprocess
 import tempfile
 
+import visual_fixture
+
 REPO = Path(__file__).resolve().parents[2]
 CDP = REPO / ".agents/skills/interactive-testing/scripts/poracode-cdp.mjs"
 OUT = REPO / "tmp/pr-shots/blood"
 TMP = REPO / "tmp/blood"
-SCENES = ("draft", "model-picker", "effort", "project-picker", "thread", "thread-open", "git", "diff")
+SCENES = ("draft", "model-picker", "effort", "project-picker", "thread", "thread-open", "tools", "git", "diff")
 SIZES = ("1440x900", "1280x800", "390x844")
 BREAKPOINTS = ("767x844", "768x844", "889x844", "890x844")
 
@@ -73,18 +75,25 @@ def main():
     ]}))
     env.update(PORACODE_SMOKE_ROOT=str(root), PORACODE_DEV_AGENT_STATUS_SEED=str(seed),
                PORACODE_BASE_DIR=str(base / "tmp/data"))
+    owner = None
     try:
-        run(["node", str(CDP), "launch", "--new", "--mode", "mock", "--root", str(profile)],
-            env=env, label="launch")
+        visual_fixture.seed(profile,env,"tools" in args.scene)
+        owner = visual_fixture.launch(profile, env, TMP / "visual-launch.log")
+        visual_fixture.ready(owner, session)
         compare(args, env, session)
     finally:
-        if session.exists():
-            data = json.loads(session.read_text())
-            if data["state"] not in ("failed", "stopped"):
-                run(["node", str(CDP), "stop", "--session", str(session)], env=env, label="stop")
-            data = json.loads(session.read_text())
-            if data["state"] not in ("failed", "stopped"):
-                raise RuntimeError("The managed session has not stopped")
+        if owner is not None:
+            try:
+                if session.exists() and owner.poll() is None:
+                    data = json.loads(session.read_text())
+                    if data["state"] == "ready" and data["ownerPid"] == owner.pid:
+                        run(["node", str(CDP), "stop", "--session", str(session)], env=env, label="stop")
+            finally:
+                if owner.poll() is None:
+                    owner.terminate()
+                owner.wait(timeout=45)
+        if session.exists() and json.loads(session.read_text())["state"] not in ("failed", "stopped"):
+            raise RuntimeError("The managed session has not stopped")
         shutil.rmtree(base)
 
 

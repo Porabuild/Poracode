@@ -25,6 +25,8 @@ pub struct Connection {
     pub socket: u64 = 0
     pub nonce: str = ""
     pub supports_input: bool = false
+    pub tools: protocol.ToolCatalog = protocol.ToolCatalog {}
+    priv advice: Option<PresentationRead> = .None
     pub mirror: Mirror = Mirror {}
     pub terminals: Vec<Tape> = []
     pub active_terminal: str = ""
@@ -142,6 +144,9 @@ pub fn Connection.take(mut s: Connection) -> Option<protocol.Request> {
         s.deferred_recovery = .None
         if (try s.reconnect(fresh)).is_err() { s.phase = .Refused; return .None }
     }
+    if s.phase == .Live && s.queue.is_empty() && s.advice.is_none() && s.timeline.needs_advice {
+        s.schedule_advice()
+    }
     let .Some(req) = s.queue.try_remove(0) else { return .None }
     if req.operation == "socket" {
         s.socket = req.serial
@@ -213,6 +218,10 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
         return
     }
     s.active = .None
+    if op == "thread-item-presentations" {
+        s.finish_advice(code, data)
+        return
+    }
     if op == "procedure-call" || op == "thread-runtime-procedure" {
         s.complete_call(serial, code, data)?
         return
@@ -262,6 +271,10 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
             s.scopes = protocol.known_scopes(host.scopes)
             s.supports_input = host.terminal_input
             s.bounded = host.bounded
+            if s.contract is .Some(graph) && !host.tool_presentation.is_empty() {
+                let read: Option<protocol.ToolCatalog> = try graph.tool_catalog(host.tool_presentation)
+                if read is .Some(catalog) { s.tools = move catalog }
+            }
             s.descriptor = .Some(move host)
             s.phase = .Pairing
             s.enqueue("token-exchange", Command { body: move body })?

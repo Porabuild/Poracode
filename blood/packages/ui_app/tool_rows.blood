@@ -1,0 +1,159 @@
+namespace ui_app
+
+priv fn tool_icon(category: protocol.Activity) -> hero.theme.IconName {
+    match category {
+        .View => .FileText, .Search => .Search, .Edit => .Pencil, .Command => .Terminal
+        .Plan => .ListChecks, .Thought => .Sparkles, .Mcp | .Tool => .Wrench
+    }
+}
+
+priv fn tool_title(s: Model, item: state.Item, tool: state.ToolView) -> view str from { s, item, tool } {
+    if tool.advice(1) is .Some(header) && !header.heading.is_empty() { return header.heading }
+    if tool.advice(2) is .Some(header) && !header.heading.is_empty() { return header.heading }
+    if !tool.display.title.is_empty() { return tool.display.title }
+    if !item.caption.is_empty() { return item.caption }
+    s.catalog.text("Tool")
+}
+
+priv fn section_name(s: Model, key: str) -> view str from { s } {
+    match key {
+        "args" => s.catalog.text("Arguments"), "result" => s.catalog.text("Results")
+        "changes" => s.catalog.text("Changes"), "error" => s.catalog.text("Error")
+        "command" => s.catalog.text("Command"), _ => s.catalog.text("Output")
+    }
+}
+
+priv fn full_text(mut v: ui.View<Msg>, key: str, text: str, code: bool, t: hero.theme.Theme) {
+    if text.is_empty() { return }
+    let spec = hero.Text {
+        width: .Fill, size: if code { 12.0 } else { 14.0 }, line_height: if code { 18.0 } else { 21.0 }
+        face: if code { ui.FACE_MONO } else { ui.FACE_REGULAR }
+    }
+    hero.text(mut v, key, text, t, spec)
+}
+
+priv fn more(s: Model, mut v: ui.View<Msg>, index: u64) {
+    hero.button(mut v, "more", s.catalog.text("Show more"), s.theme, hero.Button { variant: .Ghost, full_width: true },
+        Msg.ToolRows { position: index, revision: s.connection.timeline.revision, row: .None })
+}
+
+priv fn display_blocks(s: Model, mut v: ui.View<Msg>, index: u64, tool: state.ToolView, body: protocol.DisplayBody) {
+    let t = s.theme
+    for i in 0..body.blocks.len() {
+        let block = body.blocks[i]
+        v.col_at("result", i, ui.Box { gap: 5.0 }) { mut v =>
+            if block.kind != "disclosure-list" {
+                full_text(mut v, "content", block.text, block.kind == "code", t)
+                return
+            }
+            hero.text(mut v, "count", block.count_label, t,
+                hero.Text { muted: true, face: ui.FACE_MEDIUM, size: 12.0, width: .Fill })
+            for j in 0..std.num.min(tool.shown,block.rows.len()) {
+                let row = block.rows[j]
+                let id = i * 4096 + j
+                let selected = tool.selected == .Some(id)
+                let title = if row.title.is_empty() { row.summary } else { row.title }
+                v.col_at("entry", j, ui.Box { gap: 5.0 }) { mut v =>
+                    action(mut v, "toggle", title, title, t, ActionStyle {
+                        trailing: .Some(if selected { .ChevronUp } else { .ChevronDown }), active: selected
+                    }, .ToolRows { position: index, revision: s.connection.timeline.revision, row: .Some(id) })
+                    if selected {
+                        if !row.detail.is_empty() { full_text(mut v,"detail",row.detail,false,t) }
+                        else if !row.title.is_empty() { full_text(mut v,"summary",row.summary,false,t) }
+                        for k in 0..row.fields.len() {
+                            let field = row.fields[k]
+                            v.col_at("field", k, ui.Box { gap: 2.0 }) { mut v =>
+                                hero.text(mut v, "key", field.label, t, hero.Text { size: 11.0, muted: true })
+                                full_text(mut v, "value", field.text, field.kind == "code",t)
+                            }
+                        }
+                    } else if !row.title.is_empty() && row.title != row.summary {
+                        hero.text(mut v, "preview", row.summary, t, hero.Text { size: 12.0, muted: true, width: .Fill })
+                    }
+                }
+            }
+            if tool.shown < block.rows.len() { more(s,mut v,index) }
+        }
+    }
+}
+
+priv fn tool_contents(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView) {
+    let t = s.theme
+    if tool.plan is .Some(plan) {
+        full_text(mut v, "plan", plan.markdown, false,t)
+        full_text(mut v, "other", plan.extra, true,t)
+    }
+    let presented = false
+    for section in tool.display.sections {
+        if section.label == "args" && tool.plan.is_some() { continue }
+        v.col_at("section", section.index, ui.Box { gap: 4.0 }) { mut v =>
+            if section.label == "result" && tool.advice(5) is .Some(result) && result.body is .Some(body) {
+                display_blocks(s,mut v,index,tool,body)
+                return
+            }
+            if !section.label.is_empty() {
+                hero.text(mut v, "label", section_name(s, section.label), t, hero.Text {
+                    size: 11.0, face: ui.FACE_MEDIUM, muted: true, width: .Fill
+                })
+            }
+            if section.part.language == "diff" && tool.patch is .Some(patch) && patch.source == section.part.text {
+                for i in 0..std.num.min(tool.shown,patch.lines.len()) {
+                    v.row_ix(i,ui.Box {}) { mut v => paint_line(mut v, patch.lines[i], t) }
+                }
+                if tool.shown < patch.lines.len() { more(s,mut v,index) }
+            } else {
+                v.row("line", ui.Box { gap: 3.0, align: .Start }) { mut v =>
+                    if !section.prefix.is_empty() {
+                        hero.text(mut v, "prefix", section.prefix, t, hero.Text { size: 12.0, face: ui.FACE_MONO, muted: true })
+                    }
+                    full_text(mut v,"text",section.part.text,section.kind != "markdown",t)
+                }
+            }
+        }
+        presented = true
+    }
+    if !presented && tool.plan.is_none() { full_text(mut v, "fallback", item.body(), true,t) }
+}
+
+pub fn tool_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView) {
+    let t = s.theme
+    let small = compact(s.surface, v.width())
+    let open = tool.expanded
+    let title = tool_title(s, item, tool)
+    let top = if small { 44.0 } else { 28.0 }
+    let color = if open { hero.ink(t.surface) } else { ui.Color.clear() }
+    let style = ui.Style { bg: .Some(color), radius: 8.0, clip_children: true }
+    let indent = if item.parent.is_empty() { 8.0 } else { 30.0 }
+    v.col("tool", ui.Box { style: v.style(style), pad: ui.Insets { left: indent, right: 8.0 } }) { mut v =>
+        let clear = ui.Color.clear()
+        v.stack("header", ui.Box { h: .Fixed(top) }) { mut v =>
+            let button = ui.Style {
+                color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(t.default)), pad: ui.Insets.zero(), radius: 6.0
+            }
+            v.button_box("show", title, .Fill, .Fill, v.style(button),
+                Msg.ExpandTool { position: index, revision: s.connection.timeline.revision })
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, tool.display.context)
+            v.row("content", ui.Box { h: .Fill, align: .Center, gap: 7.0, pad: ui.Insets.xy(6.0,0.0) }) { mut v =>
+                v.decorative()
+                let category = if tool.advice(1) is .Some(header) {
+                    match header.category { "view" | "list" => protocol.Activity.View, "search" => protocol.Activity.Search, _ => tool.category }
+                } else { tool.category }
+                hero.hero_icon(mut v, "icon", tool_icon(category),14.0,t.muted,"")
+                if !tool.display.context.is_empty() && tool.advice(2).is_none() {
+                    hero.text(mut v, "context", tool.display.context,t,hero.Text { size: 11.0, muted: true })
+                }
+                let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+                v.text_box("title",title,.Fill,.Fixed(18.0),v.style(ui.Style { font, color: .Some(hero.ink(if open { t.foreground } else { t.muted })) }))
+                let failed = (tool.advice(1) is .Some(a) && a.failed) || (tool.advice(2) is .Some(b) && b.failed)
+                if failed { hero.hero_icon(mut v,"warning",.TriangleAlert,14.0,t.danger,"") }
+                else if item.status != "completed" { hero.hero_icon(mut v,"working",.Clock,13.0,t.muted,"") }
+                hero.hero_icon(mut v,"arrow",if open { .ChevronDown } else { .ChevronRight },12.0,t.muted,"")
+            }
+        }
+        if open {
+            v.scroll("body",ui.Box { max_h: v.height() * 0.6, gap: 8.0, pad: ui.Insets.xy(8.0,8.0) }) { mut v =>
+                tool_contents(s,mut v,index,item,tool)
+            }
+        }
+    }
+}

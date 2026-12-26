@@ -1,0 +1,47 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn redraw_tool(mut h: hero.scene.Harness<Model, Msg>) { h.redraw() }
+
+test "native and web timelines expand the same declared command, preserve stream replacements and redraw without allocating" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("../protocol/remote/v3/fixtures/client-transient-tool-presentations.json")? }
+    let rules = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let catalog = provide { std.sys.Host } { std.sys.Fs.read_text("../protocol/remote/v3/fixtures/client-tool-presentation-catalog.json")? }
+    let schema = protocol.Schema.load(rules)?
+    let row = std.json.Cursor.new(source)
+    let id = protocol.required(row,"threadId")?
+    for (surface,width) in [(Surface.Desktop,1440.0f32),(Surface.Browser,1280.0f32),(Surface.Browser,390.0f32)] {
+        let model = provide { std.sys.Host } { ready_model(surface)? }
+        model.page = .Conversation
+        model.title = "Fixture"
+        model.connection.tools = schema.tool_catalog(catalog)?
+        model.connection.timeline = state.transient_transcript(schema,model.connection.tools,id,
+            row.field("events")?,protocol.field_json(row, "itemPresentations")?)?
+        let h = hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+        h.redraw()
+        let where = "surface/workspace/body/timeline/transcript/item/#0/tool"
+        let second = "surface/workspace/body/timeline/transcript/item/#1/tool"
+        assert h.speak("$where/header/show").contains("src/App.tsx:5-12")
+        assert h.speak("$second/header/show").contains("workspace docs: search")
+        assert h.find("$where/body").is_none()
+        assert h.click("$where/header/show")
+        h.redraw()
+        let _ = h.settle(90)
+        let output = "$where/body/section/#1/line/text"
+        assert h.find(output).is_some()
+        let before = std.perf.heap_allocs()
+        redraw_tool(mut h)
+        assert before == std.perf.heap_allocs()
+        h.model.connection.timeline.apply(protocol.RuntimeEvent {
+            thread:id.clone(), item:"read", kind:"content.delta", stream:"command_output", delta:"new output", replace:true
+        })?
+        h.model.connection.timeline.project_tools(h.model.connection.tools)
+        h.redraw()
+        let .Some(tool) = h.model.connection.timeline.items[0].tool else { assert false; return }
+        assert tool.expanded && tool.display.sections[1].part.text == "new output"
+        assert tool.advice(1).is_some()
+        assert h.click("$where/header/show")
+        h.redraw()
+        assert h.find(output).is_none() && h.model.connection.timeline.items[0].output("command_output") == "new output"
+    }
+}

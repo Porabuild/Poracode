@@ -1,0 +1,37 @@
+namespace protocol
+
+test "client-presentation-input: exact canonical bytes and digest for all primitive, Unicode and composite vectors" {
+    let data = provide { std.sys.Host } { fixture("client-presentation-input")? }
+    let file = std.json.Cursor.new(data)
+    assert file.field("version")?.as_u64()? == 1
+    let list = file.field("cases")?
+    let count = 0u64
+    while list.next_elem()? is .Some(entry) {
+        let value = entry.field("value")?.decode<std.json.Value>()?
+        let encoded = presentation_input(value)?
+        assert encoded == required(entry, "encoded")?
+        assert presentation_digest(value)? == required(entry, "digest")?
+        count += 1
+    }
+    assert count == 10
+    assert presentation_input(std.json.Value.parse("-0")?)? == presentation_input(std.json.Value.parse("0")?)?
+    assert presentation_input(std.json.Value.parse("{}")?)? == "o0{}"
+    assert presentation_input(std.json.Value.parse("[null]")?)? == "a1[n]"
+    assert presentation_input(.Bool(false))? != presentation_input(std.json.Value.from_i64(0))?
+    assert presentation_input(.Str("1"))? != presentation_input(std.json.Value.from_i64(1))?
+}
+
+test "client-presentation-input: refuse byte, nesting and node budgets and non-finite numeric inputs" {
+    let text = std.text.repeat("x", PRESENTATION_BYTES)
+    assert (try presentation_input(.Str(move text))) is .Err(.Bytes)
+    let many = "[${std.text.repeat("null,", PRESENTATION_NODES - 1)}null]"
+    let items = std.json.Value.parse(many)?
+    assert (try presentation_input(items)) is .Err(.Nodes)
+    let nested = "${std.text.repeat("[", 65)}null${std.text.repeat("]", 65)}"
+    let deep = std.json.Value.parse(nested)?
+    assert (try presentation_input(deep)) is .Err(.Depth)
+    for invalid in ["NaN", "Infinity", "1e9999", "symbol"] {
+        let result = try presentation_input(.Number(std.json.Number { text: invalid.clone() }))
+        assert result is .Err(.NonJson)
+    }
+}

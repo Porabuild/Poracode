@@ -1,0 +1,157 @@
+namespace protocol
+
+@derive(std.Json)
+priv struct ProjectionSource {
+    root: str
+    path: Vec<std.json.Value>
+    values: Vec<std.json.Value> = []
+}
+
+@derive(std.Json)
+priv struct Projection {
+    version: u64
+    @std.Json(rename: "maxItems") items: u64
+    @std.Json(rename: "maxInputBytes") bytes: u64
+    @std.Json(rename: "maxDepth") depth: u64
+    @std.Json(rename: "maxNodes") nodes: u64
+    inputs: Vec<ProjectionSource>
+    conditions: Vec<ProjectionSource> = []
+}
+
+@derive(std.Json)
+pub struct ItemRead {
+    @std.Json(rename: "itemId") pub id: str
+    @std.Json(rename: "inputDigest") pub digest: str
+}
+
+@derive(std.Json)
+pub struct AdviceRequest {
+    pub version: u64
+    pub items: Vec<ItemRead> = []
+}
+
+@derive(std.Json)
+pub struct DisclosureField {
+    pub label: str
+    pub text: str
+    pub kind: str
+}
+
+@derive(std.Json)
+pub struct DisclosureRow {
+    pub title: str = ""
+    pub summary: str
+    pub detail: str = ""
+    pub fields: Vec<DisclosureField> = []
+}
+
+@derive(std.Json)
+pub struct DisplayBlock {
+    pub kind: str
+    pub text: str = ""
+    pub language: str = ""
+    pub label: str = ""
+    @std.Json(rename: "countLabel") pub count_label: str = ""
+    pub rows: Vec<DisclosureRow> = []
+}
+
+@derive(std.Json)
+pub struct DisplayBody {
+    pub blocks: Vec<DisplayBlock> = []
+}
+
+pub struct Advisory {
+    pub version: u64
+    pub id: str
+    pub digest: str
+    pub heading: str = ""
+    pub category: str = ""
+    pub failed: bool = false
+    pub duration: Option<f64> = .None
+    pub body: Option<DisplayBody> = .None
+    pub raw: str
+}
+
+priv fn source_value(doc: ToolDocument, input: ProjectionSource)
+    -> Option<view std.json.Value> from { doc } fails { Rejection } {
+    if input.root == "payload" { return tool_value(doc.payload, input.path, 0)? }
+    if input.root == "streams" { return tool_value(doc.streams, input.path, 0)? }
+    fail .Invalid
+}
+
+priv fn accepts_source(doc: ToolDocument, input: ProjectionSource) -> bool fails { Rejection } {
+    let candidate = source_value(doc, input)?
+    for allowed in input.values {
+        if allowed.is_null() && (candidate.is_none() || (candidate is .Some(value) && value.is_null())) { return true }
+        if candidate is .Some(actual) && actual.is_str() && actual.as_str() == allowed.as_str() { return true }
+    }
+    false
+}
+
+pub fn item_digest(layout: str, version: u64, kind: str, phase: str, doc: ToolDocument) -> str
+    fails { std.json.Bad, Rejection, EncodingError } {
+    let key = match version {
+        1 | 2 => "headerProjection", 3 => "workflowProjection", 4 => "workflowViewProjection"
+        5 => "bodyProjection", _ => fail .Version
+    }
+    let entry = std.json.Cursor.new(layout)
+    let .Some(raw) = entry.get_field(key)? else { return "" }
+    let project = raw.decode<Projection>()?
+    if project.version != version { return "" }
+    if project.items != 32 || project.bytes != PRESENTATION_BYTES || project.nodes != PRESENTATION_NODES ||
+        project.depth != PRESENTATION_DEPTH || project.inputs.len() > 32 { fail .Version }
+    if version == 5 {
+        if phase != "completed" { return "" }
+        if doc.payload.get_view("status") is .Some(state) && state.as_str() == .Some("running") { return "" }
+    }
+    for condition in project.conditions {
+        if !accepts_source(doc, condition)? { return "" }
+    }
+    root_hash(project, kind, phase, doc)?
+}
+
+pub fn Advisory.decode(version: u64, row: std.json.Cursor) -> Advisory fails { std.json.Bad, Rejection } {
+    if required(row, "status")? != "ready" { fail .Stale }
+    let item = Advisory {
+        version, id: required(row,"itemId")?, digest: required(row,"inputDigest")?, raw: wire_value(row)?
+    }
+    if version == 5 {
+        item.body = .Some(row.field("body")?.decode<DisplayBody>()?)
+        return move item
+    }
+    let header = row.field("header")?
+    item.failed = header.bool_or("failed",false)?
+    if header.get_field("durationMs")? is .Some(ms) { item.duration = .Some(ms.as_f64()?) }
+    if version == 1 {
+        let command = header.field("command")?
+        let title = command.field("title")?
+        item.category = required(command,"kind")?
+        item.heading = title.str_or("text","")?
+        if title.opt_str("lines")? is .Some(lines) && !lines.is_empty() { item.heading.push(":$lines") }
+        if item.heading.is_empty() { item.heading = title.str_or("query","")? }
+        if item.heading.is_empty() { item.heading = title.str_or("label","")? }
+    } else if version == 2 {
+        let tool = header.field("tool")?
+        item.category = required(tool,"kind")?
+        item.heading = required(tool,"title")?
+    } else if version != 3 && version != 4 { fail .Version }
+    move item
+}
+
+pub fn Schema.read_advice(s: Schema, wire: str, expected: AdviceRequest) -> Vec<Advisory> fails { std.json.Bad, Rejection } {
+    let data = s.project("route.thread-item-presentations.response", wire)?
+    let root = std.json.Cursor.new(data)
+    if root.field("version")?.as_u64()? != expected.version { fail .Version }
+    let entries = root.field("items")?
+    let result: Vec<Advisory> = []
+    let seen = Set.new<str>()
+    while entries.next_elem()? is .Some(entry) {
+        let id = required(entry, "itemId")?
+        if !seen.insert(id.clone()) { fail .Invalid }
+        if required(entry, "status")? != "ready" { continue }
+        let digest = required(entry, "inputDigest")?
+        if !(expected.items.any { item => item.id == id && item.digest == digest }) { continue }
+        result.push(Advisory.decode(expected.version, entry)?)
+    }
+    move result
+}

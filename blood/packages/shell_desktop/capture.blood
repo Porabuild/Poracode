@@ -39,7 +39,7 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
             if shot.scene == "git" { copy.git.repo.patch = state.Patch {} }
         } else {
             copy.git.visible = false
-            if shot.scene != "thread" && shot.scene != "thread-open" {
+            if shot.scene != "thread" && shot.scene != "thread-open" && shot.scene != "tools" {
                 let id = copy.selected_project.clone()
                 copy.draft(id)
             }

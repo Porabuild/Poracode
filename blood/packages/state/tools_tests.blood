@@ -1,0 +1,123 @@
+namespace state
+
+priv fn read_rules() -> protocol.Schema needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection } {
+    protocol.Schema.load(std.sys.Fs.read_text("contracts/v3.schema")?)?
+}
+
+test "client-transient-tool-presentations: use only digest-matched command and MCP headers without mutating events or streams" {
+    let source = provide { std.sys.Host } { read_case("client-transient-tool-presentations")? }
+    let rules = provide { std.sys.Host } { read_rules()? }
+    let templates = provide { std.sys.Host } { read_case("client-tool-presentation-catalog")? }
+    let catalog = rules.tool_catalog(templates)?
+    let row = std.json.Cursor.new(source)
+    assert row.field("version")?.as_u64()? == 1
+    let events = row.field("events")?
+    let before = events.decode<std.json.Value>()?.encode()
+    let owner = protocol.required(row,"threadId")?
+    let hints = protocol.field_json(row, "itemPresentations")?
+    let t = transient_transcript(rules, catalog, owner, events, hints)?
+    assert !t.needs_advice && events.decode<std.json.Value>()?.encode() == before
+    assert t.items.len() == 2 && t.items[0].status == "completed" && t.items[1].status == "completed"
+    assert t.items[0].output("command_output") == "Complete output\n"
+    let candidates = row.field("itemPresentations")?.field("items")?
+    for i in 0..t.items.len() {
+        let .Some(raw) = candidates.next_elem()? else { assert false; return }
+        let .Some(tool) = t.items[i].tool else { assert false; return }
+        let .Some(match_data) = tool.advice(i + 1) else { assert false; return }
+        assert raw.field("version")?.as_u64()? == match_data.version
+        let wire = raw.field("entry")?.decode<std.json.Value>()?.encode()
+        assert std.json.Value.parse(match_data.raw)?.encode() == wire
+        assert t.items[i].id == match_data.id && !match_data.failed
+        if i == 0 {
+            assert match_data.heading == "src/App.tsx:5-12" && match_data.category == "view" && match_data.duration == .Some(1200.0)
+        } else {
+            assert match_data.heading == "workspace docs: search" && match_data.category == "mcp"
+        }
+    }
+    assert candidates.next_elem()?.is_none()
+    let revised = before.replace("src/App.tsx","src/Changed.tsx")
+    let next = transient_transcript(rules, catalog, owner, std.json.Cursor.new(revised), hints)?
+    assert next.items[0].tool is .Some(tool) && tool.advice(1).is_none()
+    assert next.items[1].tool is .Some(other) && other.advice(2).is_some()
+    let future = transient_transcript(rules, catalog, owner, events, "{\"version\":8,\"other\":true}")?
+    assert future.items.len() == 2 && future.items[0].tool is .Some(old) && old.advice(1).is_none()
+    let bare = transient_transcript(rules, catalog, owner, events, "")?
+    assert bare.items.len() == 2 && bare.items[0].payload == t.items[0].payload
+    let foreign = transient_transcript(rules, catalog, "different", events, hints)?
+    assert foreign.items.is_empty()
+}
+
+test "advisory reads are bounded and omit payloads, and replies cannot escape their thread or current input" {
+    let source = provide { std.sys.Host } { read_case("client-transient-tool-presentations")? }
+    let templates = provide { std.sys.Host } { read_case("client-tool-presentation-catalog")? }
+    let rules = provide { std.sys.Host } { read_rules()? }
+    let row = std.json.Cursor.new(source)
+    let owner = protocol.required(row,"threadId")?
+    let events = row.field("events")?
+    let base = provide { std.sys.Host } { read_case("environment")? }
+    let descriptor = protocol.environment(base)?
+    descriptor.runtime_notices = true
+    let s = Connection.new()
+    s.tools = rules.tool_catalog(templates)?
+    s.contract = .Some(move rules)
+    s.phase = .Live
+    s.descriptor = .Some(move descriptor)
+    s.grant.access = "local"
+    s.scopes = 1
+    s.timeline = Timeline.new(owner, "")
+    s.timeline.batch(events)?
+    s.timeline.project_tools(s.tools)
+    let .Some(first) = s.take() else { assert false; return }
+    assert first.path == "/api/threads/$owner/item-presentations?notices=v1" && first.method == "POST"
+    let request = std.json.decode<protocol.AdviceRequest>(first.body)?
+    assert request.version == 2 && request.items.len() == 1 && request.items[0].id == "mcp"
+    assert !first.body.contains("payload") && !first.body.contains("Full result") && !first.body.contains("serverId")
+    let entries = row.field("itemPresentations")?.field("items")?
+    let .Some(a) = entries.next_elem()? else { assert false; return }
+    let command = protocol.field_json(a,"entry")?
+    let .Some(b) = entries.next_elem()? else { assert false; return }
+    let tool = protocol.field_json(b,"entry")?
+    assert s.accept(first,200,"{\"version\":2,\"items\":[$tool]}","")
+    assert s.timeline.items[1].tool is .Some(ok) && ok.advice(2).is_some()
+    let .Some(second) = s.take() else { assert false; return }
+    assert second.path == first.path && !second.body.contains("command") && !second.body.contains("App.tsx")
+    s.timeline.apply(protocol.RuntimeEvent { kind: "item.updated", thread: owner.clone(), item: "read",
+        payload: "{\"command\":\"different\"}" })?
+    s.timeline.project_tools(s.tools)
+    assert s.accept(second,200,"{\"version\":1,\"items\":[$command]}","")
+    assert s.timeline.items[0].tool is .Some(now) && now.advice(1).is_none()
+    let .Some(third) = s.take() else { assert false; return }
+    assert third.body != second.body
+    s.timeline = Timeline.new("different","")
+    assert s.accept(third,200,"{\"version\":1,\"items\":[$command]}","")
+    assert s.timeline.items.is_empty() && s.advice.is_none() && s.take().is_none()
+}
+
+test "a presentation request never grows beyond thirty two items and missing projections cannot suppress tool output" {
+    let rules = provide { std.sys.Host } { read_rules()? }
+    let raw = provide { std.sys.Host } { read_case("client-tool-presentation-catalog")? }
+    let catalog = rules.tool_catalog(raw)?
+    let t = Timeline.new("active","")
+    for i in 0..34u64 {
+        t.apply(protocol.RuntimeEvent {
+            kind:"item.started", item:"op-$i", category:"command_execution", thread:"active"
+            payload:"{\"command\":\"list $i\"}"
+        })?
+    }
+    t.project_tools(catalog)
+    let .Some(batch) = next_batch(mut t) else { assert false; return }
+    assert batch.version == 1 && batch.items.len() == 32
+    claimed(mut t,batch)
+    let .Some(next) = next_batch(mut t) else { assert false; return }
+    assert next.items.len() == 2
+    claimed(mut t,next)
+    assert next_batch(mut t).is_none()
+    t.apply(protocol.RuntimeEvent { kind: "content.delta", stream:"command_output", item:"op-0", thread:"active", delta:"first" })?
+    t.apply(protocol.RuntimeEvent { kind: "content.delta", stream:"command_output", item:"op-0", thread:"active", delta:"latest", replace:true })?
+    t.project_tools(catalog)
+    let _ = replace_display(mut t.items[0],catalog,true)
+    let .Some(shown) = t.items[0].tool else { assert false; return }
+    assert shown.display.sections.len() == 2 && shown.display.sections[1].part.text == "latest"
+    assert t.items[0].output("command_output") == "latest"
+}

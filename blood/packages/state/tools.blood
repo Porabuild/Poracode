@@ -1,0 +1,245 @@
+namespace state
+
+pub struct AdviceSlot {
+    pub version: u64
+    pub digest: str
+    pub requested: bool = false
+    pub value: Option<protocol.Advisory> = .None
+}
+
+pub struct ToolView {
+    pub category: protocol.Activity = .Tool
+    pub display: protocol.ToolDisplay = protocol.ToolDisplay {}
+    pub plan: Option<protocol.PlanBody> = .None
+    pub expanded: bool = false
+    pub revision: u64 = 0
+    pub slots: Vec<AdviceSlot> = []
+    pub patch: Option<Patch> = .None
+    pub shown: u64 = 256
+    pub selected: Option<u64> = .None
+}
+
+priv struct PresentationRead {
+    owner: str
+    batch: protocol.AdviceRequest
+}
+
+priv fn tool_candidate(kind: str) -> bool {
+    match kind {
+        "command_execution" | "file_change" | "tool_call" | "dynamic_tool_call" |
+        "mcp_tool_call" | "web_search" | "image_view" => true
+        _ => false
+    }
+}
+
+pub fn ToolView.advice(v: ToolView, version: u64) -> Option<view protocol.Advisory> from { v } {
+    for i in 0..v.slots.len() {
+        if v.slots[i].version == version && v.slots[i].value is .Some(entry) { return .Some(entry) }
+    }
+    .None
+}
+
+priv fn stream_document(item: Item) -> std.json.Value fails { std.json.Bad } {
+    let source = "{"
+    for stream in item.streams {
+        if source.len() > 1 { source.push(",") }
+        source.push(std.json.encode(stream.role))
+        source.push(":")
+        source.push(std.json.encode(stream.materialize()))
+    }
+    source.push("}")
+    std.json.Value.parse(source)?
+}
+
+/// Build display data on mutation, never while painting. The compact view
+/// reads a header only. Expanding resolves sections from full live streams.
+priv fn render_tool(item: Item, layout: str, open: bool) -> ToolView fails { std.json.Bad, protocol.Rejection } {
+    let payload = if item.payload.is_empty() { "null" } else { item.payload.clone() }
+    let raw = std.json.Cursor.new(payload)
+    let view_data = ToolView {
+        revision: item.revision, expanded: open, category: protocol.activity(item.kind, raw)
+    }
+    if view_data.category == .Plan { view_data.plan = protocol.plan_body(item.kind, raw)? }
+    if layout.is_empty() { return move view_data }
+    let doc = protocol.ToolDocument { payload: std.json.Value.parse(payload)? }
+    if open { doc.streams = stream_document(item)? }
+    view_data.display = if open { protocol.tool_display(layout, doc)? } else { protocol.tool_header(layout, doc)? }
+    if open {
+        for section in view_data.display.sections {
+            if section.part.language != "diff" { continue }
+            let parsed: Option<Patch> = try Patch.parse(view_data.display.title, false, section.part.text.clone())
+            view_data.patch = move parsed
+            break
+        }
+        if item.tool is .Some(old) && old.revision == item.revision {
+            view_data.shown = old.shown
+            view_data.selected = old.selected
+        }
+    }
+    for version in [1u64, 2, 3, 5, 4] {
+        if version == 4 && !open { continue }
+        let digest: Option<str> = try protocol.item_digest(layout, version, item.kind, item.status, doc)
+        let .Some(hash) = digest else { continue }
+        if hash.is_empty() { continue }
+        let found = if item.tool is .Some(old) {
+            for entry in old.slots {
+                if entry.version == version && entry.digest == hash { break Option.Some(entry.clone()) }
+            } else { Option<AdviceSlot>.None }
+        } else { Option<AdviceSlot>.None }
+        if found is .Some(kept) { view_data.slots.push(move kept) }
+        else { view_data.slots.push(AdviceSlot { version, digest: move hash }) }
+    }
+    move view_data
+}
+
+priv fn replace_display(mut item: Item, catalog: protocol.ToolCatalog, open: bool) -> bool {
+    let layout = catalog.layout(item.kind).to_owned()
+    let fresh: Option<ToolView> = try render_tool(item, layout, open)
+    item.tool = move fresh
+    if item.tool is .Some(view_data) {
+        return view_data.slots.any { slot => !slot.requested }
+    }
+    false
+}
+
+pub fn Timeline.project_tools(mut t: Timeline, catalog: protocol.ToolCatalog) {
+    if t.changed_items.is_empty() { return }
+    for id in t.changed_items {
+        let .Some(index) = t.index(id) else { continue }
+        let open = false
+        if t.items[index].tool is .Some(old) {
+            if old.revision == t.items[index].revision { continue }
+            open = old.expanded
+        }
+        if replace_display(mut t.items[index], catalog, open) { t.needs_advice = true }
+    }
+    t.changed_items.clear()
+}
+
+pub fn Connection.expand_tool(mut s: Connection, position: u64, revision: u64) {
+    if s.timeline.revision != revision || position >= s.timeline.items.len() { return }
+    let .Some(view_data) = s.timeline.items[position].tool else { return }
+    let open = !view_data.expanded
+    if replace_display(mut s.timeline.items[position], s.tools, open) { s.timeline.needs_advice = true }
+}
+
+pub fn Timeline.reveal(mut t: Timeline, index: u64, revision: u64, row: Option<u64>) {
+    if revision != t.revision || index >= t.items.len() { return }
+    let .Some(tool) = std.mem.replace(mut t.items[index].tool, .None) else { return }
+    if row.is_none() { tool.shown = std.num.min(tool.shown + 256,500000u64) }
+    else if tool.selected == row { tool.selected = .None }
+    else { tool.selected = row }
+    t.items[index].tool = .Some(move tool)
+}
+
+priv fn next_batch(mut t: Timeline) -> Option<protocol.AdviceRequest> {
+    let batch = protocol.AdviceRequest { version: 0 }
+    for i in 0..t.items.len() {
+        let item = t.items.len() - 1 - i
+        let .Some(view_data) = t.items[item].tool else { continue }
+        for slot in view_data.slots {
+            if slot.requested || (batch.version != 0 && slot.version != batch.version) { continue }
+            let id = t.items[item].id
+            if !protocol.bounded_length(id, 1, 512) { continue }
+            batch.version = slot.version
+            batch.items.push(protocol.ItemRead { id: id.clone(), digest: slot.digest.clone() })
+            if batch.items.len() >= 32 { return .Some(move batch) }
+            break
+        }
+    }
+    if batch.items.is_empty() { t.needs_advice = false; return .None }
+    .Some(move batch)
+}
+
+priv fn claimed(mut t: Timeline, batch: protocol.AdviceRequest) {
+    for entry in batch.items {
+        let .Some(position) = t.index(entry.id) else { continue }
+        let .Some(body) = std.mem.replace(mut t.items[position].tool, .None) else { continue }
+        for slot in mut body.slots {
+            if slot.version == batch.version && slot.digest == entry.digest { slot.requested = true }
+        }
+        t.items[position].tool = .Some(move body)
+    }
+}
+
+/// Advisory reads have lower priority than queued commands and never carry
+/// a payload, terminal output, script or arguments to the host.
+pub fn Connection.schedule_advice(mut s: Connection) {
+    if s.timeline.loading || s.advice.is_some() || !s.timeline.needs_advice { return }
+    if !s.permits("thread-item-presentations") || s.contract.is_none() ||
+        !(s.descriptor is .Some(host) && host.runtime_notices) {
+        s.timeline.needs_advice = false
+        return
+    }
+    let .Some(batch) = next_batch(mut s.timeline) else { return }
+    let path = "/api/threads/${protocol.encode_param(s.timeline.thread)}/item-presentations?notices=v1"
+    if (try s.enqueue("thread-item-presentations", Command { path: move path, body: std.json.encode(batch) })).is_err() {
+        s.timeline.needs_advice = false
+        return
+    }
+    claimed(mut s.timeline, batch)
+    s.advice = .Some(PresentationRead { owner: s.timeline.thread.clone(), batch: move batch })
+}
+
+pub fn Timeline.accept_tool(mut t: Timeline, move entry: protocol.Advisory) -> bool {
+    let .Some(index) = t.index(entry.id) else { return false }
+    let .Some(view_data) = std.mem.replace(mut t.items[index].tool, .None) else { return false }
+    let accepted = for slot in mut view_data.slots {
+        if slot.version == entry.version && slot.digest == entry.digest {
+            slot.requested = true
+            slot.value = .Some(move entry)
+            break true
+        }
+    } else { false }
+    t.items[index].tool = .Some(move view_data)
+    accepted
+}
+
+pub fn Connection.finish_advice(mut s: Connection, code: u64, data: str) {
+    let .Some(pending) = std.mem.replace(mut s.advice, .None) else { return }
+    if code != 200 || s.timeline.loading || s.timeline.thread != pending.owner { return }
+    let .Some(graph) = s.contract else { return }
+    let checked: Option<Vec<protocol.Advisory>> = try graph.read_advice(data, pending.batch)
+    let .Some(entries) = checked else { return }
+    for entry in entries { let _ = s.timeline.accept_tool(entry.clone()) }
+}
+
+/// Transient transcripts carry advisory entries in the operation result.
+/// The same response decoder and input check apply to these short-lived rows.
+pub fn transient_transcript(schema: protocol.Schema, catalog: protocol.ToolCatalog, owner: str,
+    events: std.json.Cursor, hints: str) -> Timeline fails { std.json.Bad, protocol.Rejection } {
+    let source = events
+    let t = Timeline.new(owner, "")
+    while source.next_elem()? is .Some(row) {
+        if row.str_or("threadId","")? != owner { continue }
+        t.apply(protocol.runtime(row)?)?
+    }
+    t.project_tools(catalog)
+    t.needs_advice = false
+    if !hints.is_empty() && hints.len() <= 2097152 { let _ = try_snapshot(mut t, schema, hints) ?? false }
+    move t
+}
+
+priv fn try_snapshot(mut t: Timeline, schema: protocol.Schema, hints: str) -> bool fails { std.json.Bad } {
+    let data = std.json.Cursor.new(hints)
+    if data.field("version")?.as_u64()? != 1 { return false }
+    let entries = data.field("items")?
+    let count = 0u64
+    while entries.next_elem()? is .Some(hint) {
+        count += 1
+        if count > 4096 { break }
+        let version = hint.field("version")?.as_u64()?
+        let row = hint.field("entry")?
+        let id = row.field("itemId")?.as_str()?
+        let .Some(i) = t.index(id) else { continue }
+        let .Some(tool) = t.items[i].tool else { continue }
+        let .Some(k) = tool.slots.find_index { item => item.version == version } else { continue }
+        let query = protocol.AdviceRequest { version, items: [
+            protocol.ItemRead { id: move id, digest: tool.slots[k].digest.clone() }
+        ] }
+        let body = "{\"version\":$version,\"items\":[${protocol.field_json(hint, "entry")?}]}"
+        let parsed: Option<Vec<protocol.Advisory>> = try schema.read_advice(body, query)
+        if parsed is .Some(matches) && matches.len() == 1 { let _ = t.accept_tool(matches[0].clone()) }
+    }
+    true
+}
