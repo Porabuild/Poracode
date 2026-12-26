@@ -157,7 +157,7 @@ pub fn Connection.send_prompt(mut s: Connection, prompt: str) -> bool {
     let config = ""
     for row in s.workspace.threads {
         if row.id == id {
-            config = protocol.field_json(std.json.Cursor.new(row.raw), "config") ?? ""
+            config = row.config.clone()
             break
         }
     }

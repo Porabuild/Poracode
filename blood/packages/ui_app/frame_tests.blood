@@ -1,0 +1,51 @@
+namespace ui_app
+
+@budget(max_heap_allocs: 0)
+priv fn redraw_list(mut h: hero.scene.Harness<Model, Msg>) { h.redraw() }
+
+@budget(max_heap_allocs: 0)
+priv fn redraw_sidebar(mut h: hero.scene.Harness<Model, Msg>) { h.redraw() }
+
+@budget(max_heap_allocs: 0)
+priv fn redraw_timeline(mut h: hero.scene.Harness<Model, Msg>) { h.redraw() }
+
+test "draft, sidebar and open model picker remain allocation free on repeated invalidation" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    h.redraw()
+    assert h.find("workspace/sidebar").is_some()
+    let before = std.perf.heap_allocs()
+    redraw_sidebar(mut h)
+    assert std.perf.heap_allocs() == before
+    h.model.track_controls(h.scene)
+    assert h.click("workspace/body/stage/compose/card/tools/model/action")
+    h.redraw()
+    let _ = h.settle(120)
+    h.redraw()
+    h.redraw()
+    assert h.find("picker/place/panel/choices").is_some()
+    assert h.model.composer.menu == .Models
+    let picker = std.perf.heap_allocs()
+    redraw_list(mut h)
+    assert std.perf.heap_allocs() == picker
+}
+
+test "timeline projects rich conversation rows and preserves a zero allocation warm redraw" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.conversation(0)
+    let _ = model.connection.take()
+    let .Some(read) = model.connection.take() else { assert false; return }
+    let base = provide { std.sys.Host } { std.sys.Fs.read_text("../protocol/remote/v3/fixtures/thread-history.json")? }
+    let rows = provide { std.sys.Host } { std.sys.Fs.read_text("../protocol/remote/v3/fixtures/rich-persisted-transcript.json")? }
+    assert model.connection.accept(read, 200, state.merge(base, rows)?, "")
+    model.reconcile()
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.redraw()
+    h.redraw()
+    assert h.find("workspace/body/timeline").is_some()
+    assert h.model.connection.timeline.items.len() == 11
+    let before = std.perf.heap_allocs()
+    redraw_timeline(mut h)
+    assert std.perf.heap_allocs() == before
+}

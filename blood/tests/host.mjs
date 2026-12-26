@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { accessSync, constants } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -68,6 +68,27 @@ export async function standalone(exercise, options = {}) {
   let child;
   let closed;
   try {
+    if (options.seedAgent) {
+      env.PORACODE_IS_DEV = "1";
+      env.PORACODE_DEV_AGENT_STATUS_SEED = join(dir, "agents.json");
+      const fixture = JSON.parse(
+        await readFile(join(repo, "protocol/remote/v3/fixtures/thread-history.json"), "utf8"),
+      );
+      await writeFile(
+        env.PORACODE_DEV_AGENT_STATUS_SEED,
+        JSON.stringify({
+          version: 99,
+          wsl: [],
+          windows: [
+            {
+              kind: fixture.thread.agentKind,
+              installed: true,
+              version: "1.0.0",
+            },
+          ],
+        }),
+      );
+    }
     const args = [
       "--serve",
       "--root",

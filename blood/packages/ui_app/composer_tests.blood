@@ -1,0 +1,108 @@
+namespace ui_app
+
+priv fn ready_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = new(surface, true)
+    m.connection.nonce = "per-device"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+        m.connection.answer(req.epoch, req.serial, 200, data, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents) = m.connection.take() else { fail .Invalid }
+    let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/client-model-visibility.json")?
+    let rows = protocol.field_json(std.json.Cursor.new(data), "agents")?
+    m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":$rows,\"wsl\":[]}", "")?
+    let .Some(settings) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(settings.epoch, settings.serial, 200, "{\"settings\":{}}", "")?
+    m.reconcile()
+    move m
+}
+
+test "composer supports IME commits, Shift Enter, launch once and restoration after a refusal" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    let path = "workspace/body/stage/compose"
+    let edit = "$path/card/entry/#1/prompt"
+    let submit = "$path/card/tools/send/action"
+    assert h.find(edit).is_some()
+    let .Some(box) = h.find("$path/card") else { assert false; return }
+    assert box.w == 720.0 && box.x == 535.0 && box.h >= 95.0 && box.h <= 99.0
+    assert h.speak(submit).contains("Launch thread")
+    assert h.click(submit) && !h.model.connection.sending
+    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Commit { text: "東京" })
+    h.redraw()
+    h.input(.Key { key: .Enter, mods: ui.Mods { shift: true } })
+    h.redraw()
+    h.input(.Commit { text: "second 🐦" })
+    h.redraw()
+    let text = "東京\nsecond 🐦"
+    assert h.model.composer.current.doc.value() == text
+    h.input(.Key { key: .Enter, mods: ui.Mods {} })
+    h.redraw()
+    assert h.model.connection.sending
+    assert h.model.connection.pending_prompt == text
+    assert h.model.composer.current.doc.value() == text
+    let _ = h.click(submit)
+    let .Some(interest) = h.model.connection.take() else { assert false; return }
+    assert interest.method == "SEND"
+    let .Some(post) = h.model.connection.take() else { assert false; return }
+    let payload = std.json.Cursor.new(post.body)
+    assert payload.field("presentationMode")?.as_str()? == "gui"
+    assert payload.field("config")?.field("model")?.as_str()? == "Vendor/Shared-Pro"
+    assert payload.field("prompt")?.as_str()? == text
+    assert h.model.connection.accept(post, 403, "{}", "")
+    h.model.reconcile()
+    assert h.model.connection.take().is_none() && h.model.composer.current.doc.value() == text
+    assert h.model.composer.current.invalid && h.model.can_submit()
+    h.redraw()
+    assert h.click(submit)
+    let _ = h.model.connection.take()
+    let .Some(retry) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(retry, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    assert h.model.page == .Conversation && h.model.composer.current.doc.value().is_empty()
+    let .Some(history) = h.model.connection.take() else { assert false; return }
+    assert history.operation == "thread-history"
+}
+
+test "compact draft, modal dismissal and thread navigation keep unsent drafts and stale IME updates isolated" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.redraw()
+    assert h.click("workspace/body/dock/compose/new/action")
+    h.redraw()
+    let key = "workspace/body/stage/sheet/compose/card"
+    let .Some(card) = h.find(key) else { assert false; return }
+    assert card.x > 0.0 && card.w + card.x < 390.0
+    h.input(.Focus(hero.scene.id("$key/entry/#1/prompt")))
+    h.input(.Commit { text: "first" })
+    h.redraw()
+    assert h.click("$key/tools/model/action")
+    h.redraw()
+    assert h.model.composer.menu == .Models && !h.model.can_submit()
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert h.model.composer.menu == .Closed
+    h.model.conversation(0)
+    h.redraw()
+    assert h.model.page == .Conversation && h.model.composer.current.doc.value().is_empty()
+    h.input(.Focus(hero.scene.id("workspace/body/stage/compose/card/entry/#2/prompt")))
+    h.input(.Commit { text: "second" })
+    h.redraw()
+    assert h.model.composer.current.doc.value() == "second"
+    h.model.draft("project-fixture-001")
+    h.redraw()
+    assert h.model.composer.current.doc.value() == "first"
+    assert h.model.composer.generation == 3
+    h.model.connection.disconnect()
+    h.model.reconcile()
+    assert h.model.composer.drafts.is_empty() && h.model.composer.current.doc.value().is_empty()
+}

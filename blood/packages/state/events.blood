@@ -78,6 +78,9 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
                 if thread.id == id {
                     thread.status = status.clone()
                     thread.attention = attention.clone()
+                    if event.opt_field("errorMessage")? is .Some(text) { thread.error = text.as_str()? }
+                    else if status != "error" { thread.error = "" }
+                    if event.opt_field("config")?.is_some() { thread.config = protocol.field_json(event, "config")? }
                     break
                 }
             }
@@ -85,6 +88,7 @@ pub fn Connection.apply(mut s: Connection, event: std.json.Cursor, seq: u64) -> 
         "remote-projects-changed" => {
             if event.str_or("mode", "")? == "signal" { return s.refresh_projects(seq)? }
             s.workspace.projects = project_list(event.field("projects")?)?
+            s.workspace.index_threads()
             s.project_seq = seq
         }
         "remote-threads-changed" => {

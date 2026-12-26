@@ -113,10 +113,12 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             let .Ok(reply) = out.try_recv() else { break }
             if reply.epoch == 0 { return 1 }
             let _ = model.connection.receive(reply.epoch, reply.serial, reply.socket, reply.status, reply.data, reply.pin)
+            model.reconcile()
             scene.invalidate()
         }
         let frame = scene.step_host(model, mut sh)
         model.fit_terminal(scene)
+        model.track_controls(scene)
         while inbox.len() < 24 && model.connection.take() is .Some(req) {
             if inbox.try_send(move req).is_err() { return 1 }
             watch.signal()

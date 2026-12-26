@@ -1,0 +1,122 @@
+namespace ui_app
+
+priv fn block(s: Model, mut v: ui.View<Msg>, item: state.Item, max_width: f32) {
+    let t = s.theme
+    let mine = item.kind == "user_message"
+    let thought = item.kind == "reasoning"
+    let spoken = mine || item.kind == "assistant_message"
+    let inset: f32 = if spoken { 0.0 } else { 6.0 }
+    let left: f32 = if item.parent.is_empty() { inset } else { inset + 22.0 }
+    let paint = if mine || !spoken {
+        v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 })
+    } else { v.style(ui.Style {}) }
+    let width: ui.Sizing = .Fill
+    let pad = ui.Insets.xy(13.0, if mine || !spoken { 8.0 } else { 6.0 })
+    v.row("line", ui.Box {
+        pad: ui.Insets { left, top: 2.0, bottom: 2.0 }
+        justify: .Start
+    }) { mut v =>
+        v.col("message", ui.Box {
+            w: width, max_w: max_width - left
+            gap: 6.0, pad, style: paint
+        }) { mut v =>
+            if !spoken {
+                let name = item_name(s, item)
+                v.row("summary", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    hero.hero_icon(mut v, "kind", if thought { .Sparkles } else { .Terminal }, 14.0, t.muted, "")
+                    hero.text(mut v, "name", name, t, hero.Text { face: ui.FACE_SEMIBOLD, muted: true, width: .Fill, size: 12.0 })
+                }
+            }
+            if !item.body().is_empty() {
+                hero.text(mut v, "text", item.body(), t, hero.Text {
+                    size: if spoken { 14.0 } else { 13.0 }, width, line_height: 22.0, muted: thought
+                    face: if item.kind == "command_execution" { ui.FACE_MONO } else { ui.FACE_REGULAR }
+                })
+            }
+            for i in 0..item.blocks.len() {
+                let part = item.blocks[i]
+                if part.kind == "text" { continue }
+                v.row_at("part", i, ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                    hero.hero_icon(mut v, "icon", .Paperclip, 14.0, t.muted, "")
+                    hero.text(mut v, "name", if part.text.is_empty() { part.kind } else { part.text }, t,
+                        hero.Text { size: 12.0, width: .Fill, muted: true })
+                }
+            }
+        }
+    }
+    if !item.worked_label.is_empty() {
+        let small = compact(s.surface, v.width())
+        let height: f32 = if small { 92.0 } else { 72.0 }
+        v.col("time", ui.Box {
+            h: .Fixed(height), pad: ui.Insets { left: 13.0, top: height - 31.0 }
+        }) { mut v =>
+            hero.text(mut v, "duration", item.worked_label, t, hero.Text { muted: true, size: 11.0 })
+        }
+    }
+}
+
+pub fn timeline(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let data = s.connection.timeline
+    let t = s.theme
+    v.scroll("timeline", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: 6.0, bottom: 16.0 } }) { mut v =>
+        v.col("transcript", ui.Box { w: .Fixed(width), gap: 1.0 }) { mut v =>
+            if data.loading && data.items.is_empty() {
+                hero.text(mut v, "loading", s.catalog.text("Loading…"), t, hero.Text { muted: true })
+            }
+            for i in 0..data.items.len() {
+                v.col_at("item", i, ui.Box {}) { mut v => block(s, mut v, data.items[i], width) }
+            }
+            if s.connection.sending && s.connection.sending_to == data.thread {
+                hero.text(mut v, "pending", s.connection.pending_prompt, t,
+                    hero.Text { muted: true, width: .Fill, align: .Right, size: 14.0 })
+            }
+            if !data.last_error.is_empty() {
+                let history = data.last_error == "history"
+                hero.field_error(mut v, "error", failure_label(s), t)
+                if history { hero.button(mut v, "retry", s.catalog.text("Retry"), t, hero.Button { variant: .Tertiary }, .Retry) }
+            }
+            if !data.warning.is_empty() { hero.text(mut v, "warning", data.warning, t, hero.Text { color: .Some(t.warning), width: .Fill }) }
+            if data.pending_steer is .Some(entry) {
+                hero.text(mut v, "steer", entry.prompt, t, hero.Text { width: .Fill, muted: true })
+            }
+            if data.followups is .Some(queue) {
+                for i in 0..queue.items.len() {
+                    v.row_at("queued", i, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        hero.hero_icon(mut v, "icon", .Clock, 14.0, t.muted, "")
+                        hero.text(mut v, "prompt", queue.items[i].prompt, t, hero.Text { width: .Fill, muted: true })
+                    }
+                }
+            }
+            for i in 0..data.requests.len() {
+                v.row_at("request", i, ui.Box {}) { mut v =>
+                    hero.text(mut v, "summary", data.requests[i].message, t, hero.Text { width: .Fill, face: ui.FACE_SEMIBOLD })
+                }
+            }
+        }
+    }
+}
+
+pub fn chat_stage(s: Model, mut v: ui.View<Msg>, sidebar: f32, draft: bool) {
+    let small = compact(s.surface, v.width())
+    let gutter: f32 = if small { 22.0 } else if v.width() < 660.0 { 24.0 } else if draft { 48.0 } else { 116.0 }
+    let available = v.width() - sidebar - gutter
+    let width = std.f32.max(1.0, std.f32.min(if draft { 720.0 } else { 920.0 }, available))
+    if !draft { timeline(s, mut v, width) }
+    v.col("stage", ui.Box {
+        h: if draft { .Fill } else { .Hug }, align: .Center, justify: .Center
+        pad: ui.Insets { bottom: if draft { 28.0 } else { 8.0 } }
+    }) { mut v =>
+        composer(s, mut v, width, draft)
+    }
+}
+
+priv fn item_name(s: Model, item: state.Item) -> view str from { s, item } {
+    if item.kind == "reasoning" { return s.catalog.text("Reasoning") }
+    if item.caption.is_empty() { return item.kind }
+    item.caption
+}
+
+priv fn failure_label(s: Model) -> view str from { s } {
+    if s.connection.timeline.last_error == "history" { return s.catalog.text("Could not open this thread. Try again.") }
+    s.connection.timeline.last_error
+}

@@ -26,6 +26,8 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     s.surface.shell.core.theme = hero.kit(s.model.theme)
     let h = s.surface.step(mut s.model, now_ns, kind, mods, a, b)
     s.model.fit_terminal(s.surface.win)
+    s.model.track_controls(s.surface.win)
+    project_controls(mut s, mut h)
     ui.web.write_header(h, mut header)
 }
 
@@ -33,6 +35,10 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
 pub fn edit_surface(handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    if s.surface.win.field_route(ui.Id { bits: id }) is .Some(field) && field.kind is .MultiLine {
+        if field.text_rev != basis { return false }
+        return multiline(mut s, id, basis, command, anchor, caret, time_ns, data)
+    }
     s.surface.edit(mut s.model, id, time_ns, basis, command, anchor, caret, data)
 }
 

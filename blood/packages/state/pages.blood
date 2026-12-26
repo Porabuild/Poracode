@@ -107,6 +107,7 @@ pub fn Connection.accept_threads(mut s: Connection, data: str) fails { protocol.
     if s.thread_pages.next.is_empty() {
         let pages = std.mem.replace(mut s.thread_pages, Pages {})
         s.workspace.threads = std.mem.replace(mut pages.threads, [])
+        s.workspace.index_threads()
         s.workspace.runtime_summaries = std.mem.replace(mut pages.runtime, "")
         s.workspace.git_summaries = std.mem.replace(mut pages.git, "")
         s.revision += 1
@@ -130,6 +131,7 @@ pub fn Connection.accept_projects(mut s: Connection, data: str) fails { protocol
     s.project_pages.projects.append_move(move rows)
     if s.project_pages.next.is_empty() {
         s.workspace.projects = std.mem.replace(mut s.project_pages.projects, [])
+        s.workspace.index_threads()
         s.project_pages = Pages {}
         s.revision += 1
     }

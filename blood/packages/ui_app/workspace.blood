@@ -42,43 +42,6 @@ priv fn project_dialog(s: Model, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn rail(s: Model, mut v: ui.View<Msg>) {
-    let t = s.theme
-    let data = s.connection.workspace
-    let entry = hero.Button { variant: .Ghost, radius: .Lg, full_width: true, size: .Sm }
-    v.col("sidebar", ui.Box {
-        w: .Fixed(256.0), h: .Fill, gap: 10.0, pad: ui.Insets.all(12.0)
-        style: v.style(ui.Style { bg: .Some(hero.ink(t.background_secondary())) })
-    }) { mut v =>
-        v.row("actions", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-            icon_button(mut v, "toggle", s.catalog.text("Toggle sidebar"), .PanelLeft, t, .Sidebar)
-            v.spacer("space", .Fill, .Hug)
-            icon_button(mut v, "home", s.catalog.text("Home"), .House, t, .Home)
-            icon_button(mut v, "add", s.catalog.text("Add Project"), .FolderPlus, t, .AddProject)
-            icon_button(mut v, "new", s.catalog.text("New thread"), .SquarePen, t, .NewThread)
-        }
-        v.scroll("projects", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
-            for i in 0..data.projects.len() {
-                let p = data.projects[i]
-                v.col_at("project", i, ui.Box { gap: 2.0 }) { mut v =>
-                    hero.button(mut v, "name", p.name, t, hero.Button { icon: .Some(.Folder), ..entry }, .Project(i))
-                    for j in 0..data.threads.len() {
-                        let thread = data.threads[j]
-                        if thread.project != p.id { continue }
-                        v.row_at("thread", j, ui.Box { pad: ui.Insets { left: 12.0 } }) { mut v =>
-                            hero.button(mut v, "open", thread.title, t, entry, .Thread(j))
-                        }
-                    }
-                }
-            }
-        }
-        v.row("foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            icon_button(mut v, "settings", s.catalog.text("Settings"), .Settings, t, .Settings)
-            hero.text(mut v, "server", s.connection.label, t, hero.Text { muted: true, width: .Fill, size: 12.0 })
-        }
-    }
-}
-
 priv fn home(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
     let small = compact(s.surface, v.width())
@@ -114,12 +77,18 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
          (s.connection.workspace.projects.len() == 1 && s.connection.workspace.projects[0].id == "__lightcode_home__")) {
         welcome(s, mut v)
     } else {
+        let draft = !s.terminal_open && (s.page == .Draft || (s.page == .Start && !small))
+        let sidebar = if !small { sidebar_width(v.width(), s.sidebar) } else { 0.0 }
+        let mobile = small && !s.terminal_open && (s.page == .Draft || s.page == .Home || s.page == .Start)
+        let bg = if small { hero.core.rgba32(if t.is_dark() { 0x000000FF } else { 0xFFFFFFFF }) } else { t.background }
         v.key(.Char(96), ui.Mods { ctrl: true }, .ToggleTerminal)
-        v.row("workspace", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
-            if !small && s.sidebar { rail(s, mut v) }
+        v.row("workspace", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(bg)) }) }) { mut v =>
+            if !small { rail(s, mut v) }
             v.col("body", ui.Box { h: .Fill }) { mut v =>
+                if mobile { mobile_home(s, mut v); return }
+                if !draft {
                 v.row("top", ui.Box { h: .Fixed(54.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
-                    if !s.sidebar || small { icon_button(mut v, "menu", s.catalog.text("Toggle sidebar"), .PanelLeft, t, if small { .Home } else { .Sidebar }) }
+                    if small { icon_button(mut v, "menu", s.catalog.text("Home"), .ChevronLeft, t, .Home) }
                     hero.text(mut v, "title", heading(s), t, hero.Text { size: 14.0, width: .Fill, face: ui.FACE_SEMIBOLD })
                     if s.connection.permits("terminal-start") && !s.connection.workspace.projects.is_empty() {
                         icon_button(mut v, "terminal", s.catalog.text("Open terminal"), .Terminal, t, .ToggleTerminal)
@@ -127,14 +96,20 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
                     icon_button(mut v, "new", s.catalog.text("New thread"), .SquarePen, t, .NewThread)
                     if small { icon_button(mut v, "settings", s.catalog.text("Settings"), .Settings, t, .Settings) }
                 }
+                }
                 let visible = if s.terminal_open {
                     for pane in s.connection.terminals {
                         if pane.id == s.connection.active_terminal { terminal(s, mut v, pane); break true }
                     } else { false }
                 } else { false }
-                if !visible { home(s, mut v) }
+                if !visible {
+                    if draft || s.page == .Conversation { chat_stage(s, mut v, sidebar, draft) }
+                    else { home(s, mut v) }
+                }
             }
         }
     }
     if s.add_project { project_dialog(s, mut v) }
+    else if s.navigation.menu != .Closed || s.navigation.expanded_overlay { navigation_menu(s, mut v) }
+    else { choose_menu(s, mut v) }
 }

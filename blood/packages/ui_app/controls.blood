@@ -1,0 +1,75 @@
+namespace ui_app
+
+pub fn palette(dark: bool) -> hero.theme.Theme {
+    let t = if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() }
+    t.background = hero.core.rgba32(if dark { 0x0B0B12FF } else { 0xFAFAFBFF })
+    t.overlay = hero.core.rgba32(if dark { 0x131317FF } else { 0xFFFFFFFF })
+    t.overlay_hairline = t.overlay
+    t.surface = hero.core.rgba32(if dark { 0x1B1B21FF } else { 0xFFFFFFFF })
+    t.foreground = hero.core.rgba32(if dark { 0xFAFAFAFF } else { 0x18181BFF })
+    t.muted = hero.core.oklch(if dark { 0.70 } else { 0.48 }, 0.01, 255.0)
+    t.accent = hero.core.rgba32(if dark { 0x8B7BFFFF } else { 0x6759E9FF })
+    t.default = hero.core.rgba32(if dark { 0x25252CFF } else { 0xEEEEF0FF })
+    t.border = hero.core.rgba32(if dark { 0x3D3D41FF } else { 0xE2E2E5FF })
+    t.field_foreground = t.foreground
+    t.field_placeholder = t.muted
+    t.surface_foreground = t.foreground
+    t.font_xs = 12.0
+    t.font_sm = 14.0
+    t.radius = 6.0
+    t
+}
+
+@derive(Copy)
+pub struct ActionStyle {
+    pub icon: Option<hero.theme.IconName> = .None
+    pub trailing: Option<hero.theme.IconName> = .None
+    pub width: f32 = 0.0
+    pub height: f32 = 32.0
+    pub size: f32 = 12.0
+    pub glyph: f32 = 15.0
+    pub inset: f32 = 8.0
+    pub face: u8 = ui.FACE_MEDIUM
+    pub muted: bool = false
+    pub active: bool = false
+    pub disabled: bool = false
+    pub label: bool = true
+    pub center: bool = false
+}
+
+/// A single accessible hit target with a leading icon, start-aligned text
+/// and optional trailing affordance, shared by menus and navigation rows.
+pub fn action(mut v: ui.View<Msg>, key: str, name: str, value: str, t: hero.theme.Theme, spec: ActionStyle, move message: Msg) {
+    let width: ui.Sizing = if spec.width > 0.0 { .Fixed(spec.width) } else { .Fill }
+    let ink = if spec.muted || spec.disabled { t.muted } else { t.foreground }
+    let surface = if spec.active { hero.ink(t.default) } else { ui.Color.clear() }
+    let style = ui.Style {
+        color: .Some(ui.Color.clear()), bg: .Some(surface), pad: ui.Insets.zero(), radius: 6.0
+        hover_bg: .Some(if spec.disabled { surface } else { hero.ink(t.default) })
+        pressed_bg: .Some(if spec.disabled { surface } else { hero.ink(t.surface_secondary) })
+    }
+    v.stack(key, ui.Box { w: width, h: .Fixed(spec.height) }) { mut v =>
+        v.button_box("action", name, .Fill, .Fill, v.style(style), move message)
+        v.describe(if spec.disabled { ui.DISABLED } else { 0u8 }, if name == value { "" } else { value })
+        let inner = ui.Style { clip_children: true, opacity: if spec.disabled { 0.58 } else { 1.0 } }
+        v.row("content", ui.Box {
+            h: .Fill, gap: 6.0, pad: ui.Insets.xy(spec.inset, 0.0), align: .Center
+            justify: if spec.center { .Center } else { .Start }, style: v.style(inner)
+        }) { mut v =>
+            v.decorative()
+            if spec.icon is .Some(icon) { hero.hero_icon(mut v, "icon", icon, spec.glyph, ink, "") }
+            if spec.label {
+                hero.text(mut v, "value", value, t, hero.Text {
+                    size: spec.size, face: spec.face, color: .Some(ink), width: if spec.center { .Hug } else { .Fill }
+                })
+            }
+            if spec.trailing is .Some(mark) { hero.hero_icon(mut v, "end", mark, 12.0, t.muted, "") }
+        }
+    }
+}
+
+pub fn compact_action(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName, t: hero.theme.Theme, side: f32, move msg: Msg) {
+    action(mut v, key, name, "", t, ActionStyle {
+        icon: .Some(icon), muted: true, width: side, height: side, inset: 0.0, label: false, center: true
+    }, move msg)
+}

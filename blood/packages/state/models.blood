@@ -5,6 +5,7 @@ namespace state
 pub struct ModelOption {
     pub id: str
     pub label: str
+    pub search: str
     pub context: str = ""
     pub vendor: str = ""
     pub ids: Vec<str> = []
@@ -40,7 +41,7 @@ priv fn mapped(row: std.json.Cursor, name: str, id: str) -> str fails { std.json
     ""
 }
 
-priv fn resolve_choices(row: std.json.Cursor) -> Vec<ModelOption> fails { std.json.Bad, protocol.Rejection } {
+priv fn resolve_choices(row: std.json.Cursor, kind: str) -> Vec<ModelOption> fails { std.json.Bad, protocol.Rejection } {
     let choices: Vec<ModelOption> = []
     let .Some(models) = row.opt_field("models")? else { return move choices }
     let defaults = strings(row, "efforts")?
@@ -100,6 +101,7 @@ priv fn resolve_choices(row: std.json.Cursor) -> Vec<ModelOption> fails { std.js
             preferred = if efforts.contains(fallback) { fallback.clone() } else { "" }
         }
         choices.push(ModelOption {
+            search: std.text.lower("$kind $label $id $context")
             label: move label, context: move context, vendor: move vendor, ids: move ids
             family: families.contains(id), efforts: move efforts, preferred: move preferred
             fast: fast.contains(id), thinking: thinking.contains(id), workflow: workflow.contains(id), id: move id
@@ -115,7 +117,7 @@ priv fn surface_for(source: std.json.Cursor, caps: std.json.Cursor, kind: str, m
         key: move key, runtime: variant.clone(), presentation: mode.clone()
         auth: source.str_or("authState", "unknown")?, installed: source.bool_or("installed", false)?
         label: caps.str_or("runtimeLabel", "")?, modes: strings(caps, "modes")?
-        hidden: strings(caps, "defaultHiddenModels")?, choices: resolve_choices(caps)?
+        hidden: strings(caps, "defaultHiddenModels")?, choices: resolve_choices(caps, kind)?
         input: caps.str_or("liveInputMode", "")?, raw: std.text.from_utf8_slice(caps.raw()?) ?? ""
     }
 }

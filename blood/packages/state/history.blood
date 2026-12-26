@@ -25,10 +25,15 @@ pub fn Timeline.restore(mut t: Timeline, row: std.json.Cursor) fails { std.json.
     let completed = row.field("completedTurns")?
     while completed.next_elem()? is .Some(turn) {
         if t.turns.len() >= 100000 { fail .Limit }
-        t.turns.push(Turn {
+        let record = Turn {
             start: protocol.required(turn, "startedAt")?, end: protocol.required(turn, "endedAt")?
             anchor: turn.str_or("anchorItemId", "")?, raw: std.text.from_utf8_slice(turn.raw()?) ?? ""
-        })
+        }
+        if t.index(record.anchor) is .Some(i) {
+            let time = elapsed_seconds(record.start, record.end)
+            if time > 0 { t.items[i].elapsed = elapsed(time) }
+        }
+        t.turns.push(move record)
     }
 }
 
@@ -38,6 +43,7 @@ pub fn history(text: str, seed: str) -> Timeline fails { std.json.Bad, protocol.
     let t = Timeline.new(row.id, seed)
     t.seq = root.field("snapshotSeq")?.as_u64()?
     t.cut = t.seq
+    t.last_error = row.error.clone()
     t.tasks = protocol.field_json(root, "backgroundTasks")?
     t.history_cursor = protocol.field_json(root, "runtimeNextCursor")?
     t.context = protocol.field_json(root, "contextUsage")?

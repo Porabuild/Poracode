@@ -38,7 +38,7 @@ pub fn Connection.resolve(s: Connection, selection: Selection) -> Option<Slot> {
         let agent = s.providers[slot.provider]
         let surface = agent.surfaces[slot.surface]
         if !selection.provider.is_empty() && (selection.provider != agent.kind ||
-                selection.environment != agent.environment || selection.runtime != surface.runtime) { continue }
+                (!selection.environment.is_empty() && selection.environment != agent.environment) || selection.runtime != surface.runtime) { continue }
         if !selection.model.is_empty() && !surface.choices[slot.choice].ids.contains(selection.model) { continue }
         if selection.presentation == surface.presentation { return .Some(slot) }
         if candidate.is_none() && selection.provider.is_empty() { candidate = .Some(slot) }

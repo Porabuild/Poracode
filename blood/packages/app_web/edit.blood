@@ -1,0 +1,75 @@
+/// ui.web 0.0.23 projects only single-line fields. Publish the composer as
+/// one DOM edit owner, using the reserved bits of its committed a11y node.
+/// Follow the BloodHeroUI 0.1.2 gallery's ABI conventions for multiline and
+/// passive labels. Decorative nodes never enter the accessibility tree.
+namespace app_web
+
+priv fn mount_field(mut s: State, mut frame: ui.web.FrameHeader) {
+    for entry in s.surface.win.slab.v.fields {
+        if !(entry.kind is .MultiLine) { continue }
+        let .Some(semantic) = s.surface.win.a11y.node(entry.id) else { continue }
+        for target in s.surface.mirror.hits {
+            if target.id != entry.id || !(target.kind is .Button) { continue }
+            let control = semantic.to_abi(semantic.label_at, semantic.value_at)
+            control.reserved = 1u16
+            control.x = target.at.x
+            control.y = target.at.y
+            control.w = target.at.w
+            control.h = target.at.h
+            if target.overlay { control.flags = control.flags | 128u8 }
+            s.surface.controls.push(control)
+            if frame.focus == entry.id.bits {
+                frame.focus_rev = entry.text_rev
+                frame.selection_caret = entry.selection.caret.to_u32()
+                frame.selection_anchor = entry.selection.anchor.to_u32()
+            }
+            // Paint text once, including while the browser is composing.
+            let decl = s.surface.win.slab.v.decl
+            let start = decl.text_at[entry.node.to_u64()]
+            let end = start + decl.text_len[entry.node.to_u64()]
+            s.surface.runs.retain { draw => draw.byte_off < start || draw.byte_off >= end }
+            break
+        }
+    }
+    frame.runs = s.surface.runs.len().to_u32()
+}
+
+pub fn project_controls(mut s: State, mut frame: ui.web.FrameHeader) {
+    mount_field(mut s, mut frame)
+    let tree = s.surface.win.slab.v.decl
+    let visible = s.surface.win.slab.shown
+    let n = std.num.min(tree.len(), std.num.min(visible.id.len(), visible.exiting_from.to_u64()))
+    let overlay = 0u64
+    for i in 0..n {
+        if tree.is_overlay(i) { overlay = std.num.max(overlay, tree.end[i].to_u64()) }
+        if tree.id[i] != visible.id[i] || i >= visible.alpha.len() || visible.alpha[i] <= 0.0 { continue }
+        let .Some(item) = s.surface.win.a11y.node(tree.id[i]) else { continue }
+        if !(item.role is .Label | .Heading) || item.label_len + item.value_len == 0 { continue }
+        if item.bounds.w <= 0.0 || item.bounds.h <= 0.0 { continue }
+        let label = item.to_abi(item.label_at, item.value_at)
+        label.reserved = 2u16
+        if i < overlay { label.flags = label.flags | 128u8 }
+        s.surface.controls.push(label)
+    }
+    frame.controls = s.surface.controls.len().to_u32()
+}
+
+pub fn multiline(mut s: State, id: u64, basis: u64, command: u32,
+    a: u32, b: u32, time: u64, input: [u8]) -> bool {
+    if !s.model.can_edit() || s.surface.win.focused().bits != id || input.len() > ui.web.MAX_EDIT_BYTES { return false }
+    let live = s.surface.controls.any { c => c.id == id && c.reserved == 1u16 && (c.flags & ui.DISABLED) == 0 }
+    if !live { return false }
+    let operation: ui.FieldOperation = match command {
+        0 => .Select, 1 => .Type, 2 => .Paste, 3 => .Backspace, 4 => .ForwardDelete
+        5 => .Cut, 6 => .Undo, 7 => .Redo, 8 => .Commit, _ => return false
+    }
+    let value = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => return false }
+    let change = ui.FieldChange {
+        operation, text: move value, basis: .Some(basis), time_ns: time
+        selection: ui.FieldSelection { anchor: a.to_u64(), caret: b.to_u64() }
+    }
+    if !s.model.composer.current.doc.apply(change) { return false }
+    s.model.composer.current.invalid = false
+    s.surface.win.invalidate()
+    true
+}

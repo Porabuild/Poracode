@@ -2,7 +2,7 @@ namespace shell_desktop
 
 /// Run the exact session effects used by a visible window through its first
 /// authoritative frame. A capture must never silently show a failed pairing.
-pub fn synchronize(mut model: ui_app.Model) -> transport_native.Socket
+pub fn synchronize(mut model: ui_app.Model, thread: str) -> transport_native.Socket
     needs { transport_native.Network, std.sys.Clock }
     fails { Startup, transport_native.Failure, std.Malformed } {
     for _i in 0..16 {
@@ -16,7 +16,29 @@ pub fn synchronize(mut model: ui_app.Model) -> transport_native.Socket
                 transport_native.Socket.close(move socket)
                 continue
             }
-            return move socket
+            let selected = thread.is_empty()
+            for _step in 0..1024 {
+                if model.connection.phase != .Live {
+                    let event = socket.receive(15000)?
+                    if !model.connection.accept(req, 101, event, socket.fingerprint()) { fail .Bootstrap }
+                    continue
+                }
+                model.reconcile()
+                let .Some(next) = model.connection.take() else {
+                    if selected { return move socket }
+                    let .Some(index) = model.connection.workspace.threads.find_index({ row => row.id == thread }) else { fail .Bootstrap }
+                    model.conversation(index)
+                    if model.connection.timeline.thread != thread { fail .Bootstrap }
+                    selected = true
+                    continue
+                }
+                if next.method == "SEND" { socket.send(next.body)?; continue }
+                if next.method == "WS" { fail .Bootstrap }
+                let result = transport_native.http(next)?
+                let body = std.bytes.Bytes.into_str(move result.body)?
+                if !model.connection.accept(next, result.status, body, result.fingerprint) { fail .Bootstrap }
+            }
+            fail .Deadline
         }
         let reply = transport_native.http(req)?
         let text = std.bytes.Bytes.into_str(move reply.body)?
@@ -30,8 +52,22 @@ pub fn run_workspace(mut model: ui_app.Model, lease: u32, backend: u32) -> u8
     fails { Startup, transport_native.Failure, std.Malformed, std.sys.IoError } {
     let options = hero.capture.Options.parse(std.os.args(), "workspace") catch { hero.capture.Error { .. } => fail .Install }
     if options.offscreen() {
-        let socket = synchronize(mut model)?
+        let thread = if options.scene == "remote" { std.sys.Env.var("PORACODE_CAPTURE_THREAD_ID") ?? "" } else { "" }
+        let socket = synchronize(mut model, thread)?
         defer { transport_native.Socket.close(move socket) }
+        if !options.script.is_empty() {
+            // Interactive hosts publish their control geometry every frame.
+            // Prime the same anchor cache before capture replays any events.
+            let size = options.size ?? hero.capture.Size { width: 1440, height: 900 }
+            if size.width == 0 || size.height == 0 || size.width > 8192 || size.height > 8192 { fail .Install }
+            let scene = ui.Scene.open<ui_app.Msg>(1024, size.width.to_f32(), size.height.to_f32())
+            defer scene.close()
+            let window = ui.Window.headless(if model.theme.is_dark() { .Dark } else { .Light })
+            let _ = scene.step_outline_with(model, mut window, ui.OutlineText { advance: 7.0 }) { app, mut v =>
+                ui.App.draw(app, mut v)
+            }
+            model.track_controls(scene)
+        }
         std.sys.Stdio.write_out("Managed session connected. Protocol ${protocol.VERSION}, snapshot ${model.connection.cursor}.\n")?
         return hero.capture.run<ui_app.Model, ui_app.Msg>("Poracode", hero.capture.Size { width: 1440, height: 900 }, options, mut model)
     }

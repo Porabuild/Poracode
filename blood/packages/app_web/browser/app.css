@@ -49,3 +49,41 @@ body {
     color: #09090b;
   }
 }
+#surface textarea {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  border: none;
+  padding: 12px 15px 8px;
+  pointer-events: auto;
+  user-select: text;
+  touch-action: auto;
+  resize: none;
+  background: transparent;
+  color: inherit;
+  font:
+    14px/21px Geist,
+    system-ui,
+    sans-serif;
+  caret-color: currentColor;
+  box-sizing: border-box;
+  outline: none;
+  scrollbar-width: thin;
+}
+#surface textarea::placeholder {
+  color: color-mix(in oklab, currentColor 65%, transparent);
+}
+@media (width < 768px) {
+  #surface textarea {
+    font-size: 16px;
+  }
+}
+.semantic-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  pointer-events: none;
+}

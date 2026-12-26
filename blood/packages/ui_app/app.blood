@@ -12,6 +12,16 @@ pub enum Msg {
     CloseTerminal
     TerminalInput { data: str }
     ScrollTerminal { delta: i64 }
+    Edit { generation: u64, change: ui.FieldChange }
+    Submit
+    Interrupt
+    Show { menu: Menu }
+    Search { filter: str }
+    Choose { slot: state.Slot }
+    ChatMode { chat: bool }
+    Effort { index: u64 }
+    Mode { index: u64 }
+    Retry
     NewThread
     AddProject
     AddFolder
@@ -19,6 +29,13 @@ pub enum Msg {
     Dismiss
     Home
     Sidebar
+    ExpandRail
+    Navigate { menu: SidebarMenu }
+    MoreThreads
+    DoneFilter { done: bool }
+    FilterProject { index: u64 }
+    AllProjects
+    FindThread { query: str }
     Project { index: u64 }
     Thread { index: u64 }
     Settings
@@ -30,9 +47,11 @@ pub struct Model {
     pub managed: bool = false
     pub surface: Surface
     pub page: Page = .Start
+    pub navigation: Navigation = Navigation {}
     pub sidebar: bool = true
     pub title: str = "Home"
     pub add_project: bool = false
+    pub composer: Composer = Composer {}
     pub selected_project: str = ""
     pub terminal_open: bool = false
     pub folder: str = ""
@@ -43,9 +62,7 @@ pub struct Model {
 }
 
 pub fn new(surface: Surface, dark: bool) -> Model {
-    let theme = if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() }
-    theme.accent = hero.core.rgba32(if dark { 0x8B7BFFFF } else { 0x6759E9FF })
-    Model { surface, theme }
+    Model { surface, theme: palette(dark) }
 }
 
 pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && width < 768.0 }
@@ -82,7 +99,7 @@ impl ui.App<Msg> for Model {
                     v.row("link", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         let busy = s.connection.phase == .Discovering || s.connection.phase == .Pairing
                         hero.input(mut v, "url", s.catalog.text("Paste pairing URL…"), s.link, t, hero.Input { size: .Lg, invalid: s.invalid, disabled: busy }) { move value => .EditLink(move value) }
-                        hero.button(mut v, "connect", if busy { s.catalog.text("Pairing…") } else { s.catalog.text("Connect") }, t, hero.Button { size: .Lg, variant: .Tertiary, disabled: s.link.trim().is_empty(), pending: busy }, Msg.Connect)
+                        hero.button(mut v, "connect", if busy { s.catalog.text("Pairing…") } else { s.catalog.text("Connect") }, t, hero.Button { size: .Lg, variant: .Tertiary, disabled: s.link.trim_view().is_empty(), pending: busy }, Msg.Connect)
                     }
                     if s.invalid { hero.field_error(mut v, "error", s.catalog.text("Enter the pairing URL shown on your desktop."), t) }
                     else if s.connection.phase == .Refused { hero.field_error(mut v, "error", s.catalog.text("Connection failed."), t) }
@@ -97,6 +114,7 @@ impl ui.App<Msg> for Model {
         match msg {
             .Manual => s.manual = true
             .ToggleTerminal => {
+                s.close_navigation()
                 if s.terminal_open { s.terminal_open = false }
                 else if !s.connection.active_terminal.is_empty() { s.terminal_open = true }
                 else { s.open_terminal() }
@@ -112,30 +130,76 @@ impl ui.App<Msg> for Model {
                     if pane.id == s.connection.active_terminal { pane.scroll(delta); break }
                 }
             }
-            .NewThread => { s.page = .Draft; s.title = "New thread" }
+            .Edit { generation, change } => {
+                if generation == s.composer.generation && s.can_edit() {
+                    let _ = s.composer.current.doc.apply(change)
+                    s.composer.current.invalid = false
+                }
+            }
+            .Submit => s.send()
+            .Interrupt => { let _ = s.connection.interrupt() }
+            .Retry => {
+                let id = s.connection.timeline.thread.clone()
+                if (try s.connection.select_thread(id)).is_err() { s.connection.timeline.last_error = "history" }
+            }
+            .Show(menu) => { s.composer.menu = menu; s.composer.filter = "" }
+            .Search(filter) => s.composer.filter = std.text.lower(filter)
+            .Choose(slot) => {
+                if s.connection.selection(slot) is .Some(selected) {
+                    s.composer.current.selection = move selected
+                    s.composer.menu = .Closed
+                }
+            }
+            .ChatMode(chat) => {
+                s.composer.current.selection = state.Selection { presentation: if chat { "gui" } else { "terminal" } }
+                s.composer.menu = .Closed
+            }
+            .Effort(index) | .Mode(index) => {
+                if s.connection.resolve(s.composer.current.selection) is .Some(slot) {
+                    let surface = s.connection.providers[slot.provider].surfaces[slot.surface]
+                    if s.composer.menu == .Mode {
+                        if index < surface.modes.len() { s.composer.current.selection.mode = surface.modes[index].clone() }
+                    } else {
+                        let values = surface.choices[slot.choice].efforts
+                        if index < values.len() { s.composer.current.selection.effort = values[index].clone() }
+                    }
+                }
+                s.composer.menu = .Closed
+            }
+            .ExpandRail => s.navigation.expanded_overlay = true
+            .Navigate(menu) => { s.navigation.menu = menu; s.navigation.query = "" }
+            .FindThread(query) => s.navigation.query = std.text.lower(query)
+            .MoreThreads => s.navigation.visible += 80
+            .DoneFilter(done) => { s.navigation.done = done; s.navigation.visible = 80 }
+            .FilterProject(i) => {
+                if i < s.connection.workspace.projects.len() {
+                    s.navigation.filter = s.connection.workspace.projects[i].id.clone()
+                    s.close_navigation()
+                }
+            }
+            .AllProjects => { s.navigation.filter = ""; s.close_navigation() }
+            .NewThread => {
+                s.close_navigation()
+                let id = s.selected_project.clone()
+                s.draft(id)
+            }
             .Sidebar => s.sidebar = !s.sidebar
-            .AddProject => { s.add_project = true; s.invalid = false }
+            .AddProject => { s.close_navigation(); s.composer.menu = .Closed; s.add_project = true; s.invalid = false }
             .Folder(path) => { s.folder = path.clone(); s.invalid = false }
             .AddFolder => {
                 if s.connection.add_folder(s.folder) { s.add_project = false; s.folder = ""; s.page = .Home }
                 else { s.invalid = true }
             }
-            .Dismiss => s.add_project = false
-            .Home => { s.page = .Home; s.title = "Home" }
-            .Settings => { s.page = .Settings; s.title = "Settings" }
+            .Dismiss => { s.close_navigation(); s.add_project = false; s.composer.menu = .Closed }
+            .Home => { s.close_navigation(); s.terminal_open = false; s.page = .Home; s.title = "Home" }
+            .Settings => { s.close_navigation(); s.terminal_open = false; s.page = .Settings; s.title = "Settings" }
             .Project(i) => {
-                if s.connection.workspace.projects.get_view(i) is .Some(project) {
-                    s.page = .Draft
-                    s.selected_project = project.id.clone()
-                    s.title = project.name.clone()
+                if i < s.connection.workspace.projects.len() {
+                    let id = s.connection.workspace.projects[i].id.clone()
+                    s.draft(id)
                 }
             }
-            .Thread(i) => {
-                if s.connection.workspace.threads.get_view(i) is .Some(thread) {
-                    s.page = .Conversation
-                    s.title = thread.title.clone()
-                }
-            }
+            .Thread(i) => { s.close_navigation(); s.conversation(i) }
             .EditLink(value) => {
                 s.invalid = false
                 s.link = value.clone()

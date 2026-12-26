@@ -8,6 +8,8 @@ pub struct Item {
     pub payload: str = ""
     pub text: str = ""
     pub caption: str = ""
+    pub elapsed: str = ""
+    pub worked_label: str = ""
     pub streams: Vec<Stream> = []
     pub blocks: Vec<protocol.Block> = []
     pub authoritative: bool = false

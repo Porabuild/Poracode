@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 import catalogs
+import web_controls
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -46,6 +47,7 @@ def runtime(name):
         src = src.replace("{s}px system-ui", "{s}px Geist,system-ui")
         src = src.replace("{s}px ui-monospace", "{s}px GeistMono,ui-monospace")
     if name == "window.js":
+        src = web_controls.window(src, replace)
         src = 'import { bridge } from "./transport.js";\n' + src
         src = replace(src, "    get dead() { return dead },", """
     port: bridge(e, handle, guard, (size) => {
@@ -54,6 +56,7 @@ def runtime(name):
     }),
     get dead() { return dead },""")
     if name == "host.js":
+        src = web_controls.host(src, replace)
         src = 'import { transport } from "./transport.js";\n' + src
         src = replace(src, "  function teardown() {", "  let remote\n  function teardown() {\n    remote?.close()")
         src = replace(src, "      sync(frame, type === ev.down)", "      sync(frame, type === ev.down)\n      remote?.frame()")

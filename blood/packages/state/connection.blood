@@ -306,6 +306,7 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
                 let row = std.json.Cursor.new(data)
                 if row.opt_field("projects")? is .Some(rows) {
                     s.workspace.projects = project_list(rows)?
+                    s.workspace.index_threads()
                     s.revision += 1
                 } else { s.reconnect(true)? }
             }

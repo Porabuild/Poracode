@@ -50,6 +50,7 @@ pub fn receive(handle: u64, epoch: u64, serial: u64, socket: bool, code: u32, by
     if epoch != s.model.connection.epoch || bytes.len() > 67108864 { return false }
     let text = std.text.from_utf8_slice(bytes) ?? ""
     let ok = s.model.connection.receive(epoch, serial, socket, code.to_u64(), text, "")
+    s.model.reconcile()
     s.surface.win.invalidate()
     ok
 }

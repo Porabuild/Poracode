@@ -1,0 +1,196 @@
+namespace ui_app
+
+@derive(Copy, Eq)
+pub enum Menu { Closed, Models, Project, Effort, Mode, Presentation }
+
+pub struct Editor {
+    pub key: str = ""
+    pub doc: hero.TextAreaState = hero.TextAreaState.new("")
+    pub selection: state.Selection = state.Selection {}
+    pub invalid: bool = false
+}
+
+pub struct Submission {
+    pub owner: str
+    pub thread: str
+    pub revision: u64
+    pub start: bool
+    pub title: str
+}
+
+pub struct Composer {
+    pub current: Editor = Editor {}
+    pub drafts: std.OrderedMap<str, Editor> = std.OrderedMap.new<str, Editor>()
+    pub generation: u64 = 0
+    pub host: str = ""
+    pub pending: Option<Submission> = .None
+    pub menu: Menu = .Closed
+    pub filter: str = ""
+    pub project_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub model_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub effort_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    pub mode_anchor: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+
+}
+
+pub fn Composer.switch(mut c: Composer, move key: str) {
+    c.menu = .Closed
+    c.filter = ""
+    if c.current.key == key { return }
+    let previous = std.mem.replace(mut c.current, Editor {})
+    if !previous.key.is_empty() && (!previous.doc.value().is_empty() || !previous.selection.provider.is_empty()) {
+        let id = previous.key.clone()
+        c.drafts.insert(move id, move previous)
+    }
+    c.generation += 1
+    if c.drafts.remove(key) is .Some(saved) { c.current = move saved }
+    else { c.current.key = move key }
+}
+
+pub fn Model.draft(mut s: Model, project: str) {
+    s.terminal_open = false
+    s.page = .Draft
+    s.title = "New thread"
+    s.selected_project = project.clone()
+    s.composer.switch("draft:$project")
+    if !s.connection.timeline.thread.is_empty() && (try s.connection.select_thread("")).is_err() {
+        s.composer.current.invalid = true
+    }
+}
+
+pub fn Model.conversation(mut s: Model, index: u64) {
+    if index >= s.connection.workspace.threads.len() { return }
+    let row = s.connection.workspace.threads[index]
+    let id = row.id.clone()
+    let title = row.title.clone()
+    let selection = row.selection()
+    let project = row.project.clone()
+    if (try s.connection.select_thread(id)).is_err() { return }
+    s.terminal_open = false
+    s.page = .Conversation
+    s.selected_project = move project
+    s.title = move title
+    s.composer.switch("thread:$id")
+    if s.composer.current.selection.provider.is_empty() { s.composer.current.selection = move selection }
+}
+
+pub fn Model.project_index(s: Model) -> Option<u64> {
+    for i in 0..s.connection.workspace.projects.len() {
+        if s.connection.workspace.projects[i].id == s.selected_project { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Model.working(s: Model) -> bool {
+    if s.page != .Conversation { return false }
+    if !s.connection.timeline.open_turn.is_empty() { return true }
+    for thread in s.connection.workspace.threads {
+        if thread.id == s.connection.timeline.thread { return thread.status == "working" }
+    }
+    false
+}
+
+pub fn Model.can_edit(s: Model) -> bool {
+    (s.page == .Draft || s.page == .Conversation || s.page == .Start) &&
+        s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
+        !(s.connection.sending && s.composer.pending is .Some(pending) && pending.owner == s.composer.current.key)
+}
+
+pub fn Model.can_submit(s: Model) -> bool {
+    if !s.can_edit() || s.connection.phase != .Live || s.connection.sending ||
+        s.composer.current.doc.value().trim_view().is_empty() { return false }
+    if s.page == .Conversation { return s.connection.permits("thread-send") && !s.connection.timeline.loading }
+    s.connection.permits("thread-command") && s.project_index().is_some() &&
+        s.connection.resolve(s.composer.current.selection).is_some()
+}
+
+pub fn Model.send(mut s: Model) {
+    if !s.can_submit() { return }
+    let start = s.page != .Conversation
+    let text = s.composer.current.doc.value().to_owned()
+    let sent = if start {
+        let .Some(slot) = s.connection.resolve(s.composer.current.selection) else { return }
+        let .Some(resolved) = s.connection.selection(slot) else { return }
+        let selection = s.composer.current.selection
+        s.connection.start_thread(state.Draft {
+            project: s.selected_project.clone(), provider: resolved.provider.clone()
+            model: resolved.model.clone(), runtime: resolved.runtime.clone()
+            environment: resolved.environment.clone(), presentation: resolved.presentation.clone()
+            prompt: text.clone(), mode: selection.mode.clone()
+            effort: if selection.effort.is_empty() { resolved.effort.clone() } else { selection.effort.clone() }
+        })
+    } else { s.connection.send_prompt(text) }
+    s.composer.current.invalid = !sent
+    if sent {
+        s.composer.pending = .Some(Submission {
+            owner: s.composer.current.key.clone(), revision: s.composer.current.doc.revision()
+            thread: s.connection.sending_to.clone(), title: move text, start
+        })
+    }
+}
+
+/// Keep drafts until the host acknowledges delivery. A response that lands
+/// after navigation can clear only the exact submitted revision of its owner.
+priv fn complete(mut s: Model, move sent: Submission) {
+    let current = s.composer.current.key == sent.owner
+    if !current {
+        if s.composer.drafts.remove(sent.owner) is .Some(old) {
+            let saved = move old
+            if !s.connection.send_failed && saved.doc.revision() == sent.revision {
+                saved.doc = hero.TextAreaState.new("")
+            }
+            saved.invalid = s.connection.send_failed
+            s.composer.drafts.insert(sent.owner.clone(), move saved)
+        }
+        return
+    }
+    s.composer.current.invalid = s.connection.send_failed
+    if s.connection.send_failed || s.composer.current.doc.revision() != sent.revision { return }
+    s.composer.current.doc = hero.TextAreaState.new("")
+    s.composer.generation += 1
+    if sent.start && (s.page == .Draft || s.page == .Start) && s.connection.timeline.thread == sent.thread {
+        s.composer.switch("thread:${sent.thread}")
+        s.page = .Conversation
+        s.title = sent.title.clone()
+    }
+}
+
+pub fn Model.reconcile(mut s: Model) {
+    if s.composer.host != s.connection.host_id {
+        s.navigation = Navigation {}
+        s.composer = Composer { host: s.connection.host_id.clone() }
+        s.selected_project = ""
+        s.page = .Start
+        s.terminal_open = false
+    }
+    if s.connection.phase != .Live { return }
+    if s.composer.pending.is_some() && !s.connection.sending {
+        let .Some(sent) = std.mem.replace(mut s.composer.pending, .None) else { return }
+        complete(mut s, move sent)
+    }
+    if s.page == .Start && s.selected_project.is_empty() {
+        let rows = s.connection.workspace.projects
+        if rows.is_empty() { return }
+        let i = rows.find_index { row => row.id != "__lightcode_home__" } ?? 0u64
+        s.selected_project = rows[i].id.clone()
+        s.composer.switch("draft:${s.selected_project}")
+    }
+    if s.page == .Conversation {
+        if s.connection.timeline.thread.is_empty() {
+            s.page = .Home
+            s.title = "Home"
+            return
+        }
+        for item in mut s.connection.timeline.items {
+            if !item.elapsed.is_empty() && item.worked_label.is_empty() {
+                item.worked_label = s.catalog.text("Worked for {elapsed}").to_owned().replace("{elapsed}", item.elapsed)
+            }
+        }
+        for row in s.connection.workspace.threads {
+            if row.id == s.connection.timeline.thread && !row.title.is_empty() && row.title != s.title {
+                s.title = row.title.clone()
+                break
+            }
+        }
+    }
+}
