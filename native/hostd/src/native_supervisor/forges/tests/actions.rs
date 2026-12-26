@@ -125,3 +125,33 @@ fn an_older_gh_is_asked_again_without_the_attempt_field() {
     // Refused once, then asked without it both times.
     assert_eq!(lists, 3);
 }
+
+#[test]
+fn default_branch_is_cached_across_workflow_definition_reads() {
+    let (service, runtime, dir) = fake(move |_, invocation| {
+        let args = invocation.args.join(" ");
+        match invocation.program.as_str() {
+            "git" if args == "remote -v" => ok("origin\thttps://github.com/acme/app.git (fetch)\n"),
+            "gh" if args.contains("default_branch") => ok("main\n"),
+            "gh" if args.starts_with("workflow view ") => ok(WORKFLOW),
+            "gh" if args.starts_with("auth status") => ok("{\"hosts\":{}}"),
+            _ => fail(1, "unexpected command"),
+        }
+    });
+    let location = json!({ "kind": "windows", "path": dir.path().to_str().unwrap() });
+    for workflow_id in [7, 8] {
+        let reply = service
+            .dispatch(
+                "ghGetWorkflowDefinition",
+                &json!({ "projectLocation": location, "workflowId": workflow_id }),
+            )
+            .unwrap();
+        assert_eq!(reply["definition"]["defaultBranch"], "main");
+    }
+    let calls = runtime.calls.lock().unwrap();
+    let default_branch_calls = calls
+        .iter()
+        .filter(|(_, call)| call.args.iter().any(|arg| arg.contains("default_branch")))
+        .count();
+    assert_eq!(default_branch_calls, 1);
+}

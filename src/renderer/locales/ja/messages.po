@@ -263,8 +263,10 @@ msgid "{0} devices"
 msgstr "{0}台のデバイス"
 
 #. placeholder {0}: String(olderFailedCount)
+#. placeholder {0}: jobSummary.failed
 #. placeholder {0}: summary.failed
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrChecksIndicator.tsx
 msgid "{0} failed"
 msgstr "{0} 件失敗"
@@ -358,11 +360,17 @@ msgstr "{0}には認証が必要です。"
 msgid "{0} of {1}"
 msgstr "{1} 中 {0}"
 
+#. placeholder {0}: jobSummary.passed
+#. placeholder {1}: jobSummary.total
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "{0} of {1} passed"
+msgstr "{1} 件中 {0} 件が成功"
+
 #. placeholder {0}: job.steps.filter((step) => step.status === "completed").length
 #. placeholder {1}: job.steps.length
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
-msgid "{0} of {1} steps"
-msgstr "{1} ステップ中 {0}"
+#~ msgid "{0} of {1} steps"
+#~ msgstr "{1} ステップ中 {0}"
 
 #. placeholder {0}: formatPercentShare(costShare)
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
@@ -394,6 +402,11 @@ msgstr "{0}の推論"
 #: src/renderer/views/ProfileOverlay/parts/PluginUsage.tsx
 msgid "{0} run"
 msgstr "{0}回の実行"
+
+#. placeholder {0}: jobSummary.active
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "{0} running"
+msgstr "{0} 件実行中"
 
 #. placeholder {0}: count.toLocaleString()
 #. placeholder {0}: runs.length
@@ -633,6 +646,11 @@ msgstr "{commentCount, plural, other {# 件のコメント}}"
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{commits} commits"
 msgstr "{commits} 件のコミット"
+
+#. placeholder {0}: job.steps.length
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "{completedSteps} of {0} steps"
+msgstr "{0} ステップ中 {completedSteps} 完了"
 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{conflicts} conflicts"
@@ -1497,6 +1515,7 @@ msgstr "ポート {0} の操作"
 #: src/renderer/views/AutomationsView/detail/AutomationDetail.tsx
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 #: src/renderer/views/AutomationsView/list/AutomationList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Active"
@@ -2112,6 +2131,7 @@ msgstr "スレッドが対応を必要としたら通知"
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/views/AutomationsView/results/ResultsFilterMenu.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
@@ -2141,6 +2161,10 @@ msgstr "すべてのエージェントアプリ"
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "All agents"
 msgstr "すべてのエージェント"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "All branches"
+msgstr "すべてのブランチ"
 
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
@@ -2216,6 +2240,10 @@ msgstr "「完了」のすべてのスレッドが完全に削除されます。
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 msgid "All threads in this group will be permanently deleted."
 msgstr "このグループのすべてのスレッドが完全に削除されます。"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
+msgid "All workflows"
+msgstr "すべてのワークフロー"
 
 #: src/renderer/components/workspace/workspaceMenuItems.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
@@ -2664,8 +2692,13 @@ msgid "Attachments"
 msgstr "添付ファイル"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
-msgid "Attempt"
-msgstr "試行"
+#~ msgid "Attempt"
+#~ msgstr "試行"
+
+#. placeholder {0}: props.run.attempt
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "Attempt {0}"
+msgstr "試行 {0}"
 
 #. placeholder {0}: run.attempt ?? 1
 #. placeholder {1}: run.iteration ?? 1
@@ -3148,6 +3181,7 @@ msgstr "{name} のブランチ: {branch}"
 msgid "Branch or tag"
 msgstr "ブランチまたはタグ"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Branch protection rules blocked this merge."
 msgstr "ブランチ保護ルールにより、このマージがブロックされました。"
@@ -3519,7 +3553,7 @@ msgstr "キャンセルされました"
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserDownloadsPage.tsx
 msgid "Cancelled"
 msgstr "キャンセル済み"
@@ -4219,6 +4253,7 @@ msgstr "この日の分を消去"
 msgid "Clear filter"
 msgstr "フィルターをクリア"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
@@ -4228,6 +4263,10 @@ msgstr "フィルターをクリア"
 #: src/renderer/components/thread/ThreadGoalControls.tsx
 msgid "Clear goal"
 msgstr "目標をクリア"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Clear run filter"
+msgstr "実行フィルターをクリア"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
@@ -4245,6 +4284,11 @@ msgstr "検索をクリア"
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Clear transcript"
 msgstr "明確なトランスクリプト"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsMobileWorkflowList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
+msgid "Clear workflow search"
+msgstr "ワークフロー検索をクリア"
 
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/thread/PresentationModeTabs.tsx
@@ -4471,6 +4515,7 @@ msgstr "PRを閉じる"
 msgid "Close preview"
 msgstr "プレビューを閉じる"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Close pull request"
 msgstr "プルリクエストをクローズ"
@@ -4655,6 +4700,7 @@ msgstr "エージェントの使用状況を折りたたむ"
 msgid "Collapse agent vision"
 msgstr "エージェントの視覚を折りたたむ"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/parts/UsagePanelHeaderActions.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -4810,12 +4856,14 @@ msgid "Comments on lines that are not shown in this diff"
 msgstr "この差分に表示されていない行へのコメント"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "コミット"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Create PR"
 msgstr "コミットして PR を作成"
@@ -4825,6 +4873,7 @@ msgstr "コミットして PR を作成"
 msgid "Commit & PR language"
 msgstr "コミットと PR の言語"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
 msgid "Commit & Push"
 msgstr "コミットとプッシュ"
@@ -5354,6 +5403,7 @@ msgstr "会話"
 msgid "Conversations from all paired desktops will appear here."
 msgstr "ペアリング済みのすべてのデスクトップの会話がここに表示されます。"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Convert to draft"
 msgstr "ドラフトに変換"
@@ -5369,6 +5419,7 @@ msgstr "Cookie"
 #: src/renderer/components/thread/CopyValueButton.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/RendererCrashScreen.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Copied"
@@ -5414,6 +5465,10 @@ msgstr "アドレスをコピー"
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 msgid "Copy code"
 msgstr "コードをコピーする"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "Copy commit SHA"
+msgstr "コミット SHA をコピー"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Copy Current URL"
@@ -5614,6 +5669,10 @@ msgstr "ワークフローの入力を読み込めませんでした。"
 #: src/renderer/components/providers/HostUsageView.tsx
 msgid "Could not load usage. Check the host connection and permissions, then try again."
 msgstr "使用量を読み込めませんでした。ホストの接続と権限を確認して、もう一度お試しください。"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Could not load workflows."
+msgstr "ワークフローを読み込めませんでした。"
 
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
@@ -5874,6 +5933,7 @@ msgstr "オートメーションを作成"
 msgid "Create custom theme"
 msgstr "カスタムテーマを作成"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 msgid "Create Draft PR"
 msgstr "PR 草案の作成"
@@ -5903,6 +5963,7 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "テンプレートから作成し、モデルピッカーの Poracode で選択してください。"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -7427,6 +7488,10 @@ msgstr "重複したプロジェクトには異なる自動化スレッドがあ
 msgid "Duplicate server name in scan"
 msgstr "スキャン内でサーバー名が重複しています"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "Duration"
+msgstr "所要時間"
+
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "e.g. -NoProfile"
 msgstr "例: -NoProfile"
@@ -8083,6 +8148,7 @@ msgstr "エージェントの使用状況を展開"
 msgid "Expand agent vision"
 msgstr "エージェントの視覚を展開"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/parts/UsagePanelHeaderActions.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
@@ -8313,13 +8379,18 @@ msgstr "失敗しました"
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Failed"
 msgstr "失敗"
 
 #: src/renderer/views/GitHubActionsView/useGitHubActionsViewModel.ts
 msgid "Failed jobs queued to run again."
 msgstr "失敗したジョブを再実行キューに追加しました。"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+msgid "Failed only"
+msgstr "失敗のみ"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Failed to close pull request: {detail}"
@@ -8587,6 +8658,10 @@ msgstr "絞り込みと並べ替え（{count} 件適用中）"
 msgid "Filter by #number, title, or branch"
 msgstr "#番号、タイトル、ブランチで絞り込む"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Filter by branch"
+msgstr "ブランチで絞り込む"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
 msgid "Filter by project"
 msgstr "プロジェクトで絞り込み"
@@ -8623,6 +8698,10 @@ msgstr "プルリクエストを絞り込む"
 msgid "Filter results"
 msgstr "結果を絞り込む"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Filter runs"
+msgstr "実行を絞り込む"
+
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Filter skills by status"
 msgstr "状態でスキルを絞り込む"
@@ -8638,6 +8717,10 @@ msgstr "スレッドを絞り込み"
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Filter timeline"
 msgstr "タイムラインを絞り込む"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Filter workflow runs by status"
+msgstr "ステータスでワークフロー実行を絞り込む"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Filter…"
@@ -10081,7 +10164,8 @@ msgstr "{version} で改善"
 msgid "in {count} of {total, plural, one {# repo} other {# repos}}"
 msgstr "{total, plural, other {# 個}}中 {count} 個のリポジトリ"
 
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 msgid "In progress"
 msgstr "実行中"
 
@@ -10980,7 +11064,7 @@ msgstr "リンクをコピーしました"
 msgid "Link on GitHub"
 msgstr "GitHub でリンク"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
@@ -11242,6 +11326,11 @@ msgstr "ワークフロー入力を読み込み中"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "Loading workflow runs"
 msgstr "ワークフロー実行を読み込み中"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
+msgid "Loading workflows"
+msgstr "ワークフローを読み込み中"
 
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "Loading:"
@@ -11910,6 +11999,7 @@ msgstr "この接続ではメモリカタログを管理できません。"
 msgid "Memory settings"
 msgstr "メモリ設定"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 msgid "Merge"
@@ -11937,10 +12027,12 @@ msgstr "マージして削除"
 msgid "Merge and retire notes. Skipped when nothing new was captured."
 msgstr "メモを統合し、不要なものを外します。新しい取り込みがなければスキップします。"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
 msgstr "マージコミット"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Merge conflicts must be resolved."
 msgstr "マージの競合を解決する必要があります。"
@@ -11993,6 +12085,7 @@ msgstr "PR のマージ: スカッシュ"
 msgid "Merge readiness"
 msgstr "マージの準備状況"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Merge requested. Refresh to check its progress."
 msgstr "マージをリクエストしました。更新して進行状況を確認してください。"
@@ -12307,6 +12400,8 @@ msgctxt "threadDockOverflow"
 msgid "More"
 msgstr "その他"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 msgid "More actions"
@@ -12355,7 +12450,6 @@ msgstr "その他の PR オプション"
 msgid "More providers"
 msgstr "その他のプロバイダー"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "その他のプルリクエストオプション"
@@ -13246,6 +13340,15 @@ msgstr "一致する行がありません"
 msgid "No matching threads"
 msgstr "一致するスレッドがありません"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+msgid "No matching workflow runs."
+msgstr "一致するワークフロー実行はありません。"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsMobileWorkflowList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
+msgid "No matching workflows."
+msgstr "一致するワークフローはありません。"
+
 #: src/renderer/components/composer/ComposerMcpServersMenu.tsx
 msgid "No MCP servers are enabled for this run"
 msgstr "この実行で有効な MCP サーバーはありません"
@@ -14125,7 +14228,7 @@ msgid "Open fullscreen"
 msgstr "全画面で開く"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
-#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 msgid "Open Git"
 msgstr "Git を開く"
 
@@ -15024,6 +15127,7 @@ msgid "Pink"
 msgstr "ピンク"
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadItemSuffix.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
@@ -15861,6 +15965,7 @@ msgstr "公開URLを更新しました。"
 msgid "Publish the current worktree with a proper PR description and before/after UI screenshots."
 msgstr "適切なPRの説明とUI変更前後のスクリーンショットを添えて、現在のワークツリーを公開します。"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull"
 msgstr "プル"
@@ -15938,7 +16043,6 @@ msgstr "プルリクエストの詳細"
 msgid "Pull request lookup failed"
 msgstr "プルリクエストを確認できませんでした"
 
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
@@ -15965,6 +16069,7 @@ msgstr "プルリクエスト"
 msgid "Pulling…"
 msgstr "プル中…"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -15972,12 +16077,14 @@ msgstr "プル中…"
 msgid "Push"
 msgstr "プッシュ"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "プッシュ ({ahead})"
 
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "プッシュして PR を作成"
@@ -16015,6 +16122,7 @@ msgstr "QR コード"
 msgid "Questions"
 msgstr "質問"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Queue"
 msgstr "キューに入れる"
@@ -16035,7 +16143,7 @@ msgstr "メッセージをキューに入れる"
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
@@ -16207,6 +16315,7 @@ msgstr "準備完了 · {0}"
 msgid "Ready for dictation."
 msgstr "音声入力の準備ができました。"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Ready for review"
 msgstr "レビュー準備完了"
@@ -16241,6 +16350,7 @@ msgstr "{memberLabel} の推論"
 msgid "Reattach this file on this device before sending it to another environment."
 msgstr "別の環境に送信する前に、このデバイスでファイルを添付し直してください。"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Rebase and merge"
 msgstr "リベースしてマージ"
@@ -16801,14 +16911,12 @@ msgstr "このプラグインとそのサービスアカウントをPoracodeか�
 msgid "Remove worktree?"
 msgstr "ワークツリーを削除しますか?"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue"
 msgstr "マージキューから削除されました"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16819,7 +16927,6 @@ msgstr "マージキューから削除されました: チェックが失敗し�
 msgid "Removed from merge queue: checks failed."
 msgstr "マージキューから削除されました: チェックが失敗しました。"
 
-#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
@@ -16935,6 +17042,7 @@ msgstr "レンダラーでキャッチされないエラーが発生しました
 msgid "Renderer hit an unhandled promise rejection"
 msgstr "レンダラーが未処理の Promise 拒否に遭遇しました"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
 msgid "Reopen pull request"
 msgstr "プルリクエストを再オープン"
@@ -17355,6 +17463,7 @@ msgstr "このホストに保存された使用量のみです。"
 #: src/renderer/i18n/sharedMessages.ts
 #: src/renderer/state/managedRootCatalog/ManagedRootCatalogStatusNotice.tsx
 #: src/renderer/views/AutomationsView/AutomationsView.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useSourceBranchData.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
@@ -17435,6 +17544,7 @@ msgstr "転写を再試行します"
 msgid "Retry when a run fails before it completes."
 msgstr "完了前に実行が失敗した場合に再試行します。"
 
+#: src/renderer/actions/threadPrControlActions.ts
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Retry with admin"
 msgstr "管理者で再試行してください"
@@ -18440,6 +18550,11 @@ msgstr "スレッド、コマンド、設定、ファイルを検索…"
 msgid "Search titles, messages and folders"
 msgstr "タイトル、メッセージ、フォルダーを検索"
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsMobileWorkflowList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
+msgid "Search workflows"
+msgstr "ワークフローを検索"
+
 #: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts
 msgid "Search: \"{query}\" in {scope}"
 msgstr "検索: 「{query}」({scope} 内)"
@@ -19101,6 +19216,7 @@ msgstr "モデルの候補を表示"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Show more"
 msgstr "もっと見る"
 
@@ -19491,7 +19607,7 @@ msgstr "実行できなかった回をスキップ"
 
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 msgid "Skipped"
 msgstr "スキップ済み"
 
@@ -19698,6 +19814,7 @@ msgstr "ターミナルを分割"
 msgid "Split view"
 msgstr "分割ビュー"
 
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Squash and merge"
 msgstr "スカッシュしてマージ"
@@ -20198,7 +20315,8 @@ msgid "Submit review"
 msgstr "レビューを送信する"
 
 #: src/renderer/views/AutomationsView/model/scheduleRunStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Succeeded"
 msgstr "成功"
 
@@ -20383,6 +20501,7 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "チャットをその場で継続できるのはチャットプロバイダー同士の場合のみのため、切り替えると同じタイトルで新しいスレッドが開始されます。"
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/components/thread/useThreadChangesQuickActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
@@ -22235,7 +22354,7 @@ msgstr "制限時間に達しました"
 msgid "Time zone"
 msgstr "タイムゾーン"
 
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 msgid "Timed out"
 msgstr "タイムアウト"
 
@@ -22474,8 +22593,8 @@ msgid "Triage PRs, issues, CI, and publish flows."
 msgstr "PR、Issue、CI、公開フローを処理します。"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
-msgid "Triggers:"
-msgstr "トリガー："
+#~ msgid "Triggers:"
+#~ msgstr "トリガー："
 
 #: src/renderer/components/providers/codex/index.tsx
 #: src/renderer/components/providers/permissionModeControls.ts
@@ -22485,6 +22604,10 @@ msgstr "完全信頼"
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Try a crew"
 msgstr "クルーを試す"
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+msgid "Try adjusting your search or filter criteria."
+msgstr "検索条件やフィルターを変更してみてください。"
 
 #: src/renderer/components/repositories/RepositoryLaunchFailure.tsx
 msgid "Try again"
@@ -23035,7 +23158,7 @@ msgstr "{name}をアンインストール"
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/components/thread/threadContextUsage.ts
 #: src/renderer/utils/prStatus.ts
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostTrend.tsx
@@ -23248,6 +23371,7 @@ msgstr "GUI チャットを使用するには、Antigravity を {minVersion} 以
 msgid "Update available"
 msgstr "利用可能なアップデート"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"
@@ -23972,7 +24096,7 @@ msgstr "スレッドの開始が完了するまで待ちます。"
 msgid "Wait this long after a turn finishes."
 msgstr "ターン終了後、この時間待つ。"
 
-#: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitHubActionsView/GitHubActionsStatusIcon.tsx
 msgid "Waiting"
 msgstr "待機中"
 

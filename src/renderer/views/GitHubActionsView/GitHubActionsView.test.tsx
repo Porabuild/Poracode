@@ -1124,4 +1124,350 @@ describe("GitHubActionsView", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("Select a workflow to see its runs.")).not.toBeInTheDocument();
   });
+
+  it("searches workflows in the sidebar and groups pinned workflows separately", async () => {
+    bridge.ghListWorkflows.mockResolvedValue({
+      workflows: [
+        { id: 11, name: "CI", path: ".github/workflows/ci.yml", state: "active" },
+        {
+          id: 22,
+          name: "Release nightly",
+          path: ".github/workflows/release-nightly.yml",
+          state: "active",
+        },
+        {
+          id: 33,
+          name: "Deploy Website",
+          path: ".github/workflows/deploy-website.yml",
+          state: "active",
+        },
+      ],
+    });
+    useSidebarUiStore.setState({ pinnedGitHubWorkflows: { [project.id]: [22] } });
+
+    render(<GitHubActionsView projectId={project.id} onClose={() => {}} />);
+
+    expect(await screen.findByText("Pinned")).toBeInTheDocument();
+    expect(screen.getByText("All workflows")).toBeInTheDocument();
+    // Standard `.github/workflows/` prefix is stripped in sidebar rows.
+    expect(screen.getByText("release-nightly.yml")).toBeInTheDocument();
+
+    const searchInput = screen.getByRole("textbox", { name: "Search workflows" });
+    fireEvent.change(searchInput, { target: { value: "deploy" } });
+
+    expect(screen.getByText("Deploy Website")).toBeInTheDocument();
+    expect(screen.queryByText("CI")).not.toBeInTheDocument();
+    expect(screen.queryByText("Pinned")).not.toBeInTheDocument();
+  });
+
+  it("filters workflow runs by status, search query, and lets clicking anywhere on a row open details", async () => {
+    const failedRun: GitHubActionsRun = {
+      ...run,
+      id: 602,
+      number: 8,
+      title: "Fix flaky parser test",
+      headBranch: "fix/parser",
+      headSha: "deadbeef1234",
+      status: "completed",
+      conclusion: "failure",
+    };
+    const passedRun: GitHubActionsRun = {
+      ...run,
+      id: 603,
+      number: 9,
+      title: "Release nightly build",
+      headBranch: "master",
+      headSha: "cafebabe5678",
+      status: "completed",
+      conclusion: "success",
+    };
+    bridge.ghListWorkflowRuns.mockResolvedValue({ runs: [passedRun, failedRun] });
+    bridge.ghGetWorkflowRun.mockResolvedValue({
+      run: {
+        ...failedRun,
+        jobs: [
+          {
+            id: 1,
+            name: "Lint",
+            status: "completed",
+            conclusion: "success",
+            steps: [{ number: 1, name: "Run lint", status: "completed", conclusion: "success" }],
+          },
+          {
+            id: 2,
+            name: "Unit tests",
+            status: "completed",
+            conclusion: "failure",
+            steps: [{ number: 1, name: "Run tests", status: "completed", conclusion: "failure" }],
+          },
+        ],
+      },
+    });
+
+    render(<GitHubActionsView projectId={project.id} onClose={() => {}} />);
+
+    expect(await screen.findByText("Release nightly build")).toBeInTheDocument();
+    expect(screen.getByText("Fix flaky parser test")).toBeInTheDocument();
+
+    // Filter to failed runs using status tab
+    fireEvent.click(screen.getByRole("tab", { name: /Failed/ }));
+    expect(screen.getByText("Fix flaky parser test")).toBeInTheDocument();
+    expect(screen.queryByText("Release nightly build")).not.toBeInTheDocument();
+
+    // Click the branch metadata inside the row (not just the link) to open run detail
+    fireEvent.click(screen.getByText("fix/parser"));
+    expect(await screen.findByText("Unit tests")).toBeInTheDocument();
+    expect(screen.getByText("Lint")).toBeInTheDocument();
+
+    // Failed-only toggle in run detail isolates the failing job
+    fireEvent.click(screen.getByRole("button", { name: "Failed only" }));
+    expect(screen.getByText("Unit tests")).toBeInTheDocument();
+    expect(screen.queryByText("Lint")).not.toBeInTheDocument();
+  });
+
+  it("caches completed run details across selections and re-fetches on explicit refresh", async () => {
+    const completedRunA: GitHubActionsRun = {
+      ...run,
+      id: 701,
+      number: 10,
+      title: "Completed run A",
+      status: "completed",
+      conclusion: "success",
+    };
+    const completedRunB: GitHubActionsRun = {
+      ...run,
+      id: 702,
+      number: 11,
+      title: "Completed run B",
+      status: "completed",
+      conclusion: "success",
+    };
+    bridge.ghListWorkflowRuns.mockResolvedValue({ runs: [completedRunA, completedRunB] });
+    bridge.ghGetWorkflowRun.mockImplementation(async ({ runId }) => ({
+      run: {
+        ...(runId === 701 ? completedRunA : completedRunB),
+        jobs: [
+          {
+            id: runId * 10,
+            name: runId === 701 ? "Job A" : "Job B",
+            status: "completed",
+            conclusion: "success",
+            steps: [],
+          },
+        ],
+      },
+    }));
+
+    render(<GitHubActionsView projectId={project.id} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("link", { name: "Completed run A" }));
+    expect(await screen.findByText("Job A")).toBeInTheDocument();
+    expect(bridge.ghGetWorkflowRun).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("link", { name: "Completed run B" }));
+    expect(await screen.findByText("Job B")).toBeInTheDocument();
+    expect(bridge.ghGetWorkflowRun).toHaveBeenCalledTimes(2);
+
+    // Returning to completed run A paints immediately from cache with no extra fetch
+    fireEvent.click(screen.getByRole("link", { name: "Completed run A" }));
+    expect(screen.getByText("Job A")).toBeInTheDocument();
+    expect(bridge.ghGetWorkflowRun).toHaveBeenCalledTimes(2);
+
+    // Explicit refresh invalidates cache and fetches fresh details
+    fireEvent.click(screen.getByRole("button", { name: "Refresh run" }));
+    await waitFor(() => expect(bridge.ghGetWorkflowRun).toHaveBeenCalledTimes(3));
+  });
+
+  it("expands and collapses all jobs without blocking individual disclosure toggles", async () => {
+    bridge.ghGetWorkflowRun.mockResolvedValue({
+      run: {
+        ...run,
+        status: "completed",
+        conclusion: "success",
+        jobs: [
+          {
+            id: 1,
+            name: "Build",
+            status: "completed",
+            conclusion: "success",
+            steps: [{ number: 1, name: "Compile", status: "completed", conclusion: "success" }],
+          },
+          {
+            id: 2,
+            name: "Test",
+            status: "completed",
+            conclusion: "success",
+            steps: [{ number: 1, name: "Vitest", status: "completed", conclusion: "success" }],
+          },
+        ],
+      },
+    });
+
+    render(<GitHubActionsView projectId={project.id} runId={run.id} onClose={() => {}} />);
+    const buildDetails = (await screen.findByText("Build")).closest("details")!;
+    const testDetails = screen.getByText("Test").closest("details")!;
+    expect(buildDetails.open).toBe(false);
+    expect(testDetails.open).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand all" }));
+    expect(buildDetails.open).toBe(true);
+    expect(testDetails.open).toBe(true);
+
+    // Collapsing a single job manually still works natively after Expand all.
+    fireEvent.click(screen.getByText("Build"));
+    expect(buildDetails.open).toBe(false);
+    expect(testDetails.open).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
+    expect(buildDetails.open).toBe(false);
+    expect(testDetails.open).toBe(false);
+  });
+
+  it("revalidates cached completed run details on deep-link and when the run list changes", async () => {
+    const failedV1: GitHubActionsRun = {
+      ...run,
+      id: 801,
+      number: 20,
+      attempt: 1,
+      title: "Flaky build",
+      status: "completed",
+      conclusion: "failure",
+      updatedAt: "2026-12-25T10:05:00.000Z",
+    };
+    const succeededV2: GitHubActionsRun = {
+      ...failedV1,
+      attempt: 2,
+      conclusion: "success",
+      updatedAt: "2026-12-25T10:12:00.000Z",
+    };
+    bridge.ghListWorkflowRuns.mockResolvedValueOnce({ runs: [failedV1] });
+    bridge.ghGetWorkflowRun.mockResolvedValueOnce({
+      run: {
+        ...failedV1,
+        jobs: [
+          {
+            id: 1,
+            name: "Old failed job",
+            status: "completed",
+            conclusion: "failure",
+            steps: [],
+          },
+        ],
+      },
+    });
+
+    const { unmount } = render(<GitHubActionsView projectId={project.id} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("link", { name: "Flaky build" }));
+    expect(await screen.findByText("Old failed job")).toBeInTheDocument();
+    expect(bridge.ghGetWorkflowRun).toHaveBeenCalledTimes(1);
+
+    // Refreshing runs while the completed detail is open detects the new attempt
+    // and revalidates the open detail automatically.
+    bridge.ghListWorkflowRuns.mockResolvedValueOnce({ runs: [succeededV2] });
+    bridge.ghGetWorkflowRun.mockResolvedValueOnce({
+      run: {
+        ...succeededV2,
+        jobs: [
+          {
+            id: 2,
+            name: "Re-run passed job",
+            status: "completed",
+            conclusion: "success",
+            steps: [],
+          },
+        ],
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh workflow runs" }));
+    expect(await screen.findByText("Re-run passed job")).toBeInTheDocument();
+    expect(bridge.ghGetWorkflowRun).toHaveBeenCalledTimes(2);
+
+    // Deep-linking to the cached completed run after the 1-minute runs cache
+    // expires still paints the 10-minute cached detail immediately and revalidates.
+    unmount();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 60_000);
+    try {
+      bridge.ghListWorkflowRuns.mockReturnValue(new Promise(() => {}));
+      bridge.ghGetWorkflowRun.mockResolvedValueOnce({
+        run: {
+          ...succeededV2,
+          jobs: [
+            {
+              id: 3,
+              name: "Deep-link fresh job",
+              status: "completed",
+              conclusion: "success",
+              steps: [],
+            },
+          ],
+        },
+      });
+      render(<GitHubActionsView projectId={project.id} runId={failedV1.id} onClose={() => {}} />);
+      // Cached job paints immediately before the revalidation resolves.
+      expect(screen.getByText("Re-run passed job")).toBeInTheDocument();
+      expect(await screen.findByText("Deep-link fresh job")).toBeInTheDocument();
+      expect(bridge.ghGetWorkflowRun).toHaveBeenCalledTimes(3);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("coalesces overlapping in-flight workflow fetches across unmount and remount", async () => {
+    let resolveWorkflows: ((result: GhListWorkflowsResult) => void) | undefined;
+    bridge.ghListWorkflows.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveWorkflows = resolve;
+        }),
+    );
+
+    const { unmount } = render(<GitHubActionsView projectId={project.id} onClose={() => {}} />);
+    await waitFor(() => expect(bridge.ghListWorkflows).toHaveBeenCalledTimes(1));
+
+    // Closing and immediately reopening while the initial fetch is pending reuses
+    // the in-flight request instead of spawning a second gh subprocess.
+    unmount();
+    render(<GitHubActionsView projectId={project.id} onClose={() => {}} />);
+    expect(bridge.ghListWorkflows).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveWorkflows!({
+        workflows: [{ id: 11, name: "CI", path: ".github/workflows/ci.yml", state: "active" }],
+      });
+    });
+    expect(await screen.findByRole("heading", { name: "CI" })).toBeInTheDocument();
+  });
+
+  it("pauses active-run polling while hidden and refreshes immediately when visible", async () => {
+    vi.useFakeTimers();
+    let hidden = false;
+    const hiddenSpy = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    try {
+      render(<GitHubActionsView projectId={project.id} onClose={() => {}} />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const initialCalls = bridge.ghListWorkflowRuns.mock.calls.length;
+      expect(initialCalls).toBeGreaterThanOrEqual(1);
+
+      hidden = true;
+      await act(async () => {
+        vi.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      expect(bridge.ghListWorkflowRuns).toHaveBeenCalledTimes(initialCalls);
+
+      hidden = false;
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(bridge.ghListWorkflowRuns).toHaveBeenCalledTimes(initialCalls + 1);
+    } finally {
+      hiddenSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

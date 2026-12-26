@@ -2,6 +2,9 @@ use super::*;
 
 /// What a run is read with, besides `attempt`.
 const RUN_FIELDS: &str = "conclusion,createdAt,databaseId,displayTitle,event,headBranch,headSha,name,number,startedAt,status,updatedAt,url,workflowDatabaseId,workflowName";
+/// Repository default branches rarely change; caching avoids a second `gh`
+/// subprocess + REST round-trip on every workflow selection.
+const DEFAULT_BRANCH_TTL: Duration = Duration::from_secs(5 * 60);
 
 impl ForgeService {
     pub(super) fn gh_list_workflows(&self, params: &Value) -> Result<Value, String> {
@@ -95,15 +98,19 @@ impl ForgeService {
         Ok(json!({ "runs": runs }))
     }
 
-    pub(super) fn gh_get_workflow_definition(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.require_repo(params)?;
-        let workflow_id = params["workflowId"]
-            .as_u64()
-            .ok_or_else(|| "workflowId is required".to_owned())?;
+    fn gh_default_branch(&self, repo: &ResolvedRepo) -> Result<String, String> {
+        let login = repo.account.as_ref().map_or("", |a| a.login.as_str());
+        let key = format!(
+            "gh-default-branch\0{:?}\0{login}\0{}\0{}",
+            repo.place, repo.host, repo.repository
+        );
+        if let Some(cached) = self.accounts.get(&key) {
+            return Ok(cached);
+        }
         // The repository's default branch, which need not be the one checked out.
-        let default_branch = self
+        let branch = self
             .run_gh(
-                &repo,
+                repo,
                 &[
                     "api",
                     &format!("repos/{}", repo.repository),
@@ -113,7 +120,24 @@ impl ForgeService {
             )?
             .trim()
             .to_owned();
-        let ref_name = params["ref"].as_str().unwrap_or(&default_branch).to_owned();
+        if !branch.is_empty() {
+            self.accounts
+                .put_for(key, branch.clone(), DEFAULT_BRANCH_TTL);
+        }
+        Ok(branch)
+    }
+
+    pub(super) fn gh_get_workflow_definition(&self, params: &Value) -> Result<Value, String> {
+        let repo = self.require_repo(params)?;
+        let workflow_id = params["workflowId"]
+            .as_u64()
+            .ok_or_else(|| "workflowId is required".to_owned())?;
+        let default_branch = self.gh_default_branch(&repo)?;
+        let ref_name = params["ref"]
+            .as_str()
+            .filter(|r| !r.is_empty())
+            .unwrap_or(&default_branch)
+            .to_owned();
         let view = self.run_gh(
             &repo,
             &[

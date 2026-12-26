@@ -1,10 +1,13 @@
+import { useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Pin, Play, Workflow } from "lucide-react";
+import type { GitHubActionsWorkflow, Project } from "@/shared/contracts";
 import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
-import type { GitHubActionsWorkflow, Project } from "@/shared/contracts";
 import { ResponsiveContextMenu } from "@/renderer/components/common/ResponsiveContextMenu";
 import { SidebarButton } from "@/renderer/components/common/SidebarButton";
+import { ActionsSearchInput } from "./ActionsSearchInput";
+import { formatWorkflowPath, sortAndFilterWorkflows } from "./gitHubActionsFormat";
 import { GitHubActionsMobileProjectBar } from "./GitHubActionsMobileProjectBar";
 
 export function GitHubActionsMobileWorkflowList(props: {
@@ -19,27 +22,47 @@ export function GitHubActionsMobileWorkflowList(props: {
   onTogglePin: (workflowId: number) => void;
 }) {
   const { t } = useLingui();
+  const [query, setQuery] = useState("");
+  const [prevProjectId, setPrevProjectId] = useState(props.selectedProjectId);
+  if (prevProjectId !== props.selectedProjectId) {
+    setPrevProjectId(props.selectedProjectId);
+    setQuery("");
+  }
+
   const selectedProject = props.projects.find((project) => project.id === props.selectedProjectId);
   const pinned = new Set(props.pinnedWorkflowIds);
-  const workflows = [...props.workflows].sort((a, b) => {
-    const aPinned = pinned.has(a.id);
-    const bPinned = pinned.has(b.id);
-    if (aPinned !== bPinned) return aPinned ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
+  const { filtered: workflows } = sortAndFilterWorkflows(props.workflows, pinned, query);
 
   return (
     <section className="relative flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="m-page-content min-h-0 flex-1 overflow-y-auto px-5 pt-0 pb-[calc(var(--m-floating-control-height)+1.75rem+env(safe-area-inset-bottom))]">
-        {props.loading && workflows.length === 0 ? (
+      <div className="m-page-content min-h-0 flex-1 overflow-y-auto px-5 pb-[calc(var(--m-floating-control-height)+1.75rem+env(safe-area-inset-bottom))] pt-0">
+        {props.workflows.length > 6 ? (
+          <ActionsSearchInput
+            value={query}
+            onChange={setQuery}
+            ariaLabel={t`Search workflows`}
+            placeholder={t`Search workflows`}
+            clearLabel={t`Clear workflow search`}
+            compact
+            className="mb-3"
+          />
+        ) : null}
+
+        {props.loading && props.workflows.length === 0 ? (
           <div className="flex justify-center py-12 text-muted">
             <PixelLoader size="md" role="status" />
           </div>
-        ) : workflows.length === 0 ? (
+        ) : props.workflows.length === 0 ? (
           <EmptyState
             density="spacious"
             icon={<Workflow className="size-8" />}
             title={<Trans>No active workflows found.</Trans>}
+          />
+        ) : workflows.length === 0 ? (
+          <EmptyState
+            density="spacious"
+            icon={<Workflow className="size-8" />}
+            title={<Trans>No matching workflows.</Trans>}
           />
         ) : (
           <nav aria-label={t`Workflows`}>
@@ -74,7 +97,7 @@ export function GitHubActionsMobileWorkflowList(props: {
                       <span className="flex min-w-0 flex-col gap-0.5">
                         <span className="truncate font-medium">{workflow.name}</span>
                         <span className="truncate font-mono text-[10px] text-muted">
-                          {workflow.path}
+                          {formatWorkflowPath(workflow.path)}
                         </span>
                       </span>
                     }
