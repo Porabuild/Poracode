@@ -116,7 +116,7 @@ fn make_supervisor_with(
     (sup, sessions, rx)
 }
 
-const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 261] = [
+const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 262] = [
     "addProjectRepository",
     "addWorktreeRepositories",
     "appThreadRequests",
@@ -345,6 +345,7 @@ const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 261] = [
     "resolveLinkMetadata",
     "resolveMcpSessionIdentity",
     "resolveThreadServerRequest",
+    "resolveWslProjectParent",
     "restoreFileCheckpoint",
     "restoreRepositoryBranch",
     "restoreToRevertAnchor",

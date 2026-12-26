@@ -8,6 +8,7 @@ const MACHINE_HOME = { kind: "posix", path: "/Users/remote", remoteServerId: "ma
 
 const mocks = vi.hoisted(() => ({
   listWslDistros: vi.fn<() => Promise<string[]>>().mockResolvedValue([]),
+  resolveWslProjectParent: vi.fn<() => Promise<string>>(),
   pickFolder: vi.fn<(d?: string) => Promise<string | null>>().mockResolvedValue(null),
   ghListAccounts: vi.fn<(payload: unknown) => Promise<GhListAccountsResult>>(),
   ghListRepos: vi.fn<(payload: unknown) => Promise<GhListReposResult>>(),
@@ -27,6 +28,7 @@ vi.mock("@/renderer/bridge", () => ({
   readBridge: () => ({
     platform: "darwin",
     listWslDistros: mocks.listWslDistros,
+    resolveWslProjectParent: mocks.resolveWslProjectParent,
     pickFolder: mocks.pickFolder,
     ghListAccounts: mocks.ghListAccounts,
     ghListRepos: mocks.ghListRepos,
@@ -223,6 +225,34 @@ describe("CloneProjectModal", () => {
 
     await screen.findByText("poracode/poracode");
     expect(screen.queryByRole("button", { name: "Runtime" })).not.toBeInTheDocument();
+  });
+
+  test("replaces a stale WSL parent with the distro user's home before cloning", async () => {
+    const saved = "\\\\wsl.localhost\\Ubuntu\\home\\old\\work";
+    const home = "\\\\wsl.localhost\\Ubuntu\\home\\wsl";
+    const probe = Promise.withResolvers<string>();
+    mocks.resolveWslProjectParent.mockReturnValueOnce(probe.promise);
+    mocks.listWslDistros.mockResolvedValue(["Ubuntu"]);
+    useSharedSettings.setState({ lastUsedProjectDirs: { Ubuntu: saved } });
+    usePanelStore.getState().openCloneProjectModal();
+    render(<CloneProjectModal />);
+    fireEvent.click(await screen.findByRole("button", { name: "Runtime" }));
+    fireEvent.click(await screen.findByText("Ubuntu"));
+    await waitFor(() =>
+      expect(mocks.resolveWslProjectParent).toHaveBeenCalledWith({ distro: "Ubuntu", saved }),
+    );
+    fireEvent.click(await screen.findByText("poracode/poracode"));
+    const clone = screen.getByRole("button", { name: "Clone" });
+    expect(clone).toBeDisabled();
+    probe.resolve(home);
+    await waitFor(() => expect(clone).toBeEnabled());
+    expect(screen.getByLabelText("Browse for parent folder")).toHaveTextContent(home);
+    fireEvent.click(clone);
+    await waitFor(() =>
+      expect(mocks.commitCloneProject).toHaveBeenCalledWith(
+        expect.objectContaining({ parentDir: home, choice: { kind: "wsl", distro: "Ubuntu" } }),
+      ),
+    );
   });
 
   test("clones on a connected machine with that machine's GitHub accounts and home", async () => {

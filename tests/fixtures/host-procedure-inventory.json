@@ -2,9 +2,9 @@
   "snapshotDate": "2026-12-07",
   "ipcMapVersion": 19,
   "counts": {
-    "ipc": 428,
+    "ipc": 429,
     "byCategory": {
-      "client-local": 30,
+      "client-local": 31,
       "electron-only": 57,
       "host-domain-local": 47,
       "internal-legacy": 45,
@@ -13,7 +13,7 @@
     },
     "router": 249,
     "passthrough": 212,
-    "nonRouter": 179,
+    "nonRouter": 180,
     "httpRoutes": 136
   },
   "procedures": [
@@ -4566,6 +4566,15 @@
       "group": "usage",
       "transport": "main-local",
       "evidence": ["src/shared/ipc/procedures/usage.ts", "src/renderer/remoteProcedureRoutes.ts"]
+    },
+    {
+      "name": "resolveWslProjectParent",
+      "category": "client-local",
+      "surfaces": ["desktop-ipc"],
+      "owner": "client machine/shell",
+      "group": "app",
+      "transport": "supervisor",
+      "evidence": ["src/shared/ipc/procedures/app.ts", "src/renderer/remoteProcedureRoutes.ts"]
     },
     {
       "name": "restoreFileCheckpoint",

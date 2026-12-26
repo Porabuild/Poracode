@@ -57,6 +57,11 @@ export const resolveLinkMetadataPayloadSchema = z.object({
   url: z.string().min(1).max(2048),
 });
 
+const resolveWslProjectParentSchema = z.object({
+  distro: z.string().min(1),
+  saved: z.string().optional(),
+});
+
 export const linkMetadataSchema = z.object({
   title: z.string().nullable(),
   description: z.string().nullable(),
@@ -179,6 +184,11 @@ export const appProcedures = {
     "main-local"
   >("createProjectDirectory", "main-local", createProjectDirectoryPayloadSchema),
   listWslDistros: defineNoArgProcedure<string[], "supervisor">("listWslDistros", "supervisor"),
+  resolveWslProjectParent: definePayloadProcedure<
+    z.infer<typeof resolveWslProjectParentSchema>,
+    string,
+    "supervisor"
+  >("resolveWslProjectParent", "supervisor", resolveWslProjectParentSchema, z.string().min(1)),
   resolveLinkMetadata: definePayloadProcedure<
     z.infer<typeof resolveLinkMetadataPayloadSchema>,
     z.infer<typeof linkMetadataSchema>,

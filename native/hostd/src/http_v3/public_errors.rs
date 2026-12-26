@@ -211,7 +211,7 @@ static GITHUB_FAILURES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
 /// A project file action the host refused, in a sentence that holds nothing but
 /// its own words and a path inside the project.
 fn is_file_refusal(detail: &str) -> bool {
-    const SENTENCES: [&str; 14] = [
+    const SENTENCES: [&str; 15] = [
         "Name cannot be empty.",
         "Name cannot contain path separators.",
         "Invalid name.",
@@ -220,6 +220,7 @@ fn is_file_refusal(detail: &str) -> bool {
         "Path traversal is not allowed.",
         "Path escapes the project root.",
         "The path could not be verified inside the project.",
+        "The selected WSL project folder is unavailable.",
         "Symbolic links are not allowed for project mutations.",
         "A new entry must have a path.",
         "The project root cannot be renamed.",

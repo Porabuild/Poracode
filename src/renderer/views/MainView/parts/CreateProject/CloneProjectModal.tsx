@@ -9,7 +9,6 @@ import {
   splitPathLeaf,
   validateProjectName,
   validateScratchParent,
-  wslHomeDir,
   type RuntimeChoice,
 } from "@/shared/createProject";
 import { getProjectFsPath } from "@/shared/wsl";
@@ -141,13 +140,22 @@ function CloneProjectForm() {
     let active = true;
     void Promise.resolve().then(() => {
       if (!active) return;
-      if (lastForRuntime) {
-        setDefaultDir(lastForRuntime);
-        return;
-      }
       const onMachine = machineConnectionKey(runtimeKey) !== undefined;
       if (runtimeKey !== "native" && !onMachine) {
-        setDefaultDir(wslHomeDir(runtimeKey));
+        setDefaultDir("");
+        void readBridge()
+          .resolveWslProjectParent({
+            distro: runtimeKey,
+            ...(lastForRuntime ? { saved: lastForRuntime } : {}),
+          })
+          .then((path) => {
+            if (active) setDefaultDir(path);
+          })
+          .catch(() => undefined);
+        return;
+      }
+      if (lastForRuntime) {
+        setDefaultDir(lastForRuntime);
         return;
       }
       setDefaultDir("");
@@ -168,6 +176,7 @@ function CloneProjectForm() {
   const [prevRuntimeKey, setPrevRuntimeKey] = useState(runtimeKey);
   if (prevRuntimeKey !== runtimeKey) {
     setPrevRuntimeKey(runtimeKey);
+    setDefaultDir("");
     setDir("");
     setSubmitError(null);
   }
