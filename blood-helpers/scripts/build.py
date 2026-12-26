@@ -55,6 +55,9 @@ def main():
     if (ROOT / 'git-helper/package.blood').is_file():
         from git_deps import prepare
         prepare()
+    if (ROOT / 'tls/package.blood').is_file():
+        from curl_deps import prepare
+        prepare()
     BIN.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="poracode-compiler-") as directory:
         scratch = Path(directory).resolve()

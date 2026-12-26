@@ -1,0 +1,220 @@
+namespace mcp_relay
+
+// Proxy modes keep a single upstream process or event stream for the whole
+// session. HTTP sends can finish in any order. Tokens identify their caller,
+// independently from the JSON-RPC id (which is optional on notifications).
+priv enum Incoming {
+    Ready,
+    Message { token: u64, value: std.json.Value },
+    Done { token: u64, reason: str },
+    Lost(str)
+}
+
+priv struct Outgoing { token: u64, transfer: Transfer }
+priv struct Packet { token: u64, text: str, position: u64 = 0 }
+priv struct Peer {
+    mode: Mode,
+    kind: str,
+    session: Session,
+    base: str,
+    child: Vec<std.sys.IoChild>,
+    reader: Decoder,
+    writes: std.VecDeque<Packet> = std.VecDeque.new<Packet>(),
+    stream: Transfer = Transfer { handle: 0, key: "" },
+    posts: Vec<Outgoing> = [],
+    events: std.VecDeque<Incoming> = std.VecDeque.new<Incoming>(),
+    ended: bool = false,
+    ready: bool = false,
+    auth: str = ""
+}
+
+priv fn peer_open(cfg: Config, client: transport.Client) -> Peer
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, Signals, transport.Native } {
+    let p = Peer { mode: cfg.mode, kind: cfg.server.kind.clone(),
+        session: open_session(client, cfg.server), base: cfg.server.url.clone(),
+        child: Vec.new_linear<std.sys.IoChild>(), reader: Decoder { auto: cfg.mode == .Schema } }
+    if p.kind == "stdio" {
+        let .Some(child) = start_child(cfg) else { p.ended = true; return move p }
+        p.child.push_linear(move child)
+    } else if p.kind == "sse" {
+        p.stream.handle = transport.begin(client, request(p.session, 0, 0), "")
+        if p.stream.handle == 0 { p.ended = true }
+        return move p
+    }
+    p.ready = true
+    p.events.push_back(.Ready)
+    move p
+}
+
+priv fn stop_peer(mut p: Peer, remove_session: bool) needs { std.sys.Process, transport.Native } {
+    p.ended = true
+    p.ready = false
+    if !p.child.is_empty_linear() {
+        let child = p.child.pop_linear() catch { NotFound { .. } => return }
+        child.close_stdin()
+        let status = child.wait_within(50000000) ?? std.Option.None
+        if status.is_some() {
+            let _ = std.sys.IoChild.close_exit(move child) ?? std.sys.Exit.Unknown
+        } else { std.sys.IoChild.abort(move child) }
+    }
+    if p.stream.handle != 0 { transport.Native.release(p.stream.handle); p.stream.handle = 0 }
+    for outgoing in p.posts { transport.Native.release(outgoing.transfer.handle) }
+    p.posts.clear()
+    if remove_session && p.kind == "http" {
+        close_session(p.session, if p.mode == .Probe { 250 } else { 1000 })
+        p.session.sid = ""
+    }
+}
+
+priv fn peer_close(move p: Peer, remove_session: bool) needs { std.sys.Process, transport.Native } {
+    stop_peer(mut p, remove_session)
+    let Peer { child, .. } = move p
+    Vec.drain_with(move child) { move left => std.sys.IoChild.abort(move left) }
+}
+
+priv fn lost(mut p: Peer, reason: str) {
+    if !p.ended { p.events.push_back(.Lost(reason.clone())) }
+    p.ended = true
+}
+
+priv fn send_peer(mut p: Peer, token: u64, value: std.json.Value, sized: bool, ms: u64) needs { transport.Native } {
+    if p.ended || !p.ready {
+        p.events.push_back(.Done { token, reason: "MCP upstream is unavailable" })
+        return
+    }
+    let text = value.encode()
+    if p.kind == "stdio" {
+        p.writes.push_back(Packet { token, text: framed(text, sized) })
+    } else {
+        let key = if p.mode == .Probe || value.get_view("method").is_none() { "" } else { message_key(value) }
+        let transfer = post(p.session, text, key, std.num.max(1, ms))
+        p.posts.push(Outgoing { token, transfer })
+    }
+}
+
+priv fn send_writes(mut p: Peer, mut child: std.sys.IoChild) {
+    while p.writes.pop_front() is .Some(packet) {
+        let n = child.write_some(segment(packet.text, packet.position, packet.text.len())) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 0,
+            std.sys.IoError { .. } => { lost(mut p, "MCP stdio child stdin is closed"); return }
+        }
+        packet.position += n
+        if packet.position != packet.text.len() {
+            p.writes.push_front(move packet)
+            return
+        }
+        p.events.push_back(.Done { token: packet.token, reason: "" })
+    }
+}
+
+priv fn pump_stdio(mut p: Peer, ms: u64) {
+    let child = p.child.pop_linear() catch { NotFound { .. } => return }
+    send_writes(mut p, mut child)
+    let wait = if p.events.is_empty() && p.writes.is_empty() { ms * 1000000 } else { 0 }
+    let n = child.read_stdout_within(mut p.reader.bytes, wait) catch {
+        std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => std.u64.MAX,
+        std.sys.IoError { .. } => 0
+    }
+    p.child.push_linear(move child)
+    if n == std.u64.MAX { return }
+    if n == 0 { lost(mut p, "MCP upstream closed"); return }
+    loop {
+        let frame = next_frame(mut p.reader) catch { BadFrame { reason } => {
+            lost(mut p, reason)
+            return
+        } }
+        let .Some(msg) = frame else { return }
+        p.events.push_back(.Message { token: 0, value: msg.value })
+    }
+}
+
+priv fn auth_scheme(headers: Map<str, str>) -> str {
+    let .Some(raw) = headers.get_view("www-authenticate") else { return "unknown" }
+    let value = std.text.lower(raw.to_owned())
+    if value.contains("resource_metadata=") || value.contains("resource-metadata=") { return "oauth" }
+    if value.starts_with("bearer") || value.contains(", bearer") { return "bearer" }
+    "other"
+}
+
+priv fn observe_auth(mut p: Peer, status: i32, headers: Map<str, str>) {
+    if status == 401 || (status == 403 && headers.contains("www-authenticate")) { p.auth = auth_scheme(headers) }
+}
+
+// Credentials never travel to a message URL outside the GET's origin.
+priv fn legacy_events(mut p: Peer) needs { transport.Native } fails { BadFrame } {
+    let state = read_head(mut p.stream)
+    if state < 0 { lost(mut p, transport_reason(state)); return }
+    if p.stream.status == 0 { return }
+    if p.stream.status >= 300 {
+        let status = p.stream.status
+        let fields = p.stream.headers.clone()
+        observe_auth(mut p, status, fields)
+        lost(mut p, "MCP SSE error: status $status")
+        return
+    }
+    let _ = transport.drain(p.stream.handle, false, mut p.stream.bytes)
+    while take_event(mut p.stream.events, mut p.stream.bytes, state != 0)? is .Some(event) {
+        if event.kind == "endpoint" {
+            if !p.ready && resolve_endpoint(p.base, event.data) is .Some(url) {
+                p.session.url = url
+                p.ready = true
+                p.events.push_back(.Ready)
+            }
+        } else if event.kind == "message" || event.kind.is_empty() {
+            let batch = body_messages(event.data) catch { BadFrame { .. } => continue }
+            for msg in batch { p.events.push_back(.Message { token: 0, value: msg.data.clone() }) }
+        }
+    }
+    if state != 0 { lost(mut p, "MCP SSE stream ended") }
+}
+
+priv fn pump_post(mut p: Peer, mut transfer: Transfer, token: u64) -> bool needs { transport.Native } {
+    let state = read_head(mut transfer)
+    let status = transfer.status
+    if status != 0 {
+        if p.kind == "http" { capture(mut p.session, transfer, false) }
+        observe_auth(mut p, status, transfer.headers)
+    }
+    let reason = ""
+    if status >= 300 {
+        let scheme = if p.kind == "http" { "HTTP" } else { "SSE" }
+        reason = "MCP $scheme error: status $status"
+    } else if status == 202 || status == 204 { transfer.complete = true }
+    else if p.mode == .Probe && transfer.handle != 0 && transport.Native.available(transfer.handle, 0) > FRAME_LIMIT {
+        reason = "MCP HTTP response exceeded the buffer limit"
+    } else {
+        let batch = receive_http(mut transfer, state) catch { BadFrame { reason: message } => {
+            reason = message
+            []
+        } }
+        for msg in batch { p.events.push_back(.Message { token, value: msg.data.clone() }) }
+    }
+    if reason.is_empty() && !transfer.complete { return false }
+    p.events.push_back(.Done { token, reason })
+    true
+}
+
+priv fn pump_peer(mut p: Peer, ms: u64, watch_input: bool) needs { transport.Native } {
+    if p.ended { return }
+    if p.kind == "stdio" { pump_stdio(mut p, ms); return }
+    let wait = if p.events.is_empty() { ms.to_i32() } else { 0 }
+    let watch: i32 = if watch_input { 1 } else { 0 }
+    if transport.Native.step(p.session.client.handle, wait, watch) < 0 {
+        lost(mut p, "MCP HTTP transport is closed")
+        return
+    }
+    if p.stream.handle != 0 {
+        try { legacy_events(mut p)? } catch { BadFrame { reason } => lost(mut p, reason) }
+    }
+    let i: u64 = 0
+    while i < p.posts.len() {
+        let outgoing = p.posts.swap_remove(i) catch { NotFound { .. } => break }
+        if pump_post(mut p, mut outgoing.transfer, outgoing.token) {
+            transport.Native.release(outgoing.transfer.handle)
+        } else {
+            p.posts.push(move outgoing)
+            p.posts.swap(i, p.posts.len() - 1)
+            i += 1
+        }
+    }
+}

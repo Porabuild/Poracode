@@ -615,134 +615,365 @@
     },
     "mcp-relay": {
       "modes": {
-        "--hello": [],
-        "--launch-": [],
-        "--launch-file": [],
-        "--probe": []
+        "--hello": ["hello"],
+        "--probe": ["probe.versions", "probe.http.normal", "probe.sse.normal", "hostd.mcp-probe"],
+        "--launch-file": [
+          "launcher.scoped",
+          "relay.scoped",
+          "proxy.filter.v3",
+          "proxy.schema.v3",
+          "config.scoped"
+        ],
+        "--launch-": ["config.invalid"]
       },
-      "commands": {},
-      "errors": {},
-      "edges": {},
-      "platforms": {},
+      "commands": {
+        "stdio launcher": ["launcher.stdio", "launcher.signal", "launcher.missing"],
+        "httpRelay v1": ["relay.http", "relay.scoped"],
+        "filter unversioned, v1, v2, v3": [
+          "proxy.filter.v0",
+          "proxy.filter.v1",
+          "proxy.filter.v2",
+          "proxy.filter.v3"
+        ],
+        "schema-only v2 and v3": ["proxy.schema.v2", "proxy.schema.v3"],
+        "initialize": ["relay.generations", "proxy.http.filter", "proxy.sse.filter"],
+        "notifications/initialized": ["proxy.http.schema", "proxy.sse.schema"],
+        "notifications/cancelled": ["relay.cancel", "relay.initialize", "relay.reverse"],
+        "notifications/tools/list_changed": ["reverse.filter", "reverse.schema"],
+        "tools/list": ["proxy.depth-patterns", "relay.http"],
+        "tools/call": ["proxy.http.filter", "proxy.sse.filter"],
+        "ping, server/discover and reverse requests": [
+          "reverse.filter",
+          "reverse.schema",
+          "relay.workers",
+          "relay.reverse"
+        ],
+        "HTTP POST + DELETE": ["relay.http", "probe.http.normal"],
+        "legacy SSE GET and negotiated POST": ["probe.sse.normal", "reverse.inline"],
+        "streamable SSE": ["probe.http.streamable", "relay.partial"],
+        "hostd --mcp-relay and PORACODE_MCP_RELAY_BIN": ["hostd.probe-restart", "hostd.mcp-probe"]
+      },
+      "errors": {
+        "invalid-config": ["probe.invalid-config"],
+        "unsupported version, schema depth or schema-only configuration": [
+          "config.invalid",
+          "config.scoped"
+        ],
+        "command-not-found": ["probe.missing", "launcher.missing", "proxy.missing"],
+        "protocol-error": ["probe.invalid", "probe.cycle", "probe.malformed", "probe.2026-03-15"],
+        "timeout": ["probe.hang"],
+        "auth-required, oauth, bearer, other and unknown": [
+          "probe.auth",
+          "probe.http.oauth",
+          "probe.http.bearer",
+          "probe.sse.basic",
+          "probe.sse.auth"
+        ],
+        "connection-failed, 403 without challenge": [
+          "probe.http.forbidden",
+          "probe.http.failure",
+          "probe.close"
+        ],
+        "unavailable during startup": [
+          "isolation.failure",
+          "isolation.connect-required",
+          "isolation.sse",
+          "proxy.closed"
+        ],
+        "-32000 upstream error": ["reverse.upstream-error"],
+        "-32001 request timeout": ["relay.timeout", "relay.init-timeout"],
+        "-32601 unknown method, -32602 invalid params": ["proxy.filter.v3"],
+        "-32603 malformed, empty, null, HTTP rejected, no reply": [
+          "relay.http",
+          "relay.raw-errors",
+          "relay.refused"
+        ],
+        "schema-only incompatible peer or invalid frame": ["proxy.bad-frame", "proxy.unsupported"],
+        "diagnostic tool and recoverable call errors": [
+          "isolation.list-fail",
+          "isolation.call-fail"
+        ]
+      },
+      "edges": {
+        "version negotiation and safe metadata": [
+          "probe.versions",
+          "probe.sanitize",
+          "probe.empty"
+        ],
+        "first-wins session id and settlement by numeric id": [
+          "relay.duplicate",
+          "relay.init-timeout"
+        ],
+        "gated replacement, cancellation and timeout": [
+          "relay.gate",
+          "relay.initialize",
+          "relay.generations"
+        ],
+        "independent request and notification capacity": ["relay.workers"],
+        "bounded, split and malformed UTF-8": [
+          "relay.cap.ascii",
+          "relay.cap.invalid",
+          "relay.cap.units"
+        ],
+        "64 MiB entity and individual SSE event limits": [
+          "relay.oversize-json",
+          "relay.oversize-sse",
+          "relay.large-sse",
+          "relay.partial"
+        ],
+        "fallback-free scoped launch and symlinks": ["config.scoped", "config.linked"],
+        "HTTP and SSE peer and host verification": [
+          "tls.http.trusted",
+          "tls.http.untrusted",
+          "tls.http.wrong-name",
+          "tls.sse.trusted",
+          "tls.sse.untrusted",
+          "tls.sse.wrong-name"
+        ],
+        "same-origin SSE endpoints": ["probe.sse.cross-origin"],
+        "credential scrubbing and process tree lifetime": [
+          "proxy.process-group",
+          "launcher.stdio",
+          "proxy.schema.v2",
+          "proxy.filter.v2"
+        ],
+        "Windows argv and search order": ["win.cmd", "win.shebang", "win.pathext"],
+        "visibility, local references and regex validation": [
+          "proxy.depth-patterns",
+          "proxy.filter.v3"
+        ],
+        "inline and out-of-band upstream events": [
+          "probe.sse.inline",
+          "reverse.inline",
+          "reverse.filter",
+          "reverse.schema"
+        ]
+      },
+      "platforms": {
+        "win.cmd": ["windows"],
+        "win.shebang": ["windows"],
+        "win.pathext": ["windows"],
+        "config.linked": ["darwin", "linux"],
+        "launcher.signal": ["darwin", "linux"]
+      },
       "internalFlags": {},
       "rustTests": {
-        "src/config.rs::scoped_launch_accepts_only_v1_and_v3_envelopes": [],
-        "src/config.rs::scoped_http_relay_requires_unambiguous_explicit_kind": [],
-        "src/config.rs::parses_valid_config": [],
-        "src/config.rs::accepts_padded_base64url": [],
-        "src/config.rs::missing_or_empty_is_missing": [],
-        "src/config.rs::rejects_bad_envelopes": [],
-        "src/config.rs::rejects_malformed_base64_and_json": [],
-        "src/config.rs::non_string_disabled_tools_are_ignored_like_the_js_set": [],
-        "src/config.rs::parses_stdio_launcher_config_and_rejects_bad_versions": [],
-        "src/config.rs::parses_filter_configs_and_enforces_version_and_schema_only_guards": [],
-        "src/config.rs::accepts_https_relay_config": [],
-        "src/framing.rs::decodes_mixed_line_and_content_length_frames": [],
-        "src/framing.rs::waits_for_partial_content_length_prefix_and_body": [],
-        "src/framing.rs::filtered_env_excludes_unlisted_vars_and_applies_explicit": [],
-        "src/framing.rs::http_body_and_sse_events_are_bounded_independently": [],
-        "src/framing.rs::streams_large_messages_and_trailing_partial_events": [],
-        "src/framing.rs::streamable_sse_stops_at_matching_reply_without_waiting_for_eof": [],
-        "src/framing.rs::resolves_sse_endpoint_urls": [],
-        "src/framing.rs::parses_extra_root_certificates_from_pem": [],
-        "src/framing.rs::close_terminates_grandchildren_in_child_process_group": [],
-        "src/main.rs::lone_continuation_bytes_each_cost_one_unit": [],
-        "src/main.rs::sequences_split_across_chunks_count_once": [],
-        "src/main.rs::truncated_sequence_interrupted_counts_replacement_chars": [],
-        "src/main.rs::astral_sequence_split_mid_sequence_costs_two_units": [],
-        "src/messages.rs::id_key_matches_js_map_semantics": [],
-        "src/messages.rs::tool_visibility_matches_shared_helper": [],
-        "src/messages.rs::filters_disabled_and_invisible_tools": [],
-        "src/messages.rs::filter_tools_list_leaves_other_shapes_alone": [],
-        "src/messages.rs::parses_json_body_single_and_array": [],
-        "src/messages.rs::keeps_raw_text_for_unmodified_messages": [],
-        "src/messages.rs::parses_sse_events": [],
-        "src/messages.rs::sse_trailing_event_without_blank_line_still_parses": [],
-        "src/messages.rs::parses_client_message_fields": [],
-        "src/probe.rs::parses_valid_stdio_http_and_sse_configs": [],
-        "src/probe.rs::rejects_invalid_configs_with_fallback_environment": [],
-        "src/probe.rs::classifies_auth_schemes_like_the_ts_probe": [],
-        "src/probe.rs::sanitizes_server_metadata_like_the_ts_probe": [],
-        "src/probe.rs::extracts_replies_and_classifies_rpc_errors": [],
-        "src/probe.rs::rejects_unsupported_protocol_versions": [],
-        "src/probe.rs::missing_command_is_command_not_found": [],
-        "src/probe.rs::stdio_probe_round_trips": [],
-        "src/probe.rs::stdio_probe_times_out_on_unresponsive_server": [],
-        "src/probe.rs::http_fixture_accepts_a_split_request": [],
-        "src/probe.rs::http_probe_paginates_and_terminates_session": [],
-        "src/probe.rs::http_probe_classifies_oauth_challenge": [],
-        "src/probe.rs::http_probe_does_not_mislabel_unchallenged_403": [],
-        "src/relay.rs::workers_spawn_on_demand_and_stop_on_close": [],
-        "src/relay.rs::workers_exit_cleanly_around_the_idle_boundary": [],
-        "src/relay.rs::settle_if_current_only_removes_the_current_serial": [],
-        "src/relay.rs::write_stripped_removes_only_cr_and_lf": [],
-        "src/relay.rs::cancel_line_embeds_raw_id": [],
-        "src/relay.rs::fail_reply_preserves_raw_id_lexeme": [],
-        "src/schema.rs::validates_unicode_regex_cases": [],
-        "src/schema.rs::omits_rejected_patterns_across_nested_schemas_without_touching_data": [],
-        "src/schema.rs::retains_valid_unicode_patterns_boolean_schemas_and_tuple_items": [],
-        "src/schema.rs::limits_tool_schema_depth_matching_js_helper_semantics": [],
-        "src/stdio_launcher.rs::builds_env_with_overrides_and_scrubs_stdio_config_key": [],
-        "src/win_spawn.rs::escapes_spaces_ampersands_and_parentheses_like_cross_spawn": [],
-        "src/win_spawn.rs::node_modules_cmd_shim_forwards_arguments_without_running_shell_syntax": [],
-        "src/win_spawn.rs::launches_extensionless_and_js_shebang_scripts_like_cross_spawn": [],
-        "src/win_spawn.rs::searches_all_pathext_directories_before_literal_files": [],
-        "src/win_spawn.rs::matches_cross_spawn_escape_for_cmd_shims_and_node_modules_bin": [],
-        "tests/modes.rs::scoped_launch_ignores_other_inherited_envelopes": [],
-        "tests/modes.rs::invalid_scoped_launch_does_not_fall_back_or_print_configuration": [],
-        "tests/modes.rs::scoped_http_relay_preserves_initialization_and_image_content": [],
-        "tests/modes.rs::scoped_launch_rejects_relative_oversized_and_linked_files": [],
-        "tests/modes.rs::stdio_launcher_executes_child_with_cwd_and_scrubs_config_env": [],
-        "tests/modes.rs::stdio_launcher_reports_clean_message_when_command_missing": [],
-        "tests/modes.rs::schema_proxy_preserves_content_length_and_normalizes_only_tool_schemas": [],
-        "tests/modes.rs::filter_proxy_paginates_filters_normalizes_and_blocks_disabled_or_app_only_tools": [],
-        "tests/modes.rs::v3_filter_limits_deep_schemas_and_omits_invalid_patterns": [],
-        "tests/modes.rs::filter_proxy_isolates_connect_failure_and_keeps_the_downstream_alive": [],
-        "tests/modes.rs::filter_proxy_isolates_tools_list_failure_without_dropping_the_downstream": [],
-        "tests/modes.rs::filter_proxy_reports_a_call_failure_without_poisoning_later_requests": [],
-        "tests/modes.rs::filter_proxy_isolates_stdio_spawn_failure": [],
-        "tests/modes.rs::filter_proxy_isolates_an_upstream_that_exits_before_initialize": [],
-        "tests/modes.rs::filter_proxy_without_isolation_still_exits_on_connect_failure": [],
-        "tests/relay.rs::hello_reports_helper_and_config_version": [],
-        "tests/relay.rs::missing_config_fails_closed": [],
-        "tests/relay.rs::https_relay_config_is_accepted_and_fails_as_transport_error": [],
-        "tests/relay.rs::unsupported_config_versions_and_schemes_fail_closed": [],
-        "tests/relay.rs::initialize_and_request_roundtrip_with_session_headers": [],
-        "tests/relay.rs::disabled_tool_call_replies_immediately_without_forwarding": [],
-        "tests/relay.rs::framing_ignores_blank_invalid_and_non_object_lines": [],
-        "tests/relay.rs::crlf_lines_and_trailing_cr_are_stripped": [],
-        "tests/relay.rs::initialize_gate_holds_other_traffic_until_it_completes": [],
-        "tests/relay.rs::requests_settled_while_gated_are_never_sent": [],
-        "tests/relay.rs::server_discover_before_initialize_is_forwarded_and_errors_normally": [],
-        "tests/relay.rs::duplicate_id_replaces_pending_request_and_drops_late_reply": [],
-        "tests/relay.rs::request_timeout_emits_error_cancels_upstream_and_drops_late_reply": [],
-        "tests/relay.rs::initialize_timeout_releases_gate_without_cancel": [],
-        "tests/relay.rs::client_cancel_settles_request_and_forwards_notification": [],
-        "tests/relay.rs::cancel_for_unknown_id_is_forwarded_unchanged": [],
-        "tests/relay.rs::cancel_initialize_aborts_without_forwarding": [],
-        "tests/relay.rs::sse_responses_parse_events_and_multiline_data": [],
-        "tests/relay.rs::json_array_and_keepalive_whitespace_bodies_parse": [],
-        "tests/relay.rs::http_error_status_becomes_internal_error": [],
-        "tests/relay.rs::transport_failure_becomes_internal_error": [],
-        "tests/relay.rs::empty_and_notification_only_responses_report_no_response": [],
-        "tests/relay.rs::tools_list_result_is_filtered_for_disabled_and_visibility": [],
-        "tests/relay.rs::unmodified_messages_pass_through_byte_for_byte": [],
-        "tests/relay.rs::session_delete_runs_on_close_with_session_headers": [],
-        "tests/relay.rs::proxy_environment_variables_are_ignored": [],
-        "tests/relay.rs::oversized_unterminated_line_closes_the_relay": [],
-        "tests/relay.rs::oversized_line_of_invalid_utf8_closes_the_relay": [],
-        "tests/relay.rs::forwarded_notification_response_messages_reach_the_client": [],
-        "tests/relay.rs::later_initialize_does_not_release_earlier_waiters": [],
-        "tests/relay.rs::line_cap_counts_utf16_units_not_bytes": [],
-        "tests/relay.rs::hung_forwards_cannot_starve_requests": [],
-        "tests/relay.rs::late_initialize_reply_does_not_capture_session": [],
-        "tests/relay.rs::replies_to_server_requests_are_forwarded_upstream": [],
-        "tests/sse.rs::filter_proxy_over_sse_filters_calls_and_reacts_to_list_changed_and_ping": [],
-        "tests/sse.rs::schema_proxy_over_sse_rewrites_only_tool_schemas_and_forwards_reverse_requests": [],
-        "tests/sse.rs::filter_proxy_over_sse_surfaces_upstream_errors": [],
-        "tests/sse.rs::filter_proxy_over_sse_accepts_inline_post_replies": [],
-        "tests/sse.rs::filter_proxy_isolates_an_unreachable_sse_upstream": [],
-        "tests/sse.rs::https_filter_upstream_is_accepted_by_config": []
+        "src/config.rs::scoped_launch_accepts_only_v1_and_v3_envelopes": [
+          "launcher.scoped",
+          "proxy.filter.v3"
+        ],
+        "src/config.rs::scoped_http_relay_requires_unambiguous_explicit_kind": [
+          "relay.scoped",
+          "config.scoped"
+        ],
+        "src/config.rs::parses_valid_config": ["relay.http"],
+        "src/config.rs::accepts_padded_base64url": ["launcher.stdio", "relay.raw-errors"],
+        "src/config.rs::missing_or_empty_is_missing": ["config.invalid"],
+        "src/config.rs::rejects_bad_envelopes": ["config.invalid"],
+        "src/config.rs::rejects_malformed_base64_and_json": ["config.invalid"],
+        "src/config.rs::non_string_disabled_tools_are_ignored_like_the_js_set": [
+          "relay.raw-errors"
+        ],
+        "src/config.rs::parses_stdio_launcher_config_and_rejects_bad_versions": [
+          "config.invalid",
+          "launcher.stdio"
+        ],
+        "src/config.rs::parses_filter_configs_and_enforces_version_and_schema_only_guards": [
+          "config.invalid",
+          "proxy.filter.v3"
+        ],
+        "src/config.rs::accepts_https_relay_config": ["tls.http.trusted"],
+        "src/framing.rs::decodes_mixed_line_and_content_length_frames": ["proxy.schema.v2"],
+        "src/framing.rs::waits_for_partial_content_length_prefix_and_body": ["proxy.schema.v2"],
+        "src/framing.rs::filtered_env_excludes_unlisted_vars_and_applies_explicit": [
+          "proxy.filter.v2"
+        ],
+        "src/framing.rs::http_body_and_sse_events_are_bounded_independently": [
+          "relay.oversize-json",
+          "relay.oversize-sse"
+        ],
+        "src/framing.rs::streams_large_messages_and_trailing_partial_events": [
+          "relay.large-sse",
+          "relay.partial"
+        ],
+        "src/framing.rs::streamable_sse_stops_at_matching_reply_without_waiting_for_eof": [
+          "relay.http"
+        ],
+        "src/framing.rs::resolves_sse_endpoint_urls": ["probe.sse.cross-origin"],
+        "src/framing.rs::parses_extra_root_certificates_from_pem": [
+          "tls.http.trusted",
+          "tls.sse.trusted"
+        ],
+        "src/framing.rs::close_terminates_grandchildren_in_child_process_group": [
+          "proxy.process-group"
+        ],
+        "src/main.rs::lone_continuation_bytes_each_cost_one_unit": ["relay.cap.invalid"],
+        "src/main.rs::sequences_split_across_chunks_count_once": ["relay.cap.units"],
+        "src/main.rs::truncated_sequence_interrupted_counts_replacement_chars": ["relay.cap.units"],
+        "src/main.rs::astral_sequence_split_mid_sequence_costs_two_units": ["relay.cap.units"],
+        "src/messages.rs::id_key_matches_js_map_semantics": ["relay.duplicate", "relay.raw-errors"],
+        "src/messages.rs::tool_visibility_matches_shared_helper": ["proxy.http.filter"],
+        "src/messages.rs::filters_disabled_and_invisible_tools": ["relay.http"],
+        "src/messages.rs::filter_tools_list_leaves_other_shapes_alone": ["relay.http"],
+        "src/messages.rs::parses_json_body_single_and_array": ["relay.http"],
+        "src/messages.rs::keeps_raw_text_for_unmodified_messages": ["relay.http"],
+        "src/messages.rs::parses_sse_events": ["relay.http"],
+        "src/messages.rs::sse_trailing_event_without_blank_line_still_parses": ["relay.partial"],
+        "src/messages.rs::parses_client_message_fields": ["relay.raw-errors"],
+        "src/probe.rs::parses_valid_stdio_http_and_sse_configs": [
+          "probe.versions",
+          "probe.http.normal",
+          "probe.sse.normal"
+        ],
+        "src/probe.rs::rejects_invalid_configs_with_fallback_environment": ["probe.invalid-config"],
+        "src/probe.rs::classifies_auth_schemes_like_the_ts_probe": [
+          "probe.http.oauth",
+          "probe.http.bearer",
+          "probe.sse.auth",
+          "probe.sse.basic"
+        ],
+        "src/probe.rs::sanitizes_server_metadata_like_the_ts_probe": ["probe.sanitize"],
+        "src/probe.rs::extracts_replies_and_classifies_rpc_errors": ["probe.auth", "probe.invalid"],
+        "src/probe.rs::rejects_unsupported_protocol_versions": ["probe.2026-03-15"],
+        "src/probe.rs::missing_command_is_command_not_found": ["probe.missing"],
+        "src/probe.rs::stdio_probe_round_trips": ["probe.versions"],
+        "src/probe.rs::stdio_probe_times_out_on_unresponsive_server": ["probe.hang"],
+        "src/probe.rs::http_fixture_accepts_a_split_request": ["probe.http.normal"],
+        "src/probe.rs::http_probe_paginates_and_terminates_session": ["probe.http.normal"],
+        "src/probe.rs::http_probe_classifies_oauth_challenge": ["probe.http.oauth"],
+        "src/probe.rs::http_probe_does_not_mislabel_unchallenged_403": ["probe.http.forbidden"],
+        "src/relay.rs::workers_spawn_on_demand_and_stop_on_close": ["relay.workers"],
+        "src/relay.rs::workers_exit_cleanly_around_the_idle_boundary": [
+          "relay.workers",
+          "relay.cancel"
+        ],
+        "src/relay.rs::settle_if_current_only_removes_the_current_serial": ["relay.duplicate"],
+        "src/relay.rs::write_stripped_removes_only_cr_and_lf": ["relay.partial"],
+        "src/relay.rs::cancel_line_embeds_raw_id": ["relay.timeout"],
+        "src/relay.rs::fail_reply_preserves_raw_id_lexeme": ["relay.raw-errors"],
+        "src/schema.rs::validates_unicode_regex_cases": ["proxy.depth-patterns"],
+        "src/schema.rs::omits_rejected_patterns_across_nested_schemas_without_touching_data": [
+          "proxy.depth-patterns"
+        ],
+        "src/schema.rs::retains_valid_unicode_patterns_boolean_schemas_and_tuple_items": [
+          "proxy.depth-patterns"
+        ],
+        "src/schema.rs::limits_tool_schema_depth_matching_js_helper_semantics": [
+          "proxy.depth-patterns"
+        ],
+        "src/stdio_launcher.rs::builds_env_with_overrides_and_scrubs_stdio_config_key": [
+          "launcher.stdio"
+        ],
+        "src/win_spawn.rs::escapes_spaces_ampersands_and_parentheses_like_cross_spawn": ["win.cmd"],
+        "src/win_spawn.rs::node_modules_cmd_shim_forwards_arguments_without_running_shell_syntax": [
+          "win.cmd"
+        ],
+        "src/win_spawn.rs::launches_extensionless_and_js_shebang_scripts_like_cross_spawn": [
+          "win.shebang"
+        ],
+        "src/win_spawn.rs::searches_all_pathext_directories_before_literal_files": ["win.pathext"],
+        "src/win_spawn.rs::matches_cross_spawn_escape_for_cmd_shims_and_node_modules_bin": [
+          "win.cmd"
+        ],
+        "tests/modes.rs::scoped_launch_ignores_other_inherited_envelopes": ["launcher.scoped"],
+        "tests/modes.rs::invalid_scoped_launch_does_not_fall_back_or_print_configuration": [
+          "config.scoped"
+        ],
+        "tests/modes.rs::scoped_http_relay_preserves_initialization_and_image_content": [
+          "relay.scoped"
+        ],
+        "tests/modes.rs::scoped_launch_rejects_relative_oversized_and_linked_files": [
+          "config.linked",
+          "config.scoped"
+        ],
+        "tests/modes.rs::stdio_launcher_executes_child_with_cwd_and_scrubs_config_env": [
+          "launcher.stdio"
+        ],
+        "tests/modes.rs::stdio_launcher_reports_clean_message_when_command_missing": [
+          "launcher.missing"
+        ],
+        "tests/modes.rs::schema_proxy_preserves_content_length_and_normalizes_only_tool_schemas": [
+          "proxy.schema.v2",
+          "proxy.http.schema"
+        ],
+        "tests/modes.rs::filter_proxy_paginates_filters_normalizes_and_blocks_disabled_or_app_only_tools": [
+          "proxy.http.filter"
+        ],
+        "tests/modes.rs::v3_filter_limits_deep_schemas_and_omits_invalid_patterns": [
+          "proxy.depth-patterns"
+        ],
+        "tests/modes.rs::filter_proxy_isolates_connect_failure_and_keeps_the_downstream_alive": [
+          "isolation.failure"
+        ],
+        "tests/modes.rs::filter_proxy_isolates_tools_list_failure_without_dropping_the_downstream": [
+          "isolation.list-fail"
+        ],
+        "tests/modes.rs::filter_proxy_reports_a_call_failure_without_poisoning_later_requests": [
+          "isolation.call-fail"
+        ],
+        "tests/modes.rs::filter_proxy_isolates_stdio_spawn_failure": ["proxy.missing"],
+        "tests/modes.rs::filter_proxy_isolates_an_upstream_that_exits_before_initialize": [
+          "proxy.closed"
+        ],
+        "tests/modes.rs::filter_proxy_without_isolation_still_exits_on_connect_failure": [
+          "isolation.connect-required"
+        ],
+        "tests/relay.rs::hello_reports_helper_and_config_version": ["hello"],
+        "tests/relay.rs::missing_config_fails_closed": ["config.invalid"],
+        "tests/relay.rs::https_relay_config_is_accepted_and_fails_as_transport_error": [
+          "tls.http.untrusted"
+        ],
+        "tests/relay.rs::unsupported_config_versions_and_schemes_fail_closed": ["config.invalid"],
+        "tests/relay.rs::initialize_and_request_roundtrip_with_session_headers": ["relay.http"],
+        "tests/relay.rs::disabled_tool_call_replies_immediately_without_forwarding": ["relay.gate"],
+        "tests/relay.rs::framing_ignores_blank_invalid_and_non_object_lines": ["relay.http"],
+        "tests/relay.rs::crlf_lines_and_trailing_cr_are_stripped": ["relay.raw-errors"],
+        "tests/relay.rs::initialize_gate_holds_other_traffic_until_it_completes": ["relay.gate"],
+        "tests/relay.rs::requests_settled_while_gated_are_never_sent": ["relay.gate"],
+        "tests/relay.rs::server_discover_before_initialize_is_forwarded_and_errors_normally": [
+          "relay.workers"
+        ],
+        "tests/relay.rs::duplicate_id_replaces_pending_request_and_drops_late_reply": [
+          "relay.duplicate"
+        ],
+        "tests/relay.rs::request_timeout_emits_error_cancels_upstream_and_drops_late_reply": [
+          "relay.timeout"
+        ],
+        "tests/relay.rs::initialize_timeout_releases_gate_without_cancel": ["relay.init-timeout"],
+        "tests/relay.rs::client_cancel_settles_request_and_forwards_notification": ["relay.cancel"],
+        "tests/relay.rs::cancel_for_unknown_id_is_forwarded_unchanged": ["relay.reverse"],
+        "tests/relay.rs::cancel_initialize_aborts_without_forwarding": ["relay.initialize"],
+        "tests/relay.rs::sse_responses_parse_events_and_multiline_data": ["relay.partial"],
+        "tests/relay.rs::json_array_and_keepalive_whitespace_bodies_parse": ["relay.http"],
+        "tests/relay.rs::http_error_status_becomes_internal_error": ["relay.http"],
+        "tests/relay.rs::transport_failure_becomes_internal_error": ["relay.refused"],
+        "tests/relay.rs::empty_and_notification_only_responses_report_no_response": [
+          "relay.raw-errors"
+        ],
+        "tests/relay.rs::tools_list_result_is_filtered_for_disabled_and_visibility": ["relay.http"],
+        "tests/relay.rs::unmodified_messages_pass_through_byte_for_byte": ["relay.http"],
+        "tests/relay.rs::session_delete_runs_on_close_with_session_headers": ["relay.http"],
+        "tests/relay.rs::proxy_environment_variables_are_ignored": ["relay.http"],
+        "tests/relay.rs::oversized_unterminated_line_closes_the_relay": ["relay.cap.ascii"],
+        "tests/relay.rs::oversized_line_of_invalid_utf8_closes_the_relay": ["relay.cap.invalid"],
+        "tests/relay.rs::forwarded_notification_response_messages_reach_the_client": [
+          "relay.reverse"
+        ],
+        "tests/relay.rs::later_initialize_does_not_release_earlier_waiters": ["relay.generations"],
+        "tests/relay.rs::line_cap_counts_utf16_units_not_bytes": ["relay.cap.units"],
+        "tests/relay.rs::hung_forwards_cannot_starve_requests": ["relay.workers"],
+        "tests/relay.rs::late_initialize_reply_does_not_capture_session": ["relay.init-timeout"],
+        "tests/relay.rs::replies_to_server_requests_are_forwarded_upstream": ["relay.reverse"],
+        "tests/sse.rs::filter_proxy_over_sse_filters_calls_and_reacts_to_list_changed_and_ping": [
+          "reverse.filter"
+        ],
+        "tests/sse.rs::schema_proxy_over_sse_rewrites_only_tool_schemas_and_forwards_reverse_requests": [
+          "reverse.schema"
+        ],
+        "tests/sse.rs::filter_proxy_over_sse_surfaces_upstream_errors": ["reverse.upstream-error"],
+        "tests/sse.rs::filter_proxy_over_sse_accepts_inline_post_replies": ["reverse.inline"],
+        "tests/sse.rs::filter_proxy_isolates_an_unreachable_sse_upstream": ["isolation.sse"],
+        "tests/sse.rs::https_filter_upstream_is_accepted_by_config": ["tls.http.trusted"]
       }
     },
     "execd": {

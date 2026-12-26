@@ -1,0 +1,255 @@
+namespace mcp_relay
+
+priv const UNAVAILABLE: str = "poracode_mcp_unavailable"
+priv struct Call {
+    downstream: str,
+    key: str,
+    name: str,
+    params: std.json.Value,
+    listing: bool,
+    discovery: bool = false,
+    deadline: u64 = 0,
+    revision: u64 = 0,
+    seen: Set<str> = Set.new(),
+    discovered: Map<str, bool> = Map.new(),
+    tools: Vec<std.json.Value> = []
+}
+
+priv struct Filter {
+    revision: u64 = 0,
+    cache: Map<str, bool> = Map.new(),
+    known: bool = false,
+    has_tools: bool = false,
+    calls: Map<u64, Call> = Map.new(),
+    tickets: Map<str, u64> = Map.new()
+}
+
+priv fn unavailable(cfg: Config) -> str {
+    "MCP server \"${cfg.name}\" could not connect. Its tools are unavailable for this session. Fix its connection or sign-in, then start a new session to use them."
+}
+
+priv fn diagnostic(cfg: Config, call: Call) -> str {
+    let id = call.downstream
+    if !call.listing { return tool_error(id, unavailable(cfg)) }
+    if contains(cfg.disabled, UNAVAILABLE) { return rpc_result(id, "{\"tools\":[]}") }
+    let text = quote(unavailable(cfg))
+    rpc_result(id, "{\"tools\":[{\"name\":\"$UNAVAILABLE\",\"description\":$text,\"inputSchema\":{\"type\":\"object\"}}]}")
+}
+
+priv fn fail_start(mut x: Proxy, mut peer: Peer, reason: str) needs { std.sys.Stdio, std.sys.Process, transport.Native } {
+    if !reason.is_empty() { std.sys.Stdio.eprintln(reason) }
+    if !x.cfg.isolate { x.exit_code = 1; x.closing = true; return }
+    isolate(mut x, mut peer)
+}
+
+priv fn isolate(mut x: Proxy, mut peer: Peer) needs { std.sys.Stdio, std.sys.Process, transport.Native } {
+    stop_peer(mut peer, true)
+    x.phase = .Unavailable
+    for id in x.filter.calls.keys_view() {
+        let .Some(call) = x.filter.calls.get_view(id) else { continue }
+        write_reply(mut x, diagnostic(x.cfg, call))
+    }
+    x.filter.calls.clear()
+    x.filter.tickets.clear()
+}
+
+priv fn fail_call(mut x: Proxy, mut peer: Peer, call: Call, error: std.json.Value)
+    needs { std.sys.Stdio, std.sys.Process, transport.Native } {
+    if !x.cfg.isolate {
+        let data = error.encode()
+        write_reply(mut x, "{\"jsonrpc\":\"2.0\",\"id\":${call.downstream},\"error\":$data}")
+    } else if call.discovery {
+        write_reply(mut x, diagnostic(x.cfg, call))
+        isolate(mut x, mut peer)
+    } else {
+        write_reply(mut x, tool_error(call.downstream, "MCP server \"${x.cfg.name}\" could not complete this tool call."))
+    }
+}
+
+priv fn call_error(message: str, code: i64) -> std.json.Value {
+    json("{\"code\":$code,\"message\":${quote(message)}}")
+}
+
+priv fn call_next(mut x: Proxy, mut peer: Peer, move call: Call, cursor: str, now: u64)
+    needs { std.sys.Stdio, transport.Native } {
+    if !call.discovery && x.filter.known && !(x.filter.cache.get(call.name) ?? true) {
+        write_reply(mut x, tool_error(call.downstream, "Tool is not visible to the model: ${call.name}"))
+        return
+    }
+    let method = if call.discovery { "tools/list" } else { "tools/call" }
+    let params = if call.discovery { page_params(cursor) } else { call.params.encode() }
+    let ticket = x.sequence
+    x.sequence += 1
+    call.deadline = now + x.cfg.timeout
+    x.filter.tickets.insert(call.key.clone(), ticket)
+    x.filter.calls.insert(ticket, move call)
+    send_peer(mut peer, ticket, rpc(ticket, method, params), false, x.cfg.timeout)
+}
+
+priv fn cancel_message(id: u64, reason: std.json.Value) -> std.json.Value {
+    let params = set(.Null, "requestId", std.json.Value.from_u64(id))
+    if reason.is_str() { params = set(params, "reason", reason.clone()) }
+    set(json(r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#), "params", move params)
+}
+
+priv fn filter_downstream(mut x: Proxy, mut peer: Peer, data: std.json.Value, now: u64)
+    needs { std.sys.Stdio, transport.Native } {
+    let .Some(method) = wire.field(data, "method").as_str() else { return }
+    let params = wire.field(data, "params")
+    if method == "notifications/initialized" { return }
+    if method == "notifications/cancelled" {
+        let key = id_key(wire.field(params, "requestId"))
+        if x.filter.tickets.remove(key) is .Some(ticket) {
+            let _ = x.filter.calls.remove(ticket)
+            let message = cancel_message(ticket, wire.field(params, "reason"))
+            send_peer(mut peer, 0, message, false, x.cfg.timeout)
+        }
+        return
+    }
+    let .Some(raw) = data.get_view("id") else { return }
+    let id = raw.encode()
+    if method == "initialize" {
+        let version = wire.string(params, "protocolVersion")
+        if !supported(version) { version = LATEST }
+        let name = quote(x.cfg.name)
+        let result = "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":$name,\"version\":\"1.0.0\"}}"
+        write_reply(mut x, rpc_result(id, result))
+        return
+    }
+    if method == "ping" { write_reply(mut x, rpc_result(id, "{}")); return }
+    if method != "tools/list" && method != "tools/call" {
+        write_reply(mut x, rpc_error(id, -32601, "Method not found"))
+        return
+    }
+    let listing = method == "tools/list"
+    let name = ""
+    if !listing {
+        if !params.is_object() { write_reply(mut x, rpc_error(id, -32602, "Invalid params")); return }
+        let .Some(tool) = wire.field(params, "name").as_str() else {
+            write_reply(mut x, rpc_error(id, -32602, "Missing tool name"))
+            return
+        }
+        if contains(x.cfg.disabled, tool) {
+            write_reply(mut x, tool_error(id, "Tool disabled by Poracode: $tool"))
+            return
+        }
+        name = tool
+    }
+    let call = Call { downstream: id, key: id_key(raw), params, name, listing,
+        discovery: listing || !x.filter.known, revision: x.filter.revision }
+    if x.phase == .Unavailable { write_reply(mut x, diagnostic(x.cfg, call)); return }
+    if !x.filter.has_tools {
+        x.filter.known = true
+        x.filter.cache.clear()
+        if listing { write_reply(mut x, rpc_result(call.downstream, "{\"tools\":[]}")); return }
+        call.discovery = false
+    }
+    call_next(mut x, mut peer, move call, "", now)
+}
+
+priv fn discovered_page(mut x: Proxy, mut peer: Peer, move call: Call, page: std.json.Value, now: u64)
+    needs { std.sys.Stdio, std.sys.Process, transport.Native } {
+    if page.get_view("tools") is .Some(tools) && tools.is_array() {
+        for i in 0..tools.len() {
+            let .Some(tool) = tools.at_view(i) else { continue }
+            let .Some(name) = wire.field(tool, "name").as_str() else { continue }
+            let allowed = visible(tool)
+            call.discovered.insert(name.clone(), allowed)
+            if call.listing && allowed && !contains(x.cfg.disabled, name) {
+                call.tools.push(normalized(tool, x.cfg.depth, x.cfg.omit_patterns))
+            }
+        }
+    }
+    let cursor = wire.string(page, "nextCursor")
+    if !cursor.is_empty() {
+        if !call.seen.insert(cursor.clone()) {
+            fail_call(mut x, mut peer, call, call_error("Repeated MCP pagination cursor", -32000))
+            return
+        }
+        call_next(mut x, mut peer, move call, cursor, now)
+        return
+    }
+    if x.filter.revision == call.revision {
+        x.filter.cache = call.discovered.clone()
+        x.filter.known = true
+    }
+    if call.listing {
+        let list = std.json.encode(call.tools)
+        write_reply(mut x, rpc_result(call.downstream, "{\"tools\":$list}"))
+    } else {
+        call.discovery = false
+        call_next(mut x, mut peer, move call, "", now)
+    }
+}
+
+priv fn finish_ticket(mut f: Filter, id: u64) -> Option<Call> {
+    let .Some(call) = f.calls.remove(id) else { return .None }
+    if (f.tickets.get(call.key) ?? 0) == id { let _ = f.tickets.remove(call.key) }
+    .Some(call)
+}
+
+priv fn filter_upstream(mut x: Proxy, mut peer: Peer, data: std.json.Value, now: u64)
+    needs { std.sys.Stdio, std.sys.Process, transport.Native } {
+    if data.get_view("method").is_some() {
+        let method = wire.string(data, "method")
+        if method == "notifications/tools/list_changed" {
+            x.filter.revision += 1
+            x.filter.known = false
+            x.filter.cache.clear()
+        } else if peer.kind != "http" && data.get_view("id") is .Some(raw) {
+            let id = raw.encode()
+            let reply = if method == "ping" { rpc_result(id, "{}") } else { rpc_error(id, -32601, "Method not found") }
+            send_peer(mut peer, 0, json(reply), false, x.cfg.timeout)
+        }
+        return
+    }
+    let .Some(id) = wire.field(data, "id").as_u64() else { return }
+    let result = wire.field(data, "result")
+    if x.phase == .Initializing && id == 1 {
+        if data.get_view("error") is .Some(error) {
+            let reason = wire.field(error, "message").as_str() ?? "MCP upstream initialize failed"
+            fail_start(mut x, mut peer, reason)
+            return
+        }
+        let version = wire.string(result, "protocolVersion")
+        if !supported(version) { fail_start(mut x, mut peer, "Unsupported MCP protocolVersion from upstream"); return }
+        peer.session.version = version
+        x.filter.has_tools = !wire.field(wire.field(result, "capabilities"), "tools").is_null()
+        if now >= x.deadline { fail_start(mut x, mut peer, "MCP upstream initialize timed out"); return }
+        x.phase = .Notifying
+        x.deadline = now + x.cfg.timeout
+        send_peer(mut peer, 2, initialized(), false, x.cfg.timeout)
+        return
+    }
+    let .Some(call) = finish_ticket(mut x.filter, id) else { return }
+    if data.get_view("error") is .Some(error) { fail_call(mut x, mut peer, call, error) }
+    else if call.discovery { discovered_page(mut x, mut peer, move call, result, now) }
+    else { write_reply(mut x, rpc_result(call.downstream, result.encode())) }
+}
+
+priv fn filter_sent(mut x: Proxy, mut peer: Peer, token: u64, reason: str)
+    needs { std.sys.Process, std.sys.Stdio, transport.Native } {
+    if x.phase == .Notifying && token == 2 {
+        if reason.is_empty() { x.phase = .Ready } else { fail_start(mut x, mut peer, reason) }
+        return
+    }
+    if token == 0 || (reason.is_empty() && peer.kind != "http") { return }
+    let message = if reason.is_empty() { "Missing MCP HTTP response" } else { reason.clone() }
+    if token == 1 && x.phase == .Initializing { fail_start(mut x, mut peer, message); return }
+    if finish_ticket(mut x.filter, token) is .Some(call) { fail_call(mut x, mut peer, call, call_error(message, -32000)) }
+}
+
+priv fn expire_calls(mut x: Proxy, mut peer: Peer, now: u64) needs { std.sys.Stdio, std.sys.Process, transport.Native } {
+    let ids = x.filter.calls.keys()
+    for id in ids {
+        let .Some(view_call) = x.filter.calls.get_view(id) else { continue }
+        if now < view_call.deadline { continue }
+        let .Some(call) = finish_ticket(mut x.filter, id) else { continue }
+        if peer.kind == "stdio" {
+            send_peer(mut peer, 0, cancel_message(id, string_value("Request timed out")), false, x.cfg.timeout)
+        }
+        let error = if peer.kind == "sse" { call_error("MCP SSE request timed out", -32000) }
+            else { call_error("Request timed out", -32001) }
+        fail_call(mut x, mut peer, call, error)
+    }
+}

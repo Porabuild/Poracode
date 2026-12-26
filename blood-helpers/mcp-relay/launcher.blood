@@ -1,0 +1,111 @@
+namespace mcp_relay
+
+priv extern service Signals {
+    fn install() = "pc_signals_install"
+    fn number() -> i32 = "pc_signal_number"
+    fn forward(pid: u32, signal_number: i32) = "pc_forward_signal"
+    fn cwd(mut buffer: [u8]) -> u64 = "pc_cwd"
+}
+
+priv fn env_name(key: str) -> str {
+    if std.os.target() is .Windows { std.text.ascii_upper_str(key) } else { key.clone() }
+}
+
+priv fn contains(items: Vec<str>, key: str) -> bool {
+    for s in items { if s == key { return true } }
+    false
+}
+
+priv fn owned(key: str) -> bool {
+    key == HTTP_ENV || key == STDIO_ENV || key == "PORACODE_PI_MCP" || key == "PORACODE_PI_MCP_FILE"
+        || key == FILTER_PREFIX || key == "PORACODE_MCP_FILTER_CONFIG_V1"
+        || key == "PORACODE_MCP_FILTER_CONFIG_V2" || key == "PORACODE_MCP_FILTER_CONFIG_V3"
+        || key == "ELECTRON_RUN_AS_NODE"
+}
+
+// A direct launcher inherits the user's environment. A schema-only wrapper
+// inherits the outer host but admits only explicit nested helper envelopes.
+// The probing and filtering lanes share the SDK's inherited variable list.
+priv fn environment(mode: Mode, explicit: Map<str, str>) -> Map<str, str> needs { std.sys.Env } {
+    let names: Vec<str> = if std.os.target() is .Windows {
+        ["APPDATA", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PATHEXT",
+            "PROCESSOR_ARCHITECTURE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+            "PROGRAMW6432", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "USERNAME", "USERPROFILE", "WINDIR"]
+    } else { ["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER"] }
+    let entries: Map<str, str> = Map.new()
+    for (name, value) in std.sys.Env.vars() {
+        let key = env_name(name)
+        if mode != .Launcher {
+            if value.starts_with("()") || owned(key) { continue }
+            if mode != .Schema && !contains(names, key) { continue }
+        }
+        entries.insert(key, value.clone())
+    }
+    for name in explicit.keys_view() {
+        let key = env_name(name)
+        if mode == .Schema && !owned(key) { continue }
+        if explicit.get_view(name) is .Some(v) { entries.insert(key, v.to_owned()) }
+    }
+    if mode == .Launcher {
+        let _ = entries.remove(STDIO_ENV)
+        let _ = entries.remove("PORACODE_PI_MCP")
+        let _ = entries.remove("PORACODE_PI_MCP_FILE")
+    }
+    entries
+}
+
+priv fn child_command(cfg: Config) -> Option<std.sys.Command> needs { std.sys.Env, std.sys.Fs, Signals } {
+    let env = environment(cfg.mode, cfg.server.entries)
+    let cmd = std.sys.command(cfg.server.command)
+    cmd.cwd = cfg.server.cwd.clone()
+    cmd.args = cfg.server.args.clone()
+    if cmd.program.contains("\0") || cmd.cwd.contains("\0") { return .None }
+    for arg in cmd.args { if arg.contains("\0") { return .None } }
+    let fields: Vec<str> = []
+    for key in env.keys_view() {
+        let .Some(value) = env.get_view(key) else { continue }
+        if key.is_empty() || key.contains("=") || key.contains("\0") || value.contains("\0") { return .None }
+        fields.push("$key=$value")
+    }
+    cmd.env = .Some(fields)
+    if std.os.target() is .Windows { prepare_windows(mut cmd, env) }
+    .Some(cmd)
+}
+
+priv fn start_child(cfg: Config) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Fs, std.sys.Process, Signals } {
+    let .Some(cmd) = child_command(cfg) else { return .None }
+    let direct = cfg.mode == .Launcher
+    let opts = std.sys.SpawnOptions {
+        stdin: if direct { .Inherit } else { .Pipe },
+        stdout: if direct { .Inherit } else { .Capture },
+        stderr: if cfg.mode == .Probe { .Null } else { .Inherit },
+        own_group: !direct, reset_sigpipe: true
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return .None }
+    .Some(move child)
+}
+
+priv fn launch(cfg: Config) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Signals } {
+    let .Some(child) = start_child(cfg) else {
+        std.sys.Stdio.eprintln("Poracode could not start the MCP server.")
+        return 1
+    }
+    let sent: u64 = 0
+    loop {
+        let finished = child.wait_within(25000000) catch { std.sys.IoError { .. } => break }
+        if finished.is_some() {
+            let status = std.sys.IoChild.close_exit(move child) ?? std.sys.Exit.Unknown
+            if status is .Code { code } { return code }
+            return 1
+        }
+        let sig = Signals.number()
+        if sig != 0 && sent == 0 {
+            Signals.forward(child.pid(), sig)
+            sent = childio.milliseconds()
+        } else if sent != 0 && childio.milliseconds() >= sent + 1000 {
+            Signals.forward(child.pid(), 9)
+        }
+    }
+    std.sys.IoChild.abort(move child)
+    1
+}

@@ -1,0 +1,206 @@
+namespace mcp_relay
+
+priv struct Pending {
+    method: str,
+    id: str,
+    serial: u64,
+    deadline: u64
+}
+priv struct Job { key: str, serial: u64, gate: u64, line: str }
+priv struct Active { request: Transfer, serial: u64 }
+priv struct Relay {
+    config: Config,
+    session: Session,
+    serial: u64 = 0,
+    gate: u64 = 0,
+    initializing: Map<u64, bool> = Map.new(),
+    pending: Map<str, Pending> = Map.new(),
+    queue: Vec<Job> = [],
+    active: Vec<Active> = [],
+    forwards: u64 = 0,
+    closing: bool = false,
+    raw: std.bytes.Bytes = std.bytes.Bytes.new(),
+    counter: LineUnits = LineUnits {}
+}
+
+priv fn emit(mut r: Relay, line: str) needs { std.sys.Stdio } {
+    if r.closing { return }
+    let raw = if line.contains("\n") || line.contains("\r") {
+        std.text.replace(std.text.replace(line, "\n", ""), "\r", "")
+    } else { line.clone() }
+    if wire.emit(raw) != 0 { r.closing = true }
+}
+
+priv fn current(r: Relay, key: str, serial: u64) -> bool {
+    if serial == 0 { return true }
+    let .Some(entry) = r.pending.get_view(key) else { return false }
+    entry.serial == serial
+}
+
+priv fn settle(mut r: Relay, key: str) -> Option<Pending> {
+    let .Some(entry) = r.pending.remove(key) else { return .None }
+    if entry.method == "initialize" { let _ = r.initializing.remove(entry.serial) }
+    .Some(entry)
+}
+
+priv fn forward(mut r: Relay, line: str) {
+    r.queue.push(Job { line: line.clone(), gate: r.gate, serial: 0, key: "" })
+}
+
+priv fn receive(mut r: Relay, line: str, now: u64) needs { std.sys.Stdio } {
+    let obj = json(line)
+    if !obj.is_object() { return }
+    let method = wire.field(obj, "method")
+    let params = wire.field(obj, "params")
+    let key = message_key(obj)
+    if !method.is_str() || key.is_empty() {
+        if (method.as_str() ?? "") == "notifications/cancelled" {
+            let client = id_key(wire.field(params, "requestId"))
+            if settle(mut r, client) is .Some(entry) && entry.method == "initialize" { return }
+        }
+        forward(mut r, line)
+        return
+    }
+    let name = method.as_str() ?? ""
+    let id = raw_id(line)
+    if name == "tools/call" && wire.field(params, "name").as_str() is .Some(tool) && contains(r.config.disabled, tool) {
+        emit(mut r, tool_error(id, "Tool disabled by Poracode: $tool"))
+        return
+    }
+    let _ = settle(mut r, key)
+    r.serial += 1
+    let gate = r.gate
+    if name == "initialize" {
+        gate = 0
+        r.gate = r.serial
+        r.initializing.insert(r.serial, true)
+    }
+    r.pending.insert(key.clone(), Pending { method: name, id, serial: r.serial, deadline: now + r.config.timeout })
+    r.queue.push(Job { key, serial: r.serial, gate, line: line.clone() })
+}
+
+priv fn enqueue_chunk(mut r: Relay, data: [u8], now: u64) needs { std.sys.Stdio } {
+    let start: u64 = 0
+    while start < data.len() {
+        let end = std.bytes.find_byte(data, start, data.len(), 10)
+        r.raw.push_bytes(data[start..end])
+        if end == data.len() {
+            account(mut r.counter, data[start..end])
+            if r.counter.units > FRAME_LIMIT { r.closing = true }
+            break
+        }
+        let n = r.raw.len()
+        if n > 0 && r.raw.view_of()[n-1] == 13 { n -= 1 }
+        if n > 0 { receive(mut r, std.text.from_utf8_lossy(r.raw.view_of()[0..n]), now) }
+        r.counter = LineUnits {}
+        r.raw.clear()
+        start = end + 1
+    }
+}
+
+priv fn expire(mut r: Relay, now: u64) -> u64 needs { std.sys.Stdio } {
+    let next = now + 25
+    let expired: Vec<str> = []
+    for key in r.pending.keys_view() {
+        let .Some(entry) = r.pending.get_view(key) else { continue }
+        if now >= entry.deadline { expired.push(key.clone()) }
+        else { next = std.num.min(next, entry.deadline) }
+    }
+    for key in expired {
+        let .Some(entry) = settle(mut r, key) else { continue }
+        if entry.method != "initialize" {
+            forward(mut r, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":${entry.id},\"reason\":\"Request timed out\"}}")
+        }
+        emit(mut r, rpc_error(entry.id, -32001, "Request timed out"))
+    }
+    next - now
+}
+
+// The two quotas are independent. Saturating notification forwards cannot
+// consume a request slot or block initialize. Each item waits only for the
+// initialize generation that was current when the client sent it.
+priv fn dispatch(mut r: Relay) needs { transport.Native } {
+    let work = std.mem.replace(mut r.queue, [])
+    for job in work {
+        if !current(r, job.key, job.serial) { continue }
+        let notify = job.serial == 0
+        if r.initializing.contains(job.gate) || (notify && r.forwards >= 4)
+            || (!notify && r.active.len() - r.forwards >= 16) {
+            r.queue.push(job.clone())
+            continue
+        }
+        if notify { r.forwards += 1 }
+        let t = post(r.session, job.line, job.key, r.config.timeout + 10000)
+        r.active.push(Active { request: t, serial: job.serial })
+    }
+}
+
+priv fn deliver(mut r: Relay, msg: Message) needs { std.sys.Stdio } fails { BadFrame } {
+    if msg.data.is_null() { fail BadFrame { reason: "Cannot read properties of null (reading 'method')" } }
+    let key = message_key(msg.data)
+    if msg.data.get_view("method").is_none() && !key.is_empty() {
+        let .Some(entry) = settle(mut r, key) else { return }
+        if entry.method == "initialize" {
+            let result = wire.field(msg.data, "result")
+            if wire.field(result, "protocolVersion").as_str() is .Some(version) { r.session.version = version }
+        }
+        if entry.method == "tools/list" {
+            emit(mut r, filtered_reply(msg, r.config.disabled)?)
+            return
+        }
+    }
+    emit(mut r, msg.raw)
+}
+
+priv fn progress(mut r: Relay, mut a: Active) -> bool needs { std.sys.Stdio, transport.Native } {
+    if !current(r, a.request.key, a.serial) { return true }
+    let state = read_head(mut a.request)
+    if a.request.status != 0 { capture(mut r.session, a.request, true) }
+    let reason = ""
+    try {
+        let batch = receive_http(mut a.request, state)?
+        for msg in batch { deliver(mut r, msg)? }
+    } catch { BadFrame { reason: error } => { reason = error } }
+    if !a.request.complete && reason.is_empty() { return false }
+    if a.serial == 0 || !current(r, a.request.key, a.serial) { return true }
+    let .Some(entry) = settle(mut r, a.request.key) else { return true }
+    if reason.is_empty() {
+        if a.request.status >= 300 { reason = "MCP server responded with HTTP ${a.request.status}" }
+        else { reason = "MCP server returned no response" }
+    }
+    emit(mut r, rpc_error(entry.id, -32603, reason))
+    true
+}
+
+priv fn run_relay(cfg: Config, client: transport.Client) -> u8
+    needs { std.sys.Stdio, std.sys.Clock, childio.Input, Signals, transport.Native } {
+    let r = Relay { config: cfg.clone(), session: open_session(client, cfg.server) }
+    let buf = Vec.filled<u8>(65536, 0)
+    while Signals.number() == 0 && !r.closing {
+        let n = childio.Input.read(if r.active.is_empty() && r.queue.is_empty() { 30 } else { 0 }, mut buf.slice_mut(0, 65536))
+        if n == 0 || n == -1 { break }
+        let now = childio.milliseconds()
+        if n > 0 { enqueue_chunk(mut r, buf[0..n.to_u64()], now) }
+        if r.closing { break }
+        let wait = expire(mut r, now)
+        let count = r.active.len()
+        dispatch(mut r)
+        let timeout = if n > 0 || count != r.active.len() { 0 } else { std.num.min(10, wait).to_i32() }
+        if !r.active.is_empty() && transport.Native.step(client.handle, timeout, 1) < 0 { break }
+        let i: u64 = 0
+        while i < r.active.len() {
+            let a = r.active.swap_remove(i) catch { NotFound { .. } => break }
+            if progress(mut r, mut a) {
+                if a.serial == 0 { r.forwards -= 1 }
+                transport.Native.release(a.request.handle)
+            } else {
+                r.active.push(move a)
+                r.active.swap(i, r.active.len() - 1)
+                i += 1
+            }
+        }
+    }
+    for a in r.active { transport.Native.release(a.request.handle) }
+    close_session(r.session, 1000)
+    0
+}

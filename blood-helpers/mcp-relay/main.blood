@@ -1,0 +1,31 @@
+namespace mcp_relay
+
+priv fn run(cfg: Config) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, childio.Input, Signals, transport.Native } {
+    Signals.install()
+    if cfg.mode == .Launcher { return launch(cfg) }
+    let .Some(client) = transport.client() else { return 1 }
+    defer transport.Native.close(client.handle)
+    if cfg.mode == .Relay { return run_relay(cfg, client) }
+    run_proxy(cfg, client)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let args = std.os.args()
+    let scoped = false
+    for arg in args { if arg.starts_with("--launch-") { scoped = true } }
+    if !scoped && contains(args, "--hello") {
+        return wire.emit("{\"helper\":\"poracode-mcp-relay\",\"helperVersion\":\"0.4.0\",\"relayConfigVersion\":1,\"probe\":true,\"scopedLaunch\":true,\"httpRelay\":true,\"platform\":\"${wire.platform()}\",\"arch\":\"${wire.arch()}\"}")
+    }
+    provide { Signals, childio.Input, transport.Native } {
+        if !scoped && contains(args, "--probe") { return run_probe() }
+        try {
+            if scoped {
+                if args.len() != 2 || args[0] != "--launch-file" { fail ConfigError { reason: INVALID_LAUNCH } }
+                run(load_launch(args[1])?)
+            } else { run(inherited_config()?) }
+        } catch { ConfigError { reason } => {
+            std.sys.Stdio.eprintln(reason)
+            1
+        } }
+    }
+}

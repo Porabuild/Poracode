@@ -45,6 +45,8 @@ def sources(helper, rust=False):
     paths = [base / f for f in (["Cargo.lock", "Cargo.toml"] if rust else ["package.lock", "workspace.blood"])]
     if not rust and helper in ("git-helper", "mcp-relay", "execd"):
         folders.append("process")
+    if not rust and helper == "mcp-relay":
+        folders.append("tls")
     for folder in folders:
         paths.extend(p for p in (base / folder).rglob("*")
                      if "vendor" not in p.parts and p.is_file() and p.suffix in {".rs", ".toml", ".c", ".h", ".blood", ".py"})
@@ -55,6 +57,9 @@ def sources(helper, rust=False):
         paths.append(base / "fuzz" / (helper + ".blood"))
         if helper != "credstore":
             paths.append(base / "scripts/rpc.py")
+        if helper == "mcp-relay":
+            paths.extend(base / "scripts" / name for name in
+                         ("curl_deps.py", "fixtures/mcp_stdio.py", "mcp_http.py", "mcp_edges.py", "tls_fixture.py", "verify_git_helper.py"))
         if helper == "git-helper":
             paths.append(base / "scripts/git_deps.py")
         if helper == "relay-server":

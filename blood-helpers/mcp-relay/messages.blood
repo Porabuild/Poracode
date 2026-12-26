@@ -1,0 +1,183 @@
+namespace mcp_relay
+
+priv struct Message { raw: str, data: std.json.Value }
+
+priv fn json(text: str) -> std.json.Value {
+    wire.parse(text) ?? std.json.Value.Null
+}
+
+priv fn quote(text: str) -> str { std.json.encode(text) }
+priv fn string_value(text: str) -> std.json.Value { .Str { value: text.clone() } }
+
+priv fn set(obj: std.json.Value, key: str, move value: std.json.Value) -> std.json.Value {
+    let builder = std.json.object()
+    let used = false
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                if !used { builder.push(key, value) }
+                used = true
+            } else { builder.push(keys[i].clone(), values[i].clone()) }
+        }
+    }
+    if !used { builder.push(key, value) }
+    std.json.ObjectBuilder.finish(move builder)
+}
+
+// Compare numeric ids as IEEE-754 values (including +0 and -0) but keep the
+// raw field for error, cancellation and disabled-tool replies.
+priv fn id_key(id: std.json.Value) -> str {
+    if id.as_str_view() is .Some(s) { return "s$s" }
+    if id.as_f64() is .Some(n) {
+        if n == 0.0 { return "n0" }
+        return "n${n.to_bits()}"
+    }
+    ""
+}
+
+priv fn message_key(obj: std.json.Value) -> str {
+    if obj.get_view("id") is .Some(id) { return id_key(id) }
+    ""
+}
+
+priv fn raw_id(line: str) -> str {
+    let doc = std.json.Doc.parse(line) catch { std.json.Bad { .. } => return "null" }
+    let it = doc.root().fields()
+    let raw = "null"
+    while it.next(doc.root()) is .Some(entry) {
+        if entry.key_eq("id") { raw = std.text.from_utf8_lossy(entry.value.raw_bytes()) }
+    }
+    raw
+}
+
+priv fn visible(tool: std.json.Value) -> bool {
+    let .Some(meta) = tool.get_view("_meta") else { return true }
+    let .Some(ui) = meta.get_view("ui") else { return true }
+    if !ui.is_object() { return false }
+    let .Some(visibility) = ui.get_view("visibility") else { return true }
+    if !visibility.is_array() { return false }
+    let model = false
+    for i in 0..visibility.len() {
+        let .Some(entry) = visibility.at_view(i) else { return false }
+        let name = entry.as_str() ?? ""
+        if name == "model" { model = true }
+        else if name != "app" { return false }
+    }
+    model
+}
+
+priv fn rpc_error(id: str, code: i64, reason: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${quote(reason)}}}"
+}
+
+priv fn rpc_result(id: str, result: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+
+priv fn tool_error(id: str, reason: str) -> str {
+    rpc_result(id, "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":${quote(reason)}}]}")
+}
+
+priv fn filtered_reply(msg: Message, disabled: Vec<str>) -> str fails { BadFrame } {
+    let result = wire.field(msg.data, "result")
+    let .Some(tools) = result.get_view("tools") else { return msg.raw.clone() }
+    if !tools.is_array() { return msg.raw.clone() }
+    let items = std.buf.new<std.json.Value>()
+    for i in 0..tools.len() {
+        let .Some(tool) = tools.at_view(i) else { continue }
+        if tool.is_null() { fail BadFrame { reason: "Cannot read properties of null (reading 'name')" } }
+        if !visible(tool) { continue }
+        if tool.get_view("name") is .Some(name) && name.is_str() && contains(disabled, name.as_str() ?? "") { continue }
+        items.push(tool.to_owned())
+    }
+    let next = set(result, "tools", .List { items })
+    set(msg.data, "result", move next).encode()
+}
+
+priv fn body_messages(bytes: [u8]) -> Vec<Message> fails { BadFrame } {
+    let error = BadFrame { reason: "MCP server returned invalid JSON" }
+    let text = std.text.from_utf8_slice(bytes) catch { _ => fail error }
+    let raw = text.trim()
+    let messages: Vec<Message> = []
+    if raw.is_empty() { return messages }
+    let doc = std.json.Doc.parse_with(raw, .{ max_depth: 127, surrogates: .Reject }) catch { _ => fail error }
+    let root = doc.root()
+    if root.is_array() {
+        let elems = root.elems()
+        while elems.next(root) is .Some(item) {
+            messages.push(Message { raw: std.text.from_utf8_lossy(item.raw_bytes()), data: item.to_value() })
+        }
+    } else { messages.push(Message { raw, data: doc.to_value() }) }
+    messages
+}
+
+priv struct Event { kind: str, data: str }
+@derive(Copy)
+priv struct EventStream { start: u64 = 0, scan: u64 = 0, line: u64 = 0 }
+priv const BODY_LIMIT: u64 = 67108864
+
+priv fn sse_data(bytes: [u8]) -> Event fails { BadFrame } {
+    let text = std.text.from_utf8_slice(bytes) catch { _ => fail BadFrame { reason: "Invalid UTF-8 in MCP SSE event" } }
+    let parts: Vec<str> = []
+    let kind = ""
+    for line in text.split("\n") {
+        let end = if line.ends_with("\r") { line.len() - 1 } else { line.len() }
+        if line.starts_with("data:") {
+            let at: u64 = if line.starts_with("data: ") { 6 } else { 5 }
+            parts.push(line[at..end].clone())
+        } else if line.starts_with("event:") { kind = line[6..end].trim() }
+    }
+    Event { kind, data: std.text.join(parts, "\n") }
+}
+
+// Keep incomplete UTF-8 sequences in the byte buffer. Events may span reads.
+priv fn take_event(mut s: EventStream, mut data: std.bytes.Bytes, eof: bool) -> Option<Event> fails { BadFrame } {
+    let n = data.len()
+    while s.scan < n {
+        let split = std.bytes.find_byte(data, s.scan, n, 10)
+        s.scan = if split < n { split + 1 } else { n }
+        if s.scan - s.start > BODY_LIMIT { fail BadFrame { reason: "MCP SSE event exceeded the buffer limit" } }
+        if split == n { break }
+        let empty = split == s.line || (split == s.line + 1 && data.view_of()[s.line] == 13)
+        s.line = s.scan
+        if empty {
+            let event = sse_data(data.view_of()[s.start..s.scan])?
+            s.start = s.scan
+            return .Some(event)
+        }
+    }
+    if eof && n > s.start {
+        let event = sse_data(data.view_of()[s.start..n])?
+        s.start = n
+        s.line = n
+        return .Some(event)
+    }
+    if compact(mut data, s.start) {
+        s.scan -= s.start
+        s.line -= s.start
+        s.start = 0
+    }
+    .None
+}
+
+priv fn resolve_endpoint(url: str, target: str) -> Option<str> {
+    let .Some(base) = parse_uri(url) else { return .None }
+    let endpoint = target.trim()
+    if endpoint.is_empty() || base.authority.contains("@") { return .None }
+    let root = "${base.scheme}://${base.authority}"
+    let next = endpoint.clone()
+    if endpoint.starts_with("//") { next = "${base.scheme}:$endpoint" }
+    else if endpoint.starts_with("/") { next = "$root$endpoint" }
+    else if !endpoint.starts_with("https://") && !endpoint.starts_with("http://") {
+        let dir = "/"
+        for i in 0..base.path.len() {
+            if base.path.byte(i) == 63 || base.path.byte(i) == 35 { break }
+            if base.path.byte(i) == 47 { dir = base.path[0..i+1].clone() }
+        }
+        next = "$root$dir$endpoint"
+    }
+    let .Some(uri) = parse_uri(next) else { return .None }
+    if uri.scheme != base.scheme || uri.authority.contains("@") { return .None }
+    if std.text.ascii_lower_str(uri.authority) != std.text.ascii_lower_str(base.authority) { return .None }
+    .Some(next)
+}
