@@ -19,12 +19,19 @@ pub struct Paths {
     pub started: str
 }
 
+/// Blood's unsuffixed path helpers intentionally use POSIX syntax even
+/// when cross-compiled. Hostd compares the native absolute paths verbatim.
+pub fn local_path(parent: str, child: str) -> str {
+    let flavor = std.path.host_flavor()
+    std.path.normalize_in(flavor, std.path.join_in(flavor, parent, child))
+}
+
 priv fn install_dir() -> str needs { Installation } fails { Startup } {
     let path = Vec.filled<u8>(32768, 0)
     let len = Installation.executable(mut path)
     if len == 0 { fail .Install }
     let file = std.text.from_utf8_slice(path[0..len.to_u64()]) ?? ""
-    std.path.parent(file) catch { NotFound { .. } => fail .Install }
+    std.path.parent_in(std.path.host_flavor(), file) catch { NotFound { .. } => fail .Install }
 }
 
 /// Rust host manifests require exactly three fractional digits, even at
@@ -40,16 +47,16 @@ pub fn Paths.local() -> Paths needs { Installation, std.sys.Env, std.sys.Fs, std
     fails { Startup, std.sys.IoError } {
     let bin = install_dir()?
     let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""
-    let raw = std.sys.Env.var("PORACODE_BASE_DIR") ?? std.path.join(home, ".poracode-blood")
+    let raw = std.sys.Env.var("PORACODE_BASE_DIR") ?? local_path(home, ".poracode-blood")
     if raw.trim().is_empty() || home.is_empty() { fail .Profile }
-    let name = std.path.normalize(raw)
-    let parent = std.path.parent(name) catch { NotFound { .. } => fail .Profile }
+    let name = std.path.normalize_in(std.path.host_flavor(), raw)
+    let parent = std.path.parent_in(std.path.host_flavor(), name) catch { NotFound { .. } => fail .Profile }
     if name == parent || name.ends_with(".host-v1") || name.ends_with(".client-v1") ||
         name.ends_with(".poracode") || name.ends_with(".poracode-nightly") { fail .Profile }
     std.sys.Fs.make_dir_all(parent)?
     let base = std.path.resolve(name)?
     if base.ends_with(".poracode") || base.ends_with(".poracode-nightly") ||
-        base.ends_with(".host-v1") || std.sys.Fs.exists(std.path.join(base, "host-root.json"))? { fail .Profile }
+        base.ends_with(".host-v1") || std.sys.Fs.exists(local_path(base, "host-root.json"))? { fail .Profile }
     let root = "$base.host-v1"
     let wall = std.sys.Clock.wall()
     let started = timestamp(wall)
@@ -58,7 +65,7 @@ pub fn Paths.local() -> Paths needs { Installation, std.sys.Env, std.sys.Fs, std
 
 pub fn Paths.helper(p: Paths, name: str) -> str {
     let suffix = if std.os.target() is .Windows { ".exe" } else { "" }
-    std.path.join(p.bin, "libexec/$name$suffix")
+    local_path(p.bin, "libexec/$name$suffix")
 }
 
 pub fn spawn_helper(p: Paths, name: str, move args: Vec<str>) -> std.sys.IoChild
@@ -111,7 +118,7 @@ pub fn dictionary() -> state.Catalog needs { Installation, std.sys.Env, std.sys.
         }
     }
     let locale = state.resolve_locale("system", choices)
-    let path = std.path.join(install_dir()?, "locales/$locale.json")
+    let path = local_path(install_dir()?, "locales/$locale.json")
     let content = std.sys.Fs.read_regular_bounded_nofollow(path, 4194304)?.to_str()?
     let parsed: Option<state.Catalog> = try state.Catalog.parse(content, locale)
     let .Some(catalog) = parsed else { fail .Install }

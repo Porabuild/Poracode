@@ -5,7 +5,10 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <winternl.h>
 #include <security.h>
+// The Windows SDK gates SCH_CREDENTIALS and TLS_PARAMETERS behind this switch.
+#define SCHANNEL_USE_BLACKLISTS
 #include <schannel.h>
 #include <wincrypt.h>
 #include <bcrypt.h>

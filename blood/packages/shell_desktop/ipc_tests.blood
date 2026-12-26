@@ -30,3 +30,12 @@ test "manifest timestamps round-trip every millisecond including trailing zeroes
     assert timestamp(base) == "2026-12-26T18:20:34.000Z"
     assert timestamp(std.time.parse_rfc3339("2026-12-26T18:20:34.23Z")?) == "2026-12-26T18:20:34.230Z"
 }
+
+test "packaged Windows executable resolves adjacent helpers even from a foreign cwd" {
+    let file = "C:\\App Folder\\Poracode.exe"
+    let base = std.path.parent_in(.Windows, file)?
+    assert base == "C:\\App Folder"
+    let nested = std.path.join_in(.Windows, base, "locales/en.json")
+    assert std.path.normalize_in(.Windows, nested) == "C:\\App Folder\\locales\\en.json"
+    assert std.path.parent_in(.Posix, "/apps/Poracode")? == "/apps"
+}

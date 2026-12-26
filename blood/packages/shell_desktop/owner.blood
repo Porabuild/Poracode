@@ -26,7 +26,7 @@ pub fn publish(p: Paths, generation: str, phase: str)
 
 pub fn prepare(p: Paths) needs { std.sys.Fs, std.sys.Env }
     fails { Startup, std.sys.IoError, std.Malformed, std.json.Bad } {
-    let file = std.path.join(p.root, "host-root.json")
+    let file = local_path(p.root, "host-root.json")
     if std.sys.Fs.exists(p.root)? && std.sys.Fs.lstat(p.root)?.kind != .Dir { fail .Profile }
     if std.sys.Fs.exists(file)? {
         let data = read_private(file)?
@@ -59,7 +59,7 @@ pub fn prepare(p: Paths) needs { std.sys.Fs, std.sys.Env }
 pub fn backend_args(p: Paths, generation: str) -> Vec<str> {
     [
         "--desktop-ipc", "--delegated-owner", "--root", p.root.clone()
-        "--database", std.path.join(p.root, "state.sqlite"), "--data-fence", "${p.base}.host-data.sqlite"
+        "--database", local_path(p.root, "state.sqlite"), "--data-fence", "${p.base}.host-data.sqlite"
         "--owner-generation", generation.clone(), "--profile-namespace", p.base.clone()
         "--host-control", "--build-version", APP_VERSION, "--exit-on-stdin-eof"
     ]

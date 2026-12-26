@@ -92,12 +92,12 @@ pub fn request(mut stream: transport_native.Stream, id: str, op: str, payload: s
 }
 
 pub fn initialize(p: Paths, generation: str, key: str) -> str {
-    let db = std.json.encode(std.path.join(p.root, "state.sqlite"))
-    let settings = std.json.encode(std.path.join(p.root, "settings.json"))
+    let db = std.json.encode(local_path(p.root, "state.sqlite"))
+    let settings = std.json.encode(local_path(p.root, "settings.json"))
     let fence = std.json.encode("${p.base}.host-data.sqlite")
-    let sidecar = std.json.encode(std.path.join(p.bin, "libexec/supervisor.cjs"))
-    let wsl = std.json.encode(std.path.join(p.bin, "wsl"))
-    let plugins = std.json.encode(std.path.join(p.bin, "agent-plugins"))
+    let sidecar = std.json.encode(local_path(p.bin, "libexec/supervisor.cjs"))
+    let wsl = std.json.encode(local_path(p.bin, "wsl"))
+    let plugins = std.json.encode(local_path(p.bin, "agent-plugins"))
     let grant = "{\"version\":$DESKTOP_HOST_CONTROL_VERSION,\"profileNamespace\":${std.json.encode(p.base)},\"ownerGeneration\":${std.json.encode(generation)}}"
     let desktop = "{\"channel\":\"stable\",\"settingsPath\":$settings,\"dataFencePath\":$fence,\"localControl\":$grant,\"environmentAssets\":{\"agentPluginsDir\":$plugins}}"
     let supervisor = "{\"appVersion\":\"$APP_VERSION\",\"isDev\":false,\"supervisorPath\":$sidecar,\"wslHelpersDir\":$wsl,\"preferUiResponsiveness\":true,\"secretStorageKey\":${std.json.encode(key)}}"
