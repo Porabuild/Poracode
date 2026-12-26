@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { act, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +10,7 @@ import { buildBranchPrKey } from "@/renderer/state/gitSelectors";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { getWorktreeActionVisibility } from "./useWorktreeActions";
 import { GitBadge } from "./GitBadge";
+import { ThreadItemBottomSuffix } from "./SortableThreadItem/parts/ThreadItemSuffix";
 
 const ghGetPrForBranchMock = vi.hoisted(() =>
   vi.fn<
@@ -30,12 +32,12 @@ vi.mock("@dnd-kit/react", () => ({
   useDraggable: () => undefined,
 }));
 
-vi.mock("@heroui/react", () => {
+vi.mock("@heroui/react", async (importOriginal) => {
   const Tooltip = Object.assign((props: { children: ReactNode }) => <>{props.children}</>, {
     Trigger: (props: { children: ReactNode }) => <>{props.children}</>,
     Content: (props: { children: ReactNode }) => <div>{props.children}</div>,
   });
-  return { Tooltip };
+  return { ...(await importOriginal<typeof import("@heroui/react")>()), Tooltip };
 });
 
 function makeStatus(overrides: Partial<GitStatusResult> = {}): GitStatusResult {
@@ -653,7 +655,60 @@ describe("GitBadge", () => {
     expect(dirtyCompact.querySelector(".lucide-triangle-alert")).toBeNull();
   });
 
-  it("hides the PR icon when hidePrIcon is set while preserving diff stats and worktree fork fallback", () => {
+  it("keeps a single PR icon as the branch lookup catches up with the saved thread link", () => {
+    const worktreePath = "/wt/feature";
+    useGitStore.setState({ worktreeStatuses: { [worktreePath]: makeStatus() } });
+    const { container } = render(
+      <ThreadItemBottomSuffix
+        thread={{
+          id: "thread-1",
+          projectId: "project-1",
+          title: "Thread",
+          agentKind: "codex",
+          config: { model: "test" },
+          status: "idle",
+          attention: "none",
+          canResumeWithConfig: false,
+          archived: false,
+          done: false,
+          starred: false,
+          createdAt: basePr.updatedAt,
+          updatedAt: basePr.updatedAt,
+          worktreePath,
+          worktreeBranch: "feature/pr",
+          pullRequests: [
+            {
+              ...basePr,
+              projectId: "project-1",
+              repository: "o/r",
+              source: "manual",
+              linkedAt: basePr.updatedAt,
+            },
+          ],
+        }}
+        projectName="Project"
+        showWorktreeBadge
+        showWorktreeFilesButton
+        isExperimentCandidate={false}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Linked pull request #1" })).toBeInTheDocument();
+    expect(container.querySelectorAll(".lucide-git-pull-request")).toHaveLength(1);
+    expect(container.querySelector(".lucide-git-fork")).toBeNull();
+    expect(screen.getByRole("button", { name: "Git status for feature/pr" })).toHaveClass(
+      "opacity-0",
+    );
+
+    act(() => useGitStore.getState().setPrData(worktreePath, basePr));
+
+    expect(screen.queryByRole("button", { name: "Linked pull request #1" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Git status for feature/pr: Open" })).toBeVisible();
+    expect(container.querySelectorAll(".lucide-git-pull-request")).toHaveLength(1);
+    expect(container.querySelector(".lucide-git-fork")).toBeNull();
+  });
+
+  it("keeps diff stats and the Git action without a fork when another badge shows the PR", () => {
     useGitStore.setState({
       worktreeStatuses: { "/wt/feature": makeStatus({ totalInsertions: 17, totalDeletions: 10 }) },
       ghAvailable: { "project-1": true },
@@ -674,7 +729,7 @@ describe("GitBadge", () => {
     expect(badgeWithDiff.querySelector(".lucide-git-pull-request")).toBeNull();
     expect(screen.getByText("+17")).toBeInTheDocument();
     expect(screen.getByText("-10")).toBeInTheDocument();
-    expect(badgeWithDiff.querySelector(".lucide-git-fork")).not.toBeNull();
+    expect(badgeWithDiff.querySelector(".lucide-git-fork")).toBeNull();
 
     act(() => {
       useGitStore.setState({
@@ -693,6 +748,7 @@ describe("GitBadge", () => {
 
     const badgeClean = screen.getByRole("button", { name: "Git status for feature/pr" });
     expect(badgeClean.querySelector(".lucide-git-pull-request")).toBeNull();
-    expect(badgeClean.querySelector(".lucide-git-fork")).not.toBeNull();
+    expect(badgeClean.querySelector(".lucide-git-fork")).toBeNull();
+    expect(badgeClean).toHaveClass("opacity-0");
   });
 });
