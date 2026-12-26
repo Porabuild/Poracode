@@ -1,5 +1,8 @@
 // Network thread sleeps on socket readiness, channel notifications and both
 // host lifetimes. No repeating timer is needed for an idle managed session.
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>

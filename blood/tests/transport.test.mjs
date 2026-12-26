@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
-import { standalone, repo } from "./host.mjs";
+import { standalone, repo, liveDriver } from "./host.mjs";
 
 for (const tls of [false, true]) {
   test(
@@ -12,7 +12,7 @@ for (const tls of [false, true]) {
     async () => {
       await standalone(
         async ({ env, dir, link }) => {
-          const probe = join(repo, "tmp/blood", process.platform === "win32" ? "live.exe" : "live");
+          const probe = liveDriver();
           const child = spawn(probe, [], { env, cwd: dir, timeout: 60000, killSignal: "SIGKILL" });
           let out = "",
             error = "";

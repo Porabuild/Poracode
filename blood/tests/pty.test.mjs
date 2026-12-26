@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { join } from "node:path";
-import { standalone, repo } from "./host.mjs";
+import { standalone, liveDriver } from "./host.mjs";
 
 test("host-owned execd PTY delivers exact bytes through live input, resizing and cursor-sync v2", async () => {
   await standalone(async ({ env, dir, link }) => {
@@ -17,7 +17,7 @@ test("host-owned execd PTY delivers exact bytes through live input, resizing and
     const data = lines.join("\n") + "\n";
     await writeFile(join(pty, "stream.txt"), data);
     const windows = process.platform === "win32";
-    const app = join(repo, "tmp/blood", windows ? "live.exe" : "live");
+    const app = liveDriver();
     const rounds = Number(process.env.BLOOD_PTY_ROUNDS ?? 4);
     const probe = spawn(app, [], { env, cwd: dir, timeout: 60000, killSignal: "SIGKILL" });
     let out = "",

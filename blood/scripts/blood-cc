@@ -7,12 +7,26 @@ import sys
 
 cc = os.environ.get("PORACODE_CLANG", "clang")
 args = sys.argv[1:]
+# An unprivileged Linux build may supply the Clang/WGPU and distribution
+# headers in an unpacked SDK. Blood intentionally sanitizes C_INCLUDE_PATH.
+if sys.platform == "linux" and os.environ.get("PORACODE_LINUX_SDK"):
+    sdk = Path(os.environ["PORACODE_LINUX_SDK"])
+    multiarch = subprocess.check_output(["gcc", "-print-multiarch"], text=True).strip()
+    if any(a.endswith(".c") for a in args):
+        if os.environ.get("PORACODE_CLANG_RESOURCE_DIR"):
+            args.insert(0, "-resource-dir=" + os.environ["PORACODE_CLANG_RESOURCE_DIR"])
+        for directory in (multiarch, "harfbuzz", "dbus-1.0"):
+            args[:0] = ["-isystem", f"/usr/local/include/{directory}"]
+    elif "-c" not in args and "-o" in args:
+        args.extend([f"-L{sdk}/lib", f"-L{sdk}/lib/{multiarch}"])
+if sys.platform == "linux" and any(Path(a).parent.name == "linux" and a.endswith(".c") for a in args):
+    args = ["-include", "/usr/local/include/ui_linux_deps.h", *args]
 if "-lssl" in args or "-lcrypto" in args or any(Path(a).name == "openssl.c" for a in args):
     root = os.environ.get("OPENSSL3_ROOT")
     if sys.platform == "darwin" and not root:
         root = "/opt/homebrew/opt/openssl@3" if Path("/opt/homebrew/opt/openssl@3").exists() else "/usr/local/opt/openssl@3"
     if root:
-        lib = Path(root) / "lib"
+        lib = Path(os.environ.get("OPENSSL3_LIBDIR", Path(root) / "lib"))
         include = Path(root) / "include"
     else:
         def sdk(key):

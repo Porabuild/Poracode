@@ -4,7 +4,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { standalone, repo } from "./host.mjs";
+import { standalone, repo, liveDriver } from "./host.mjs";
 
 test("one live host converges native, desktop browser and compact Wasm projections", async () => {
   await standalone(async ({ env, dir, link, pair }) => {
@@ -49,11 +49,7 @@ test("one live host converges native, desktop browser and compact Wasm projectio
       await desktop.keyboard.press("Enter");
       await desktop.getByRole("textbox", { name: "Folder path on the server" }).fill(web);
       await desktop.getByRole("button", { name: "Add Project", exact: true }).last().focus();
-      const executable = join(
-        repo,
-        "tmp/blood",
-        process.platform === "win32" ? "live.exe" : "live",
-      );
+      const executable = liveDriver();
       probe = spawn(executable, [], { env, cwd: dir, timeout: 30000, killSignal: "SIGKILL" });
       exit = once(probe, "close");
       let out = "",

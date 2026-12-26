@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { accessSync, constants } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -50,7 +51,15 @@ export function isolated(dir) {
   return env;
 }
 
+export function liveDriver() {
+  const executable = join(repo, "tmp/blood", process.platform === "win32" ? "live.exe" : "live");
+  accessSync(executable, constants.X_OK);
+  return executable;
+}
+
 export async function standalone(exercise, options = {}) {
+  accessSync(binary, constants.X_OK);
+  accessSync(join(repo, "dist/web-blood/index.html"), constants.R_OK);
   const tmp = join(repo, "tmp/blood");
   await mkdir(tmp, { recursive: true });
   const dir = await mkdtemp(join(tmp, "host-"));
