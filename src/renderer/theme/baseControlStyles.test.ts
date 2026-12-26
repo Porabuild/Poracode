@@ -487,6 +487,9 @@ describe("base control styles", () => {
     expect(styles).toContain(".poracode-reclaimed-page-drag-spacer");
     expect(styles).toContain('html[data-client-host="electron"] [data-overlay-surface]');
     expect(styles).toContain(':has([aria-expanded="true"], [data-open="true"])');
+    expect(styles).toContain(
+      "margin-left: max(0px, calc((100% - var(--poracode-chat-max-width, 920px)) / 2));",
+    );
   });
 
   it("keeps the reclaimed content drag strip at full titlebar height behind interactive controls and portaled overlays", () => {

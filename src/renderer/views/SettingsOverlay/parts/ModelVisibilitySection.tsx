@@ -104,7 +104,7 @@ export function ModelVisibilitySection() {
           <Trans>Visible models</Trans>
         </p>
         <p className="text-xs text-muted">
-          <Trans>Hide models you don&apos;t use from the model picker across every provider.</Trans>
+          <Trans>Choose which models appear in the model picker.</Trans>
         </p>
       </div>
       <ModelVisibilitySectionControl

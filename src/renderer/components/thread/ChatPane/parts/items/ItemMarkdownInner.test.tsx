@@ -3,6 +3,7 @@ import { toast } from "@heroui/react";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "@/renderer/components/ui/provider";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { ImageLightboxHost } from "@/renderer/components/composer";
 import { ChatPaneActionsContext, type ChatPaneActions } from "../../chatPaneActionsContext";
 import ItemMarkdownInner from "./ItemMarkdownInner";
@@ -742,6 +743,27 @@ describe("ItemMarkdownInner", () => {
       "aria-pressed",
       "true",
     );
+  });
+
+  it("wraps fenced code blocks by default when codeWordWrap is enabled while allowing per-fence unwrapping", () => {
+    useSharedSettings.setState({ codeWordWrap: true });
+    try {
+      const { container } = render(
+        <AppProvider>
+          <ItemMarkdownInner text={"```ts\nconst x = 1;\n```"} />
+        </AppProvider>,
+      );
+      const toggle = screen.getByRole("button", { name: "Wrap lines" });
+      const surface = container.querySelector<HTMLElement>(".lc-chat-code-fence")!;
+      expect(toggle).toHaveAttribute("aria-pressed", "true");
+      expect(surface).toHaveAttribute("data-wrap", "true");
+
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-pressed", "false");
+      expect(surface).toHaveAttribute("data-wrap", "false");
+    } finally {
+      useSharedSettings.setState({ codeWordWrap: false });
+    }
   });
 
   it.each([

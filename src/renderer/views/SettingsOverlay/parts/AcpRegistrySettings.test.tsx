@@ -1758,7 +1758,7 @@ describe("AcpRegistrySettings", () => {
     await screen.findByRole("heading", { name: "Agents" });
 
     const root = container.firstElementChild as HTMLElement;
-    expect(root).toHaveClass("settings-page", "max-w-[720px]");
+    expect(root).toHaveClass("settings-page", "max-w-[920px]");
     expect(container.querySelector("[data-settings-scroll-area]")).toBeNull();
 
     const registryTab = screen.getByRole("tab", { name: "Registry" });

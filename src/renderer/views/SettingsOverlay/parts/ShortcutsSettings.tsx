@@ -1,4 +1,5 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { toast } from "@heroui/react";
@@ -179,11 +180,21 @@ export function ShortcutsSettings() {
         <Search className="pointer-events-none absolute left-3 top-1/2 z-10 size-4 -translate-y-1/2 text-muted" />
         <Input
           aria-label={t`Search shortcuts`}
-          className="w-full rounded-[var(--content-surface-radius)] border border-[var(--hairline-soft)] pl-9"
+          className="w-full rounded-[var(--content-surface-radius)] border border-[var(--hairline-soft)] pl-9 pr-8"
           placeholder={t`Search shortcuts`}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
+        {query ? (
+          <button
+            type="button"
+            aria-label={t`Clear search`}
+            onClick={() => setQuery("")}
+            className={`absolute right-2 top-1/2 -translate-y-1/2 ${iconButtonClass({ iconSize: "xs" })}`}
+          >
+            <X className="size-3.5" />
+          </button>
+        ) : null}
       </div>
 
       {sections.length > 0 ? (
@@ -230,9 +241,9 @@ export function ShortcutsSettings() {
           </div>
         </div>
       ) : (
-        <ContentSurface className="px-4 py-8 text-center text-sm text-muted">
+        <EmptyState density="compact" framed>
           <Trans>No shortcuts found</Trans>
-        </ContentSurface>
+        </EmptyState>
       )}
     </SettingsPage>
   );

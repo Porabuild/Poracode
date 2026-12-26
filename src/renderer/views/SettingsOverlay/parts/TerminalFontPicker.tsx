@@ -5,35 +5,54 @@ import { useLingui } from "@lingui/react/macro";
 import { Button, Input, type SelectOption } from "@/renderer/components/common";
 import { sharedSettingsSchema } from "@/shared/settings";
 
+/** Resolve the displayed text for a committed font value, honoring aliased labels (e.g. `system` -> `System UI`). */
+function displayLabelForFontValue(value: string, options: readonly SelectOption[]): string {
+  if (!value) return "";
+  const match = options.find((option) => option.id === `font:${value}`);
+  return match ? match.label : value;
+}
+
 /** Editable family name; installed fonts are suggestions, never a requirement. */
 export function TerminalFontPicker({
   value,
   options,
   onChange,
+  ariaLabel,
 }: {
   value: string;
   options: readonly SelectOption[];
   onChange: (value: string) => void;
+  ariaLabel?: string;
 }) {
   const { t } = useLingui();
-  const [draft, setDraft] = useState(value);
-  const [previousValue, setPreviousValue] = useState(value);
-  if (previousValue !== value) {
-    setPreviousValue(value);
-    setDraft(value);
+  const committedLabel = displayLabelForFontValue(value, options);
+  const [draft, setDraft] = useState(committedLabel);
+  const [previousCommitted, setPreviousCommitted] = useState(committedLabel);
+  if (previousCommitted !== committedLabel) {
+    setPreviousCommitted(committedLabel);
+    setDraft(committedLabel);
   }
-  const parsed = sharedSettingsSchema.shape.terminalFontFamily.safeParse(draft.trim());
+  const trimmedDraft = draft.trim();
+  const aliasedOption = options.find(
+    (option) =>
+      option.id !== "default" &&
+      option.id.startsWith("font:") &&
+      option.id.slice(5) !== option.label &&
+      option.label.toLowerCase() === trimmedDraft.toLowerCase(),
+  );
+  const resolvedCandidate = aliasedOption ? aliasedOption.id.slice(5) : trimmedDraft;
+  const parsed = sharedSettingsSchema.shape.terminalFontFamily.safeParse(resolvedCandidate);
   const invalid = !parsed.success;
   const commit = () => {
     if (!parsed.success) return;
-    setDraft(parsed.data);
+    setDraft(displayLabelForFontValue(parsed.data, options));
     if (parsed.data !== value) onChange(parsed.data);
   };
 
   return (
     <div className="flex w-[240px] max-w-full flex-col items-end gap-1">
       <ComboBox
-        aria-label={t`Terminal font face`}
+        aria-label={ariaLabel ?? t`Terminal font face`}
         className="w-full min-w-0"
         allowsCustomValue
         menuTrigger="input"
@@ -46,13 +65,13 @@ export function TerminalFontPicker({
           // Custom values are committed explicitly on Enter, never on blur.
           if (key == null) return;
           const family = key === "default" ? "" : String(key).slice(5);
-          setDraft(family);
+          setDraft(displayLabelForFontValue(family, options));
           if (family !== value) onChange(family);
         }}
-        onBlur={() => setDraft(value)}
+        onBlur={() => setDraft(committedLabel)}
         isInvalid={invalid}
       >
-        <FontPickerFocusOwner onCommit={commit} onCancel={() => setDraft(value)}>
+        <FontPickerFocusOwner onCommit={commit} onCancel={() => setDraft(committedLabel)}>
           <FontFamilyInput />
         </FontPickerFocusOwner>
         <ComboBox.Popover
@@ -61,7 +80,7 @@ export function TerminalFontPicker({
           className="min-w-0 max-w-[calc(100vw-16px)] p-1"
           style={{ width: "var(--trigger-width)" }}
         >
-          <FontPickerFocusOwner onCommit={commit} onCancel={() => setDraft(value)}>
+          <FontPickerFocusOwner onCommit={commit} onCancel={() => setDraft(committedLabel)}>
             <ListBox className="poracode-menu">
               {(option: SelectOption) => (
                 <ListBox.Item
@@ -86,7 +105,7 @@ export function TerminalFontPicker({
         <span role="alert" className="text-xs text-danger">
           {t`Enter a font family of up to 256 characters without control characters.`}
         </span>
-      ) : draft !== value ? (
+      ) : draft !== committedLabel ? (
         <span className="text-xs text-muted">{t`Press Enter to apply.`}</span>
       ) : null}
       {value || draft ? (

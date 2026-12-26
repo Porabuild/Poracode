@@ -11,7 +11,7 @@ import {
   type UsageProvider,
 } from "@/renderer/components/providers/usageProviders";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { SettingsPage, SettingsScopeSection } from "./SettingsForm";
+import { SettingsPage, SettingsScopeSection, SettingsSection } from "./SettingsForm";
 import { UsageDisplaySettings } from "./UsageDisplaySettings";
 
 /** Collection policy and credentials remain on the selected host. */
@@ -86,7 +86,7 @@ export function HostUsageSettings(props: {
   return (
     <SettingsPage
       title={t`Provider Usage`}
-      description={t`Usage is collected on the selected host. Accounts and quotas are shown separately for each host.`}
+      description={t`Quotas collected on the selected host.`}
       bodyClassName="space-y-6"
       actions={
         <div className="flex items-center gap-1">
@@ -104,10 +104,7 @@ export function HostUsageSettings(props: {
         </div>
       }
     >
-      <SettingsScopeSection
-        title={t`This device`}
-        description={t`Saved on this app and unaffected when you switch hosts.`}
-      >
+      <SettingsScopeSection title={t`This device`} description={t`Applies only to this device.`}>
         <UsageDisplaySettings />
       </SettingsScopeSection>
 
@@ -115,17 +112,16 @@ export function HostUsageSettings(props: {
         divided
         title={t`Host`}
         {...(hostLabel ? { badge: hostLabel } : {})}
-        description={t`Stored on the selected host and shared across its sessions.`}
+        description={t`Shared across sessions on this host.`}
       >
         {selector}
 
-        <section className="space-y-2 pt-1">
-          {view.canRead && orderedProviders.length > 0 ? (
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-foreground/80">
-                <Trans>Quotas</Trans>
-              </h3>
-              {orderedProviders.length > 1 ? (
+        {view.canRead && orderedProviders.length > 0 ? (
+          <SettingsSection
+            title={t`Quotas`}
+            className="pt-1"
+            actions={
+              orderedProviders.length > 1 ? (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -145,18 +141,17 @@ export function HostUsageSettings(props: {
                     </>
                   )}
                 </Button>
-              ) : null}
-            </div>
-          ) : null}
-
-          <HostUsageStatus view={view} />
-
-          {view.canRead && orderedProviders.length > 0 ? (
+              ) : null
+            }
+          >
+            <HostUsageStatus view={view} />
             <div className="space-y-2.5">
               {orderedProviders.map((provider, index) => renderProvider(provider, index))}
             </div>
-          ) : null}
-        </section>
+          </SettingsSection>
+        ) : (
+          <HostUsageStatus view={view} />
+        )}
       </SettingsScopeSection>
     </SettingsPage>
   );

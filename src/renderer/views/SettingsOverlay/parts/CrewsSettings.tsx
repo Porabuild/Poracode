@@ -2,9 +2,21 @@ import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Separator, Tabs, Tooltip } from "@heroui/react";
-import { Copy, Info, Lock, LockOpen, Pencil, PencilOff, Plus, Trash2, Zap } from "lucide-react";
+import {
+  Copy,
+  Info,
+  Lock,
+  LockOpen,
+  Pencil,
+  PencilOff,
+  Plus,
+  Trash2,
+  UsersRound,
+  Zap,
+} from "lucide-react";
 import { Button } from "@/renderer/components/common/Button";
 import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { Input } from "@/renderer/components/common/Input";
 import { Modal } from "@/renderer/components/common/Modal";
 import { OptionMenu } from "@/renderer/components/common/OptionMenu";
@@ -204,7 +216,7 @@ export function CrewsSettings({ machineKey }: { machineKey?: string }) {
   return (
     <SettingsPage
       title={t`Crews`}
-      description={t`Saved crews: a lead and the helpers it hands work to. Pick one under Poracode in any model picker.`}
+      description={t`Reusable teams of a lead model and helper roles.`}
       actions={
         <OptionMenu
           value=""
@@ -219,12 +231,12 @@ export function CrewsSettings({ machineKey }: { machineKey?: string }) {
     >
       <div id="crews.list" data-settings-anchor="crews.list">
         {crews.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[var(--hairline-strong)] px-4 py-7 text-center">
-            <p className="text-sm text-foreground">{t`No crews yet`}</p>
-            <p className="mt-1 text-xs text-muted">
-              {t`Create one from a template, then pick it under Poracode in the model picker.`}
-            </p>
-          </div>
+          <EmptyState
+            framed
+            icon={<UsersRound className="size-5" />}
+            title={t`No crews yet`}
+            description={t`Create one from a template to use it in the model picker.`}
+          />
         ) : (
           <ContentSurface className="overflow-hidden">
             <ul className="divide-y divide-[var(--hairline-soft)]">

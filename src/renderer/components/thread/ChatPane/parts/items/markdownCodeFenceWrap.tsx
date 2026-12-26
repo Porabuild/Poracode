@@ -13,13 +13,17 @@ interface MarkdownCodeFenceOrdinalCache {
   clear(): void;
 }
 
+interface MarkdownCodeFenceWrapChoice {
+  text: string;
+  wrapped: boolean;
+}
+
 interface MarkdownCodeFenceWrapState {
   /**
-   * Fence ordinals, in rendered order, whose reader chose line wrapping over
-   * the default horizontal scrolling, with the source text at the time of the
-   * choice.
+   * Fence ordinals, in rendered order, whose reader explicitly overrode the
+   * default wrapping preference, with the source text at the time of the choice.
    */
-  wrapped: Map<number, string>;
+  wrapped: Map<number, MarkdownCodeFenceWrapChoice>;
   /** Ordinal of a rendered fence card, rebuilding the shared map on a miss. */
   ordinalFor(fence: HTMLElement | null): number | null;
 }
@@ -70,7 +74,7 @@ export function MarkdownCodeFenceWrapScope({
   children: ReactNode;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const [wrapped] = useState(() => new Map<number, string>());
+  const [wrapped] = useState(() => new Map<number, MarkdownCodeFenceWrapChoice>());
   const [ordinals] = useState(createOrdinalCache);
   const state = useMemo<MarkdownCodeFenceWrapState>(
     () => ({

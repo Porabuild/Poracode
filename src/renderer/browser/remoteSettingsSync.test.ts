@@ -79,6 +79,12 @@ describe("pushDesktopSettingsDiff push ordering", () => {
   it.each([
     ["usageDisplayMode", "remaining"],
     ["colorfulProjectBadges", true],
+    ["chatWidth", "wide"],
+    ["uiDensity", "compact"],
+    ["interfaceContrast", 120],
+    ["uiFontFamily", "Inter"],
+    ["codeFontFamily", "JetBrains Mono"],
+    ["codeWordWrap", true],
   ] as const)(
     "keeps %s device-local across remote hydration and edits",
     (settingKey, sampleValue) => {

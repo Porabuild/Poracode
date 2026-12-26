@@ -16,6 +16,7 @@ import {
   normalizeKeepAwakeConditions,
   normalizeThreadDocksOrder,
   WINDOWS_SHELL_ARGUMENTS_MAX,
+  type ChatWidth,
   type CliPickerTarget,
   type FollowUpBehavior,
   type ThreadDocksPlacement,
@@ -24,6 +25,7 @@ import {
   type ProviderModelPreference,
   type SidebarShortcutId,
   type SharedSettings,
+  type UiDensity,
   type UsageDisplayMode,
 } from "@/shared/settings";
 import { memorySettingsSchema, type MemorySettings } from "@/shared/memory";
@@ -148,6 +150,12 @@ interface SharedSettingsState extends SharedSettings {
   setAgentTerminalFontSize: (value: number) => void;
   setGuiChatFontSize: (value: number) => void;
   setTerminalPanelFontSize: (value: number) => void;
+  setChatWidth: (value: ChatWidth) => void;
+  setUiDensity: (value: UiDensity) => void;
+  setInterfaceContrast: (value: number) => void;
+  setUiFontFamily: (value: string) => void;
+  setCodeFontFamily: (value: string) => void;
+  setCodeWordWrap: (value: boolean) => void;
   setPreventSleepWhen: (value: KeepAwakeCondition[]) => void;
   setPreventScreenLockWhen: (value: KeepAwakeCondition[]) => void;
   setLaunchAtStartup: (value: boolean) => void;
@@ -632,6 +640,38 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
   },
   setTerminalPanelFontSize: (terminalPanelFontSize) => {
     set({ terminalPanelFontSize });
+    persistSettings(selectSharedSettings(get()));
+  },
+  setChatWidth: (chatWidth) => {
+    if (get().chatWidth === chatWidth) return;
+    set({ chatWidth });
+    persistSettings(selectSharedSettings(get()));
+  },
+  setUiDensity: (uiDensity) => {
+    if (get().uiDensity === uiDensity) return;
+    set({ uiDensity });
+    persistSettings(selectSharedSettings(get()));
+  },
+  setInterfaceContrast: (value) => {
+    if (!Number.isFinite(value)) return;
+    const interfaceContrast = Math.min(140, Math.max(80, Math.round(value)));
+    if (get().interfaceContrast === interfaceContrast) return;
+    set({ interfaceContrast });
+    persistSettings(selectSharedSettings(get()));
+  },
+  setUiFontFamily: (uiFontFamily) => {
+    if (get().uiFontFamily === uiFontFamily) return;
+    set({ uiFontFamily });
+    persistSettings(selectSharedSettings(get()));
+  },
+  setCodeFontFamily: (codeFontFamily) => {
+    if (get().codeFontFamily === codeFontFamily) return;
+    set({ codeFontFamily });
+    persistSettings(selectSharedSettings(get()));
+  },
+  setCodeWordWrap: (codeWordWrap) => {
+    if (get().codeWordWrap === codeWordWrap) return;
+    set({ codeWordWrap });
     persistSettings(selectSharedSettings(get()));
   },
   setPreventSleepWhen: (value) => {

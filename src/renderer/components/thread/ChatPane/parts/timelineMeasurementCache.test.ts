@@ -20,8 +20,10 @@ describe("timeline measurement layout signature and compatibility exports", () =
     document.body.appendChild(element);
     try {
       expect(getTimelineMeasurementSignature(element)).toBe("500:14px");
-      width = 1200;
+      width = 1400;
       expect(getTimelineMeasurementSignature(element)).toBe("920:14px");
+      expect(getTimelineMeasurementSignature(element, "wide")).toBe("1160:14px");
+      expect(getTimelineMeasurementSignature(element, "full")).toBe("1400:14px");
       element.style.setProperty(CHAT_FONT_SIZE_VAR, "18px");
       expect(getTimelineMeasurementSignature(element)).toBe("920:18px");
     } finally {

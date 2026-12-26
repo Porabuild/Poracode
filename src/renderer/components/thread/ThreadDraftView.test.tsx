@@ -505,7 +505,9 @@ function installDraftComposerLayoutMetrics(): () => void {
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
     get() {
-      return classNameIncludes(this, "max-w-[1040px]") ? 800 : 0;
+      return classNameIncludes(this, "max-w-[var(--poracode-chat-shell-max-width,1040px)]")
+        ? 800
+        : 0;
     },
   });
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", {

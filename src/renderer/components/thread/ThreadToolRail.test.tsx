@@ -6,6 +6,7 @@ import { closeAllPanels } from "@/renderer/actions/panelActions";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { ThreadToolRail } from "./ThreadToolRail";
 
 const project: Project = {
@@ -312,5 +313,45 @@ describe("ThreadToolRail header menu", () => {
 
     await settle(300);
     expect(screen.getByRole("menu")).toBe(reopened);
+  });
+
+  it("hides the always-open side rail in full chat width and raises the threshold for wide chat", () => {
+    useSharedSettings.setState({ chatWidth: "wide" });
+    try {
+      const { rerender } = render(
+        <AppProvider>
+          <div data-poracode-thread-pane="" style={{ width: 1200, height: 800 }}>
+            <ThreadToolRail threadId={thread.id} projectId={project.id} paneCount={1} />
+          </div>
+        </AppProvider>,
+      );
+      const pane = document.querySelector<HTMLElement>("[data-poracode-thread-pane]")!;
+      pane.getBoundingClientRect = () =>
+        ({
+          width: 1200,
+          height: 800,
+          top: 0,
+          left: 0,
+          right: 1200,
+          bottom: 800,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      rerender(
+        <AppProvider>
+          <div data-poracode-thread-pane="" style={{ width: 1200, height: 800 }}>
+            <ThreadToolRail threadId={thread.id} projectId={project.id} paneCount={1} />
+          </div>
+        </AppProvider>,
+      );
+      // 1200 < 1160 + 88, so wide chat falls back to the header menu button.
+      expect(screen.getByRole("button", { name: "Show thread tools" })).toBeInTheDocument();
+
+      act(() => useSharedSettings.setState({ chatWidth: "full" }));
+      expect(screen.getByRole("button", { name: "Show thread tools" })).toBeInTheDocument();
+    } finally {
+      useSharedSettings.setState({ chatWidth: "standard" });
+    }
   });
 });

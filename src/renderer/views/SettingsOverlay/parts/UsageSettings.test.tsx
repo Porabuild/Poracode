@@ -42,6 +42,18 @@ vi.mock("@/renderer/components/providers/settings/UsageProviderRow", () => ({
 }));
 vi.mock("./SettingsForm", () => ({
   SettingsPage: (props: { children: ReactNode }) => <div>{props.children}</div>,
+  SettingsGroup: (props: { children: ReactNode }) => <div>{props.children}</div>,
+  SettingsSection: (props: {
+    title?: ReactNode;
+    description?: ReactNode;
+    children?: ReactNode;
+  }) => (
+    <section>
+      <h2>{props.title}</h2>
+      {props.description ? <p>{props.description}</p> : null}
+      {props.children}
+    </section>
+  ),
   SettingsScopeSection: (props: { title?: ReactNode; badge?: string; children?: ReactNode }) => (
     <section>
       <h2>{props.title}</h2>

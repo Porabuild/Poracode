@@ -14,7 +14,7 @@ export interface TurnTiming {
 /** The transcript-tail surface every closing status line renders inside. */
 export function ChatTailStatus({ children }: { children: ReactNode }) {
   return (
-    <div className="mx-auto w-full max-w-[920px]">
+    <div className="mx-auto w-full max-w-[var(--poracode-chat-max-width,920px)]">
       <Surface variant="transparent" className={chatMessageSurfaceClass}>
         <div className="inline-flex items-center gap-1.5 text-[length:var(--lc-chat-font-size-meta)] text-foreground-muted">
           {children}

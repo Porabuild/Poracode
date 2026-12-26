@@ -1157,3 +1157,65 @@ fn settings_from_a_retired_provider_kind_move_to_its_successor_for_good() {
     );
     assert_eq!(disk["acpRegistryInstalledAgents"], json!({ "other": {} }));
 }
+
+#[test]
+fn appearance_preferences_validate_bounds_and_control_characters() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+
+    // Valid values across all 6 appearance fields.
+    for (field, value) in [
+        ("chatWidth", json!("wide")),
+        ("chatWidth", json!("full")),
+        ("uiDensity", json!("compact")),
+        ("uiDensity", json!("spacious")),
+        ("interfaceContrast", json!(80)),
+        ("interfaceContrast", json!(140)),
+        ("uiFontFamily", json!("system")),
+        ("uiFontFamily", json!("Inter")),
+        ("codeFontFamily", json!("JetBrains Mono")),
+        ("codeWordWrap", json!(true)),
+    ] {
+        auth.update_subject(
+            SettingsSubject::Field {
+                field: field.to_owned(),
+            },
+            Some(value),
+            None,
+            false,
+        )
+        .unwrap_or_else(|err| panic!("expected valid {field} to succeed: {err:?}"));
+    }
+
+    // Invalid bounds, enums, length, and C0/C1 control characters must be rejected.
+    let too_long = "A".repeat(257);
+    for (field, bad) in [
+        ("chatWidth", json!("huge")),
+        ("uiDensity", json!("dense")),
+        ("interfaceContrast", json!(79)),
+        ("interfaceContrast", json!(141)),
+        ("interfaceContrast", json!(100.5)),
+        ("uiFontFamily", json!(too_long.clone())),
+        ("uiFontFamily", json!("Inter\u{0007}")),
+        ("uiFontFamily", json!("Inter\u{0085}")),
+        ("codeFontFamily", json!("Mono\nBad")),
+        ("codeFontFamily", json!("Mono\u{009f}")),
+        ("codeWordWrap", json!("yes")),
+    ] {
+        let err = auth
+            .update_subject(
+                SettingsSubject::Field {
+                    field: field.to_owned(),
+                },
+                Some(bad),
+                None,
+                false,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("expected invalid {field} to fail"));
+        assert!(
+            matches!(err, SettingsAuthorityError::Invalid { .. }),
+            "expected Invalid for {field}, got {err:?}"
+        );
+    }
+}

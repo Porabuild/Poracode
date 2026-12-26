@@ -10,6 +10,11 @@ import { normalizeCustomThemes, type CustomTheme } from "@/shared/customThemes";
 
 import { resolveThemeMode } from "@/shared/themeMode";
 import type { ThemeMode } from "@/shared/contracts";
+import {
+  applyAppearancePreferences,
+  DEFAULT_INTERFACE_CONTRAST,
+  isValidFontFamily,
+} from "./applyAppearancePrefs";
 import { DEFAULT_THEME_ID, getThemePreset } from "./themePresets";
 import { MANAGED_THEME_VARS } from "./themeTokens";
 
@@ -84,6 +89,12 @@ export function bootstrapAppThemeFromCache(): void {
       themeMode?: unknown;
       themePreset?: unknown;
       customThemes?: unknown;
+      chatWidth?: unknown;
+      uiDensity?: unknown;
+      interfaceContrast?: unknown;
+      uiFontFamily?: unknown;
+      codeFontFamily?: unknown;
+      codeWordWrap?: unknown;
     };
     const mode: ThemeMode =
       cached.themeMode === "light" || cached.themeMode === "system" ? cached.themeMode : "dark";
@@ -96,6 +107,21 @@ export function bootstrapAppThemeFromCache(): void {
     root.dataset.theme = appearance;
     root.dataset.themePreset = themeId;
     applyAppTheme(root, appearance, themeId, normalizeCustomThemes(cached.customThemes));
+    applyAppearancePreferences(root, {
+      chatWidth:
+        cached.chatWidth === "wide" || cached.chatWidth === "full" ? cached.chatWidth : "standard",
+      uiDensity:
+        cached.uiDensity === "compact" || cached.uiDensity === "spacious"
+          ? cached.uiDensity
+          : "comfortable",
+      interfaceContrast:
+        typeof cached.interfaceContrast === "number" && Number.isFinite(cached.interfaceContrast)
+          ? cached.interfaceContrast
+          : DEFAULT_INTERFACE_CONTRAST,
+      uiFontFamily: isValidFontFamily(cached.uiFontFamily) ? cached.uiFontFamily : "",
+      codeFontFamily: isValidFontFamily(cached.codeFontFamily) ? cached.codeFontFamily : "",
+      codeWordWrap: cached.codeWordWrap === true,
+    });
   } catch {
     // Ignore malformed cache; the provider effect applies real settings shortly.
   }

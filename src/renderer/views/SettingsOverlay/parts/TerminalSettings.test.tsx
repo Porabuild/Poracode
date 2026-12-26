@@ -101,10 +101,6 @@ describe("TerminalSettings", () => {
     expect(screen.getByText("Auto-show terminal panel")).toBeInTheDocument();
     expect(screen.getByText("Browser pick target (CLI threads)")).toBeInTheDocument();
     expect(screen.getByText("Windows shells")).toBeInTheDocument();
-    expect(screen.getByText("Windows shells").closest("[data-slot='card']")).toHaveClass(
-      "card--transparent",
-      "border-y",
-    );
     expect(screen.getByText("Terminal panel shell")).toBeInTheDocument();
     expect(screen.getByText("Internal commands and agents")).toBeInTheDocument();
     expect(screen.getByText("Terminal shell arguments")).toBeInTheDocument();

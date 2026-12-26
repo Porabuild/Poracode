@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { resolveThemeMode } from "@/shared/themeMode";
 import { applyAppTheme, persistThemeBoot, systemPrefersDark } from "@/renderer/theme/applyAppTheme";
+import { applyAppearancePreferences } from "@/renderer/theme/applyAppearancePrefs";
 import { applySidebarGlassTint } from "@/renderer/theme/sidebarGlass";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { captureRendererException } from "@/renderer/diagnostics/sentry";
@@ -41,6 +42,12 @@ export function AppProvider(props: {
   const [prefersDark, setPrefersDark] = useState(systemPrefersDark);
   const sidebarTranslucency = useSharedSettings((state) => state.sidebarTranslucency);
   const sidebarGlassTint = useSharedSettings((state) => state.sidebarGlassTint);
+  const chatWidth = useSharedSettings((state) => state.chatWidth);
+  const uiDensity = useSharedSettings((state) => state.uiDensity);
+  const interfaceContrast = useSharedSettings((state) => state.interfaceContrast);
+  const uiFontFamily = useSharedSettings((state) => state.uiFontFamily);
+  const codeFontFamily = useSharedSettings((state) => state.codeFontFamily);
+  const codeWordWrap = useSharedSettings((state) => state.codeWordWrap);
   const [reducedTransparency, setReducedTransparency] = useState(systemPrefersReducedTransparency);
 
   useEffect(() => {
@@ -98,6 +105,17 @@ export function AppProvider(props: {
     applyAppTheme(root, appearance, themePreset, customThemes);
     persistThemeBoot(appearance, themePreset, customThemes);
   }, [appearance, themePreset, customThemes]);
+
+  useEffect(() => {
+    applyAppearancePreferences(document.documentElement, {
+      chatWidth,
+      uiDensity,
+      interfaceContrast,
+      uiFontFamily,
+      codeFontFamily,
+      codeWordWrap,
+    });
+  }, [chatWidth, uiDensity, interfaceContrast, uiFontFamily, codeFontFamily, codeWordWrap]);
 
   // Gates the in-app CSS sidebar tint/fallback. Held off until content is ready
   // so the loading screen stays opaque.

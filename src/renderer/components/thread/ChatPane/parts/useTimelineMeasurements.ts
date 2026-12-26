@@ -46,8 +46,15 @@ export function useTimelineMeasurements({
     invalidated: boolean;
   }>({ threadId, signature: null, restored: false, invalidated: false });
   const fontSize = useSharedSettings((state) => state.guiChatFontSize);
+  const chatWidth = useSharedSettings((state) => state.chatWidth);
   const resetAndObserveTimeline = useEffectEvent(
-    (_enabled: boolean, _threadId: string, _hasItems: boolean, _fontSize: unknown) => {
+    (
+      _enabled: boolean,
+      _threadId: string,
+      _hasItems: boolean,
+      _fontSize: unknown,
+      _chatWidth: unknown,
+    ) => {
       if (!enabled) return undefined;
       if (layoutRef.current.threadId !== threadId) {
         layoutRef.current = { threadId, signature: null, restored: false, invalidated: false };
@@ -57,7 +64,7 @@ export function useTimelineMeasurements({
       const observeLayout = () => {
         const instance = listRef.current;
         if (!instance) return;
-        const signature = getTimelineMeasurementSignature(scrollElement);
+        const signature = getTimelineMeasurementSignature(scrollElement, chatWidth);
         if (!signature) return;
         const layout = layoutRef.current;
         if (layout.signature !== null && layout.signature !== signature) {
@@ -96,10 +103,10 @@ export function useTimelineMeasurements({
     },
   );
   useLayoutEffect(
-    // The font setting changes computed CSS geometry without changing viewport
-    // width, so it restarts the layout check even though it is read via CSS.
-    () => resetAndObserveTimeline(enabled, threadId, hasItems, fontSize),
-    [enabled, threadId, hasItems, fontSize],
+    // Font and chat-width settings change computed CSS geometry without
+    // changing viewport width, so restart the layout check when either moves.
+    () => resetAndObserveTimeline(enabled, threadId, hasItems, fontSize, chatWidth),
+    [enabled, threadId, hasItems, fontSize, chatWidth],
   );
 
   // This is the existing imperative ref's callback escape, moved with its
@@ -120,7 +127,8 @@ export function useTimelineMeasurements({
         layout.threadId !== threadId ||
         layout.invalidated ||
         !signature ||
-        getTimelineMeasurementSignature(scrollElement) !== signature
+        getTimelineMeasurementSignature(scrollElement, useSharedSettings.getState().chatWidth) !==
+          signature
       )
         return;
       const sizes = instance.getState().sizes;

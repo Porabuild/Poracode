@@ -102,13 +102,15 @@ export function RepositoryGitPanel(
   } = props;
   const { t } = useLingui();
   const threadRemoveAction = useSharedSettings((s) => s.threadRemoveAction);
+  const defaultWrapLines = useSharedSettings((s) => s.codeWordWrap);
   const effectiveLocation = locationOverride ?? project.location;
   const effectiveProject = locationOverride ? { ...project, location: effectiveLocation } : project;
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [selectedStaged, setSelectedStaged] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-  const [wrapLines, setWrapLines] = useState(false);
+  const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
+  const wrapLines = wrapOverride ?? defaultWrapLines;
   const gitStatus = useGitStore((s) =>
     statusKey ? s.worktreeStatuses[statusKey] : s.statuses[project.id],
   ) as GitStatusResult | undefined;
@@ -289,7 +291,7 @@ export function RepositoryGitPanel(
               id: "wrap",
               label: wrapLines ? t`No wrap` : t`Wrap lines`,
               icon: <WrapText className="size-3.5" />,
-              onAction: () => setWrapLines((wrap) => !wrap),
+              onAction: () => setWrapOverride(!wrapLines),
             },
           ],
           worktreeActions,

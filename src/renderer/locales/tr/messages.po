@@ -1264,11 +1264,6 @@ msgstr "7g"
 msgid "A candidate is no longer on its experiment branch."
 msgstr "Bir aday artık deney şubesinde değil."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "A delete never waits on a model. Text is saved first, then read later."
-msgstr "Silme bir modeli beklemez. Metin önce kaydedilir, sonra okunur."
-
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "A device failed to start."
 msgstr "Bir cihaz başlatılamadı."
@@ -1533,6 +1528,10 @@ msgstr "Son {totalDays} günün {activeDays} günü aktif"
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Active forwards"
 msgstr "Etkin yönlendirmeler"
+
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Active providers included in auto-refresh."
+msgstr "Otomatik yenilemeye dahil edilen etkin sağlayıcılar."
 
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 msgid "Active today"
@@ -1902,14 +1901,19 @@ msgstr "Sonradan eklendi ve olduğu gibi kalır: {names}"
 msgid "Added pull request #{0} to the merge queue."
 msgstr "Pull request #{0} birleştirme kuyruğuna eklendi."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Additional arguments passed to each new Terminal-panel shell. Quote values containing spaces."
-msgstr "Her yeni terminal paneli kabuğuna aktarılan ek bağımsız değişkenler. Boşluk içeren değerleri tırnak içine alın."
-
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Adds this pull request to the merge queue so checks run against the latest base branch before merging."
 msgstr "Birleştirmeden önce kontrollerin en güncel temel dal üzerinde çalışması için bu pull request’i birleştirme kuyruğuna ekler."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Adjust border and divider contrast across the interface."
+msgstr "Arayüz genelindeki kenarlık ve ayırıcı kontrastını ayarlayın."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Adjust spacing across panels and settings without resizing text."
+msgstr "Metin boyutunu değiştirmeden paneller ve ayarlar genelindeki boşlukları ayarlayın."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "Adjust your project filter."
@@ -1936,10 +1940,6 @@ msgstr "Gelişmiş"
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Advanced settings"
 msgstr "Gelişmiş ayarlar"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Advertise a custom base URL, e.g. a reverse proxy or tunnel. Leave empty for automatic."
-msgstr "Özel bir temel URL duyurun, örn. bir ters proxy veya tünel. Otomatik için boş bırakın."
 
 #: src/renderer/views/AutomationsView/editor/EndDateRow.tsx
 msgid "After a date"
@@ -1972,10 +1972,6 @@ msgstr "Temsilci"
 msgid "Agent ({subagent}): {description}"
 msgstr "Temsilci ({subagent}): {description}"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Agent chat (ACP / markdown). Command rows use this size minus 1 px; tool and plan lines minus 2 px."
-msgstr "Temsilci sohbeti (ACP / markdown). Komut satırları bu boyutu eksi 1 piksel kullanır; araç ve plan satırları 2 piksel eksiğini kullanır."
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Agent default"
 msgstr "Aracı varsayılanı"
@@ -2001,6 +1997,10 @@ msgstr "Temsilci gezintisi"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Agent not found"
 msgstr "Temsilci bulunamadı"
+
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Agent permissions"
+msgstr "Aracı izinleri"
 
 #: src/renderer/components/providers/settings/localAgentProfiles.ts
 msgid "Agent profile not found."
@@ -2099,10 +2099,6 @@ msgstr "Ajanlar, beceriler, MCP, eklentiler, kullanım ve daha fazlası"
 msgid "Ahead and behind counts may be out of date."
 msgstr "İleride ve geride sayıları güncel olmayabilir."
 
-#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
-msgid "AI agent orchestrator — manage coding agents via Terminal and Native ACP."
-msgstr "AI aracı orkestratörü — kodlama aracılarını Terminal ve Yerel ACP aracılığıyla yönetin."
-
 #: src/renderer/views/AutomationsView/results/RunDetail.tsx
 msgid "AI completion check"
 msgstr "Yapay zekâ tamamlanma kontrolü"
@@ -2131,6 +2127,11 @@ msgstr "Yapay zeka sağlayıcıları"
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "AI stop condition"
 msgstr "Yapay zekâ durdurma koşulu"
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Alert when a thread status changes."
+msgstr "Bir konunun durumu değiştiğinde uyar."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Alerts when threads need you"
@@ -2272,14 +2273,18 @@ msgstr "İzin ver"
 msgid "Allow agents to read/write cookies and storage"
 msgstr "Aracıların çerezleri ve depolamayı okumasına/yazmasına izin ver"
 
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+msgid "Allow browser notifications in the background."
+msgstr "Arka planda tarayıcı bildirimlerine izin ver."
+
 #: src/renderer/components/common/QrScanner.tsx
 msgid "Allow camera access for this site in your browser settings and try again, or paste the pairing link instead."
 msgstr "Tarayıcı ayarlarında bu site için kamera erişimine izin verip tekrar deneyin ya da bunun yerine eşleştirme bağlantısını yapıştırın."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Allow connections on your local network. HTTP connections can be read by others on the network. Use only on trusted networks or configure HTTPS."
-msgstr "Yerel ağınızdaki bağlantılara izin verir. Ağdaki diğer kişiler HTTP bağlantılarını okuyabilir. Yalnızca güvenilir ağlarda kullanın veya HTTPS yapılandırın."
+msgid "Allow connections on your LAN (HTTP unless TLS or Tailscale is configured)."
+msgstr "LAN ağınızdaki bağlantılara izin verin (TLS veya Tailscale yapılandırılmadıkça HTTP)."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -2295,7 +2300,6 @@ msgid "Allow replacing conflicting managed skills"
 msgstr "Çakışan yönetilen becerilerin değiştirilmesine izin ver"
 
 #: src/renderer/pwa/push/WebPushPermissionPrompt.tsx
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "Allow the browser to show notifications while the app is in the background."
 msgstr "Uygulama arka plandayken tarayıcının bildirim göstermesine izin verin."
 
@@ -2366,6 +2370,10 @@ msgstr "Bir araştırmacı kök nedeni bulur, bir düzeltici de düzeltmeyi bir 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "An MCP server with this name already exists."
 msgstr "Bu ada sahip bir MCP sunucusu zaten var."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "and verified alignment across light and dark themes."
+msgstr "ve açık ile koyu temalarda hizalama doğrulandı."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Another automation is already using this conversation."
@@ -2464,9 +2472,17 @@ msgstr "Uygulama paket kimliği"
 msgid "Appearance"
 msgstr "Görünüm"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AppearanceColorSchemeCards.tsx
 msgid "Appearance mode"
 msgstr "Görünüm modu"
+
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Applies only to this device."
+msgstr "Yalnızca bu cihaz için geçerlidir."
 
 #: src/renderer/components/common/ProviderModelMenu/ModelConfigurationPanel.tsx
 msgid "Applies to both models"
@@ -2476,10 +2492,6 @@ msgstr "Her iki modele uygulanır"
 msgid "Apply"
 msgstr "Uygula"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Apply a translucent tint to the sidebar."
-msgstr "Kenar çubuğuna yarı saydam bir ton uygular."
-
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Apply patch tool"
 msgstr "apply_patch aracı"
@@ -2487,6 +2499,10 @@ msgstr "apply_patch aracı"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Apply provider preset"
 msgstr "Sağlayıcı hazır ayarını uygula"
+
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+msgid "Apply this machine's provider order everywhere."
+msgstr "Bu makinenin sağlayıcı sırasını her yerde uygula."
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -2631,6 +2647,11 @@ msgstr "Bu çekme isteği hakkında sor"
 msgid "Ask agent"
 msgstr "Aracıya sor"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Ask agents to use Poracode memory instead of their own."
+msgstr "Aracılardan kendi bellekleri yerine Poracode belleğini kullanmalarını iste."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Ask each time"
 msgstr "Her seferinde sor"
@@ -2650,11 +2671,6 @@ msgstr "Soru sorma kullanılamıyor: bu proje için sohbet başlatabilecek bir t
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Ask Question"
 msgstr "Soru Sor"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Ask sessions not to write a separate provider memory on top of this one."
-msgstr "Oturumlardan bunun üstüne ayrı bir sağlayıcı belleği yazmamalarını iste."
 
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Assistant"
@@ -2840,9 +2856,9 @@ msgid "Automatic uses DeepSeek server-side search on DeepSeek models and DeepSee
 msgstr "Otomatik, DeepSeek modellerinde DeepSeek sunucu tarafı aramasını, diğer modellerde DeepSeek Search API’yi kullanır."
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Automatically show the terminal panel when running commands or creating worktrees."
-msgstr "Komutları çalıştırırken veya çalışma ağaçları oluştururken terminal panelini otomatik olarak gösterin."
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Automatically mark worktree threads done when their PR merges."
+msgstr "PR birleştirildiğinde çalışma ağacı konularını otomatik olarak tamamlandı olarak işaretle."
 
 #: src/renderer/components/plugins/pluginCategories.ts
 #: src/renderer/components/plugins/pluginCopy.ts
@@ -2997,6 +3013,11 @@ msgstr "Arka plan işlemi çalışmıyor"
 msgid "Background process restarted"
 msgstr "Arka plan işlemi yeniden başlatıldı"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Background refresh interval in minutes (0 = manual, min 2)."
+msgstr "Dakika cinsinden arka plan yenileme aralığı (0 = manuel, en az 2)."
+
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 msgid "Background task"
@@ -3036,13 +3057,13 @@ msgstr "Temel klasör"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Base font size for agent terminals. Auto-shrinks in narrow or short panes."
-msgstr "Aracı terminalleri için temel yazı tipi boyutu. Dar veya kısa bölmelerde otomatik olarak küçülür."
+msgid "Base font size for agent terminals."
+msgstr "Aracı terminalleri için temel yazı tipi boyutu."
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Base font size for the terminal panel. Auto-shrinks in narrow or short panes."
-msgstr "Terminal paneli için temel yazı tipi boyutu. Dar veya kısa bölmelerde otomatik olarak küçülür."
+msgid "Base font size for the terminal panel."
+msgstr "Terminal paneli için temel yazı tipi boyutu."
 
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
 msgid "Base URL"
@@ -3102,8 +3123,8 @@ msgid "Block edits or overwrites on files the session has not read yet, and reje
 msgstr "Oturumun henüz okumadığı dosyalardaki düzenleme veya üzerine yazmaları engeller ve harici değişikliklerden sonra güncel olmayan düzenlemeleri reddeder."
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "Blocked by the browser. Allow notifications for this site in the browser settings to get alerts while the app is in the background."
-msgstr "Tarayıcı tarafından engellendi. Uygulama arka plandayken uyarı almak için tarayıcı ayarlarında bu siteye bildirim izni verin."
+msgid "Blocked in browser settings. Allow notifications for this site for background alerts."
+msgstr "Tarayıcı ayarlarında engellendi. Arka plan uyarıları için bu siteye bildirim izni verin."
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PermissionDetailsLine.tsx
 msgid "blocked:"
@@ -3134,21 +3155,6 @@ msgstr "Kenarlık"
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Bottom"
 msgstr "Alt"
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many agent sessions can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "Bu ana makinede aynı anda çalışabilecek ajan oturumu sayısını sınırlar. İşletim sistemi süreçlerini veya belleği değil, mantıksal yürütme yuvalarını sayar. 0 = sınırsız."
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many short-lived generation helpers (thread titles, commit messages, conflict resolution) can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "Bu ana makinede aynı anda çalışabilecek kısa ömürlü üretim yardımcılarının (konu başlıkları, commit mesajları, çakışma çözümü) sayısını sınırlar. İşletim sistemi süreçlerini veya belleği değil, mantıksal yürütme yuvalarını sayar. 0 = sınırsız."
-
-#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Bounds how many terminal shells can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited."
-msgstr "Bu ana makinede aynı anda çalışabilecek terminal kabuğu sayısını sınırlar. İşletim sistemi süreçlerini veya belleği değil, mantıksal yürütme yuvalarını sayar. 0 = sınırsız."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
@@ -3203,10 +3209,6 @@ msgstr "Ana pencereye geri getir"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserDockSlot.tsx
 msgid "Bring back to panel"
 msgstr "Panele geri getir"
-
-#: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
-msgid "Bring conversations started in an agent CLI into Poracode. Transcripts are read-only, and each imported thread continues its original provider session."
-msgstr "Bir ajan CLI’ında başlattığınız konuşmaları Poracode’a aktarın. Transkriptler salt okunurdur ve içe aktarılan her konu özgün sağlayıcı oturumuna devam eder."
 
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
@@ -3329,6 +3331,10 @@ msgstr "Bütçe sınırına ulaşıldı"
 msgid "Bug"
 msgstr "Hata"
 
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+msgid "Build"
+msgstr "Derleme"
+
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "Builder"
 msgstr "Uygulayıcı"
@@ -3363,8 +3369,8 @@ msgstr "Yerleşik sıra"
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Built-in runs on this device. Hex uses a native engine on the connected host."
-msgstr "Yerleşik seçenek bu cihazda çalışır. Hex, bağlı ana makinedeki yerel motoru kullanır."
+msgid "Built-in runs locally; Hex runs on the connected host."
+msgstr "Yerleşik olan yerel olarak çalışır; Hex bağlı ana makinede çalışır."
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Built-in servers are managed by Poracode. They can be disabled globally but cannot be edited or removed."
@@ -3584,13 +3590,13 @@ msgstr "Dallar değiştirilemiyor; önce değişikliklerinizi commit edin veya s
 msgid "Capabilities"
 msgstr "Özellikler"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+msgid "Capture & Dream"
+msgstr "Yakalama ve Dream"
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Capture and view controls"
 msgstr "Yakalama ve görünüm kontrolleri"
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Capture audio from this device."
-msgstr "Bu cihazdan ses yakalayın."
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -3605,6 +3611,10 @@ msgstr "Tur bitince yeni notları kaydet."
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "carousel"
 msgstr "döngü"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+msgid "Catalog"
+msgstr "Katalog"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Categories"
@@ -3779,11 +3789,6 @@ msgstr "Sohbet"
 msgid "Chat Commands"
 msgstr "Sohbet Komutları"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Chat links open in the review view when the repository is in your workspace."
-msgstr "Depo çalışma alanınızdaysa sohbetteki bağlantılar inceleme görünümünü açar."
-
 #: src/renderer/commands/registry.ts
 msgid "Chat pinned to top"
 msgstr "Sohbet en üste sabitlendi"
@@ -3791,6 +3796,11 @@ msgstr "Sohbet en üste sabitlendi"
 #: src/renderer/commands/registry.ts
 msgid "Chat unpinned"
 msgstr "Sohbetin sabitlemesi kaldırıldı"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Chat width"
+msgstr "Sohbet genişliği"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -4040,10 +4050,6 @@ msgstr "Sonraki çalıştırmadan sonraki bir bitiş tarihi seçin."
 msgid "Choose an image inside the project folder."
 msgstr "Proje klasörü içinden bir görsel seçin."
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-msgid "Choose and order pages from Settings and other sidebar shortcuts."
-msgstr "Ayarlar sayfalarını ve diğer kenar çubuğu kısayollarını seçip sıralayın."
-
 #: src/renderer/actions/experimentActions.ts
 msgid "Choose at least two candidates and enter a prompt."
 msgstr "En az iki aday seçin ve bir istem girin."
@@ -4064,15 +4070,6 @@ msgstr "Bu makineden doğrudan HTTP getirmeyi veya DeepSeek Fetch API’yi seçi
 msgid "Choose file…"
 msgstr "Dosya seç…"
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose how Poracode performs manual merges and automatic PR merges."
-msgstr "Poracode'un manuel ve otomatik PR birleştirmelerini nasıl yapacağını seçin."
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Choose how you record and where your speech is transcribed."
-msgstr "Nasıl kaydedeceğinizi ve konuşmanızın nerede yazıya geçirileceğini seçin."
-
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Choose import destination"
 msgstr "İçe aktarma hedefini seç"
@@ -4090,18 +4087,9 @@ msgstr "Proje seç"
 msgid "Choose repositories"
 msgstr "Depoları seç"
 
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Choose shells for the Terminal panel and Poracode's internal commands."
-msgstr "Terminal paneli ve Poracode dahili komutları için kabukları seçin."
-
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
 msgid "Choose SSH identity file"
 msgstr "SSH kimlik dosyasını seç"
-
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose the display language for Poracode's interface."
-msgstr "Poracode'un arayüzü için görüntüleme dilini seçin."
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Choose the host or environment whose accounts you want to view."
@@ -4123,11 +4111,6 @@ msgstr "Her biri 10 MB olan en fazla 5 desteklenen dosya seçin."
 msgid "Choose what happens after a scheduled time was missed."
 msgstr "Planlanan bir zaman kaçırıldığında ne olacağını seçin."
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Choose what Poracode does for new pull requests: nothing, fix merge blockers, or fix and merge."
-msgstr "Poracode'un yeni pull request'lerde ne yapacağını seçin: hiçbir şey, birleştirme engellerini düzelt veya düzeltip birleştir."
-
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
 msgid "Choose what the desktop app sends."
 msgstr "Masaüstü uygulamasının ne göndereceğini seçin."
@@ -4136,14 +4119,9 @@ msgstr "Masaüstü uygulamasının ne göndereceğini seçin."
 msgid "Choose where new sessions start. Use /handoff in chat to transfer an existing session."
 msgstr "Yeni oturumların nerede başlayacağını seçin. Mevcut bir oturumu aktarmak için sohbette /handoff kullanın."
 
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Choose whether chat messages sent while an agent is working steer the current response or queue for the next response. {followUpShortcut} uses the opposite action."
-msgstr "Bir aracı çalışırken gönderilen sohbet mesajlarının mevcut yanıtı yönlendirmesini veya sonraki yanıt için kuyruğa alınmasını seçin. {followUpShortcut} ters eylemi kullanır."
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
-msgstr "Poracode ve tarayıcı açılır pencerelerindeki bağlantıların Poracode'da mı kalacağını yoksa harici olarak mı açılacağını seçin."
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
+msgid "Choose which models appear in the model picker."
+msgstr "Model seçicide hangi modellerin görüneceğini seçin."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose which projects appear in your sidebar."
@@ -4154,6 +4132,7 @@ msgstr "Kenar çubuğunuzda hangi projelerin görüneceğini seçin."
 msgid "Choose which providers show usage rings in the sidebar."
 msgstr "Kenar çubuğunda hangi sağlayıcıların kullanım halkalarını göstereceğini seçin."
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Choose which shortcuts appear in the sidebar footer."
 msgstr "Kenar çubuğu altbilgisinde görünecek kısayolları seçin."
@@ -4289,6 +4268,7 @@ msgstr "Çalıştırma filtresini temizle"
 #: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SidebarUsageVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Clear search"
@@ -4637,6 +4617,11 @@ msgstr "Cmd+Enter"
 msgid "Code copied. "
 msgstr "Kod kopyalandı."
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Code font"
+msgstr "Kod yazı tipi"
+
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Code mode (PTC)"
 msgstr "Kod modu (PTC)"
@@ -4786,12 +4771,21 @@ msgstr "Uyarıyı daralt"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Color scheme"
+msgstr "Renk düzeni"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Colorful project badges"
 msgstr "Renkli proje rozetleri"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Combine with {name} ({machines})"
 msgstr "{name} ile birleştir ({machines})"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Comfortable"
+msgstr "Rahat"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/thread/backgroundTaskPresentation.ts
@@ -4952,6 +4946,10 @@ msgstr "İletişim"
 msgid "Community"
 msgstr "Topluluk"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Compact"
+msgstr "Kompakt"
+
 #: src/renderer/components/providers/muse/index.tsx
 msgid "Compact the conversation context"
 msgstr "Konuşma bağlamını sıkıştır"
@@ -5060,6 +5058,25 @@ msgstr "Bilgisayar Kullanımı etkin — aracı, eşleştirilmiş masaüstündek
 #: src/renderer/components/composer/AttachmentBar.tsx
 msgid "Computer Use enabled — the agent drives desktop apps in the background; it only takes over the mouse and keyboard when a step explicitly needs the foreground or when a system-approved desktop portal requires it"
 msgstr "Bilgisayar Kullanımı etkin — aracı, masaüstü uygulamalarını arka planda yönetir; yalnızca bir adım açıkça ön planı gerektirdiğinde veya sistem tarafından onaylanmış bir masaüstü portalı bunu gerektirdiğinde fare ve klavyeyi devralır"
+
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Concurrency limits"
+msgstr "Eşzamanlılık sınırları"
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent agent sessions on this host (0 = unlimited)."
+msgstr "Bu ana makinedeki eşzamanlı aracı oturumları (0 = sınırsız)."
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent terminal shells on this host (0 = unlimited)."
+msgstr "Bu ana makinedeki eşzamanlı terminal kabukları (0 = sınırsız)."
+
+#: src/renderer/views/SettingsOverlay/parts/ResourceAdmissionSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Concurrent title, commit, and conflict helpers (0 = unlimited)."
+msgstr "Eşzamanlı başlık, commit ve çakışma yardımcıları (0 = sınırsız)."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Confidence"
@@ -5376,6 +5393,11 @@ msgstr "Eksik geçmişle devam et"
 msgid "Continuing will keep the remaining history and mark this episode acknowledged; it does not restore the missing content."
 msgstr "Devam etmek kalan geçmişi korur ve bu bölümü onaylandı olarak işaretler; eksik içerik geri yüklenmez."
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Contrast"
+msgstr "Kontrast"
+
 #: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
 msgid "Contributor mode"
 msgstr "Katkıda bulunan modu"
@@ -5405,8 +5427,8 @@ msgid "Control the desktop."
 msgstr "Masaüstünü kontrol eder."
 
 #: src/renderer/views/SettingsOverlay/parts/SearchSettings.tsx
-msgid "Control which files appear in the @file mention search. Per-project overrides live in each project's settings."
-msgstr "@file bahsetme aramasında hangi dosyaların görüneceğini kontrol edin. Projeye özel geçersiz kılmalar her projenin ayarlarında bulunur."
+msgid "Control which files appear in @file search. Projects can override these."
+msgstr "@file aramasında hangi dosyaların görüneceğini kontrol edin. Projeler bunları geçersiz kılabilir."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Conversation"
@@ -5984,8 +6006,8 @@ msgid "Create new branch..."
 msgstr "Yeni şube oluştur..."
 
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-msgid "Create one from a template, then pick it under Poracode in the model picker."
-msgstr "Bir şablondan oluşturun, ardından model seçicide Poracode altından seçin."
+msgid "Create one from a template to use it in the model picker."
+msgstr "Model seçicide kullanmak için bir şablondan oluşturun."
 
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/components/thread/useThreadChangesQuickActions.tsx
@@ -6296,6 +6318,10 @@ msgstr "Özel"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "Dakika cinsinden özel otomatik yenileme aralığı. Varsayılanı kullanmak için temizleyin."
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Custom base URL for a reverse proxy or tunnel."
+msgstr "Ters proxy veya tünel için özel temel URL."
+
 #: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
@@ -6407,6 +6433,11 @@ msgstr "Tarih ve saat"
 msgid "Days"
 msgstr "Günler"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Days before archiving untouched done threads on launch (0 disables)."
+msgstr "Başlangıçta dokunulmamış tamamlanan konuları arşivlemeden önceki gün sayısı (0 devre dışı bırakır)."
+
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Debug crew"
 msgstr "Hata ayıklama ekibi"
@@ -6468,6 +6499,11 @@ msgstr "Varsayılan"
 msgid "Default auto-refresh (minutes)"
 msgstr "Varsayılan otomatik yenileme (dakika)"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Default automation for new pull requests."
+msgstr "Yeni pull request'ler için varsayılan otomasyon."
+
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Default coding agent"
 msgstr "Varsayılan kodlama temsilcisi"
@@ -6507,6 +6543,11 @@ msgstr "Kabuk komutları için varsayılan zaman aşımı (5–600 saniye, Harne
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeBaseBranch.tsx
 msgid "Default worktree base"
 msgstr "Varsayılan çalışma ağacı tabanı"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Delay after a turn finishes before capturing notes."
+msgstr "Bir tur bittikten sonra notları yakalamadan önceki gecikme."
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Delegate focused work to other installed agents and coordinate the results."
@@ -6795,6 +6836,11 @@ msgstr "Masaüstü Ayarları"
 msgid "Destination"
 msgstr "Hedef"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Destination for browser picks when the CLI composer is expanded."
+msgstr "CLI yazım alanı genişletildiğinde tarayıcı seçimlerinin gönderileceği hedef."
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Detach"
 msgstr "Bağlantıyı kes"
@@ -6862,8 +6908,8 @@ msgid "Development"
 msgstr "Geliştirme"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
-msgid "Development-only overrides. Only visible in the PORACODE DEV build."
-msgstr "Yalnızca geliştirme amaçlı geçersiz kılmalar. Yalnızca PORACODE DEV yapısında görünür."
+msgid "Development-only overrides."
+msgstr "Yalnızca geliştirmeye özel geçersiz kılmalar."
 
 #: src/renderer/components/devices/useDeviceLivePreview.ts
 msgid "Device access expired. Attach again."
@@ -6910,11 +6956,6 @@ msgstr "Cihaz metin boyutu"
 msgid "Device tooling is unavailable."
 msgstr "Cihaz araçları kullanılamıyor."
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Device used by the composer voice input button."
-msgstr "Oluşturucu ses giriş düğmesi tarafından kullanılan cihaz."
-
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Device workspace"
 msgstr "Cihaz çalışma alanı"
@@ -6932,10 +6973,6 @@ msgstr "Cihazlar"
 #: src/renderer/utils/projectIcons.ts
 msgid "Devices & tools"
 msgstr "Cihazlar ve araçlar"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Devices can pair while this desktop is reachable on your local network. Connections use HTTP unless TLS is configured; use only on trusted networks."
-msgstr "Bu masaüstü yerel ağınızda erişilebilir olduğu sürece cihazlar eşleşebilir. TLS yapılandırılmadıkça bağlantılar HTTP kullanır; yalnızca güvenilir ağlarda kullanın."
 
 #: src/renderer/components/providers/devin/manifest.ts
 msgid "Devin"
@@ -6985,6 +7022,10 @@ msgstr "Devin revize edilmiş bir komut önerir; herhangi bir şey çalışmadan
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Dictate prompts instead of typing them"
 msgstr "İstemleri yazmak yerine dikte edin"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+msgid "Dictation preview"
+msgstr "Dikte önizlemesi"
 
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -7224,6 +7265,7 @@ msgstr "Yok sayıldı"
 msgid "dismissed review"
 msgstr "reddedilen inceleme"
 
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
 msgid "Display"
 msgstr "Görünüm"
@@ -7242,8 +7284,13 @@ msgid "Display name in the sidebar."
 msgstr "Kenar çubuğunda görünen ad."
 
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Display preferences follow this app's settings, independently of the selected usage host."
-msgstr "Görüntüleme tercihleri, seçilen kullanım sunucusundan bağımsız olarak bu uygulamanın ayarlarını izler."
+msgid "Display preferences apply only to this device."
+msgstr "Görünüm tercihleri yalnızca bu cihaz için geçerlidir."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Display quotas as amount used or remaining."
+msgstr "Kotaları kullanılan veya kalan miktar olarak göster."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/PanelDock/BottomDockDropStrip.tsx
 msgid "Dock left"
@@ -7318,11 +7365,6 @@ msgstr "Bitti ({doneCount})"
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
 msgid "Done ({remainingSeconds}s)"
 msgstr "Bitti ({remainingSeconds}sn)"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Done, archive, unload, and delete still capture immediately when allowed."
-msgstr "Bitti, arşiv, boşalt ve sil, izin verildiğinde hemen kaydetmeye devam eder."
 
 #: src/renderer/components/thread/ChatPane/parts/items/InlineFilePathChip.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -7497,8 +7539,8 @@ msgstr "Eklemek için buraya bırakın"
 
 #: src/renderer/views/SettingsOverlay/parts/DevSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Drops incoming hook envelopes on the supervisor so agents fall back to L2 (OSC 9;4 progress) without touching install or iTerm2 notifications. Takes effect on the next hook event — no restart needed."
-msgstr "Aracıların kurulum veya iTerm2 bildirimlerine dokunmadan L2'ye (OSC 9;4 ilerlemesi) geri dönmesi için gelen kanca zarflarını denetleyicide bırakır (yok sayar). Bir sonraki kanca olayında etkili olur; yeniden başlatmaya gerek yoktur."
+msgid "Drop L1 hook envelopes so agents fall back to L2 (OSC 9;4) without restarting."
+msgstr "Aracıların yeniden başlatılmadan L2 (OSC 9;4) moduna geçmesi için L1 kanca zarflarını bırak."
 
 #. placeholder {0}: crew.name
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
@@ -7744,11 +7786,6 @@ msgstr "Otomasyonu yeniden etkinleştir"
 msgid "Enable experimental tools for searching and tracing prior Harness sessions in the same workspace."
 msgstr "Aynı çalışma alanındaki önceki Harness oturumlarını arama ve izleme için deneysel araçları etkinleştirir."
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Enable language server support for type checking, completions, and diagnostics. Requires a language server installed."
-msgstr "Tür denetimi, tamamlamalar ve tanılama için dil sunucusu desteğini etkinleştirin. Bir dil sunucusunun kurulu olmasını gerektirir."
-
 #: src/renderer/components/composer/voiceError.ts
 msgid "Enable microphone access in your system settings, then try again."
 msgstr "Sistem ayarlarınızdan mikrofon erişimini etkinleştirin ve tekrar deneyin."
@@ -7800,10 +7837,6 @@ msgstr "Etkinleştirilen MCP sunucuları yeni konular için açık kalır"
 #: src/renderer/components/composer/ComposerAddMenu.tsx
 msgid "Enabled plugins stay on for new threads"
 msgstr "Etkinleştirilen eklentiler yeni konular için açık kalır"
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-msgid "Enables <0>cookies</0> and <1>storage</1>. Cookies can contain session tokens and storage often holds auth state — only enable when you trust both the agent and the sites it visits."
-msgstr "<0>Çerezler</0>'i ve <1>depolamayı</1> etkinleştirir. Çerezler oturum belirteçleri içerebilir ve depolama genellikle kimlik doğrulama durumunu tutar; yalnızca hem aracıya hem de onun ziyaret ettiği sitelere güvendiğinizde etkinleştirilir."
 
 #: src/renderer/components/composer/LiveVoiceControls.tsx
 msgid "End voice chat"
@@ -8027,6 +8060,11 @@ msgstr "Hatalar"
 msgid "Est. end {endTimeText} (~{remainingText} left)"
 msgstr "Tahm. bitiş {endTimeText} (~{remainingText} kaldı)"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
+msgid "Estimate cost from local logs at public API rates."
+msgstr "Genel API tarifelerine göre yerel günlüklerden maliyet tahmin et."
+
 #: src/renderer/components/thread/ThreadSpendDetails.tsx
 msgid "Estimated at list prices."
 msgstr "Liste fiyatlarına göre tahmin."
@@ -8098,10 +8136,6 @@ msgstr "Her saat {0} geçe"
 #: src/renderer/components/thread/ChatPane/ConversationSearchFocusView.tsx
 msgid "Exact match"
 msgstr "Tam eşleşme"
-
-#: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
-msgid "Exactly what is collected, and how to turn it off."
-msgstr "Tam olarak neyin toplandığı ve nasıl kapatılacağı."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 msgid "Exclude from sync"
@@ -8211,10 +8245,6 @@ msgstr "Medyayı genişlet"
 msgid "Expand thread info"
 msgstr "İş parçacığı bilgisini genişlet"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "Expand to review or revoke access."
-msgstr "Erişimi incelemek veya iptal etmek için genişletin."
-
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "Expand todo dock"
 msgstr "Yapılacaklar iskelesini genişlet"
@@ -8233,6 +8263,11 @@ msgstr "Uyarıyı genişlet"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Expected branch {branch} at {expected}, but found {actual}"
 msgstr "{branch} şubesi için {expected} bekleniyordu ancak {actual} bulundu"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Expected language for voice dictation."
+msgstr "Sesli dikte için beklenen dil."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Expected source worktree branch {expected}, but found {actual}"
@@ -8353,6 +8388,10 @@ msgstr "MCP sunucularını gizli bilgiler olmadan dışa aktar"
 msgid "Export theme"
 msgstr "Temayı dışa aktar"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Expose remote access over HTTPS via tailscale serve."
+msgstr "tailscale serve aracılığıyla HTTPS üzerinden uzak erişim aç."
+
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Expose the apply_patch file-editing tool alongside edit."
 msgstr "edit ile birlikte apply_patch dosya düzenleme aracını kullanıma sunar."
@@ -8369,6 +8408,11 @@ msgstr "Harici"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "External provider"
 msgstr "Harici sağlayıcı"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Extra flags passed to new terminal shells."
+msgstr "Yeni terminal kabuklarına aktarılan ek bayraklar."
 
 #: src/renderer/components/common/effortLabel.ts
 msgid "Extra High"
@@ -8510,11 +8554,6 @@ msgstr "Bu hafta hızlı mod oranı %{percent} (önceki %{prevPercent})"
 msgid "Fastest (Whisper tiny)"
 msgstr "En hızlı (Whisper tiny)"
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Fastest uses Whisper tiny; Better uses Whisper base."
-msgstr "En hızlı, Whisper tiny modelini kullanır; Daha iyi, Whisper base modelini kullanır."
-
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentRankedRow.tsx
 msgid "Favorite"
 msgstr "Favori"
@@ -8645,11 +8684,6 @@ msgstr "{projectName} için dosyalar"
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "Files go back in these repositories. Commits stay."
 msgstr "Dosyalar bu depolarda geri alınır. Commit'ler kalır."
-
-#: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Files matching these globs are hidden from the @file mention search."
-msgstr "Bu glob'larla eşleşen dosyalar, @file bahsetme aramasında gizlenir."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserDownloadsPage.tsx
 msgid "Files you download appear here"
@@ -8954,11 +8988,6 @@ msgstr "Sunucudaki klasör yolu"
 msgid "Folder stays"
 msgstr "Klasör kalır"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Folder that holds all worktrees. Tip: a Dev Drive here speeds up builds."
-msgstr "Tüm çalışma ağaçlarını barındıran klasör. İpucu: buradaki bir Dev Drive derlemeleri hızlandırır."
-
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeLocation.tsx
 msgid "Folder that holds this project's worktrees. Reset to use the global setting."
 msgstr "Bu projenin çalışma ağaçlarını barındıran klasör. Genel ayarı kullanmak için sıfırlayın."
@@ -8977,6 +9006,11 @@ msgstr "Katlama bu ana bilgisayarda kullanılamıyor."
 msgid "Follow {0}"
 msgstr "{0} hesabını takip edin"
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Follow the focused thread's project and worktree."
+msgstr "Odaklanılan konunun projesini ve çalışma ağacını takip et."
+
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 msgid "follow-up"
 msgstr "devam"
@@ -8994,13 +9028,15 @@ msgstr "Takip davranışı"
 msgid "Follow-up in the same session"
 msgstr "Aynı oturumda devam"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Font for agent terminals and the terminal panel. Missing fonts use the default."
-msgstr "Ajan terminalleri ve terminal paneli için yazı tipi. Eksik yazı tipleri yerine varsayılan kullanılır."
+msgid "Font family and base text size for chat messages."
+msgstr "Sohbet mesajları için yazı tipi ailesi ve temel metin boyutu."
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontSetting.tsx
-msgid "Font for agent terminals and the terminal panel. Type a family or choose an installed font. Missing fonts use the default."
-msgstr "Ajan terminalleri ve terminal paneli için yazı tipi. Bir aile adı yazın veya yüklü bir yazı tipi seçin. Bulunamayan yazı tipleri yerine varsayılan kullanılır."
+msgid "Font family for agent and panel terminals."
+msgstr "Aracı ve panel terminalleri için yazı tipi ailesi."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Fonts and scrolling"
@@ -9124,16 +9160,20 @@ msgid "From this project"
 msgstr "Bu projeden"
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Frost the sidebar with the system blur material (vibrancy), echoing recent macOS. Falls back to a translucent tint where unsupported."
-msgstr "Kenar çubuğunu, son macOS sürümlerini andıran sistem bulanıklık materyaliyle (vibrancy) buzlu cama dönüştürün. Desteklenmediğinde yarı saydam bir tona geri döner."
+msgid "Frost the sidebar with macOS vibrancy."
+msgstr "Kenar çubuğunu macOS canlılık efektiyle buzlu göster."
 
 #: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Frosting of the {appearance}-mode sidebar over the system blur. Higher holds the theme color; lower shows more of what's behind."
-msgstr "{appearance} modundaki kenar çubuğunun sistem bulanıklığı üzerindeki buzlu cam yoğunluğu. Yüksek değer tema rengini korur; düşük değer arkadakini daha çok gösterir."
+msgid "Frost the sidebar with system blur."
+msgstr "Kenar çubuğunu sistem bulanıklığıyla buzlu göster."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Frozen worktree source is not a local branch: {branch}"
 msgstr "Dondurulmuş çalışma ağacı kaynağı yerel bir şube değil: {branch}"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Full"
+msgstr "Tam"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Full configuration"
@@ -9154,6 +9194,14 @@ msgstr "fx"
 #: src/renderer/utils/projectIcons.ts
 msgid "Games & fun"
 msgstr "Oyunlar ve eğlence"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Geist (Default)"
+msgstr "Geist (Varsayılan)"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Geist Mono (Default)"
+msgstr "Geist Mono (Varsayılan)"
 
 #: src/renderer/components/providers/gemini/manifest.ts
 msgid "Gemini"
@@ -9202,6 +9250,7 @@ msgstr "Gemini bu profili GEMINI_CLI_HOME aşağıdaki dizine ayarlanmış olara
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "General"
@@ -9380,6 +9429,16 @@ msgstr "Genel (Windows)"
 msgid "Global folder"
 msgstr "Genel klasör"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
+msgid "Global folder for worktrees (a Dev Drive speeds up builds)."
+msgstr "Çalışma ağaçları için genel klasör (Dev Drive derlemeleri hızlandırır)."
+
+#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Global MCP servers added to supported agents."
+msgstr "Desteklenen aracılara eklenen genel MCP sunucuları."
+
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "global npm"
 msgstr "genel npm"
@@ -9387,6 +9446,11 @@ msgstr "genel npm"
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "global pnpm"
 msgstr "genel pnpm"
+
+#: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Globs hidden from @file search."
+msgstr "@file aramasından gizlenen glob desenleri."
 
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Go back in navigation history"
@@ -9435,6 +9499,14 @@ msgstr "Verilen izinler"
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Granted scopes"
 msgstr "Verilen izinler"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Grants full operator access."
+msgstr "Tam operatör erişimi verir."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Grants read-only viewer access."
+msgstr "Salt okunur izleyici erişimi verir."
 
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
@@ -9516,14 +9588,14 @@ msgid "Group projects into workspaces, like work and side projects"
 msgstr "Projeleri iş ve yan projeler gibi çalışma alanlarında gruplayın"
 
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
-msgid "Group projects so the sidebar, schedules, and pull requests only show one set at a time. Switch between them at the bottom of the sidebar."
-msgstr "Projeleri gruplayın; böylece kenar çubuğu, zamanlamalar ve çekme istekleri her seferinde yalnızca bir grubu gösterir. Kenar çubuğunun altından geçiş yapabilirsiniz."
+msgid "Group projects to filter the sidebar, automations, and pull requests."
+msgstr "Kenar çubuğunu, otomasyonları ve pull request'leri filtrelemek için projeleri gruplandırın."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/sortMode.ts
 msgid "Grouped by project"
 msgstr "Projeye göre gruplandır"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "GUI chat font size"
 msgstr "GUI sohbet yazı tipi boyutu"
@@ -9694,11 +9766,6 @@ msgstr "Hex ses modeli"
 msgid "Hidden"
 msgstr "Gizli"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Hidden resumable threads are swept every 5 minutes and unloaded after this idle age."
-msgstr "Gizli devam ettirilebilir konular her 5 dakikada bir taranır ve bu boşta kalma süresinden sonra bellekten kaldırılır."
-
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 #: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
 #: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
@@ -9758,10 +9825,6 @@ msgstr "{providerLabel} kaynağındaki MCP sunucularını gizle"
 msgid "Hide model"
 msgstr "Modeli gizle"
 
-#: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
-msgid "Hide models you don't use from the model picker across every provider."
-msgstr "Kullanmadığınız modelleri her sağlayıcıdaki model seçiciden gizleyin."
-
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Hide panel"
 msgstr "Paneli gizle"
@@ -9800,6 +9863,10 @@ msgstr "Görevleri gizle; çalışmaya devam ederler"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Hide this"
 msgstr "Gizle"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Hide thread titles in push notifications."
+msgstr "Push bildirimlerinde konu başlıklarını gizle."
 
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -9925,9 +9992,18 @@ msgstr "Saat"
 msgid "How crews work"
 msgstr "Ekipler nasıl çalışır"
 
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "How messages sent mid-turn behave. {followUpShortcut} uses the opposite action."
+msgstr "Tur ortasında gönderilen mesajların davranışı. {followUpShortcut} ters eylemi kullanır."
+
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "How moving works"
 msgstr "Taşıma nasıl çalışır"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "How often to consolidate captured notes."
+msgstr "Yakalanan notların ne sıklıkla birleştirileceği."
 
 #: src/renderer/components/thread/ChatPane/parts/items/HtmlVisual.tsx
 msgid "HTML preview"
@@ -9940,6 +10016,10 @@ msgstr "HTML kaynak kodu"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "HTTP (streamable)"
 msgstr "HTTP (akış destekli)"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "HTTPS & URL"
+msgstr "HTTPS ve URL"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 msgid "https://example.com"
@@ -10097,6 +10177,10 @@ msgstr "Çerezleri ve parolaları içe aktar"
 msgid "Import destination"
 msgstr "İçe aktarma hedefi"
 
+#: src/renderer/views/SettingsOverlay/parts/ImportSettings.tsx
+msgid "Import existing CLI conversations as Poracode threads."
+msgstr "Mevcut CLI konuşmalarını Poracode konuları olarak içe aktarın."
+
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 msgid "Import external agent MCP servers"
 msgstr "Harici ajan MCP sunucularını içe aktar"
@@ -10237,8 +10321,8 @@ msgstr "Resmi DeepSeek API isteklerine oturum günlüklerini ekler. DeepSeek Har
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Include your streaks, prompt counts, and usage limits in the news line."
-msgstr "Serilerinizi, istem sayılarınızı ve kullanım sınırlarınızı haber satırında gösterin."
+msgid "Include streaks, prompt counts, and usage limits."
+msgstr "Serileri, istem sayılarını ve kullanım sınırlarını dahil et."
 
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Includes the first attempt."
@@ -10330,6 +10414,11 @@ msgstr "1 milyon token başına giriş/çıkış fiyatları. Aralıklar model va
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Input controls"
 msgstr "Giriş kontrolleri"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Input device for voice dictation."
+msgstr "Sesli dikte için giriş cihazı."
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Input level"
@@ -10467,10 +10556,6 @@ msgstr "Yönetilen becerileri {0} konumuna yükle."
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Install Meta idb and idb_companion on this host for iOS input and accessibility."
 msgstr "iOS girişi ve erişilebilirlik için bu ana makineye Meta idb ve idb_companion yükleyin."
-
-#: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
-msgid "Install native providers first; use ACP for additional protocol agents."
-msgstr "Önce yerel sağlayıcıları yükleyin; ek protokol aracıları için ACP'yi kullanın."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install OpenCode to manage its plugins."
@@ -10616,6 +10701,20 @@ msgstr "Etkileşimli cihaz önizlemesi. Tab sonraki denetime geçer; Escape çal
 msgid "Interactive rendering is unavailable. Showing source only."
 msgstr "Etkileşimli görüntüleme kullanılamıyor. Yalnızca kaynak kod gösteriliyor."
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Interface"
+msgstr "Arayüz"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Interface & chat font"
+msgstr "Arayüz ve sohbet yazı tipi"
+
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Interface display language."
+msgstr "Arayüz görüntüleme dili."
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Internal commands and agents"
@@ -10738,29 +10837,20 @@ msgstr "Çizmeye devam et"
 msgid "Keep me on track"
 msgstr "Beni yolunda tut"
 
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Keep one provider order everywhere. Turn off to arrange per machine."
-msgstr "Her yerde tek bir sağlayıcı sırası kullanın. Makine başına düzenlemek için kapatın."
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Keep running in the system tray when closing the window."
+msgstr "Pencere kapatıldığında sistem tepsisinde çalışmaya devam et."
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep Poracode in the system tray when it launches at startup."
-msgstr "Başlangıçta açıldığında Poracode'u sistem tepsisinde tutun."
+msgid "Keep the display awake while selected conditions are active."
+msgstr "Seçili koşullar etkinken ekranı uyanık tut."
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep the display on while any selected condition applies, so the screen does not lock from inactivity. Manual locking, closing the lid, and enforced lock policies still apply."
-msgstr "Seçilen koşullardan herhangi biri geçerli olduğu sürece ekranı açık tut, böylece ekran hareketsizlik nedeniyle kilitlenmez. Elle kilitleme, kapağı kapatma ve zorunlu kilit ilkeleri yine geçerlidir."
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Keep the same microphone button. Choose the engine behind it."
-msgstr "Aynı mikrofon düğmesini koruyun. Arkasındaki motoru seçin."
-
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Keep the system awake while any selected condition applies. Working includes Computer Use threads. The display can still turn off."
-msgstr "Seçilen koşullardan herhangi biri geçerli olduğu sürece sistemi uyanık tut. \"Çalışıyor\", Bilgisayar Kullanımı konularını da kapsar. Ekran yine de kapanabilir."
+msgid "Keep the system awake while selected conditions are active."
+msgstr "Seçili koşullar etkinken sistemi uyanık tut."
 
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 msgid "Keep waiting"
@@ -10817,13 +10907,13 @@ msgstr "Dil"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Language for AI-generated commit messages and pull request summaries. Thread titles always follow the app language."
-msgstr "Yapay zeka tarafından oluşturulan commit mesajları ve çekme isteği özetleri için dil. İleti dizisi başlıkları her zaman uygulama dilini izler."
+msgid "Language for AI-generated commits and pull requests."
+msgstr "Yapay zekâ tarafından oluşturulan commit ve pull request dili."
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Language the speech model should expect when transcribing composer dictation."
-msgstr "Yazma alanı diktesini yazıya dökerken konuşma modelinin beklemesi gereken dil."
+msgid "Language server completions, types, and diagnostics."
+msgstr "Dil sunucusu tamamlamaları, türler ve tanılamalar."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Language, home scope, and shortcuts"
@@ -10936,8 +11026,8 @@ msgstr "Başlangıçta çalıştır"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Launch Poracode automatically when you sign in to Windows."
-msgstr "Windows'ta oturum açtığınızda Poracode'u otomatik olarak başlatın."
+msgid "Launch directly into the system tray."
+msgstr "Doğrudan sistem tepsisinde başlat."
 
 #: src/renderer/components/thread/ThreadDraftComposerArea.tsx
 msgid "Launch thread"
@@ -11016,6 +11106,14 @@ msgstr "Eski bağlantı kimliği"
 msgid "Less"
 msgstr "Az"
 
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Let agents read and write <0>cookies</0> and <1>storage</1> (may expose session tokens)."
+msgstr "Aracıların <0>cookies</0> ve <1>storage</1> verilerini okuyup yazmasına izin ver (oturum belirteçlerini açığa çıkarabilir)."
+
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Let agents run JavaScript via <0>eval</0> in the embedded browser."
+msgstr "Aracıların yerleşik tarayıcıda <0>eval</0> aracılığıyla JavaScript çalıştırmasına izin ver."
+
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Let agents use desktop apps in the background with Computer Use"
 msgstr "Computer Use ile aracıların masaüstü uygulamalarını arka planda kullanmasına izin verin"
@@ -11035,10 +11133,6 @@ msgstr "Adayların değişikliklerini bir yapay zeka hakeminin karşılaştırma
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Let several agents split one task with a crew"
 msgstr "Birden çok aracı bir görevi ekip olarak paylaşsın"
-
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-msgid "Lets agents call <0>eval</0> to run arbitrary JavaScript inside the embedded page. Off by default — turn on only when you trust the loaded sites and the agent."
-msgstr "Aracıların, gömülü sayfa içinde rastgele JavaScript çalıştırması için <0>eval</0> çağrısını yapmasına olanak tanır. Varsayılan olarak kapalı — yalnızca yüklü sitelere ve aracıya güvendiğinizde açın."
 
 #. About page label: software license row
 #. Link to the license file
@@ -11121,6 +11215,11 @@ msgstr "Bağlantılı pull request #{0}"
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "Linked pull request stack."
 msgstr "Pull request yığını bağlandı."
+
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+msgid "Links"
+msgstr "Bağlantılar"
 
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Linux"
@@ -11458,10 +11557,6 @@ msgstr "Kilitli Bilgisayar Kullanımı, çalıştığı Mac'teki Poracode'da aya
 msgid "Locked Computer Use is unavailable in development builds."
 msgstr "Kilitli Bilgisayar Kullanımı geliştirme derlemelerinde kullanılamaz."
 
-#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
-msgid "Locking keeps this machine's order and applies it everywhere."
-msgstr "Kilitlemek bu makinenin sırasını korur ve her yere uygular."
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Log in to Tailscale to enable HTTPS access through MagicDNS."
 msgstr "MagicDNS üzerinden HTTPS erişimini etkinleştirmek için Tailscale'e giriş yapın."
@@ -11592,10 +11687,6 @@ msgstr "Ana model"
 msgid "Make Poracode yours with a custom theme"
 msgstr "Özel bir temayla Poracode'u kendinize göre yapın"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-msgid "Make the sidebar translucent — the system blur material on Windows 11, a translucent tint elsewhere."
-msgstr "Kenar çubuğunu yarı saydam yapın — Windows 11'de sistem bulanıklık materyali, diğerlerinde yarı saydam bir ton."
-
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Manage"
@@ -11633,11 +11724,6 @@ msgstr "Global ve proje kapsamlarındaki paylaşılan becerileri yönetin."
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Manage the Devin account used by this profile."
 msgstr "Bu profilin kullandığı Devin hesabını yönetin."
-
-#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Manage the MCP server configurations Poracode adds when starting supported agents. Workspace servers can be configured in each project's settings."
-msgstr "Poracode'un desteklenen aracıları başlatırken eklediği MCP sunucusu yapılandırmalarını yönetin. Çalışma alanı sunucuları her projenin ayarlarında yapılandırılabilir."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Manage this project's plugins from a Poracode client on its host."
@@ -11781,7 +11867,6 @@ msgstr "Uygulama diliyle eşleştir"
 msgid "Match case"
 msgstr "Büyük/küçük harf eşleştir"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Match your system, or force light or dark."
 msgstr "Sisteminizle eşleştirin veya açık veya koyu olanı zorlayın."
@@ -11884,6 +11969,11 @@ msgstr "En fazla yeniden deneme gecikmesi başlangıç gecikmesinden az olamaz."
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Maximum selections: {0}"
 msgstr "En fazla seçim sayısı: {0}"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Maximum width of the chat and composer column."
+msgstr "Sohbet ve yazım alanı sütununun maksimum genişliği."
 
 #. placeholder {0}: property.maximum
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
@@ -12052,11 +12142,6 @@ msgstr "{layerCount} pull request birleştirilsin mi?"
 msgid "Merge & Remove"
 msgstr "Birleştir ve Kaldır"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Merge and retire notes. Skipped when nothing new was captured."
-msgstr "Notları birleştirir ve eskilerini ayırır. Yeni kayıt yoksa atlanır."
-
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 msgid "Merge commit"
@@ -12201,6 +12286,11 @@ msgstr "Mesajlar yüklenemedi."
 msgid "Messages sent"
 msgstr "Gönderilen mesajlar"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Method used for manual and automatic PR merges."
+msgstr "Manuel ve otomatik PR birleştirmeleri için kullanılan yöntem."
+
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -12301,6 +12391,11 @@ msgstr "dakika"
 msgid "Minutes"
 msgstr "Dakika"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Minutes before unloading hidden idle threads (0 disables)."
+msgstr "Gizli boşta bekleyen konuları bellekten kaldırmadan önceki dakika sayısı (0 devre dışı bırakır)."
+
 #: src/renderer/views/AutomationsView/detail/AutomationDetail.tsx
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Missed runs"
@@ -12315,8 +12410,6 @@ msgid "Mobile push notifications"
 msgstr "Mobil push bildirimleri"
 
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Mode"
 msgstr "Mod"
 
@@ -12387,6 +12480,16 @@ msgstr "Model {fromModel} yerine {toModel} olarak yönlendirildi."
 msgid "Model surface"
 msgstr "Model yüzeyi"
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Model that extracts notes from finished turns."
+msgstr "Tamamlanan turlardan notları çıkaran model."
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Model that merges and consolidates notes."
+msgstr "Notları birleştiren ve düzenleyen model."
+
 #: src/renderer/views/ProfileOverlay/parts/ModelUsage.tsx
 msgid "Model usage"
 msgstr "Model kullanımı"
@@ -12399,10 +12502,6 @@ msgstr "Model kullanımı"
 #: src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.ts
 msgid "Models"
 msgstr "Modeller"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Models available on the connected host for the selected language."
-msgstr "Seçilen dil için bağlı ana makinede kullanılabilen modeller."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
@@ -12420,6 +12519,11 @@ msgstr "İzleyici"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Monitoring"
 msgstr "İzleme"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Monospace font for code blocks, inline code, and diffs."
+msgstr "Kod blokları, satır içi kod ve farklar için sabit genişlikli yazı tipi."
 
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
@@ -13859,6 +13963,11 @@ msgid "Notify for L2 CLI threads"
 msgstr "L2 CLI konuları için bildirim"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Notify from terminal OSC fallback when no CLI hook plugin is installed."
+msgstr "CLI kanca eklentisi kurulu değilken terminal OSC geri dönüşünden bildir."
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "Notify me about"
 msgstr "Beni bilgilendir"
 
@@ -14028,6 +14137,11 @@ msgstr "{0} tarihinde bir kez"
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 msgid "Once per day"
 msgstr "Günde bir kez"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
+msgid "One global folder, or nested inside each project at .poracode/worktrees."
+msgstr "Tek bir genel klasör veya her projenin içinde .poracode/worktrees konumunda."
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "One Header: value pair per line"
@@ -14357,6 +14471,11 @@ msgstr "Bağlantıyı aç"
 msgid "Open links in"
 msgstr "Bağlantıları şurada aç:"
 
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Open links inside Poracode or in your system browser."
+msgstr "Bağlantıları Poracode içinde veya sistem tarayıcınızda açın."
+
 #: src/renderer/commands/composerCommands.ts
 msgid "Open model picker"
 msgstr "Model seçiciyi aç"
@@ -14388,6 +14507,11 @@ msgstr "Kaynak ana makinede aç"
 msgid "Open page"
 msgstr "Sayfayı aç"
 
+#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Open per-project MCP overrides."
+msgstr "Proje bazlı MCP geçersiz kılmalarını aç."
+
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Open picture-in-picture"
 msgstr "Resim içinde resim aç"
@@ -14406,6 +14530,11 @@ msgstr "PR #{0}'ı açın"
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 msgid "Open PR #{prNumber}: {prStatusLabel}"
 msgstr "PR #{prNumber}'ı açın: {prStatusLabel}"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Open PR links in Poracode when the repo is in your workspace."
+msgstr "Depo çalışma alanınızdayken PR bağlantılarını Poracode içinde aç."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
@@ -14506,6 +14635,16 @@ msgstr "Çaba seçiciyi aç"
 msgid "Open the model picker"
 msgstr "Model seçiciyi açın"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Open the PR dialog or auto-generate and create in one click."
+msgstr "PR iletişim kutusunu aç veya tek tıkla otomatik oluştur."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Open the terminal panel when running commands or creating worktrees."
+msgstr "Komut çalıştırırken veya çalışma ağacı oluştururken terminal panelini aç."
+
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEntryRow.tsx
 msgid "Open thread in summary"
 msgstr "Konuyu özette aç"
@@ -14600,10 +14739,6 @@ msgstr "İsteğe bağlı durum kancaları. Kurulu kancalar otomatik olarak günc
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "Optional: copy selected user MCP servers into this CLI's native configuration for all its sessions. Commands, arguments, and credentials are copied only when you click Install. Changes are not synced automatically."
 msgstr "İsteğe bağlı: seçili kullanıcı MCP sunucularını bu CLI’nin tüm oturumlarında kullanılacak yerel yapılandırmasına kopyalayın. Komutlar, bağımsız değişkenler ve kimlik bilgileri yalnızca Yükle’ye tıkladığınızda kopyalanır. Değişiklikler otomatik olarak eşitlenmez."
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Optional. Enabling this runs tailscale serve for the remote access port, then new pairing codes use your tailnet's HTTPS MagicDNS URL. Leave it off to use the LAN address or Public URL below."
-msgstr "İsteğe bağlı. Etkinleştirildiğinde uzak erişim bağlantı noktası için tailscale serve çalıştırılır; ardından yeni eşleştirme kodları tailnet'inizin HTTPS MagicDNS URL'sini kullanır. LAN adresini veya aşağıdaki Genel URL'yi kullanmak için kapalı bırakın."
 
 #: src/renderer/components/common/BranchSelector/parts/BranchFooterActions.tsx
 #: src/renderer/components/common/EffortContextMenu/EffortContextMenu.tsx
@@ -14844,6 +14979,10 @@ msgstr "Palet modu"
 msgid "Panel"
 msgstr "Panel"
 
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Panel & behavior"
+msgstr "Panel ve davranış"
+
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Panels and overlays"
 msgstr "Paneller ve yer paylaşımları"
@@ -15079,11 +15218,6 @@ msgstr "izin"
 msgid "Permission"
 msgstr "İzin"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Permission pickers show every agent mode instead of only Auto and Trusted."
-msgstr "İzin seçicileri yalnızca Otomatik ve Tam güven yerine temsilcinin tüm modlarını gösterir."
-
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Persona (optional)"
 msgstr "Persona (isteğe bağlı)"
@@ -15222,8 +15356,8 @@ msgstr "Platform (isteğe bağlı)"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Play a sound when a notification is shown."
-msgstr "Bir bildirim gösterildiğinde ses çalın."
+msgid "Play a chime with notifications."
+msgstr "Bildirimlerle birlikte ses çal."
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -15301,11 +15435,6 @@ msgstr "Ayarlar → Uzaktan Erişim'deki QR koduna doğrultun"
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 msgid "Point this profile at a non-Anthropic provider (z.ai, …) with custom env vars, model names, and effort levels."
 msgstr "Bu profili özel ortam değişkenleri, model adları ve efor düzeyleriyle Anthropic dışı bir sağlayıcıya (z.ai, …) yönlendirin."
-
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Popular editor themes adapted to Poracode. Each follows the light or dark mode above."
-msgstr "Poracode'a uyarlanmış popüler editör temaları. Her biri yukarıdaki açık veya karanlık modunu takip eder."
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/plugins/pluginCopy.ts
@@ -15401,10 +15530,6 @@ msgstr "X'te Poracode"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Poracode only"
 msgstr "Yalnızca Poracode"
-
-#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
-msgid "Poracode remembers preferences and corrections across providers. Capture runs after a turn finishes. A daily pass merges them. Skills learned from repeated work stay as suggestions until you approve them."
-msgstr "Poracode, sağlayıcılar arasında tercihleri ve düzeltmeleri hatırlar. Kayıt tur bitince başlar. Günlük bir geçiş onları birleştirir. Tekrarlanan işten öğrenilen beceriler, siz onaylayana kadar öneri olarak kalır."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Poracode SSH runtime manifest is missing or invalid: {path}"
@@ -16138,8 +16263,8 @@ msgid "Push failed: {detail}"
 msgstr "Push başarısız oldu: {detail}"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Push updates to paired mobile devices when threads finish or need you, even when the app is closed."
-msgstr "Konular tamamlandığında veya ilginizi gerektirdiğinde, uygulama kapalıyken bile eşleştirilmiş mobil cihazlara güncellemeler gönderin."
+msgid "Push notifications"
+msgstr "Push bildirimleri"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ActionPhaseLabel.tsx
 msgid "Pushing…"
@@ -16238,6 +16363,10 @@ msgstr "Kotaya ulaşıldı"
 msgid "Quotas"
 msgstr "Kotalar"
 
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+msgid "Quotas collected on the selected host."
+msgstr "Seçili ana makinede toplanan kotalar."
+
 #: src/renderer/components/providers/qwen/manifest.ts
 msgid "Qwen Code"
 msgstr "Qwen Code"
@@ -16300,6 +16429,10 @@ msgstr "Tüm işleri yeniden çalıştır"
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "Re-run failed jobs"
 msgstr "Başarısız işleri yeniden çalıştır"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Reachable on your local network over HTTP. Use only on trusted networks."
+msgstr "Yerel ağınızda HTTP üzerinden erişilebilir. Yalnızca güvenilir ağlarda kullanın."
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Read and drive Poracode itself: threads, terminal panes, git, pull requests, and schedules."
@@ -16459,11 +16592,6 @@ msgstr "Cihaza yeniden bağlanılıyor…"
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 msgid "Reconnecting to the server…"
 msgstr "Sunucuya yeniden bağlanılıyor…"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Reconstructed from local logs at public API rates — it does not reflect your real bill on subscription plans."
-msgstr "Yerel günlüklerden herkese açık API ücretleriyle hesaplanır; abonelik planlarındaki gerçek faturanızı yansıtmaz."
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "Recorded token categories"
@@ -16650,6 +16778,10 @@ msgstr "Bu oturum boyunca faturalandırma sayfasını arka planda her 30 dakikad
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Remaining"
 msgstr "Kalan"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
+msgid "Remember preferences and corrections across providers."
+msgstr "Sağlayıcılar genelinde tercihleri ve düzeltmeleri hatırla."
 
 #: src/renderer/components/common/BranchSelector/parts/useBranchList.ts
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -17122,11 +17254,6 @@ msgstr "Onar"
 msgid "Repeat"
 msgstr "Tekrarla"
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Repeated workflows appear in Settings → Skills for you to edit and approve."
-msgstr "Tekrarlanan akışlar, düzenleyip onaylamanız için Ayarlar → Beceriler'de görünür."
-
 #: src/renderer/components/mcp/McpServersManager.tsx
 msgid "Replace redacted values in the file before importing."
 msgstr "İçe aktarmadan önce dosyadaki maskelenmiş değerleri değiştirin."
@@ -17258,6 +17385,10 @@ msgstr "Kontrol listesini sıfırla"
 #: src/renderer/components/providers/settings/ProviderContextWindowSettings.tsx
 msgid "Reset context windows"
 msgstr "Bağlam pencerelerini sıfırla"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Reset contrast to default"
+msgstr "Kontrastı varsayılana sıfırla"
 
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 msgid "Reset inputs"
@@ -17424,6 +17555,10 @@ msgstr "Tarayıcıyı geri yükle"
 #: src/renderer/views/SettingsOverlay/parts/WorktreeBaseFolderField.tsx
 msgid "Restore default worktree base folder"
 msgstr "Varsayılan çalışma ağacı temel klasörünü geri yükle"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Restore defaults"
+msgstr "Varsayılanları geri yükle"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Restore or delete"
@@ -17617,6 +17752,11 @@ msgstr "Konuşmaya dön"
 msgid "Reusable guidance delivered across supported agents."
 msgstr "Desteklenen tüm ajanlara iletilen yeniden kullanılabilir yönergeler."
 
+#: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Reusable teams of a lead model and helper roles."
+msgstr "Bir lider model ve yardımcı rollerden oluşan yeniden kullanılabilir ekipler."
+
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
@@ -17754,6 +17894,10 @@ msgstr "Son çalışmalarımı incele ve bugünün öncelikleriyle sonraki adım
 #: src/renderer/components/providers/codex/index.tsx
 msgid "Review on request"
 msgstr "Talep üzerine inceleme"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Review or revoke paired sessions."
+msgstr "Eşleştirilmiş oturumları inceleyin veya iptal edin."
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/ThreadRuntimeRequestPanel.tsx
@@ -18235,11 +18379,6 @@ msgstr "Kaydedilen kimlik bilgileri tüm makineler arasında paylaşılır."
 msgid "Saved crews for the model picker"
 msgstr "Model seçici için kaydedilmiş ekipler"
 
-#: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Saved crews: a lead and the helpers it hands work to. Pick one under Poracode in any model picker."
-msgstr "Kayıtlı ekipler: işleri devrettiği lider ve yardımcılar. Herhangi bir model seçicide Poracode altında seçin."
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 msgid "Saved endpoint"
 msgstr "Kayıtlı uç nokta"
@@ -18251,14 +18390,6 @@ msgstr "Kaydedilen yazı tipi"
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Saved messages, including archived chats"
 msgstr "Arşivlenmiş sohbetler dahil kaydedilmiş mesajlar"
-
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Saved on this app and unaffected when you switch hosts."
-msgstr "Bu uygulamada kaydedilir ve ana makineler arasında geçiş yaptığınızda etkilenmez."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordRow.tsx
 msgid "Saved password actions"
@@ -18359,11 +18490,6 @@ msgstr "Komut dosyaları"
 msgid "Scroll"
 msgstr "Kaydır"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Scroll speed multiplier for the terminal scrollback buffer."
-msgstr "Terminal geri kaydırma arabelleği için kaydırma hızı çarpanı."
-
 #: src/renderer/components/terminal/XTermSurface.tsx
 #: src/renderer/components/thread/ChatPane/ChatScrollControls.tsx
 msgid "Scroll to bottom"
@@ -18377,6 +18503,11 @@ msgstr "İsteme kaydır: {preview}"
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 msgid "Scrollable code block"
 msgstr "Kaydırılabilir kod bloğu"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Scrollback wheel speed multiplier."
+msgstr "Geri kaydırma tekerleği hız çarpanı."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "SDK"
@@ -18828,14 +18959,14 @@ msgstr "Özellik kullanım olaylarını ve rastgele bir kurulum kimliğini PostH
 msgid "Send feedback"
 msgstr "Geri bildirim gönder"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "Send generic text instead of conversation titles through Apple's push service."
-msgstr "Konuşma başlıkları yerine Apple push hizmeti üzerinden genel metin gönder."
-
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 msgid "Send message"
 msgstr "Mesaj gönder"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+msgid "Send push alerts to paired mobile devices when threads finish or need input."
+msgstr "Konular tamamlandığında veya girdi gerektirdiğinde eşleştirilmiş mobil cihazlara push uyarıları gönder."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 #: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
@@ -18910,11 +19041,6 @@ msgstr "Sunucu varsayılanı"
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 msgid "Server offline — this conversation may be out of date."
 msgstr "Sunucu çevrimdışı — bu konuşma güncel olmayabilir."
-
-#: src/renderer/views/SettingsOverlay/parts/McpServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Servers in a project's settings apply only to that project and override global servers with the same name. To move a global server, edit it and change its scope."
-msgstr "Bir projenin ayarlarındaki sunucular yalnızca o projede geçerlidir ve aynı adlı genel sunucuları geçersiz kılar. Genel bir sunucuyu taşımak için düzenleyip kapsamını değiştirin."
 
 #: src/renderer/components/plugins/PluginDetail.tsx
 msgid "Servers this plugin declares in mcp.json. Poracode passes them to every supported agent."
@@ -19043,8 +19169,8 @@ msgstr "Paylaş"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "Share global and linked-project notes with paired computers and WSL. Unlinked folders stay separate."
-msgstr "Genel ve bağlı proje notlarını eşleştirilmiş bilgisayarlar ve WSL ile paylaşın. Bağlı olmayan klasörler ayrı kalır."
+msgid "Share global and linked-project memories with paired hosts and WSL."
+msgstr "Genel ve bağlı proje belleklerini eşleştirilmiş ana makineler ve WSL ile paylaş."
 
 #: src/renderer/views/ProfileOverlay/parts/ShareDialog.tsx
 msgid "Share your activity"
@@ -19053,6 +19179,14 @@ msgstr "Etkinliğinizi paylaşın"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Shared"
 msgstr "Paylaşılan"
+
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Shared across sessions on this host."
+msgstr "Bu ana makinedeki oturumlar arasında paylaşılır."
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Shared login owner"
@@ -19093,6 +19227,16 @@ msgstr "Kabuk komutu"
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Shell command timeout (seconds)"
 msgstr "Kabuk komutu zaman aşımı (saniye)"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Shell for agents, installs, and internal commands."
+msgstr "Aracılar, kurulumlar ve dahili komutlar için kabuk."
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Shell for interactive terminal sessions."
+msgstr "Etkileşimli terminal oturumları için kabuk."
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Ship crew"
@@ -19208,6 +19352,11 @@ msgstr "Panoları sağ panelde göster"
 msgid "Show estimated cost"
 msgstr "Tahmini maliyeti göster"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+msgid "Show every provider permission mode, not just Auto and Trusted."
+msgstr "Yalnızca Otomatik ve Tam güven değil, tüm sağlayıcı izin modlarını göster."
+
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailChecks.tsx
 msgid "Show fewer"
@@ -19243,6 +19392,7 @@ msgstr "Klavyeyi göster"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThemeGallery.tsx
 msgid "Show less"
 msgstr "Daha az göster"
 
@@ -19271,6 +19421,7 @@ msgstr "Model önerilerini göster"
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThemeGallery.tsx
 msgid "Show more"
 msgstr "Daha fazlasını göster"
 
@@ -19278,11 +19429,6 @@ msgstr "Daha fazlasını göster"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Show notifications"
 msgstr "Bildirimleri göster"
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Show notifications when thread status changes."
-msgstr "Konu durumu değiştiğinde bildirimleri göster."
 
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -19342,13 +19488,8 @@ msgstr "Konu araçlarını göster"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Show updates, tips, and community links below the new-thread composer."
-msgstr "Yeni konu oluşturucusunun altında güncellemeleri, ipuçlarını ve topluluk bağlantılarını gösterin."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
-msgid "Show usage as amount used (0% to 100%) or remaining (100% to 0%)."
-msgstr "Kullanımı kullanılan miktar (%0 ila %100) veya kalan miktar (%100 ila %0) olarak göster."
+msgid "Show updates and tips below the new-thread composer."
+msgstr "Yeni konu yazım alanının altında güncellemeleri ve ipuçlarını göster."
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -19842,6 +19983,10 @@ msgstr "Kaynaklar"
 msgid "Space separated; use quotes around spaces"
 msgstr "Boşluklarla ayırın; boşluk içeren değerleri tırnak içine alın"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Spacious"
+msgstr "Ferah"
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Specific persona"
 msgstr "Belirli bir persona"
@@ -19979,6 +20124,10 @@ msgstr "Hazırlanmış"
 msgid "Staged ({0})"
 msgstr "Hazırlanmış ({0})"
 
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Standard"
+msgstr "Standart"
+
 #: src/renderer/components/newsLine/useNewsLineItems.tsx
 msgid "Star on GitHub"
 msgstr "GitHub'da yıldız verin"
@@ -20015,6 +20164,11 @@ msgstr "Bu yapılacaklardan yeni bir konu başlatın"
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "Start a thread in this worktree"
 msgstr "Bu çalışma ağacında bir konu başlat"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Start collapsed in terminal threads and route browser picks directly to the terminal."
+msgstr "Terminal konularında daraltılmış başlat ve tarayıcı seçimlerini doğrudan terminale yönlendir."
 
 #: src/renderer/components/devices/DeviceListItem.tsx
 msgid "Start device"
@@ -20054,6 +20208,11 @@ msgstr "Simge durumunda başlat"
 msgid "Start Poracode to chat in your browser."
 msgstr "Tarayıcınızda sohbet etmek için Poracode uygulamasını başlatın."
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Start Poracode when signing in to Windows."
+msgstr "Windows oturumu açıldığında Poracode'u başlat."
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Start Tailscale"
 msgstr "Tailscale'i başlat"
@@ -20061,11 +20220,6 @@ msgstr "Tailscale'i başlat"
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Start Tailscale to enable HTTPS access through MagicDNS."
 msgstr "MagicDNS üzerinden HTTPS erişimini etkinleştirmek için Tailscale'i başlatın."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Start the composer collapsed in terminal-native threads. A collapsed composer routes browser element picks straight to the terminal."
-msgstr "Composer'ı terminal-yerel iş parçacıklarında daraltılmış olarak başlatın. Daraltılmış bir composer, tarayıcı öğesi seçimlerini doğrudan terminale yönlendirir."
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
@@ -20292,14 +20446,6 @@ msgstr "Gizli olarak sakla (beklemede şifrelenir)"
 msgid "Stored in a newer Poracode format — kept, but disabled"
 msgstr "Daha yeni bir Poracode biçiminde saklandı — korundu ama devre dışı"
 
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Stored on the selected host and shared across its sessions."
-msgstr "Seçili ana makinede saklanır ve oturumları arasında paylaşılır."
-
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Stored on this device; the desktop keeps its own values."
 msgstr "Bu cihazda saklanır; masaüstü kendi değerlerini korur."
@@ -20373,6 +20519,11 @@ msgstr "İncelemeyi gönder"
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Succeeded"
 msgstr "Başarılı"
+
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Suggest reusable skills from repeated workflows."
+msgstr "Tekrarlanan iş akışlarından yeniden kullanılabilir beceriler öner."
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
@@ -20622,6 +20773,7 @@ msgstr "Senkronizasyon…"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/i18n/locales.ts
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "System"
 msgstr "Sistem"
@@ -20637,6 +20789,14 @@ msgstr "Sistem varsayılanı"
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 msgid "System notifications"
 msgstr "Sistem bildirimleri"
+
+#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
+msgid "System notifications aren't supported in this browser; in-app toasts still work."
+msgstr "Sistem bildirimleri bu tarayıcıda desteklenmiyor; uygulama içi bildirimler çalışmaya devam eder."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "System UI"
+msgstr "Sistem UI"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Tailscale"
@@ -21014,11 +21174,6 @@ msgstr "Adaylar henüz herhangi bir değişiklik yapmadı."
 msgid "The changes are too large to move ({size}). Commit or ignore large files first."
 msgstr "Değişiklikler taşınamayacak kadar büyük ({size}). Önce büyük dosyaları commit edin veya yok sayın."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "The cheapest model from the highest-rated provider reads a finished turn. You can choose any model."
-msgstr "En yüksek puanlı sağlayıcının en ucuz modeli biten turu okur. Herhangi bir modeli seçebilirsiniz."
-
 #: src/renderer/components/thread/ChatPane/parts/MessageList.tsx
 msgid "The checkpoint could not be restored."
 msgstr "Kontrol noktası geri yüklenemedi."
@@ -21064,18 +21219,13 @@ msgstr "Geçerli GitHub hesabı {repository} deposuna erişemiyor veya depo mevc
 msgid "The custom theme limit has been reached. Delete a theme before adding another."
 msgstr "Özel tema sınırına ulaşıldı. Başka bir tema eklemeden önce bir temayı silin."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "The default background refresh cadence. Providers may use a slower default unless an interval is set below. Set to 0 to turn off (manual only). The minimum interval is 2 minutes."
-msgstr "Varsayılan arka plan yenileme aralığı. Aşağıda bir aralık ayarlanmadıkça sağlayıcılar daha uzun bir varsayılan aralık kullanabilir. Otomatik yenilemeyi kapatmak için 0 yapın (yalnızca manuel). En kısa aralık 2 dakikadır."
-
 #: src/renderer/hooks/usePrWriteActions.ts
 msgid "The description changed since you started editing. Reload and reapply your edit."
 msgstr "Düzenlemeye başladığınızdan beri açıklama değişti. Yeniden yükleyin ve düzenlemenizi tekrar uygulayın."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
-msgid "The desktop server is still coming online."
-msgstr "Masaüstü sunucusu hâlâ başlatılıyor."
+msgid "The desktop server is coming online."
+msgstr "Masaüstü sunucusu çevrimiçi oluyor."
 
 #: src/renderer/state/managedRootCatalog/rootCatalogAdapter.ts
 msgid "The desktop's own catalog read failed."
@@ -21585,11 +21735,6 @@ msgstr "Kayıtlı yapılandırma geçersiz. Aşağıda kaydetmek onu bu formun i
 msgid "The stored configuration is invalid. The stored values are kept; saving below replaces them with what this form holds."
 msgstr "Kayıtlı yapılandırma geçersiz. Kayıtlı değerler korunur; aşağıda kaydetmek onları bu formun içerdiği değerlerle değiştirir."
 
-#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "The strongest model from the highest-rated provider merges notes. You can choose any model."
-msgstr "En yüksek puanlı sağlayıcının en güçlü modeli notları birleştirir. Herhangi bir modeli seçebilirsiniz."
-
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "The sub-agent settings need Codex 0.145 or newer. They are ignored until Codex is updated."
 msgstr "Alt aracı ayarları Codex 0.145 veya daha yenisini gerektirir. Codex güncellenene kadar yok sayılır."
@@ -21752,10 +21897,6 @@ msgstr "Bu dal zaten depoda checkout edilmiş"
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "This branch is behind {0}."
 msgstr "Bu dal {0} dalının gerisinde."
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "This browser does not support system notifications here; you will still see in-app toasts."
-msgstr "Bu tarayıcı burada sistem bildirimlerini desteklemiyor; uygulama içi bildirimleri yine de göreceksiniz."
 
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "This build doesn't include the Locked Computer Use installer."
@@ -22034,14 +22175,6 @@ msgstr "Bu çekme isteği yüklenemedi."
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "This pull request has no head branch to check out"
 msgstr "Bu çekme isteğinin checkout yapılacak bir head dalı yok"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "This QR grants full operator access."
-msgstr "Bu QR kodu tam operatör erişimi verir."
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "This QR grants read-only viewer access."
-msgstr "Bu QR kodu salt okunur izleyici erişimi verir."
 
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
 #: src/renderer/i18n/sharedMessages.ts
@@ -22366,11 +22499,6 @@ msgstr "Konular eklediğiniz her klasörde çalışabilir."
 msgid "Threads in WSL projects can't move to another machine yet."
 msgstr "WSL projelerindeki ileti dizileri henüz başka bir makineye taşınamıyor."
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Threads marked done that have not been touched for this many days are archived automatically on app launch. Set to 0 to disable."
-msgstr "Bu kadar gün boyunca dokunulmayan ve tamamlandı olarak işaretlenen konular, uygulama başlatıldığında otomatik olarak arşivlenir. Devre dışı bırakmak için 0'a ayarlayın."
-
 #: src/renderer/components/providers/grok/profileSettings.tsx
 msgid "Threads that use {profileName} will no longer find their agent."
 msgstr "{profileName} profilini kullanan konuşmalar artık aracısını bulamayacak."
@@ -22423,6 +22551,15 @@ msgstr "Zaman aşımı (ms)"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Timeout must be a positive whole number."
 msgstr "Zaman aşımı pozitif bir tam sayı olmalıdır."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Tint default project badges instead of using neutral tiles."
+msgstr "Nötr kutucuklar yerine varsayılan proje rozetlerini renklendir."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Tint opacity over the {appearance}-mode sidebar blur."
+msgstr "{appearance} modunda kenar çubuğu bulanıklığının üzerindeki ton opaklığı."
 
 #: src/renderer/components/common/FeedbackDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
@@ -22593,8 +22730,8 @@ msgid "Track {label} usage"
 msgstr "{label} kullanımını takip edin"
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Track per-provider session, weekly, and monthly usage. Windows are reported by each provider; estimated cost is reconstructed from local logs."
-msgstr "Sağlayıcı başına oturum, haftalık ve aylık kullanımı izleyin. Pencereler her sağlayıcı tarafından raporlanır; tahmini maliyet yerel günlüklerden yeniden oluşturulur."
+msgid "Track provider quotas and estimated local cost."
+msgstr "Sağlayıcı kotalarını ve tahmini yerel maliyeti takip et."
 
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Tracked providers"
@@ -22604,9 +22741,18 @@ msgstr "İzlenen sağlayıcılar"
 msgid "Tracking and display"
 msgstr "İzleme ve görüntüleme"
 
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Trade speed for transcription accuracy."
+msgstr "Transkripsiyon doğruluğu için hızdan ödün ver."
+
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Transcribing voice"
 msgstr "Sesi yazıya dökme"
+
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+msgid "Transcript preview appears here."
+msgstr "Transkript önizlemesi burada görünür."
 
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Transcription"
@@ -22621,6 +22767,10 @@ msgstr "Transkripsiyon motoru"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Translucent sidebar"
 msgstr "Yarı saydam kenar çubuğu"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Translucent tint on the sidebar."
+msgstr "Kenar çubuğunda yarı saydam ton."
 
 #: src/renderer/utils/projectIcons.ts
 msgid "Travel & places"
@@ -22671,6 +22821,11 @@ msgstr "Deneyin"
 msgid "Try now"
 msgstr "Şimdi dene"
 
+#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Try your current engine and model."
+msgstr "Mevcut motorunuzu ve modelinizi deneyin."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Turn installed plugins on or off for threads in this project. A thread's own plugin choices still win; running threads apply changes on their next launch."
 msgstr "Bu projedeki iş parçacıkları için yüklü eklentileri açın veya kapatın. İş parçacığının kendi eklenti seçimleri yine önceliklidir; çalışan iş parçacıkları değişiklikleri bir sonraki başlatmada uygular."
@@ -22687,10 +22842,6 @@ msgstr "Eşleştirme kodunu göstermek için uzaktan erişimi açın."
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Turn on tracking to monitor quotas and cost."
 msgstr "Kotaları ve maliyeti izlemek için izlemeyi açın."
-
-#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
-msgid "Turn tracking on or off per provider. Disabled providers are skipped by the auto-refresh."
-msgstr "Sağlayıcıya göre izlemeyi açın veya kapatın. Devre dışı bırakılan sağlayıcılar otomatik yenileme tarafından atlanır."
 
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Two independent read-only reviews of a change, and a sidekick applies the fixes."
@@ -22721,9 +22872,18 @@ msgstr "Dosya aramak için yazın"
 msgid "Type your answer…"
 msgstr "Yanıtınızı yazın…"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Typography"
+msgstr "Tipografi"
+
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "UI"
 msgstr "Arayüz"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "UI density"
+msgstr "UI yoğunluğu"
 
 #: src/renderer/components/composer/ImageLightboxActions.tsx
 msgid "Unable to attach image."
@@ -23201,6 +23361,10 @@ msgstr "Kaldır"
 msgid "Uninstall {name}"
 msgstr "{name} kaldır"
 
+#: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
+msgid "Universal AI agent orchestrator."
+msgstr "Evrensel yapay zekâ aracı düzenleyicisi."
+
 #: src/renderer/components/devices/DeviceTools.tsx
 #: src/renderer/components/thread/threadContextUsage.ts
 #: src/renderer/utils/prStatus.ts
@@ -23481,11 +23645,6 @@ msgstr "Gizli bağlamla yan sohbet kullanmak için uzak ana bilgisayarı güncel
 msgid "Update the remote server first."
 msgstr "Önce uzak sunucuyu güncelleyin."
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Update the right panel to follow the focused thread's project and worktree. Turn off to keep the panel detached."
-msgstr "Sağ paneli odaktaki konunun projesine ve çalışma ağacına göre günceller. Paneli bağımsız tutmak için kapatın."
-
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Update this host to configure Windows shells remotely."
 msgstr "Windows kabuklarını uzaktan yapılandırmak için bu ana makineyi güncelleyin."
@@ -23534,6 +23693,10 @@ msgstr "{0} güncellendi"
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogRow.tsx
 msgid "Updated {formattedUpdatedAt}"
 msgstr "Güncellendi {formattedUpdatedAt}"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+msgid "Updated the layout tokens in"
+msgstr "Düzen tokenları güncellendi:"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
@@ -23647,10 +23810,6 @@ msgstr "Kullanım"
 msgid "Usage host"
 msgstr "Kullanım ana makinesi"
 
-#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-msgid "Usage is collected on the selected host. Accounts and quotas are shown separately for each host."
-msgstr "Kullanım, seçilen ana makinede toplanır. Hesaplar ve kotalar her ana makine için ayrı gösterilir."
-
 #: src/renderer/components/providers/usageFormat.ts
 msgid "Usage not supported"
 msgstr "Kullanım desteklenmiyor"
@@ -23761,11 +23920,6 @@ msgstr "Algılanan oturum kullanılsın mı?"
 msgid "Use Devin's main account"
 msgstr "Devin’in ana hesabını kullan"
 
-#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Use distinct colors for default project letter badges instead of neutral tiles."
-msgstr "Varsayılan proje harf rozetleri için nötr kutucuklar yerine belirgin renkler kullanın."
-
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 msgid "Use global (off)"
 msgstr "Genel ayarı kullan (kapalı)"
@@ -23805,15 +23959,19 @@ msgstr "Belleği kullan"
 msgid "Use model"
 msgstr "Modeli kullan"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+msgid "Use on devices connected to the same network."
+msgstr "Aynı ağa bağlı cihazlarda kullanın."
+
 #: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/components/repositories/SharedBranchList.tsx
 msgid "Use one branch"
 msgstr "Tek şube kullan"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Use one global folder, or nest worktrees inside each project at .poracode/worktrees."
-msgstr "Tek bir genel klasör kullanın veya çalışma ağaçlarını her projenin içinde .poracode/worktrees altında iç içe yerleştirin."
+#: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Use one provider order across all machines."
+msgstr "Tüm makinelerde tek bir sağlayıcı sırası kullan."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 msgid "Use OpenCode’s CLI to update terminal-only packages."
@@ -23843,11 +24001,6 @@ msgstr "Sunucunun beklediği adresi kullanın."
 msgid "Use the ID of a persona available in your Devin cloud organization."
 msgstr "Devin bulut organizasyonunuzda kullanılabilen bir personasının kimliğini kullanın."
 
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Use the microphone to try your selected engine and model."
-msgstr "Seçtiğiniz motoru ve modeli denemek için mikrofonu kullanın."
-
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 msgid "Use this account for usage tracking, or change users in the browser before continuing."
 msgstr "Kullanım takibi için bu hesabı kullanın veya devam etmeden önce tarayıcıdaki kullanıcıları değiştirin."
@@ -23856,10 +24009,6 @@ msgstr "Kullanım takibi için bu hesabı kullanın veya devam etmeden önce tar
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 msgid "Use this folder"
 msgstr "Bu klasörü kullan"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
-msgid "Use this link on devices connected to the same network."
-msgstr "Bu bağlantıyı aynı ağa bağlı cihazlarda kullanın."
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Use this value everywhere"
@@ -23890,16 +24039,6 @@ msgstr "Kullanılmış"
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Used by {conflict}"
 msgstr "{conflict} tarafından kullanılıyor"
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Used for agents, authentication, installs, and Poracode's internal commands."
-msgstr "Ajanlar, kimlik doğrulama, yüklemeler ve Poracode dahili komutları için kullanılır."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Used for new interactive Terminal-panel sessions."
-msgstr "Yeni etkileşimli terminal paneli oturumları için kullanılır."
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "user@host"
@@ -24303,14 +24442,13 @@ msgstr "Haftalık değerlendirme"
 msgid "What happened?"
 msgstr "Ne oldu?"
 
+#: src/renderer/views/SettingsOverlay/parts/PrivacySettings.tsx
+msgid "What is collected and how to opt out."
+msgstr "Nelerin toplandığı ve nasıl vazgeçileceği."
+
 #: src/renderer/components/providers/devin/sessionReviseForm.tsx
 msgid "What should change? (optional)"
 msgstr "Ne değişmeli? (isteğe bağlı)"
-
-#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "What the Create PR button does by default: open a dialog to edit the title and description first, or auto-generate them and create the PR in one click. You can also switch this from the button's menu."
-msgstr "PR Oluştur düğmesinin varsayılan olarak yaptığı şey: Önce başlığı ve açıklamayı düzenlemek için bir iletişim kutusu açın veya bunları otomatik olarak oluşturun ve tek tıklamayla PR oluşturun. Bunu düğmenin menüsünden de değiştirebilirsiniz."
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "What this server provides"
@@ -24332,10 +24470,6 @@ msgstr "Bu sayfaya çizdikleriniz kaybolacak."
 msgid "What's New"
 msgstr "Yenilikler"
 
-#: src/renderer/views/SettingsOverlay/parts/ChangelogSettings.tsx
-msgid "What's new in Poracode, newest first."
-msgstr "Poracode'daki yenilikler, en yeniden başlayarak."
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When a thread is deleted"
@@ -24345,15 +24479,6 @@ msgstr "Bir iş parçacığı silindiğinde"
 msgid "When enabled, search respects <0>.gitignore</0> entries."
 msgstr "Etkinleştirildiğinde, arama <0>.gitignore</0> girişlerine saygı duyar."
 
-#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
-msgid "When links open in a Poracode browser tab, choose where the browser is revealed."
-msgstr "Bağlantılar Poracode tarayıcı sekmesinde açıldığında, tarayıcının nerede görüntüleneceğini seçin."
-
-#: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
-msgid "When off, suppress notifications from terminal threads whose status comes from the OSC fallback (no CLI hook plugin)."
-msgstr "Kapalıyken, durumu OSC yedeğinden alınan terminal konularının bildirimlerini gizleyin (CLI kanca eklentisi yok)."
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "When to capture"
@@ -24361,33 +24486,25 @@ msgstr "Ne zaman kaydedilsin"
 
 #: src/renderer/views/SettingsOverlay/parts/NotificationSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "When to display in-app toasts for visible threads."
-msgstr "Görünür konular için uygulama içi bildirimlerin ne zaman görüntüleneceği."
+msgid "When to display in-app toasts."
+msgstr "Uygulama içi bildirimlerin ne zaman gösterileceği."
 
 #: src/renderer/components/crew/CrewRoleDetails.tsx
 msgid "When to use"
 msgstr "Ne zaman kullanılır"
 
-#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "When you close the window, keep Poracode running in the system tray. Disable to quit on close."
-msgstr "Pencereyi kapattığınızda Poracode'u sistem tepsisinde çalışır durumda tutun. Kapatınca çıkmak için devre dışı bırakın."
-
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-msgid "Where a browser element-picker selection goes in terminal-native threads. A collapsed composer always routes to the terminal."
-msgstr "Tarayıcı öğe seçici seçiminin terminal yerel konularında nereye gittiği. Daraltılmış bir oluşturucu her zaman terminale yönlendirir."
-
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Where do you want to begin?"
 msgstr "Nereden başlamak istiyorsunuz?"
 
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
-msgid "Where picked page elements and canvas prompts go in terminal-native threads. A collapsed composer always routes to the terminal."
-msgstr "Seçilen sayfa öğelerinin ve tuval istemlerinin terminal yerel konularında nereye gittiği. Daraltılmış bir oluşturucu her zaman terminale yönlendirir."
+#: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Where in-app browser tabs open."
+msgstr "Uygulama içi tarayıcı sekmelerinin nerede açılacağı."
 
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
-msgid "Where Poracode creates git worktrees for new branches. Changes apply to worktrees created from now on; existing worktrees stay where they are."
-msgstr "Poracode'un yeni dallar için git çalışma ağaçlarını nerede oluşturduğu. Değişiklikler bundan sonra oluşturulan çalışma ağaçları için geçerlidir; mevcut çalışma ağaçları olduğu yerde kalır."
+msgid "Where new git worktrees are created. Existing worktrees stay where they are."
+msgstr "Yeni git çalışma ağaçlarının oluşturulacağı konum. Mevcut çalışma ağaçları oldukları yerde kalır."
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Where the run's conversation is created."
@@ -24398,6 +24515,11 @@ msgstr "Çalıştırmanın konuşmasının oluşturulduğu yer."
 msgid "Where the terminal panel appears."
 msgstr "Terminal panelinin göründüğü yer."
 
+#: src/renderer/views/SettingsOverlay/parts/MemorySettingsFields.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
+msgid "Whether to save notes from deleted threads."
+msgstr "Silinen konulardan notların kaydedilip kaydedilmeyeceği."
+
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 msgid "Whisper with broad multilingual support."
 msgstr "Geniş çoklu dil desteğine sahip Whisper."
@@ -24405,6 +24527,10 @@ msgstr "Geniş çoklu dil desteğine sahip Whisper."
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "White"
 msgstr "Beyaz"
+
+#: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
+msgid "Wide"
+msgstr "Geniş"
 
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Will run in this environment:"
@@ -24427,6 +24553,11 @@ msgstr "Windows kabukları"
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Winner merged."
 msgstr "Kazanan birleştirildi."
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Word wrap"
+msgstr "Satır kaydırma"
 
 #: src/renderer/components/providers/composerControlBuilders.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
@@ -24546,6 +24677,10 @@ msgstr "Tüm Git sunucularının HTTPS ve SSH URL'leriyle çalışır."
 msgid "Workspace"
 msgstr "Çalışma alanı"
 
+#: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
+msgid "Workspace & interface"
+msgstr "Çalışma alanı ve arayüz"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/McpSection.tsx
 msgid "Workspace MCP servers override user servers with the same name and are added only when agents start in this project."
 msgstr "Çalışma alanı MCP sunucuları aynı adlı kullanıcı sunucularını geçersiz kılar ve yalnızca aracılar bu projede başlatıldığında eklenir."
@@ -24606,11 +24741,6 @@ msgstr "WSL projeleri için çalışma ağacı kök dizini (bir Linux yolu)."
 msgid "Worktree storage location"
 msgstr "Çalışma ağacı depolama konumu"
 
-#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
-msgid "Worktree threads are marked done as soon as Poracode sees their pull request merge. Threads mid-turn wait until the turn finishes."
-msgstr "Çalışma ağacı konuları, Poracode pull request'in birleştirildiğini gördüğü anda tamamlandı olarak işaretlenir. Turu süren konular turun bitmesini bekler."
-
 #. placeholder {0}: props.projectName
 #. placeholder {0}: props.worktreeBranch
 #. placeholder {0}: thread.worktreeBranch ?? thread.title
@@ -24641,6 +24771,11 @@ msgstr "Çalışma ağaçları"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Wrap lines"
 msgstr "Satırları kaydır"
+
+#: src/renderer/views/SettingsOverlay/parts/AppearanceTypographySection.tsx
+#: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
+msgid "Wrap long lines in code blocks and diffs."
+msgstr "Kod bloklarında ve farklarda uzun satırları kaydır."
 
 #: src/renderer/views/AutomationsView/hooks/useAutomationPresets.ts
 msgid "Wrap up progress, open items, and risks."
@@ -24834,10 +24969,6 @@ msgstr "İncelemeniz isteniyor"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Your stashed local changes were re-applied."
 msgstr "Zuladaki (stash) yerel değişiklikleriniz yeniden uygulandı."
-
-#: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
-msgid "Your test transcript will appear here. It is not sent to a conversation."
-msgstr "Test transkriptiniz burada görünecek. Bir konuşmaya gönderilmez."
 
 #: src/renderer/components/providers/settings/ClaudeProfileSettingsModel.ts
 msgid "z.ai"

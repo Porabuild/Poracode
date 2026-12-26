@@ -40,9 +40,9 @@ export function ProviderOrderLockRow() {
         </p>
         <p className="text-xs text-muted">
           {orderLocked ? (
-            <Trans>Keep one provider order everywhere. Turn off to arrange per machine.</Trans>
+            <Trans>Use one provider order across all machines.</Trans>
           ) : (
-            <Trans>Locking keeps this machine's order and applies it everywhere.</Trans>
+            <Trans>Apply this machine's provider order everywhere.</Trans>
           )}
         </p>
       </div>

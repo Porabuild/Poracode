@@ -24,6 +24,7 @@ import { useFocusedThreadId } from "@/renderer/hooks/uiSelectors";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { chatColumnWidthPx } from "@/renderer/theme/applyAppearancePrefs";
 import { usePanelVisibility } from "@/renderer/views/MainView/parts/AppShell/parts/usePanelVisibility";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
@@ -49,12 +50,11 @@ import { ThreadToolPreview } from "./ThreadToolRailPreviews";
 const railClass = `${floatingGlassSurfaceClass} flex flex-col items-center gap-0.5 rounded-4xl p-1`;
 
 /**
- * Pane width from which an always-open rail clears the chat column instead of
- * covering it: the column is centered and capped at 920px (inside a 1040px
- * shell with 12px side padding), and the rail needs 36px plus an 8px gap on
- * each side — 920 + 2 × 44.
+ * Horizontal gutter needed on each side of the centered chat column so an
+ * always-open rail clears the column instead of covering it: 36px rail + 8px
+ * gap on each side (2 × 44 = 88px).
  */
-const ALWAYS_OPEN_MIN_PANE_WIDTH = 1008;
+const ALWAYS_OPEN_RAIL_CLEARANCE_PX = 88;
 
 function ToolItemBody({ tool }: { tool: RailTool }) {
   const { t } = useLingui();
@@ -344,6 +344,8 @@ export function ThreadToolRail(props: {
       (s.activeWorktreePath ?? undefined) === worktreePath,
   );
   const terminalOnRight = useSharedSettings((s) => s.terminalPosition === "right");
+  const chatWidth = useSharedSettings((s) => s.chatWidth);
+  const columnCapPx = chatColumnWidthPx(chatWidth);
   const { sidePanelOpen } = usePanelVisibility();
 
   const paneAnchorRef = useRef<HTMLSpanElement>(null);
@@ -353,7 +355,10 @@ export function ThreadToolRail(props: {
   const [paneHeight, setPaneHeight] = useState<number | null>(null);
   const [railHeight, setRailHeight] = useState<number | null>(null);
   const alwaysOpen =
-    paneCount === 1 && paneWidth !== null && paneWidth >= ALWAYS_OPEN_MIN_PANE_WIDTH;
+    paneCount === 1 &&
+    columnCapPx !== null &&
+    paneWidth !== null &&
+    paneWidth >= columnCapPx + ALWAYS_OPEN_RAIL_CLEARANCE_PX;
   const sideRailVisible = alwaysOpen && paneElement !== null && !sidePanelOpen;
 
   useLayoutEffect(() => {

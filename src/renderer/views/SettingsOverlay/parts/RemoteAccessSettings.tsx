@@ -11,7 +11,7 @@ import type { RemoteAccessPairingInfo } from "@/shared/remote";
 import { CopyValueRow, PairingReady, pairingExpiryMs } from "./RemoteAccessPairingCard";
 import { useCopyValue } from "./useCopyValue";
 import { ManagedHostEnvironmentsSection } from "./ManagedHostEnvironmentsSection";
-import { SettingRow, SettingsPage } from "./SettingsForm";
+import { SettingRow, SettingsGroup, SettingsPage, SettingsSection } from "./SettingsForm";
 
 interface PairingViewState {
   readonly info: RemoteAccessPairingInfo | null;
@@ -63,9 +63,9 @@ function RemoteAccessHeaderDescription(props: {
   const lanAllowed = useSharedSettings((settings) => settings.remoteAccessLanAllowed);
   const body =
     props.status === "ready" && lanAllowed
-      ? t`Devices can pair while this desktop is reachable on your local network. Connections use HTTP unless TLS is configured; use only on trusted networks.`
+      ? t`Reachable on your local network over HTTP. Use only on trusted networks.`
       : props.status === "starting"
-        ? t`The desktop server is still coming online.`
+        ? t`The desktop server is coming online.`
         : props.status === "disabled"
           ? t`Turn on remote access to show a pairing code.`
           : t`Pair a phone, tablet, or browser with this desktop.`;
@@ -268,83 +268,85 @@ function RemoteAccessAdvanced(props: {
   };
 
   return (
-    <div className="space-y-4 border-t border-border/60 pt-6">
-      <SettingRow
-        title={t`Tailscale HTTPS`}
-        description={t`Optional. Enabling this runs tailscale serve for the remote access port, then new pairing codes use your tailnet's HTTPS MagicDNS URL. Leave it off to use the LAN address or Public URL below.`}
-      >
-        <ToggleSwitch
-          isSelected={tailscaleEnabled}
-          // Stays operable while enabled even if the daemon went away, so the
-          // user can always turn the setting off.
-          isDisabled={(!daemonReady && !tailscaleEnabled) || isTogglingTailscale}
-          aria-label={t`Tailscale HTTPS`}
-          onChange={(enabled) => void toggleTailscale(enabled)}
-        />
-      </SettingRow>
-      <p className="-mt-2 text-xs text-muted">{hint}</p>
-      {status?.daemon === "not-installed" ? (
-        <Button
-          size="sm"
-          variant="tertiary"
-          className="-mt-2"
-          onPress={() => void readBridge().openExternal("https://tailscale.com/download")}
-        >
-          <ExternalLink className="size-3.5" />
-          <Trans>Install Tailscale</Trans>
-        </Button>
-      ) : status?.daemon === "not-running" || status?.daemon === "needs-login" ? (
-        <Button
-          size="sm"
-          variant="tertiary"
-          className="-mt-2"
-          isDisabled={isStartingTailscale}
-          onPress={() => void launchTailscale()}
-        >
-          {isStartingTailscale ? <PixelLoader size="sm" /> : null}
-          {status.daemon === "not-running" ? (
-            <Trans>Start Tailscale</Trans>
-          ) : (
-            <Trans>Open Tailscale</Trans>
-          )}
-        </Button>
-      ) : null}
-      {status?.serveActive && status.httpsUrl ? (
-        <CopyValueRow
-          label={t`Tailscale URL`}
-          value={status.httpsUrl}
-          copyLabel={t`Copy Tailscale URL`}
-          failureMessage={t`Unable to copy Tailscale URL.`}
-          onCopy={(value, label, failureMessage) => void copyValue(value, label, failureMessage)}
-        />
-      ) : null}
-      <SettingRow
-        title={t`Public URL`}
-        description={
-          <Trans>
-            Advertise a custom base URL, e.g. a reverse proxy or tunnel. Leave empty for automatic.
-          </Trans>
-        }
-      >
-        <div className="flex w-[320px] shrink-0 items-center gap-2">
-          <Input
-            aria-label={t`Public URL`}
-            className="min-w-0 flex-1 font-mono text-xs"
-            placeholder="https://code.example.com"
-            value={urlDraft}
-            disabled={isSavingUrl}
-            onChange={(event) => setUrlDraft(event.target.value)}
-            onBlur={() => void saveUrl()}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void saveUrl();
+    <SettingsSection title={t`HTTPS & URL`}>
+      <SettingsGroup>
+        <div className="space-y-2.5 px-4 py-3">
+          <SettingRow
+            title={t`Tailscale HTTPS`}
+            description={t`Expose remote access over HTTPS via tailscale serve.`}
+          >
+            <ToggleSwitch
+              isSelected={tailscaleEnabled}
+              isDisabled={(!daemonReady && !tailscaleEnabled) || isTogglingTailscale}
+              aria-label={t`Tailscale HTTPS`}
+              onChange={(enabled) => void toggleTailscale(enabled)}
+            />
+          </SettingRow>
+          <p className="text-xs text-muted">{hint}</p>
+          {status?.daemon === "not-installed" ? (
+            <div>
+              <Button
+                size="sm"
+                variant="tertiary"
+                onPress={() => void readBridge().openExternal("https://tailscale.com/download")}
+              >
+                <ExternalLink className="size-3.5" />
+                <Trans>Install Tailscale</Trans>
+              </Button>
+            </div>
+          ) : status?.daemon === "not-running" || status?.daemon === "needs-login" ? (
+            <div>
+              <Button
+                size="sm"
+                variant="tertiary"
+                isDisabled={isStartingTailscale}
+                onPress={() => void launchTailscale()}
+              >
+                {isStartingTailscale ? <PixelLoader size="sm" /> : null}
+                {status.daemon === "not-running" ? (
+                  <Trans>Start Tailscale</Trans>
+                ) : (
+                  <Trans>Open Tailscale</Trans>
+                )}
+              </Button>
+            </div>
+          ) : null}
+          {status?.serveActive && status.httpsUrl ? (
+            <CopyValueRow
+              label={t`Tailscale URL`}
+              value={status.httpsUrl}
+              copyLabel={t`Copy Tailscale URL`}
+              failureMessage={t`Unable to copy Tailscale URL.`}
+              onCopy={(value, label, failureMessage) =>
+                void copyValue(value, label, failureMessage)
               }
-            }}
-          />
+            />
+          ) : null}
         </div>
-      </SettingRow>
-    </div>
+        <SettingRow
+          title={t`Public URL`}
+          description={<Trans>Custom base URL for a reverse proxy or tunnel.</Trans>}
+        >
+          <div className="flex w-[280px] shrink-0 items-center gap-2">
+            <Input
+              aria-label={t`Public URL`}
+              className="min-w-0 flex-1 font-mono text-xs"
+              placeholder="https://code.example.com"
+              value={urlDraft}
+              disabled={isSavingUrl}
+              onChange={(event) => setUrlDraft(event.target.value)}
+              onBlur={() => void saveUrl()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void saveUrl();
+                }
+              }}
+            />
+          </div>
+        </SettingRow>
+      </SettingsGroup>
+    </SettingsSection>
   );
 }
 
@@ -362,38 +364,35 @@ function RemotePushSection() {
   const setRedactContent = useSharedSettings((state) => state.setRemotePushRedactContent);
 
   return (
-    <div className="space-y-4 border-t border-border/60 pt-6">
-      <SettingRow
-        title={t`Mobile push notifications`}
-        description={
-          <Trans>
-            Push updates to paired mobile devices when threads finish or need you, even when the app
-            is closed.
-          </Trans>
-        }
-      >
-        <ToggleSwitch
-          isSelected={pushEnabled}
-          aria-label={t`Mobile push notifications`}
-          onChange={setPushEnabled}
-        />
-      </SettingRow>
-      <SettingRow
-        title={t`Redact notification content`}
-        description={
-          <Trans>
-            Send generic text instead of conversation titles through Apple&apos;s push service.
-          </Trans>
-        }
-      >
-        <ToggleSwitch
-          isSelected={redactContent}
-          isDisabled={!pushEnabled}
-          aria-label={t`Redact notification content`}
-          onChange={setRedactContent}
-        />
-      </SettingRow>
-    </div>
+    <SettingsSection title={t`Push notifications`}>
+      <SettingsGroup>
+        <SettingRow
+          title={t`Mobile push notifications`}
+          description={
+            <Trans>
+              Send push alerts to paired mobile devices when threads finish or need input.
+            </Trans>
+          }
+        >
+          <ToggleSwitch
+            isSelected={pushEnabled}
+            aria-label={t`Mobile push notifications`}
+            onChange={setPushEnabled}
+          />
+        </SettingRow>
+        <SettingRow
+          title={t`Redact notification content`}
+          description={<Trans>Hide thread titles in push notifications.</Trans>}
+        >
+          <ToggleSwitch
+            isSelected={redactContent}
+            isDisabled={!pushEnabled}
+            aria-label={t`Redact notification content`}
+            onChange={setRedactContent}
+          />
+        </SettingRow>
+      </SettingsGroup>
+    </SettingsSection>
   );
 }
 
@@ -581,24 +580,25 @@ export function RemoteAccessSettings() {
             {state.error}
           </InlineAlert>
         ) : (
-          <div className="space-y-10">
-            <SettingRow
-              anchorId="remoteAccess.lan"
-              title={t`Local network access`}
-              description={
-                <Trans>
-                  Allow connections on your local network. HTTP connections can be read by others on
-                  the network. Use only on trusted networks or configure HTTPS.
-                </Trans>
-              }
-            >
-              <ToggleSwitch
-                isSelected={lanAllowed}
-                isDisabled={isTogglingLan || isToggling || state.info?.status === "starting"}
-                aria-label={t`Local network access`}
-                onChange={(enabled) => void toggleLan(enabled)}
-              />
-            </SettingRow>
+          <div className="space-y-5">
+            <SettingsGroup>
+              <SettingRow
+                anchorId="remoteAccess.lan"
+                title={t`Local network access`}
+                description={
+                  <Trans>
+                    Allow connections on your LAN (HTTP unless TLS or Tailscale is configured).
+                  </Trans>
+                }
+              >
+                <ToggleSwitch
+                  isSelected={lanAllowed}
+                  isDisabled={isTogglingLan || isToggling || state.info?.status === "starting"}
+                  aria-label={t`Local network access`}
+                  onChange={(enabled) => void toggleLan(enabled)}
+                />
+              </SettingRow>
+            </SettingsGroup>
             {state.info?.status === "ready" ? (
               <>
                 <PairingReady

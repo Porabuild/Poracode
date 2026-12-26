@@ -16,12 +16,7 @@ export interface ResourceAdmissionSettingsProps {
 
 /**
  * Host execution-slot bounds enforced by the target host's supervisor runtime.
- *
- * The three values bound supervisor-owned logical execution slots (agent
- * sessions, terminal shells, short-lived generation helpers) — they are not
- * OS process counts, provider descendants, or memory (RSS) limits. `0` stays
- * explicitly unlimited/transitional until a measured release policy exists, so
- * the rows never present a number as a validated protective default.
+ * `0` stays explicitly unlimited.
  */
 export function ResourceAdmissionSettings(props: ResourceAdmissionSettingsProps = {}) {
   const { t } = useLingui();
@@ -32,9 +27,6 @@ export function ResourceAdmissionSettings(props: ResourceAdmissionSettingsProps 
   const activeValue = props.value ?? localValue;
 
   const commitLimit = (key: ResourceLimitKey, value: number | undefined) => {
-    // Nonnegative safe integers only; the shared schema has no ceiling, so no
-    // arbitrary upper bound is invented here. Invalid input leaves the last
-    // committed value untouched.
     if (value === undefined || !Number.isSafeInteger(value) || value < 0) return;
     startTransition(() => {
       if (props.onChange) props.onChange(key, value);
@@ -47,16 +39,11 @@ export function ResourceAdmissionSettings(props: ResourceAdmissionSettingsProps 
       <SettingRow
         anchorId="threads.maxActiveAgentSessions"
         title={t`Max active agent sessions`}
-        description={
-          <Trans>
-            Bounds how many agent sessions can run at once on this host. Counts logical execution
-            slots, not OS processes or memory. 0 means unlimited.
-          </Trans>
-        }
+        description={<Trans>Concurrent agent sessions on this host (0 = unlimited).</Trans>}
       >
         <NumberField
           aria-label={t`Max active agent sessions, 0 for unlimited`}
-          className="w-[160px] shrink-0"
+          className="w-[140px] shrink-0"
           minValue={0}
           maxValue={Number.MAX_SAFE_INTEGER}
           step={1}
@@ -74,16 +61,11 @@ export function ResourceAdmissionSettings(props: ResourceAdmissionSettingsProps 
       <SettingRow
         anchorId="threads.maxActiveTerminalShells"
         title={t`Max active terminal shells`}
-        description={
-          <Trans>
-            Bounds how many terminal shells can run at once on this host. Counts logical execution
-            slots, not OS processes or memory. 0 means unlimited.
-          </Trans>
-        }
+        description={<Trans>Concurrent terminal shells on this host (0 = unlimited).</Trans>}
       >
         <NumberField
           aria-label={t`Max active terminal shells, 0 for unlimited`}
-          className="w-[160px] shrink-0"
+          className="w-[140px] shrink-0"
           minValue={0}
           maxValue={Number.MAX_SAFE_INTEGER}
           step={1}
@@ -101,17 +83,11 @@ export function ResourceAdmissionSettings(props: ResourceAdmissionSettingsProps 
       <SettingRow
         anchorId="threads.maxActiveGenerationHelpers"
         title={t`Max active generation helpers`}
-        description={
-          <Trans>
-            Bounds how many short-lived generation helpers (thread titles, commit messages, conflict
-            resolution) can run at once on this host. Counts logical execution slots, not OS
-            processes or memory. 0 means unlimited.
-          </Trans>
-        }
+        description={<Trans>Concurrent title, commit, and conflict helpers (0 = unlimited).</Trans>}
       >
         <NumberField
           aria-label={t`Max active generation helpers, 0 for unlimited`}
-          className="w-[160px] shrink-0"
+          className="w-[140px] shrink-0"
           minValue={0}
           maxValue={Number.MAX_SAFE_INTEGER}
           step={1}

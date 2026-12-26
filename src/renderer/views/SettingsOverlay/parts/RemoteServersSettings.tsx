@@ -21,6 +21,7 @@ import { remoteConnectionKey, type RemoteServerRecord } from "@/renderer/state/r
 import { desktopTitle } from "@/shared/remote/desktopLabel";
 import { normalizePairingEndpoint, parsePairingUrlParts } from "@/shared/remote/pairingUrl";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import {
   RemoteServerStatusDot,
   useRemoteServerStatusLabel,
@@ -286,9 +287,9 @@ function DesktopRemoteServersSettings(props: RemoteServersPageProps) {
           })}
         </ContentSurface>
       ) : adding === null ? (
-        <ContentSurface className="px-4 py-3 text-xs text-muted">
+        <EmptyState icon={<Server className="size-5" />} density="compact" framed>
           <Trans>No remote environments connected yet.</Trans>
-        </ContentSurface>
+        </EmptyState>
       ) : null}
     </SettingsPage>
   );

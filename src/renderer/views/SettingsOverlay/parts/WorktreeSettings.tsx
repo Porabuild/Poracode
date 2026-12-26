@@ -11,7 +11,7 @@ import {
 } from "@/renderer/state/remoteServersStore";
 import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
 import { Select } from "@/renderer/components/common";
-import { SettingRow, SettingsPage } from "./SettingsForm";
+import { SettingRow, SettingsGroup, SettingsPage } from "./SettingsForm";
 import { useLocalizedOptions, worktreeStorageModeOptions } from "./settingsOptions";
 import { WorktreeBaseFolderField } from "./WorktreeBaseFolderField";
 import { useScopedHostSettings, type SettingsHostTarget } from "./useScopedHostSettings";
@@ -50,65 +50,67 @@ export function WorktreeSettings(props: SettingsHostTarget) {
   return (
     <SettingsPage
       title={t`Worktrees`}
-      description={t`Where Poracode creates git worktrees for new branches. Changes apply to worktrees created from now on; existing worktrees stay where they are.`}
+      description={t`Where new git worktrees are created. Existing worktrees stay where they are.`}
     >
       {mode === undefined ? (
-        <p role="status">{t`Settings unavailable`}</p>
+        <p role="status" className="text-xs text-muted">{t`Settings unavailable`}</p>
       ) : (
-        <SettingRow
-          anchorId="worktrees.storageLocation"
-          title={t`Storage location`}
-          description={t`Use one global folder, or nest worktrees inside each project at .poracode/worktrees.`}
-        >
-          <Select
-            aria-label={t`Worktree storage location`}
-            className="w-[200px] shrink-0"
-            options={modeOptions}
-            value={mode}
-            onChange={(value) =>
-              startTransition(() =>
-                host.remote
-                  ? host.update({ worktreeStorageMode: value as WorktreeStorageMode })
-                  : setStorageMode(value as WorktreeStorageMode),
-              )
-            }
-          />
-        </SettingRow>
+        <SettingsGroup>
+          <SettingRow
+            anchorId="worktrees.storageLocation"
+            title={t`Storage location`}
+            description={t`One global folder, or nested inside each project at .poracode/worktrees.`}
+          >
+            <Select
+              aria-label={t`Worktree storage location`}
+              className="w-[200px] shrink-0"
+              options={modeOptions}
+              value={mode}
+              onChange={(value) =>
+                startTransition(() =>
+                  host.remote
+                    ? host.update({ worktreeStorageMode: value as WorktreeStorageMode })
+                    : setStorageMode(value as WorktreeStorageMode),
+                )
+              }
+            />
+          </SettingRow>
+
+          {isGlobal ? (
+            <SettingRow
+              anchorId="worktrees.baseFolder"
+              title={t`Base folder`}
+              description={t`Global folder for worktrees (a Dev Drive speeds up builds).`}
+            >
+              <WorktreeBaseFolderField
+                isWsl={false}
+                value={host.remote ? (host.settings?.worktreeBasePath ?? "") : basePath}
+                onChange={(next) =>
+                  host.remote ? host.update({ worktreeBasePath: next }) : setBasePath(next)
+                }
+                {...(selectedRemoteDesktopId ? { remoteDesktopId: selectedRemoteDesktopId } : {})}
+              />
+            </SettingRow>
+          ) : null}
+
+          {isGlobal && hasWslProject ? (
+            <SettingRow
+              anchorId="worktrees.wslBaseFolder"
+              title={t`WSL base folder`}
+              description={t`Worktree root for WSL projects (a Linux path).`}
+            >
+              <WorktreeBaseFolderField
+                isWsl
+                value={host.remote ? (host.settings?.wslWorktreeBasePath ?? "") : wslBasePath}
+                onChange={(next) =>
+                  host.remote ? host.update({ wslWorktreeBasePath: next }) : setWslBasePath(next)
+                }
+                {...(selectedRemoteDesktopId ? { remoteDesktopId: selectedRemoteDesktopId } : {})}
+              />
+            </SettingRow>
+          ) : null}
+        </SettingsGroup>
       )}
-
-      {isGlobal ? (
-        <SettingRow
-          anchorId="worktrees.baseFolder"
-          title={t`Base folder`}
-          description={t`Folder that holds all worktrees. Tip: a Dev Drive here speeds up builds.`}
-        >
-          <WorktreeBaseFolderField
-            isWsl={false}
-            value={host.remote ? (host.settings?.worktreeBasePath ?? "") : basePath}
-            onChange={(next) =>
-              host.remote ? host.update({ worktreeBasePath: next }) : setBasePath(next)
-            }
-            {...(selectedRemoteDesktopId ? { remoteDesktopId: selectedRemoteDesktopId } : {})}
-          />
-        </SettingRow>
-      ) : null}
-
-      {isGlobal && hasWslProject ? (
-        <SettingRow
-          anchorId="worktrees.wslBaseFolder"
-          title={t`WSL base folder`}
-          description={t`Worktree root for WSL projects (a Linux path).`}
-        >
-          <WorktreeBaseFolderField
-            isWsl
-            value={host.remote ? (host.settings?.wslWorktreeBasePath ?? "") : wslBasePath}
-            onChange={(next) =>
-              host.remote ? host.update({ wslWorktreeBasePath: next }) : setWslBasePath(next)
-            }
-            {...(selectedRemoteDesktopId ? { remoteDesktopId: selectedRemoteDesktopId } : {})}
-          />
-        </SettingRow>
-      ) : null}
     </SettingsPage>
   );
 }

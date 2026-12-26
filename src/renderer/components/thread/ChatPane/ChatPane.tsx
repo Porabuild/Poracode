@@ -422,7 +422,7 @@ export function ChatPane(props: ChatPaneProps) {
     completedTurnCanRenderInTail &&
     !completedTurnHasAssistantActions &&
     mostRecentDisplayableCompletedTurn?.anchorItemId ? (
-      <div className="mx-auto w-full max-w-[920px] px-4 pb-2">
+      <div className="mx-auto w-full max-w-[var(--poracode-chat-max-width,920px)] px-4 pb-2">
         <ThreadForkTurnAction
           threadId={threadId}
           itemId={mostRecentDisplayableCompletedTurn.anchorItemId}
