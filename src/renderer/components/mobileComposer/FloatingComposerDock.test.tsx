@@ -126,6 +126,7 @@ function FocusLossHarness(props: { collapseOnFocusLoss?: boolean }) {
           aria-label="Composer input"
         />
       </div>
+      <Button aria-label="Worktree mode" />
     </FloatingComposerDock>
   );
 }
@@ -957,6 +958,41 @@ describe("FloatingComposerDock", () => {
       vi.useRealTimers();
       restoreVisualViewport();
     }
+  });
+
+  it("stays expanded when the keyboard closes after focus moves to a composer control", () => {
+    keyboardMock.offset = 320;
+    const { rerender } = render(<FocusLossHarness />);
+    const input = screen.getByRole("textbox");
+    const toggle = screen.getByRole("button", { name: "Worktree mode" });
+    act(() => input.focus());
+    act(() => toggle.focus());
+
+    keyboardMock.offset = 0;
+    rerender(<FocusLossHarness />);
+
+    expect(screen.getByLabelText("Close composer")).toBeInTheDocument();
+    expect(toggle).toHaveFocus();
+  });
+
+  it("allows a quick toolbar tap to blur the editor while touch focus settles", async () => {
+    keyboardMock.offset = 320;
+    const { rerender } = render(<FocusLossHarness />);
+    const input = screen.getByRole("textbox");
+    fireEvent.pointerDown(input, { pointerType: "touch" });
+    expect(input).toHaveFocus();
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Worktree mode" }), {
+      pointerType: "touch",
+    });
+    // Safari can blur the editor without focusing the button.
+    act(() => input.blur());
+    await act(waitForOneFrame);
+    expect(input).not.toHaveFocus();
+
+    keyboardMock.offset = 0;
+    rerender(<FocusLossHarness />);
+    expect(screen.getByLabelText("Close composer")).toBeInTheDocument();
   });
 
   it("collapses when the software keyboard dismisses without an open composer overlay", async () => {
