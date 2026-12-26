@@ -45,6 +45,27 @@ await test("the compiled browser uses the shared portable Blood view with no hos
       ),
     );
     assert.ok(keys.some((path) => path.endsWith("/surface.wasm")));
+    assert.ok(keys.some((path) => path.endsWith("/contract.json")));
     assert.ok(keys.every((path) => !path.startsWith("/api/")));
+  });
+});
+
+await test("a modified local contract stops startup before any pairing traffic", async () => {
+  await openWeb(async (browser, endpoint) => {
+    const page = await browser.newPage({ serviceWorkers: "block" });
+    const network = [];
+    page.on("request", (req) => {
+      const path = new URL(req.url()).pathname;
+      if (path.startsWith("/api/") || path.startsWith("/.well-known/")) network.push(path);
+    });
+    await page.route("**/contract.json", (route) =>
+      route.fulfill({ contentType: "application/json", body: "{}" }),
+    );
+    await page.goto(endpoint + "#token=isolated-test");
+    await page.locator("#error:not([hidden])").waitFor({ timeout: 7500 });
+    assert.equal(await page.locator("#error").textContent(), "Invalid local protocol contract");
+    assert.equal(new URL(page.url()).hash, "");
+    assert.deepEqual(network, []);
+    assert.equal(await page.locator("#access button").count(), 0);
   });
 });

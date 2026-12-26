@@ -701,8 +701,8 @@
     {
       "id": "fixture:native-settings",
       "digest": "ed7a67c746082900e3bcba697b69370fcadad05e32880082908c9a8451fa4ec8",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["settings-redaction"]
     },
     {
       "id": "fixture:omitted-field",

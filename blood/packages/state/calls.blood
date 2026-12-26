@@ -56,7 +56,12 @@ pub fn Connection.complete_call(mut s: Connection, serial: u64, code: u64, data:
             return
         }
         let result: Option<str> = try protocol.call_result(job.name, data)
-        let .Some(value) = result else { job.error = "invalid-envelope"; return }
+        let .Some(raw) = result else { job.error = "invalid-envelope"; return }
+        let value = if !raw.is_empty() && s.contract is .Some(graph) {
+            let checked: Option<str> = try graph.project("procedure.${job.name}.result", raw)
+            let .Some(projected) = checked else { job.error = "invalid-result"; return }
+            move projected
+        } else { move raw }
         if value.len() > 67108864 - s.retained { job.error = "over-budget"; return }
         s.retained += value.len()
         job.data = move value

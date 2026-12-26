@@ -1,0 +1,23 @@
+namespace protocol
+
+priv fn rules_data() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("contracts/v3.schema")?
+}
+
+test "every JSON contract links to one immutable runtime rule graph with a versioned checksum" {
+    let source = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(source)?
+    assert schema.len() == 678 && schema.document.rules.len() == 2126
+    assert schema.has("route.settings-read.response")
+    assert schema.has("procedure.getGitStatus.request")
+    assert schema.has("procedure.getGitStatus.result")
+    assert schema.has("websocket.server.event")
+    let tampered: Option<Schema> = try Schema.load(source.replace("format", "format2"))
+    assert tampered.is_none()
+    for entry in schema.document.rules {
+        for field in entry.fields { assert field.rule > 0 && field.rule <= schema.document.rules.len() }
+        for link in entry.variants { assert link > 0 && link <= schema.document.rules.len() }
+        for link in [entry.item,entry.keys,entry.extra] { assert link <= schema.document.rules.len() }
+        if !entry.tag.is_empty() { assert entry.tags.len() == entry.variants.len() }
+    }
+}

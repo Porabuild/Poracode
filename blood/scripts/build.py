@@ -85,6 +85,7 @@ def web():
             (stage / name).write_text(runtime(name))
         shutil.copyfile(package("ui") / "linux/shaders.wgsl.inc", stage / "ui.wgsl")
         shutil.copyfile(ROOT / "BLOOD-LICENSE.txt", stage / "BLOOD-LICENSE.txt")
+        shutil.copyfile(ROOT / "contracts/v3.schema", stage / "contract.json")
         for font in ("Geist", "GeistMono"):
             name = f"{font}-Variable.woff2"
             shutil.copyfile(REPO / "src/renderer/fonts" / name, stage / name)
@@ -139,6 +140,7 @@ def desktop():
     output = dest / ("Poracode.exe" if os.name == "nt" else "Poracode")
     blood("build", "shell_desktop.main", "-o", str(output))
     stage_helpers(dest)
+    shutil.copyfile(ROOT / "contracts/v3.schema", dest / "contract.json")
     catalogs.export(dest / "locales")
     print(f"{output} ({output.stat().st_size} bytes)")
 

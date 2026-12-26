@@ -3,6 +3,7 @@ namespace protocol
 
 pub const VERSION: u64 = 17
 pub const BINDING_FORMAT: u64 = 2
+pub const SCHEMA_HASH: str = "82eb03ce1ac637c4d44d8b8b1cdc6922f3479f63379b1728cb941cec7db31448"
 pub const SOURCE_HASH: str = "sha256:91edb3b12dcac632df8094abe567c465488121876268995ee89ed4f0c95a8080"
 pub const MANIFEST_HASH: str = "sha256:2b332def5b5762e8efa85694c92fece352c1bf44bd70dff6ff3f044aa198fdd1"
 pub const ALL_SCOPES: u64 = 127

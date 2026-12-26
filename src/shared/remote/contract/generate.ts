@@ -5,7 +5,8 @@ import {
   remoteWebSocketServerMessageSchema,
 } from "../protocol";
 import { BLOOD_BINDING_PATH, buildBloodBinding } from "./blood";
-import { canonicalize } from "./canonical";
+import { BLOOD_SCHEMA_PATH, buildBloodSchema } from "./bloodSchema";
+import { canonicalize, sha256Hex } from "./canonical";
 import { buildRemoteV3AuthorityInput, manifestHashOf, sourceHashOf } from "./hashes";
 import { zodToJsonSchema } from "./jsonSchema";
 import { buildNativeBindingOutput } from "./native/generate";
@@ -313,9 +314,11 @@ export function buildRemoteV3GeneratedFiles(): RemoteV3GeneratedFiles {
     "inventory.json": canonicalize(buildRemoteV3Inventory(ir)),
   };
   const native = buildNativeBindingOutput(ir, manifest);
+  const bloodSchema = buildBloodSchema(ir, manifest);
   return {
     ...core,
-    [BLOOD_BINDING_PATH]: buildBloodBinding(ir, manifest),
+    [BLOOD_BINDING_PATH]: buildBloodBinding(ir, manifest, sha256Hex(bloodSchema)),
+    [BLOOD_SCHEMA_PATH]: bloodSchema,
     ...Object.fromEntries(
       Object.entries(native.files).map(([path, contents]) => [`native/${path}`, contents]),
     ),

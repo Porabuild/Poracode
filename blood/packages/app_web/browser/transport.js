@@ -45,6 +45,9 @@ export function bridge(exports, handle, guard, reserve) {
         return decoder.decode(new Uint8Array(exports.memory.buffer, ptr + 4096, length));
       });
     },
+    contract(bytes) {
+      return transfer(bytes, (ptr, n) => exports.poracode_contract(handle, ptr, n));
+    },
     catalog(bytes) {
       return transfer(bytes, (ptr, n) => exports.poracode_catalog(handle, ptr, n));
     },
@@ -265,7 +268,15 @@ export async function transport(port, redraw, options) {
   ).join("");
   if (!port.configure(options.dark, seed)) throw Error("Could not initialize the application");
   const language = port.preferred();
-  const response = await fetch(new URL("./locales/" + language + ".json", import.meta.url));
+  const [contract, response] = await Promise.all([
+    fetch(new URL("./contract.json", import.meta.url), { redirect: "error", credentials: "omit" }),
+    fetch(new URL("./locales/" + language + ".json", import.meta.url), {
+      redirect: "error",
+      credentials: "omit",
+    }),
+  ]);
+  if (!contract.ok || !port.contract(await bounded(contract)))
+    throw Error("Invalid local protocol contract");
   if (!response.ok || !port.catalog(await bounded(response)))
     throw Error("Invalid message catalog");
   document.documentElement.lang = language;

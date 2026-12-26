@@ -38,6 +38,7 @@ function membership(name: string, values: readonly string[]): string {
 export function buildBloodBinding(
   ir: Record<string, unknown>,
   manifest: Record<string, unknown>,
+  schemaHash: string,
 ): string {
   const routes = ir.routes as RemoteV3RouteIr[];
   const procedures = ir.procedures as RemoteV3ProcedureIr[];
@@ -48,6 +49,7 @@ export function buildBloodBinding(
     "",
     `pub const VERSION: u64 = ${String(ir.protocolVersion)}`,
     `pub const BINDING_FORMAT: u64 = ${String(ir.bindingFormatVersion)}`,
+    `pub const SCHEMA_HASH: str = ${literal(schemaHash)}`,
     `pub const SOURCE_HASH: str = ${literal(String(ir.sourceHash))}`,
     `pub const MANIFEST_HASH: str = ${literal(String(ir.manifestHash))}`,
     `pub const ALL_SCOPES: u64 = ${mask(REMOTE_STANDARD_SCOPES)}`,

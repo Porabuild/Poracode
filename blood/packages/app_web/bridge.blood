@@ -17,6 +17,15 @@ pub fn configure(handle: u64, flags: u32, bytes: [u8]) -> bool {
     true
 }
 
+@export("poracode_contract")
+pub fn load_contract(handle: u64, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 4194304 { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    s.model.connection.install_contract(text)
+}
+
 @export("poracode_pair")
 pub fn pair(handle: u64, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }

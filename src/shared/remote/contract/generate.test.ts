@@ -1,9 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { BLOOD_BINDING_PATH } from "./blood";
+import { BLOOD_SCHEMA_PATH } from "./bloodSchema";
+import { sha256Hex } from "./canonical";
 import * as generator from "./generate";
 import { buildRemoteV3GeneratedFiles, buildRemoteV3IrDocument } from "./generate";
 import * as nativeGenerator from "./native/generate";
@@ -146,6 +148,21 @@ describe("remote v3 generator", () => {
       expect(blood.match(/=> \.Some\(Route \{/gu)).toHaveLength(136);
       expect(blood.match(/=> \.Some\(Procedure \{/gu)).toHaveLength(212);
       expect(blood.match(/omitted: true/gu)).toHaveLength(69);
+      const schema = first.files[BLOOD_SCHEMA_PATH] ?? "";
+      expect(blood).toContain('pub const SCHEMA_HASH: str = "' + sha256Hex(schema) + '"');
+      const data = JSON.parse(schema) as {
+        format: number;
+        source: string;
+        manifest: string;
+        roots: { name: string; rule: number }[];
+        rules: { kind: string }[];
+      };
+      expect(data.format).toBe(1);
+      expect(data.roots.length).toBeGreaterThan(600);
+      expect(data.roots.every((root) => root.rule >= 1 && root.rule <= data.rules.length)).toBe(
+        true,
+      );
+      expect(new Set(data.roots.map((root) => root.name)).size).toBe(data.roots.length);
       expect(secondNative).toEqual(first.nativeOutput);
       const ir = JSON.parse(first.files["ir.json"]) as {
         doNotEdit: string;
@@ -158,6 +175,8 @@ describe("remote v3 generator", () => {
         routes: Array<{ id: string }>;
         procedures: Array<{ name: string }>;
       };
+      expect(data.source).toBe(ir.sourceHash);
+      expect(data.manifest).toBe(ir.manifestHash);
       expect(ir.doNotEdit).toMatch(/Do not edit/i);
       expect(ir.protocolVersion).toBe(17);
       expect(ir.bindingFormatVersion).toBe(2);
@@ -218,7 +237,11 @@ describe("remote v3 generator", () => {
   it("checks the Blood target outside the generated tree without replacing handwritten code", () => {
     const root = mkdtempSync(join(tmpdir(), "remote-v3-blood-"));
     try {
-      const expected = { "inventory.json": "{}\n", [BLOOD_BINDING_PATH]: "namespace protocol\n" };
+      const expected = {
+        "inventory.json": "{}\n",
+        [BLOOD_BINDING_PATH]: "namespace protocol\n",
+        [BLOOD_SCHEMA_PATH]: "{}\n",
+      };
       writeRemoteV3Generated(root, expected);
       const binding = join(root, BLOOD_BINDING_PATH);
       const sibling = join(root, "blood/packages/protocol/contract.blood");
@@ -235,6 +258,47 @@ describe("remote v3 generator", () => {
       writeRemoteV3Generated(root, expected);
       expect(checkRemoteV3Generated(root, expected)).toEqual([]);
       expect(readFileSync(sibling, "utf8")).toBe("handwritten");
+      const graph = join(root, BLOOD_SCHEMA_PATH);
+      writeFileSync(graph, "stale");
+      expect(checkRemoteV3Generated(root, expected)).toEqual([
+        `stale generated file: ${BLOOD_SCHEMA_PATH}`,
+      ]);
+      rmSync(graph);
+      expect(checkRemoteV3Generated(root, expected)).toEqual([
+        `missing generated file: ${BLOOD_SCHEMA_PATH}`,
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a directory in place of a Blood resource before changing any target", () => {
+    const root = mkdtempSync(join(tmpdir(), "remote-v3-blood-directory-"));
+    try {
+      const expected = {
+        "inventory.json": "old\n",
+        [BLOOD_BINDING_PATH]: "original",
+        [BLOOD_SCHEMA_PATH]: "{}",
+      };
+      writeRemoteV3Generated(root, expected);
+      const location = join(root, BLOOD_SCHEMA_PATH);
+      rmSync(location);
+      mkdirSync(location);
+      const keep = join(location, "handwritten");
+      writeFileSync(keep, "keep");
+      expect(checkRemoteV3Generated(root, expected)).toEqual([
+        `invalid generated file: ${BLOOD_SCHEMA_PATH}`,
+      ]);
+      expect(() =>
+        writeRemoteV3Generated(root, {
+          ...expected,
+          "inventory.json": "new",
+          [BLOOD_BINDING_PATH]: "updated",
+        }),
+      ).toThrow("Invalid generated Blood target");
+      expect(readFileSync(join(generatedDirectory(root), "inventory.json"), "utf8")).toBe("old\n");
+      expect(readFileSync(join(root, BLOOD_BINDING_PATH), "utf8")).toBe("original");
+      expect(readFileSync(keep, "utf8")).toBe("keep");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -59,8 +59,8 @@ pub fn Connection.refresh_picker(mut s: Connection) fails { std.json.Bad } {
     let ranks: Vec<u64> = []
     for i in 0..s.providers.len() { ranks.push(i) }
     ranks.sort_by_key { i => order.index_of(s.providers[i].kind) ?? order.len() }
-    s.picker.clear()
-    s.model_revision += 1
+    let picker: Vec<Slot> = []
+    let revision = s.model_revision + 1
     for i in ranks {
         let agent = s.providers[i]
         for j in 0..agent.surfaces.len() {
@@ -72,8 +72,10 @@ pub fn Connection.refresh_picker(mut s: Connection) fails { std.json.Bad } {
             let filtered = !hidden.is_empty() && surface.choices.any { m => visible(m, hidden) }
             for k in 0..surface.choices.len() {
                 if filtered && !visible(surface.choices[k], hidden) { continue }
-                s.picker.push(Slot { provider: i, surface: j, choice: k, revision: s.model_revision })
+                picker.push(Slot { provider: i, surface: j, choice: k, revision })
             }
         }
     }
+    s.picker = move picker
+    s.model_revision = revision
 }

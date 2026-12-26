@@ -6,6 +6,7 @@ namespace state
 pub enum Phase { Disconnected, Discovering, Pairing, Synchronizing, Live, Recovering, Refused }
 
 pub struct Connection {
+    priv contract: Option<protocol.Schema> = .None
     pub phase: Phase = .Disconnected
     pub epoch: u64 = 0
     pub endpoint: str = ""
@@ -77,8 +78,9 @@ pub fn Connection.start(mut s: Connection, move link: protocol.Pairing, device: 
     let epoch = s.epoch + 1
     let nonce = s.nonce.clone()
     let protocol.Pairing { endpoint, token, pin, .. } = move link
+    let contract = std.mem.replace(mut s.contract, .None)
     s = Connection {
-        epoch, nonce: move nonce, endpoint: move endpoint, credential: move token, pin: pin ?? ""
+        contract: move contract, epoch, nonce: move nonce, endpoint: move endpoint, credential: move token, pin: pin ?? ""
         phase: .Discovering, metadata: "{\"label\":\"Poracode\",\"deviceType\":\"$device\"}"
     }
     s.enqueue("environment", Command {})?
@@ -87,7 +89,8 @@ pub fn Connection.start(mut s: Connection, move link: protocol.Pairing, device: 
 pub fn Connection.disconnect(mut s: Connection) {
     let epoch = s.epoch + 1
     let nonce = s.nonce.clone()
-    s = Connection { epoch, nonce: move nonce }
+    let contract = std.mem.replace(mut s.contract, .None)
+    s = Connection { contract: move contract, epoch, nonce: move nonce }
 }
 
 pub fn Connection.permits(s: Connection, name: str) -> bool {
@@ -99,8 +102,10 @@ pub fn Connection.permits(s: Connection, name: str) -> bool {
 pub fn Connection.enqueue(mut s: Connection, operation: str, args: Command)
     fails { protocol.Rejection } {
     let .Some(route) = protocol.route(operation) else { fail .Invalid }
-    let Command { path: subpath, body, id: command } = args
-    if s.queue.len() >= 64 || body.len() > 16777216 { fail .Limit }
+    let Command { path: subpath, body: source, id: command } = args
+    if s.queue.len() >= 64 || source.len() > 16777216 { fail .Limit }
+    let body = s.project_command(operation, source)?
+    if body.len() > 16777216 { fail .Limit }
     let bytes = body.len()
     for queued in s.queue { bytes += queued.body.len() }
     if bytes > 33554432 { fail .Limit }
@@ -306,10 +311,7 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
                 s.refresh_picker()?
             }
         }
-        "settings-read" | "settings-write" => {
-            s.settings = protocol.field_json(std.json.Cursor.new(data), "settings")?
-            s.refresh_picker()?
-        }
+        "settings-read" | "settings-write" => s.publish_settings(op, data)?
         "terminal-start" | "terminal-resize" | "terminal-close" => {
             if !std.json.Cursor.new(data).field("ok")?.as_bool()? { fail .Transport }
             if op == "terminal-start" {

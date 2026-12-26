@@ -2,4 +2,5 @@ Package {
     name: "protocol"
     caps: []
     test_caps: [.Fs]
+    deps: [Dep { name: "regex", source: .Blood }]
 }

@@ -166,9 +166,13 @@
         "documents producer-side unknown stripping and settings secret redaction",
         "keeps settings reads from older remote-v3 hosts valid without additive preferences"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["settings-redaction"],
+        "2": ["settings-redaction"],
+        "3": ["settings-redaction"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/native-source-evidence.test.ts",

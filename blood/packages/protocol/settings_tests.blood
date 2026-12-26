@@ -1,0 +1,118 @@
+namespace protocol
+
+/// Same field set and values irrespective of object order. Arrays remain
+/// ordered, and an absent key cannot compare equal to explicit null.
+priv fn same_json(a: std.json.Cursor, b: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let kind = a.kind()?
+    if b.kind()? != kind { return false }
+    match kind {
+        .Null => true
+        .Bool => a.as_bool()? == b.as_bool()?
+        .Number => a.as_f64()? == b.as_f64()?
+        .Str => a.as_str()? == b.as_str()?
+        .Array => {
+            let source = a
+            let to = b
+            while source.next_elem()? is .Some(item) {
+                let .Some(other) = to.next_elem()? else { return false }
+                if !same_json(item, other)? { return false }
+            }
+            to.next_elem()?.is_none()
+        }
+        .Object => {
+            let source = a
+            let to = b
+            let keys = Set.new<str>()
+            while source.next_field()? is .Some(entry) {
+                let key = entry.key_str()?
+                let .Some(other) = b.get_field(key)? else { return false }
+                if !keys.insert(key.clone()) || !same_json(entry.value, other)? { return false }
+            }
+            while to.next_field()? is .Some(entry) {
+                if !keys.remove(entry.key_str()?) { return false }
+            }
+            keys.is_empty()
+        }
+    }
+}
+
+priv fn older_settings(data: std.json.Cursor) -> str fails { std.json.Bad, Rejection } {
+    let source = data.field("settings")?
+    let old = "{"
+    while source.next_field()? is .Some(entry) {
+        let key = entry.key_str()?
+        if key == "usage" || key == "searchUseIgnoreFiles" || key == "searchExclude" { continue }
+        append_pair(mut old, key, wire_value(entry.value)?)
+    }
+    "{\"settings\":$old}}"
+}
+
+priv fn verify_public_settings(input: std.json.Cursor, actual: std.json.Cursor) fails { std.json.Bad, Rejection } {
+    let preferences = actual.field("usage")?
+    for key in ["providerOrder", "collapsedProviders"] {
+        assert same_json(input.field("usage")?.field(key)?, preferences.field(key)?)?
+    }
+    let owners = input.field("agentSettings")?
+    let visible = actual.field("agentSettings")?
+    let preserved = 0u64
+    let secrets = 0u64
+    let whole = wire_value(actual)?
+    assert !whole.contains("sdkApiKey")
+    while owners.next_field()? is .Some(owner) {
+        let fields = owner.value
+        let projected = visible.field(owner.key_str()?)?
+        let secret = fields.field("sdkApiKey")?.as_str()?
+        assert !secret.is_empty() && !whole.contains(secret)
+        assert projected.get_field("sdkApiKey")?.is_none()
+        secrets += 1
+        if fields.get_field("structuredRuntime")?.is_some() {
+            assert projected.field("structuredRuntime")?.as_str()? == "acp"
+            preserved += 1
+        }
+    }
+    assert secrets == 2 && preserved == 1
+}
+
+test "native-settings: every authoritative route, producer stripping and remote settings redaction" {
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let body = provide { std.sys.Host } { fixture("native-settings")? }
+    let schema = Schema.load(rules)?
+    let input = std.json.Cursor.new(body)
+    let agents = schema.project("route.agent-statuses.response", field_json(input, "agentStatuses")?)?
+    let rows = std.json.Cursor.new(agents)
+    for name in ["windows", "wsl"] {
+        assert rows.field(name)?.decode<Vec<str>>()?.len() == 0
+    }
+    assert input.field("agentStatuses")?.get_field("futureTopLevel")?.is_some()
+    assert rows.get_field("futureTopLevel")?.is_none()
+    for (name, key) in [
+        ("route.provider-usage.response", "providerUsage")
+        ("route.profile-devices.response", "profileDevices")
+        ("route.profile-core-stats.request", "statsRequest")
+        ("route.profile-core-stats.response", "profileCoreStats")
+        ("route.profile-token-stats.request", "statsRequest")
+        ("route.profile-token-stats.response", "profileTokenStats")
+        ("route.profile-identity.request", "profileIdentityRequest")
+        ("route.profile-identity.response", "profileIdentityResponse")
+    ] {
+        let value = schema.project(name, field_json(input, key)?)?
+        assert same_json(input.field(key)?, std.json.Cursor.new(value))?
+    }
+    let patch = field_json(input, "settingsPatch")?
+    let clean_patch = schema.project("route.settings-write.request", patch)?
+    verify_public_settings(std.json.Cursor.new(patch), std.json.Cursor.new(clean_patch))?
+    let settings = field_json(input, "settingsResponse")?
+    for route in ["route.settings-read.response", "route.settings-write.response"] {
+        let wire = validate_document(schema, route, settings, false)?
+        let expected = std.json.Value.parse(settings)?.encode()
+        let end = expected.len() - 2
+        let complete = "${expected[0..end]},\"followUpBehavior\":\"steer\"}}"
+        assert same_json(std.json.Cursor.new(wire), std.json.Cursor.new(complete))?
+        let actual = schema.project(route, settings)?
+        verify_public_settings(std.json.Cursor.new(settings).field("settings")?, std.json.Cursor.new(actual).field("settings")?)?
+        let older = older_settings(std.json.Cursor.new(settings))?
+        let earlier = validate_document(schema, route, older, false)?
+        let older_expected = older_settings(std.json.Cursor.new(complete))?
+        assert same_json(std.json.Cursor.new(earlier), std.json.Cursor.new(older_expected))?
+    }
+}

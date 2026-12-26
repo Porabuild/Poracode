@@ -1,0 +1,55 @@
+namespace state
+
+test "redaction and schema identity survive switching servers but credentials and preferences never do" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let fixture = provide { std.sys.Host } { read_case("native-settings")? }
+    let row = std.json.Cursor.new(fixture)
+    let patch = protocol.field_json(row, "settingsPatch")?
+    let response = protocol.field_json(row, "settingsResponse")?
+    let s = Connection.new()
+    assert (try s.project_command("settings-write", patch)).is_err()
+    let rejected: Option<()> = try s.publish_settings("settings-read", response)
+    assert rejected.is_none() && s.settings.is_empty()
+    assert !s.install_contract("{}") && s.install_contract(source)
+    assert !s.install_contract(source)
+    for endpoint in ["https://first.example", "https://second.example"] {
+        s.start(protocol.parse_pairing("$endpoint#token=single-use")?, "browser")?
+        assert !s.install_contract(source)
+        let clean = s.project_command("settings-write", patch)?
+        assert clean.contains("structuredRuntime") && !clean.contains("sdkApiKey") && !clean.contains("never-surface")
+        s.publish_settings("settings-read", response)?
+        let initial = s.settings.clone()
+        let revision = s.model_revision
+        assert initial.contains("providerOrder") && !initial.contains("sdkApiKey") && !initial.contains("never-surface")
+        let invalid: Option<()> = try s.publish_settings("settings-write", "{\"settings\":{\"hiddenModels\":null}}")
+        assert invalid.is_none() && s.settings == initial && s.model_revision == revision
+        assert (try s.project_command("settings-write", "{\"hiddenModels\":42}")).is_err()
+        s.disconnect()
+        assert s.credential.is_empty() && s.settings.is_empty() && s.queue.is_empty() && s.picker.is_empty()
+    }
+}
+
+test "procedure arguments and results are checked on both sides of the host call" {
+    let source = provide { std.sys.Host } { std.sys.Fs.read_text("contracts/v3.schema")? }
+    let s = Connection.new()
+    assert s.install_contract(source)
+    s.phase = .Live
+    s.grant.access = "local-test"
+    s.scopes = 3
+    let invalid: Option<u64> = try s.call("readProjectFile", "{\"path\":false}")
+    assert invalid.is_none() && s.take().is_none()
+    let project = provide { std.sys.Host } { read_case("shell-snapshot")? }
+    let p = snapshot(project)?.projects[0].location.clone()
+    let valid = "{\"projectLocation\":$p,\"path\":\"sample.md\"}"
+    let ticket = s.call("readProjectFile", valid)?
+    let .Some(req) = s.take() else { assert false; return }
+    assert s.accept(req, 200, "{\"result\":{\"path\":\"sample.md\",\"status\":true}}", "")
+    let .Some(receipt) = s.receipt(ticket) else { assert false; return }
+    assert receipt.error == "invalid-result" && receipt.data.is_empty() && !receipt.ok()
+    let next = s.call("readProjectFile", valid)?
+    let .Some(read) = s.take() else { assert false; return }
+    assert s.accept(read, 200, "{\"result\":{\"path\":\"sample.md\",\"status\":\"ready\",\"content\":\"typed\",\"modifiedAtMs\":1,\"futureField\":2}}", "")
+    let .Some(result) = s.receipt(next) else { assert false; return }
+    assert result.ok() && result.data.contains("typed") && !result.data.contains("futureField")
+    assert s.receipt(next).is_none() && s.retained == 0
+}

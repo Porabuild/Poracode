@@ -1039,5 +1039,29 @@
       "tests/mobile-workspace.test.mjs#mobile workspace uses a full Git page",
       "tests/mobile-workspace.test.mjs#Files actions create, rename"
     ]
+  },
+  "settings-redaction": {
+    "complete": true,
+    "features": ["fixture:native-settings"],
+    "implementation": [
+      "packages/protocol/schema.blood",
+      "packages/protocol/validate.blood",
+      "packages/protocol/semantics.blood",
+      "packages/state/contract.blood",
+      "packages/state/connection.blood"
+    ],
+    "checks": [
+      "packages/protocol/settings_tests.blood#native-settings:",
+      "packages/state/contract_tests.blood#redaction and schema identity",
+      "packages/state/contract_tests.blood#procedure arguments and results",
+      "tests/pairing.test.mjs#a modified local contract stops startup"
+    ],
+    "inputHash": "ed7a67c746082900e3bcba697b69370fcadad05e32880082908c9a8451fa4ec8",
+    "suites": {
+      "protocol/remote/v3/native-settings.test.ts": {
+        "digest": "c786bc46df363e5f3de36760edbd982fc572a27849b2cdaf693b3f125ffce2b0",
+        "cases": [1, 2, 3]
+      }
+    }
   }
 }
