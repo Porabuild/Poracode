@@ -1,0 +1,182 @@
+namespace ui_app
+
+pub struct ShortcutMap {
+    pub platform: str
+    pub file: Vec<protocol.Shortcut>
+    priv chords: Vec<str> = []
+    priv registrations: Vec<Registration> = []
+    pub focus: ui.Id = ui.Id.none()
+    pub input: bool = false
+    pub capturing: bool = false
+}
+
+@derive(Copy)
+priv struct Registration {
+    index: u64
+    key: ui.KeyIn
+    mods: ui.Mods
+}
+
+priv fn main_key(key: str) -> Option<ui.KeyIn> {
+    match key {
+        "tab" => .Some(.Tab), "enter" => .Some(.Enter), "esc" => .Some(.Escape)
+        "backspace" => .Some(.Backspace), "space" => .Some(.Space), "insert" => .Some(.Insert)
+        "delete" => .Some(.Delete), "home" => .Some(.Home), "end" => .Some(.End)
+        "pageup" => .Some(.PageUp), "pagedown" => .Some(.PageDown), "left" => .Some(.Left)
+        "right" => .Some(.Right), "up" => .Some(.Up), "down" => .Some(.Down)
+        _ => {
+            if key.is_empty() { return .None }
+            let ch = std.text.decode_char(key, 0)
+            if ch.len == key.len() { return .Some(.Char(ch.c)) }
+            if key.starts_with("f") {
+                let n = std.num.parse_u64(key[1..key.len()]) ?? 0u64
+                if n >= 1 && n <= 24 { return .Some(.F(n.to_u8())) }
+            }
+            .None
+        }
+    }
+}
+
+priv fn bind_chord(chord: str, index: u64) -> Option<Registration> {
+    let mods = ui.Mods {}
+    let key: Option<ui.KeyIn> = .None
+    for part in chord.split("+") {
+        match part {
+            "ctrl" => mods.ctrl = true, "meta" => mods.cmd = true
+            "shift" => mods.shift = true, "alt" => mods.opt = true
+            _ => {
+                if key.is_some() { return .None }
+                key = main_key(part)
+                if key.is_none() { return .None }
+            }
+        }
+    }
+    let .Some(k) = key else { return .None }
+    .Some(Registration { index, key: k, mods })
+}
+
+pub fn ShortcutMap.compile(platform: str, move file: Vec<protocol.Shortcut>) -> ShortcutMap {
+    let map = ShortcutMap { platform: platform.clone(), file: move file }
+    let seen = Set.new<str>()
+    for i in 0..map.file.len() {
+        let chord = protocol.canonical_shortcut(map.file[i].binding(platform), platform)
+        if !chord.is_empty() && seen.insert(chord.clone()) && bind_chord(chord, i) is .Some(entry) {
+            map.registrations.push(entry)
+        }
+        map.chords.push(move chord)
+    }
+    move map
+}
+
+pub fn ShortcutMap.defaults(platform: str) -> ShortcutMap {
+    let file: Option<Vec<protocol.Shortcut>> = try protocol.shortcuts(protocol.DEFAULT_KEYBINDINGS)
+    ShortcutMap.compile(platform, file ?? [])
+}
+
+pub fn install_keys(s: Model, mut v: ui.View<Msg>) {
+    if s.surface != .Desktop || s.keys.capturing { return }
+    for item in s.keys.registrations { v.key(item.key, item.mods, .Shortcut(item.index)) }
+}
+
+priv fn input_context(s: Model, id: ui.Id, input: bool) -> str {
+    let stage = ui.Id.root().child("surface").child("workspace").child("body").child("stage")
+    let entry = stage.child("compose").child("card").child("entry").index(s.composer.generation).child("prompt")
+    let composer = id == entry || id == s.prompt_id()
+    let editor = s.git.visible && s.git.files && s.explorer.data.file.is_some()
+    let editing = editor && id == editor_id(s.explorer.generation)
+    let terminal = s.terminal_open && id == screen_id()
+    let context = match s.page {
+        .Conversation => "thread", .Settings => "settings", .Home => "home", .Draft => "draft"
+        .Start => if s.surface == .Desktop { "draft" } else { "home" }
+    }
+    let has_project = s.project_index().is_some()
+    let has_thread = s.page == .Conversation && !s.connection.timeline.thread.is_empty()
+    let markdown = editor && (s.explorer.open_path.ends_with(".md") || s.explorer.open_path.ends_with(".markdown"))
+    let cli = !has_thread || s.composer.current.selection.presentation == "terminal"
+    let rail = ui.Id.root().child("surface").child("workspace").child("sidebar")
+    let sidebar = for i in 0..s.connection.workspace.threads.len() {
+        if id == rail.child("threads").child("thread").index(i).child("open") { break true }
+    } else { false }
+    let fields = "{\"paletteOpen\":false,\"inputFocus\":${input || composer || editing},\"editorFocus\":$editing"
+    fields.push(",\"markdownActive\":$markdown,\"editorSurfaceOpen\":$editor,\"composerFocus\":$composer")
+    fields.push(",\"editorOpen\":$editor,\"terminalFocus\":$terminal,\"terminalOpen\":${s.terminal_open}")
+    fields.push(",\"panelFocus\":${is_commit_field(id.bits) || editing},\"sidebarFocus\":$sidebar,\"browserFocus\":false")
+    fields.push(",\"hasProject\":$has_project,\"hasThread\":$has_thread,\"view\":\"$context\"")
+    fields.push(",\"homeView\":${context == "home"},\"draftView\":${context == "draft"},\"threadView\":$has_thread")
+    fields.push(",\"guiThread\":${!cli},\"terminalThread\":$cli,\"worktree\":${!s.git_key().is_empty()}}")
+    move fields
+}
+
+priv fn next_thread(s: Model, forward: bool) -> Option<Msg> {
+    let threads = s.connection.workspace.threads
+    let .Some(index) = threads.find_index { row => row.id == s.connection.timeline.thread } else { return .None }
+    let n = threads.len()
+    for delta in 1..=n {
+        let i = (index + (if forward { delta } else { n - delta })) % n
+        if !threads[i].archived && threads[i].done == s.navigation.done &&
+            (s.navigation.filter.is_empty() || threads[i].project == s.navigation.filter) { return .Some(.Thread(i)) }
+    }
+    .None
+}
+
+priv fn command(s: Model, name: str) -> Option<Msg> {
+    let repo = s.project_index().is_some()
+    let editor = s.git.files && s.git.visible && s.explorer.data.file.is_some()
+    if editor && s.explorer.dirty() && name != "editor.save" && name != "editor.close" { return .None }
+    match name {
+        "palette.open" => .Some(.Navigate(.Search))
+        "settings.open" => .Some(.Settings)
+        "sidebar.toggle" => .Some(.Sidebar)
+        "project.add" => .Some(.AddProject)
+        "thread.new" => if repo { .Some(.NewThread) } else { .None }
+        "thread.next" | "thread.recent.next" => next_thread(s, true)
+        "thread.previous" | "thread.recent.previous" => next_thread(s, false)
+        "terminal.toggle" => if repo || s.terminal_open { .Some(.ToggleTerminal) } else { .None }
+        "files.open" | "files.toggle" => if repo { .Some(.ToggleFiles) } else { .None }
+        "git.open" => if repo { .Some(.Git(.Toggle)) } else { .None }
+        "editor.save" => if editor { .Some(.Files(.Save)) } else { .None }
+        "editor.close" => if editor { .Some(.Files(.Close)) } else { .None }
+        "pane.close" => if s.page == .Conversation { .Some(.Home) } else { .None }
+        "composer.open-model-picker" => if s.can_edit() { .Some(.Show(.Models)) } else { .None }
+        "composer.cycle-effort" => .Some(.CycleOption(.Effort))
+        "composer.cycle-permission" => .Some(.CycleOption(.Mode))
+        _ => .None
+    }
+}
+
+pub fn Model.key_action(s: Model, chord: str, id: ui.Id, input: bool) -> Option<Msg> {
+    if s.keys.capturing || s.add_project || s.navigation.menu != .Closed || s.navigation.expanded_overlay ||
+        s.composer.menu != .Closed || s.git.dialog != .Closed || s.explorer.dialog != .Closed ||
+        s.connection.phase != .Live || chord.is_empty() || !s.keys.chords.contains(chord) { return .None }
+    let context = input_context(s, id, input)
+    for i in 0..s.keys.chords.len() {
+        if s.keys.chords[i] != chord { continue }
+        let item = s.keys.file[i]
+        let active: Option<bool> = try protocol.evaluate_when(item.condition, std.json.Cursor.new(context))
+        if active != .Some(true) { continue }
+        if command(s, item.command) is .Some(action) { return .Some(move action) }
+    }
+    .None
+}
+
+pub fn Model.shortcut(mut s: Model, slot: u64, mut cmds: ui.Cmds<Msg>) {
+    if slot >= s.keys.chords.len() { return }
+    if s.key_action(s.keys.chords[slot], s.keys.focus, s.keys.input) is .Some(action) { cmds.send(move action) }
+}
+
+pub fn Model.cycle(mut s: Model, kind: Menu) {
+    if !s.can_edit() { return }
+    let .Some(slot) = s.connection.resolve(s.composer.current.selection) else { return }
+    let surface = s.connection.providers[slot.provider].surfaces[slot.surface]
+    if kind == .Effort {
+        let model = surface.choices[slot.choice]
+        if model.efforts.is_empty() { return }
+        let current = s.composer.current.selection.effort
+        let now = if current.is_empty() { model.preferred.clone() } else { current.clone() }
+        let at = model.efforts.index_of(now) ?? (model.efforts.len() - 1)
+        s.composer.current.selection.effort = model.efforts[(at + 1) % model.efforts.len()].clone()
+    } else if kind == .Mode && !surface.modes.is_empty() {
+        let at = surface.modes.index_of(s.composer.current.selection.mode) ?? (surface.modes.len() - 1)
+        s.composer.current.selection.mode = surface.modes[(at + 1) % surface.modes.len()].clone()
+    }
+}

@@ -1319,5 +1319,94 @@
         "cases": [1, 2, 3, 4]
       }
     }
+  },
+  "shortcut-engine": {
+    "complete": true,
+    "features": ["fixture:client-keyboard-shortcuts"],
+    "implementation": [
+      "packages/protocol/shortcuts.blood",
+      "packages/protocol/conditions.blood",
+      "packages/protocol/defaults.blood",
+      "scripts/defaults.mjs"
+    ],
+    "checks": [
+      "packages/protocol/shortcuts_tests.blood#client-keyboard-shortcuts: released defaults",
+      "packages/protocol/shortcuts_tests.blood#client-keyboard-shortcuts: aliases",
+      "packages/protocol/shortcuts_tests.blood#client-keyboard-shortcuts: all default",
+      "packages/protocol/shortcuts_tests.blood#client-keyboard-shortcuts: numerical comparisons",
+      "packages/protocol/shortcuts_tests.blood#modifier only events",
+      "packages/protocol/shortcuts_tests.blood#command conditions use project"
+    ],
+    "inputHash": "bc0c9bca8f3bfcd1431051ffb38b598f08b0a5fd70ff272921a00a9d9497282d",
+    "suites": {
+      "src/renderer/commands/nativeKeybindings.test.ts": {
+        "digest": "656540e8e9da871e1db081283ac1b36139532cf3b582921793a3798cc364d996",
+        "cases": [1, 2, 3, 4]
+      },
+      "src/renderer/commands/keybindingMatcher.test.ts": {
+        "digest": "06bae8c86a292fd8a9588fe4b9faa33409c7b732f1ef9ae80ad5f12fc76819ee",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      },
+      "src/renderer/commands/when.test.ts": {
+        "digest": "449fb51aba11e5eae30a95d193f68522713b07147378d794c5fcb14236247121",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "desktop-keybindings": {
+    "complete": true,
+    "features": ["shell:src/main/keybindingsFile.ts"],
+    "implementation": [
+      "packages/protocol/shortcuts.blood",
+      "packages/protocol/conditions.blood",
+      "packages/protocol/defaults.blood",
+      "scripts/defaults.mjs",
+      "packages/shell_desktop/shortcuts.blood",
+      "packages/shell_desktop/owner.blood"
+    ],
+    "checks": [
+      "packages/shell_desktop/shortcuts_tests.blood#profile shortcut writes are atomic",
+      "tests/shortcuts.py#desktop shortcuts, all additive migrations"
+    ],
+    "suites": {
+      "src/main/keybindingsFile.test.ts": {
+        "digest": "dd997205fc1afb42a1f1e8297cdc012baeacf8844a6693d878ca306800b20748",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+      }
+    }
+  },
+  "shortcut-command-dispatch": {
+    "complete": true,
+    "features": [
+      "shortcut:editor.save",
+      "shortcut:files.toggle",
+      "shortcut:sidebar.toggle",
+      "shortcut:composer.open-model-picker"
+    ],
+    "implementation": [
+      "packages/protocol/shortcuts.blood",
+      "packages/protocol/conditions.blood",
+      "packages/protocol/defaults.blood",
+      "scripts/defaults.mjs",
+      "packages/ui_app/shortcuts.blood",
+      "packages/app_web/keys.blood",
+      "packages/app_web/browser/transport.js"
+    ],
+    "checks": [
+      "tests/shortcuts.test.mjs#desktop PWA uses the saved chord",
+      "tests/shortcuts.test.mjs#Wasm keeps browser shortcut migration local",
+      "packages/ui_app/shortcuts_tests.blood#native chords honor platform selection",
+      "packages/ui_app/shortcuts_tests.blood#Search owns both Control Tab directions"
+    ],
+    "suites": {
+      "src/renderer/hooks/useKeyboardShortcuts.test.tsx": {
+        "digest": "2b399a59aef55aa95e6ae51906ffd42f3a11b761553ce6805058d5d0b16b5003",
+        "cases": [1]
+      },
+      "src/renderer/browser/remoteBridge.test.tsx": {
+        "digest": "5a594c5eb74584d43a55692cb5a5ed4b51f41eacd4cc1383159d58783adcec58",
+        "cases": [15]
+      }
+    }
   }
 }

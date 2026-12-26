@@ -9,6 +9,9 @@ pub enum Msg {
     Manual
     Git { event: GitMessage }
     Files { action: FileMessage }
+    Shortcut { index: u64 }
+    ToggleFiles
+    CycleOption { menu: Menu }
     ToggleTerminal
     NewTerminal
     CloseTerminal
@@ -50,6 +53,7 @@ pub enum Msg {
 pub struct Model {
     pub catalog: state.Catalog = state.Catalog.source()
     pub theme: hero.theme.Theme
+    pub keys: ShortcutMap
     pub managed: bool = false
     pub surface: Surface
     pub page: Page = .Start
@@ -71,7 +75,11 @@ pub struct Model {
 }
 
 pub fn new(surface: Surface, dark: bool) -> Model {
-    Model { surface, theme: palette(dark) }
+    for_platform(surface, dark, "linux")
+}
+
+pub fn for_platform(surface: Surface, dark: bool, platform: str) -> Model {
+    Model { surface, theme: palette(dark), keys: ShortcutMap.defaults(platform) }
 }
 
 pub fn compact(surface: Surface, width: f32) -> bool { surface == .Browser && width < 768.0 }
@@ -121,6 +129,17 @@ impl ui.App<Msg> for Model {
 
     fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         match msg {
+            .Shortcut(index) => s.shortcut(index, mut cmds)
+            .CycleOption(kind) => s.cycle(kind)
+            .ToggleFiles => {
+                if s.git.visible && s.git.files {
+                    if s.explorer.data.file.is_some() { s.file_action(.Close) }
+                    else { s.repository_action(.Toggle) }
+                } else {
+                    if !s.git.visible { s.repository_action(.Toggle) }
+                    s.repository_action(.ChangeTab(true))
+                }
+            }
             .Git(event) => s.repository_action(event)
             .Files(action) => s.file_action(action)
             .Manual => s.manual = true
@@ -175,6 +194,8 @@ impl ui.App<Msg> for Model {
             .Choose(slot) => {
                 if s.connection.selection(slot) is .Some(selected) {
                     s.composer.current.selection = move selected
+                    s.composer.hint = ""
+                    if s.page == .Conversation { s.update_hint() }
                     s.composer.menu = .Closed
                 }
             }

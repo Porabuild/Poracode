@@ -1,0 +1,45 @@
+namespace app_web
+
+@export("poracode_shortcuts")
+pub fn shortcuts(handle: u64, bytes: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 4194304 { return 0 }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let parsed: Option<protocol.ShortcutDocument> = try protocol.shortcut_document(text, false)
+    let .Some(file) = parsed else { return 0 }
+    let changed = file.changed
+    let platform = s.model.keys.platform.clone()
+    let protocol.ShortcutDocument { entries, .. } = move file
+    s.model.keys = ui_app.ShortcutMap.compile(platform, move entries)
+    s.surface.win.invalidate()
+    if changed { 2u32 } else { 1u32 }
+}
+
+@export("poracode_shortcut_file")
+pub fn shortcut_file(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let file = protocol.shortcut_file(s.model.keys.file)
+    if out.len() >= file.len() {
+        for i in 0..file.len() { out[i] = file.byte(i) }
+    }
+    file.len().to_u32()
+}
+
+@export("poracode_shortcut")
+pub fn shortcut(handle: u64, flags: u32, bytes: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.is_empty() || bytes.len() > 256 { return false }
+    let key = std.text.from_utf8_slice(bytes) ?? ""
+    let modifiers = protocol.Modifiers {
+        ctrl: (flags & 8u32) != 0, meta: (flags & 1u32) != 0, alt: (flags & 4u32) != 0, shift: (flags & 2u32) != 0
+    }
+    let chord = protocol.key_event(key, modifiers, s.model.keys.platform)
+    let .Some(action) = s.model.key_action(chord, s.surface.win.focused(), (flags & 16u32) != 0) else { return false }
+    let cmds = ui.Cmds.new<ui_app.Msg>()
+    ui.App.on(mut s.model, action, mut cmds)
+    s.surface.win.invalidate()
+    true
+}

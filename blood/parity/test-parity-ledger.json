@@ -1737,9 +1737,29 @@
         "does not override a customized composer binding",
         "persists bindings atomically and round-trips through the reader"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["desktop-keybindings"],
+        "2": ["desktop-keybindings"],
+        "3": ["desktop-keybindings"],
+        "4": ["desktop-keybindings"],
+        "5": ["desktop-keybindings"],
+        "6": ["desktop-keybindings"],
+        "7": ["desktop-keybindings"],
+        "8": ["desktop-keybindings"],
+        "9": ["desktop-keybindings"],
+        "10": ["desktop-keybindings"],
+        "11": ["desktop-keybindings"],
+        "12": ["desktop-keybindings"],
+        "13": ["desktop-keybindings"],
+        "14": ["desktop-keybindings"],
+        "15": ["desktop-keybindings"],
+        "16": ["desktop-keybindings"],
+        "17": ["desktop-keybindings"],
+        "18": ["desktop-keybindings"],
+        "19": ["desktop-keybindings"]
+      },
+      "verifiedCases": 19,
+      "status": "verified"
     },
     {
       "source": "src/main/linuxDesktopEnv.test.ts",
@@ -4347,9 +4367,11 @@
         "forwards admitted uploaded local images to a bound RemoteEnvironmentClient",
         "checks live host browserState before creating an ifEmpty tab when local mirror is empty"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "15": ["shortcut-command-dispatch"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/browser/remoteSettingsSync.test.ts",
@@ -4592,9 +4614,19 @@
         "matches shifted-punctuation chords written with the base key",
         "ignores keyboard events that carry no key"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["shortcut-engine"],
+        "2": ["shortcut-engine"],
+        "3": ["shortcut-engine"],
+        "4": ["shortcut-engine"],
+        "5": ["shortcut-engine"],
+        "6": ["shortcut-engine"],
+        "7": ["shortcut-engine"],
+        "8": ["shortcut-engine"],
+        "9": ["shortcut-engine"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/keybindingStore.test.ts",
@@ -4618,9 +4650,14 @@
         "pins every default focus condition and the existing language edge cases",
         "pins primitive-number comparison coercion"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["shortcut-engine"],
+        "2": ["shortcut-engine"],
+        "3": ["shortcut-engine"],
+        "4": ["shortcut-engine"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/commands/registry.test.ts",
@@ -4731,9 +4768,14 @@
         "equality operator matches the string context",
         "inequality operator does not match the string context"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["shortcut-engine"],
+        "2": ["shortcut-engine"],
+        "3": ["shortcut-engine"],
+        "4": ["shortcut-engine"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/common/AnimatedNumber.test.tsx",
@@ -17014,9 +17056,11 @@
       "cases": [
         "yields Ctrl+Tab and Ctrl+Shift+Tab to the palette before capture switches the thread"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["shortcut-command-dispatch"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "src/renderer/hooks/useLinkablePullRequests.test.ts",

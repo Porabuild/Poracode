@@ -593,8 +593,8 @@
     {
       "id": "fixture:client-keyboard-shortcuts",
       "digest": "bc0c9bca8f3bfcd1431051ffb38b598f08b0a5fd70ff272921a00a9d9497282d",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["shortcut-engine"]
     },
     {
       "id": "fixture:client-model-visibility",
@@ -4527,8 +4527,8 @@
       "source": "src/main/keybindingsFile.ts",
       "digest": "dd721dd56ec5d757e7876c709c580cf6ff36b54e728f8f8e44530d75fb96a596",
       "exports": ["readKeybindingsFile", "writeKeybindingsFile"],
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["desktop-keybindings"]
     },
     {
       "id": "shell:src/main/linuxDesktopEnv.ts",
@@ -5179,8 +5179,8 @@
     },
     {
       "id": "shortcut:composer.open-model-picker",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["shortcut-command-dispatch"]
     },
     {
       "id": "shortcut:composer.previous-sent-message",
@@ -5224,8 +5224,8 @@
     },
     {
       "id": "shortcut:editor.save",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["shortcut-command-dispatch"]
     },
     {
       "id": "shortcut:editor.toggle-markdown-preview",
@@ -5239,8 +5239,8 @@
     },
     {
       "id": "shortcut:files.toggle",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["shortcut-command-dispatch"]
     },
     {
       "id": "shortcut:find.open",
@@ -5299,8 +5299,8 @@
     },
     {
       "id": "shortcut:sidebar.toggle",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["shortcut-command-dispatch"]
     },
     {
       "id": "shortcut:tab.next",

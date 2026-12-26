@@ -1,6 +1,8 @@
 namespace ui_app
 
 pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
+    s.keys.focus = scene.focused()
+    s.keys.input = scene.field_route(s.keys.focus).is_some()
     if s.composer.menu != .Closed { return }
     let body = ui.Id.root().child("surface").child("workspace").child("body")
     let root = body.child("stage").child("compose")

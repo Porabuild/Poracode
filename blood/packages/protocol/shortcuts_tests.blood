@@ -1,0 +1,104 @@
+namespace protocol
+
+test "client-keyboard-shortcuts: released defaults, versioned schema and legacy search migration" {
+    let source = provide { std.sys.Host } { fixture("client-keyboard-shortcuts")? }
+    let root = std.json.Cursor.new(source)
+    assert root.field("formatVersion")?.as_u64()? == 1
+    let list = root.field("documents")?
+    let count = 0u64
+    while list.next_elem()? is .Some(entry) {
+        let wire = field_json(entry,"input")?
+        if count == 0 { assert same_json(std.json.Cursor.new(DEFAULT_KEYBINDINGS), entry.field("input")?)? }
+        let decoded: Option<Vec<Shortcut>> = try shortcuts(wire)
+        let expected = entry.field("expected")?
+        if expected.kind()? is .Null { assert decoded.is_none() }
+        else {
+            let .Some(bindings) = decoded else { assert false; return }
+            let actual = shortcut_file(bindings)
+            assert same_json(std.json.Cursor.new(actual), expected)?
+            assert shortcut_file(shortcuts(actual)?) == actual
+        }
+        count += 1
+    }
+    assert count == 14
+}
+
+test "client-keyboard-shortcuts: aliases, punctuation, display and keyboard event normalization" {
+    let source = provide { std.sys.Host } { fixture("client-keyboard-shortcuts")? }
+    let data = std.json.Cursor.new(source)
+    let chords = data.field("chords")?
+    let count = 0u64
+    while chords.next_elem()? is .Some(row) {
+        let raw = row.field("raw")?.as_str()?
+        assert canonical_shortcut(raw, "darwin") == (row.opt_str("expected")? ?? "")
+        assert display_shortcut(raw, "darwin") == row.field("display")?.as_str()?
+        count += 1
+    }
+    assert count == 22
+    let events = data.field("events")?
+    let n = 0u64
+    while events.next_elem()? is .Some(row) {
+        let event = row.field("event")?
+        let mods = Modifiers {
+            ctrl: event.field("ctrlKey")?.as_bool()?, meta: event.field("metaKey")?.as_bool()?
+            alt: event.field("altKey")?.as_bool()?, shift: event.field("shiftKey")?.as_bool()?
+        }
+        let actual = key_event(event.str_or("key","")?, mods, "darwin")
+        assert actual == (row.opt_str("expected")? ?? "")
+        n += 1
+    }
+    assert n == 7
+}
+
+test "client-keyboard-shortcuts: all default focus conditions and expression errors" {
+    let source = provide { std.sys.Host } { fixture("client-keyboard-shortcuts")? }
+    let entries = std.json.Cursor.new(source).field("conditions")?
+    let count = 0u64
+    while entries.next_elem()? is .Some(row) {
+        let text = row.opt_str("clause")? ?? ""
+        let actual: Option<bool> = try evaluate_when(text, row.field("context")?)
+        assert actual.is_none() == row.field("throws")?.as_bool()?
+        assert actual == row.opt_bool("expected")?
+        count += 1
+    }
+    assert count == 384
+}
+
+test "client-keyboard-shortcuts: numerical comparisons match primitive JavaScript string coercion" {
+    let source = provide { std.sys.Host } { fixture("client-keyboard-shortcuts")? }
+    let entries = std.json.Cursor.new(source).field("numbers")?
+    let count = 0u64
+    while entries.next_elem()? is .Some(row) {
+        let actual = number_label(row.field("value")?.as_f64()?)
+        assert actual == required(row, "expected")?
+        count += 1
+    }
+    assert count == 16
+}
+
+test "modifier only events, missing keys, first assignment, shifted punctuation and unbound commands" {
+    let raw = "{\"keybindings\":[{\"command\":\"palette.open\",\"key\":\"Ctrl+Shift+P\",\"mac\":\"Meta+Shift+P\"},{\"command\":\"palette.open\",\"key\":\"Ctrl+K\",\"mac\":\"Meta+K\"}]}"
+    let entries = shortcuts(raw)?
+    assert command_hint(entries, "palette.open", "darwin") == "⌘⇧P"
+    assert command_hint(entries, "palette.open", "win32") == "Ctrl+Shift+P"
+    assert command_hint(entries, "editor.toggle-markdown-preview", "linux") == ""
+    assert canonical_shortcut("Mod+Shift+P", "darwin") == "meta+shift+p"
+    assert canonical_shortcut("Mod+Shift+P", "linux") == "ctrl+shift+p"
+    assert key_event("P", Modifiers { meta: true, shift: true }, "darwin") == "meta+shift+p"
+    for key in ["Control", "Meta", "Alt", "Shift"] {
+        let flags = Modifiers { ctrl: key == "Control", meta: key == "Meta", alt: key == "Alt", shift: key == "Shift" }
+        assert key_event(key, flags, "win32").is_empty()
+    }
+    let flags = Modifiers { ctrl: true, shift: true }
+    assert key_event("}", flags, "win32") == "ctrl+shift+]" && canonical_shortcut("Ctrl+Shift+]", "win32") == "ctrl+shift+]"
+    assert key_event("{", flags, "win32") == "ctrl+shift+[" && canonical_shortcut("Ctrl+Shift+[", "win32") == "ctrl+shift+["
+    assert key_event("", Modifiers { meta: true }, "darwin").is_empty()
+}
+
+test "command conditions use project, editor, input focus and string equality" {
+    let row = std.json.Cursor.new("{\"hasProject\":true,\"inputFocus\":false,\"editorFocus\":false,\"view\":\"thread\"}")
+    assert evaluate_when("hasProject && !inputFocus && !editorFocus",row)?
+    assert !evaluate_when("hasProject && inputFocus",row)?
+    assert evaluate_when("view == 'thread'",row)?
+    assert !evaluate_when("view != 'thread'",row)?
+}

@@ -1,0 +1,38 @@
+namespace shell_desktop
+
+test "profile shortcut writes are atomic, backfilled on read and corrupt bytes never get replaced" {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("../tmp/blood")?
+        let parent = std.path.resolve("../tmp/blood")?
+        let area = std.test.TempDir.new_in(parent, "keybindings-")?
+        defer { std.test.TempDir.close_quiet(move area) }
+        let base = area.path()
+        let path = area.join("keybindings.json")?
+        let s = ui_app.new(.Desktop,true)
+        read_shortcuts(mut s, base)?
+        assert protocol.shortcut_file(s.keys.file) == protocol.shortcut_file(protocol.shortcuts(protocol.DEFAULT_KEYBINDINGS)?)
+        let settings = protocol.Shortcut { command: "settings.open", key: "Ctrl+," }
+        let search = protocol.Shortcut { command: "palette.open", key: "Ctrl+K" }
+        let customized: Vec<protocol.Shortcut> = [settings,search]
+        assert local_path(base, "keybindings.json") == path
+        save_shortcuts(path, customized)?
+        let written = std.sys.Fs.read_text(path)?
+        assert written.ends_with("\n")
+        assert std.json.Value.parse(written)?.encode() == protocol.shortcut_file(customized)
+        read_shortcuts(mut s, base)?
+        assert s.keys.file.len() > 2
+        for binding in customized {
+            assert s.keys.file.any { item => item.command == binding.command && item.key == binding.key }
+        }
+        let upgraded = std.sys.Fs.read_text(path)?
+        let pretty = std.json.format_pretty(protocol.shortcut_file(s.keys.file))?
+        assert upgraded == "$pretty\n"
+        let invalid = "{ not valid json"
+        std.sys.Fs.write_atomic(path, invalid)?
+        let model = ui_app.new(.Desktop, false)
+        read_shortcuts(mut model, base)?
+        assert protocol.shortcut_file(model.keys.file) == protocol.shortcut_file(protocol.shortcuts(protocol.DEFAULT_KEYBINDINGS)?)
+        assert std.sys.Fs.read_text(path)? == invalid
+        assert std.sys.Fs.list(base)?.len() == 1
+    }
+}

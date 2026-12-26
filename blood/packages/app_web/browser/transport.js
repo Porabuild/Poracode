@@ -17,10 +17,14 @@ export function bridge(exports, handle, guard, reserve) {
   }
   return {
     configure(dark, seed) {
+      const platform = document.documentElement.dataset.mobilePlatform;
+      const os = platform === "ios" || platform === "macos" ? 4 : platform === "windows" ? 8 : 0;
       return transfer(encoder.encode(seed), (ptr, n) =>
         exports.poracode_configure(
           handle,
-          (dark ? 1 : 0) | (document.documentElement.hasAttribute("data-sidebar-client") ? 2 : 0),
+          (dark ? 1 : 0) |
+            os |
+            (document.documentElement.hasAttribute("data-sidebar-client") ? 2 : 0),
           ptr,
           n,
         ),
@@ -33,6 +37,29 @@ export function bridge(exports, handle, guard, reserve) {
       return transfer(encoder.encode(text), (ptr, n) =>
         exports.poracode_key(handle, code, mods, ptr, n),
       );
+    },
+    shortcut(key, flags) {
+      return transfer(encoder.encode(key), (ptr, n) =>
+        exports.poracode_shortcut(handle, flags, ptr, n),
+      );
+    },
+    shortcuts(text) {
+      return transfer(encoder.encode(text), (ptr, n) => exports.poracode_shortcuts(handle, ptr, n));
+    },
+    shortcutFile() {
+      return guard(() => {
+        const n = exports.poracode_shortcut_file(handle, 0, 0) >>> 0;
+        if (!n || n > 4194304) throw Error("Invalid shortcut document");
+        const ptr = reserve(n);
+        if (exports.poracode_shortcut_file(handle, ptr, n) !== n)
+          throw Error("Unstable shortcut document");
+        const input = new Uint8Array(exports.memory.buffer, ptr, n);
+        try {
+          return decoder.decode(input);
+        } finally {
+          input.fill(0);
+        }
+      });
     },
     preferred() {
       const input = encoder.encode(JSON.stringify(navigator.languages));
@@ -152,8 +179,19 @@ export async function transport(port, redraw, options) {
     );
   }
   function keydown(e) {
-    if (closed || editing(e) || e.metaKey || (e.ctrlKey && e.key.toLowerCase() === "v")) return;
+    if (closed || !e.key || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     const mods = (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.ctrlKey ? 8 : 0);
+    const field = editing(e);
+    if (
+      (!field || e.metaKey || e.ctrlKey || e.altKey || e.key === "Tab" || /^F\d+$/u.test(e.key)) &&
+      port.shortcut(e.key, mods | (e.metaKey ? 1 : 0) | (field ? 16 : 0))
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      redraw();
+      return;
+    }
+    if (field || e.metaKey || (e.ctrlKey && e.key.toLowerCase() === "v")) return;
     const char = [...e.key].length === 1;
     const code = keys.get(e.key) ?? (char && (e.ctrlKey || e.altKey) ? e.key.codePointAt(0) : 0);
     if (!code && !char) return;
@@ -270,6 +308,15 @@ export async function transport(port, redraw, options) {
     n.toString(16).padStart(2, "0"),
   ).join("");
   if (!port.configure(options.dark, seed)) throw Error("Could not initialize the application");
+  const storageKey = "poracode.browser.keybindings.v1";
+  try {
+    const stored = localStorage.getItem(storageKey);
+    if (stored && stored.length <= 4194304 && port.shortcuts(stored) === 2) {
+      localStorage.setItem(storageKey, port.shortcutFile());
+    }
+  } catch {
+    // Private storage may be inaccessible. Keep the in-memory bindings.
+  }
   const language = port.preferred();
   const [contract, response] = await Promise.all([
     fetch(new URL("./contract.json", import.meta.url), { redirect: "error", credentials: "omit" }),

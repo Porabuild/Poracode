@@ -93,8 +93,6 @@ pub fn file_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         }
         hero.text_area(mut v, "document", s.catalog.text("Edit file"), e.editor, field_h, editor,
             hero.Input { disabled: busy || !s.connection.can_call("writeProjectFile") }) { move change => .Files(.Input(move change)) }
-        v.on_key(.Char(115), ui.Mods { cmd: true }, .Files(.Save))
-        v.on_key(.Char(115), ui.Mods { ctrl: true }, .Files(.Save))
     }
 }
 

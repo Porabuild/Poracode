@@ -1,0 +1,48 @@
+namespace ui_app
+
+test "native chords honor platform selection, command focus and open overlays" {
+    let model = provide { std.sys.Host } { ready_model(.Desktop)? }
+    model.keys = ShortcutMap.defaults("darwin")
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.redraw()
+    assert h.model.sidebar
+    h.input(.Key { key: .Char(98), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    assert !h.model.sidebar
+    h.input(.Key { key: .Char(98), mods: ui.Mods { ctrl: true } })
+    h.redraw()
+    assert !h.model.sidebar
+    h.input(.Key { key: .Char(98), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    assert h.model.sidebar
+    let edit = hero.scene.id("surface/workspace/body/stage/compose/card/entry/#1/prompt")
+    h.input(.Focus(edit))
+    h.redraw()
+    h.model.track_controls(h.scene)
+    assert h.model.keys.focus == edit && h.model.keys.input
+    h.input(.Key { key: .Char(98), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    assert h.model.sidebar
+    h.input(.Key { key: .Char(109), mods: ui.Mods { cmd: true } })
+    h.redraw()
+    assert h.model.composer.menu == .Models
+    assert h.model.key_action("meta+k", edit, true).is_none()
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert h.model.composer.menu == .Closed
+}
+
+test "Search owns both Control Tab directions during capture and releases the active thread afterwards" {
+    let m = provide { std.sys.Host } { ready_model(.Desktop)? }
+    m.conversation(0)
+    let rows = protocol.shortcuts("{\"keybindings\":[{\"command\":\"thread.recent.next\",\"key\":\"Ctrl+Tab\",\"when\":\"hasThread\"},{\"command\":\"thread.recent.previous\",\"key\":\"Ctrl+Shift+Tab\",\"when\":\"hasThread\"}]}")?
+    m.keys = ShortcutMap.compile("linux", move rows)
+    let query = hero.scene.id("surface/navigate/place/panel/query/edit")
+    m.navigation.menu = .Search
+    assert m.key_action("ctrl+tab", query, true).is_none()
+    assert m.key_action("ctrl+shift+tab", query, true).is_none()
+    m.navigation.menu = .Closed
+    assert m.key_action("ctrl+tab", query, true) is .Some(.Thread(0))
+    m.keys.capturing = true
+    assert m.key_action("ctrl+tab", query, true).is_none()
+}

@@ -54,6 +54,7 @@ def find_commands():
 
 
 def domains():
+    subprocess.run(["node", str(ROOT / "scripts/defaults.mjs")], cwd=REPO, check=True)
     return json.loads(subprocess.check_output(
         ["node", str(ROOT / "scripts/reference.mjs")], cwd=REPO, text=True))
 

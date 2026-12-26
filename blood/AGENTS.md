@@ -1,1 +1,2 @@
 - Check Blood Desktop against Electron's resizable native layout, Blood Web at ≥768 CSS px against the desktop React PWA, and Blood Web at <768 CSS px against the mobile React PWA, including live transitions across the breakpoint.
+- Generate shared client defaults from their renderer sources with `node blood/scripts/defaults.mjs --write` and verify them in the parity check.
