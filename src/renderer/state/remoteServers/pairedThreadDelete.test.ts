@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
-import type { RemoteDesktopClient } from "@/shared/remote/client";
+import { RemoteClientError, type RemoteDesktopClient } from "@/shared/remote/client";
 import { __resetRemoteServersStoreForTest, useRemoteServersStore } from "../remoteServersStore";
 import { useAppStore } from "../appStore";
 import { deleteThread } from "@/renderer/actions/threadActions";
@@ -377,6 +377,31 @@ describe("paired thread delete", () => {
     await settle(0);
 
     expect(useAppStore.getState().threads.some((row) => row.id === viewId)).toBe(true);
+  });
+
+  it("deletes only the thread on its paired host when the agent stop is unconfirmed", async () => {
+    const worktreePath = "/r/app-wt/feature";
+    const host = makePairedHost([{ ...threadRow("t"), worktreePath, done: true }]);
+    installServer(host.client);
+    await useRemoteServersStore.getState().refreshServer("d1");
+    await settle();
+    const send = vi
+      .spyOn(host.client, "sendThreadCommand")
+      .mockRejectedValueOnce(
+        new RemoteClientError("Stop unconfirmed", 409, "thread_stop_unconfirmed"),
+      );
+    const viewId = remoteThreadId("d1", "t");
+    deleteThread(viewId, worktreePath, remoteProjectId("d1", "p1"));
+    await settle();
+    expect(send.mock.calls.map(([command]) => command.kind)).toEqual([
+      "delete-worktree-group",
+      "delete",
+    ]);
+    expect(send.mock.calls[1]?.[0]).toMatchObject({ threadId: "t" });
+    await useRemoteServersStore.getState().refreshServer("d1");
+    await settle();
+    expect(useAppStore.getState().threads.some((row) => row.id === viewId)).toBe(false);
+    expect(toastDanger).not.toHaveBeenCalled();
   });
 
   it("never shows a worktree thread again once its confirmed group delete is followed by a page commit", async () => {

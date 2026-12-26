@@ -89,16 +89,23 @@ impl AppControlsMcpServer {
             }
             _ => None,
         };
-        self.with_thread_commands(|commands| match owned {
-            Some(path) => commands.delete_worktree_group(
-                arg(&thread, "projectId"),
-                path,
-                &[id.to_owned()],
-                &confirmed,
-            ),
-            None => commands.delete(id),
+        let removed = self.with_thread_commands(|commands| {
+            if let Some(path) = owned {
+                match commands.delete_worktree_group(
+                    arg(&thread, "projectId"),
+                    path,
+                    &[id.to_owned()],
+                    &confirmed,
+                ) {
+                    Ok(()) => return Ok(true),
+                    Err(error) if error.code == "thread_stop_unconfirmed" => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            commands.delete(id)?;
+            Ok(false)
         })?;
-        Ok(json!({ "threadId": id, "deleted": true, "removedOwnedWorktree": owned.is_some() }))
+        Ok(json!({ "threadId": id, "deleted": true, "removedOwnedWorktree": removed }))
     }
 
     fn delete_worktree_group(

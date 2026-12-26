@@ -387,7 +387,11 @@ fn an_agent_that_does_not_stop_keeps_the_worktree() {
     let result = host.run_with(running, |c| {
         c.delete_worktree_group("p", &path, &owned(&["a"]), &ConfirmedWork::default())
     });
-    assert_eq!(result.unwrap_err().code, "worktree_remove_failed");
+    let error = result.unwrap_err();
+    assert_eq!(
+        (error.status, error.code.as_str()),
+        (409, "thread_stop_unconfirmed")
+    );
     assert_eq!(host.called(), ["closeThreadConfirmed"]);
     assert_eq!(host.row("a")["id"], "a");
 }
@@ -457,6 +461,55 @@ fn bulk_delete_removes_only_worktrees_it_fully_covers() {
     assert_eq!(removed, [json!(host.path("tree"))]);
     assert!(host.row("a").is_null() && host.row("b").is_null());
     assert_eq!(host.row("c")["id"], "c");
+}
+
+#[test]
+fn bulk_delete_keeps_the_checkout_but_removes_threads_when_stop_is_unconfirmed() {
+    let host = Host::new();
+    host.in_tree("a", "tree", "feature");
+    host.in_tree("b", "tree", "feature");
+    host.tree("tree", "feature", false);
+    let (_, events) = host.events.subscribe();
+    let request = RemoveThreads {
+        thread_ids: &owned(&["a", "b"]),
+        archive: false,
+        worktrees: true,
+        confirmed_work: ConfirmedWork::default(),
+    };
+    let running = |method: &str, _: &Value| {
+        (method == "closeThreadConfirmed").then(|| Ok(json!({ "confirmed": false })))
+    };
+    host.run_with(running, |c| c.remove_threads(&request))
+        .unwrap();
+    assert!(host.row("a").is_null() && host.row("b").is_null());
+    assert_eq!(
+        changes(&events),
+        [(json!(["a", "b"]), false), (json!(["a", "b"]), true)]
+    );
+    assert_eq!(
+        host.called(),
+        ["closeThreadConfirmed", "closeThread", "closeThread"]
+    );
+    assert!(host.scripts.borrow().is_empty());
+}
+
+#[test]
+fn bulk_delete_does_not_ignore_a_missing_stop_confirmation() {
+    let host = Host::new();
+    host.in_tree("a", "tree", "feature");
+    let request = RemoveThreads {
+        thread_ids: &owned(&["a"]),
+        archive: false,
+        worktrees: true,
+        confirmed_work: ConfirmedWork::default(),
+    };
+    let malformed =
+        |method: &str, _: &Value| (method == "closeThreadConfirmed").then(|| Ok(json!({})));
+    let error = host
+        .run_with(malformed, |c| c.remove_threads(&request))
+        .unwrap_err();
+    assert_eq!(error.code, "worktree_remove_failed");
+    assert_eq!(host.row("a")["id"], "a");
 }
 
 #[test]
