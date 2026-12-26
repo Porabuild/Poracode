@@ -17,6 +17,7 @@ type AppState = ReturnType<typeof useAppStore.getState>;
 /** What the main view is focused on, as far as the right panel is concerned. */
 interface PanelFocus {
   key: string;
+  isDraft: boolean;
   /** Null for drafts and pages: thread-bound tabs have nothing to show there. */
   threadId: string | null;
   projectId: string | undefined;
@@ -28,12 +29,17 @@ function selectPanelFocus(state: AppState): PanelFocus {
   const { view } = state;
   const projectId = selectCurrentProjectIdForView(state);
   if (view.kind !== "thread") {
-    return { key: `${view.kind}:${projectId ?? ""}`, threadId: null, projectId, followable: false };
+    const isDraft = view.kind === "draft";
+    const key = isDraft
+      ? `draft:${state.draftVisit}:${projectId}`
+      : `${view.kind}:${projectId ?? ""}`;
+    return { key, isDraft, threadId: null, projectId, followable: false };
   }
   const paneId = resolveActivePaneId(view.panes, state.focusedPaneId);
   const isDraft = isDraftPaneId(paneId);
   return {
     key: paneId,
+    isDraft,
     threadId: isDraft ? null : paneId,
     projectId,
     followable: !isDraft && !isHomeProjectId(projectId),
@@ -71,17 +77,26 @@ function resolveForeignPanelContent(
   sideChatThreadId: string | undefined,
   terminalPosition: "right" | "bottom",
 ): ForeignPanelContent {
-  if (!panel.rightPanelFollowsThread) return NOTHING_FOREIGN;
-
+  // With the terminal at the bottom, the side panel shows Git for its tab value.
+  const isBottom = terminalPosition === "bottom";
+  const tab = isBottom && panel.rightPanelTab === "terminal" ? "git" : panel.rightPanelTab;
+  const docks = panel.bottomPanelDocks;
+  const docked = isBottom && (docks.left === tab || docks.right === tab);
+  // A background tab can keep the panel open after the selected Git review closes.
+  const emptyDraftGit =
+    focus.isDraft && tab === "git" && (!panel.gitReviewContext || !panel.gitReviewAsPanel);
+  if (!panel.rightPanelFollowsThread) {
+    return emptyDraftGit && !docked ? { ...NOTHING_FOREIGN, hidden: true } : NOTHING_FOREIGN;
+  }
   const revealed = panel.rightPanelRevealed;
   const isForeignScope = (
-    tab: ScopedPanelTab,
+    scopedTab: ScopedPanelTab,
     projectId: string | null,
     worktreePath: string | null | undefined,
   ) =>
     !focus.followable &&
-    !(revealed?.focusKey === focus.key && revealed.tabs.includes(tab)) &&
-    (projectId !== focus.projectId || !!worktreePath);
+    !(revealed?.focusKey === focus.key && revealed.tabs.includes(scopedTab)) &&
+    ((scopedTab === "git" && focus.isDraft) || projectId !== focus.projectId || !!worktreePath);
   const files =
     panel.filesPanelContext !== null &&
     isForeignScope(
@@ -98,16 +113,12 @@ function resolveForeignPanelContent(
     terminal.source === "project" &&
     isForeignScope("terminal", terminal.activeProjectId, terminal.activeWorktreePath);
 
-  // With the terminal at the bottom, the side panel shows Git for its tab value.
-  const isBottom = terminalPosition === "bottom";
-  const tab = isBottom && panel.rightPanelTab === "terminal" ? "git" : panel.rightPanelTab;
-  const docks = panel.bottomPanelDocks;
-  if (isBottom && (docks.left === tab || docks.right === tab)) {
+  if (docked) {
     return { files, git, terminal: terminalForeign, hidden: false };
   }
   let hidden = false;
   if (tab === "files") hidden = files;
-  else if (tab === "git") hidden = git;
+  else if (tab === "git") hidden = git || emptyDraftGit;
   else if (tab === "terminal") hidden = terminalForeign;
   else if (tab === "docks") hidden = panel.threadDocksPanelOpen && focus.threadId === null;
   else if (focus.threadId === null || !panel.threadDocksPanelOpen) {

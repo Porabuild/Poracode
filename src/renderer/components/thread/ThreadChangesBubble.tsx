@@ -122,11 +122,26 @@ export function ThreadChangesBubble(props: {
     : "";
 
   // The label replaces the visible text for screen readers, so it carries the status too.
-  const prStatusText = hasVisiblePr
-    ? `#${prNumber} ${t(PR_STATUS_LABEL[describePrStatus(prState, checksStatus, { reviewDecision, mergeable, mergeStateStatus }, isInMergeQueue)])}`
-    : linkedBadge
-      ? `#${linkedBadge.primaryLink.number}`
-      : "";
+  const linkedState = linkedBadge?.primaryState === "queued" ? "open" : linkedBadge?.primaryState;
+  let prStatusText = "";
+  if (hasVisiblePr) {
+    const phrase = describePrStatus(
+      prState,
+      checksStatus,
+      { reviewDecision, mergeable, mergeStateStatus },
+      isInMergeQueue,
+    );
+    prStatusText = `#${prNumber} ${t(PR_STATUS_LABEL[phrase])}`;
+  } else if (linkedBadge) {
+    const link = linkedBadge.primaryLink;
+    const phrase = describePrStatus(
+      linkedState,
+      link.checksStatus,
+      link,
+      linkedBadge.isInMergeQueue,
+    );
+    prStatusText = `#${link.number} ${t(PR_STATUS_LABEL[phrase])}`;
+  }
   const diffText = hasChanges ? `+${insertions} -${deletions}` : "";
   const describe = (action: string) => [action, prStatusText, diffText].filter(Boolean).join(", ");
 
@@ -147,17 +162,10 @@ export function ThreadChangesBubble(props: {
   ) : linkedBadge ? (
     <>
       <PrStateIcon
-        state={
-          linkedBadge.primaryState === "merged"
-            ? "merged"
-            : linkedBadge.primaryState === "closed"
-              ? "closed"
-              : linkedBadge.primaryState === "draft"
-                ? "draft"
-                : "open"
-        }
+        state={linkedState}
         isDraft={linkedBadge.primaryState === "draft"}
         isInMergeQueue={linkedBadge.isInMergeQueue}
+        tone={linkedBadge.tone === "queued" ? "warning" : linkedBadge.tone}
         size={14}
       />
       <span>#{linkedBadge.primaryLink.number}</span>
