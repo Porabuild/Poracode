@@ -35,7 +35,7 @@ priv fn setting(s:Model,mut v:ui.View<Msg>,index:u64,width:f32) {
     }) { mut v =>
         hero.text(mut v,"label",label,t,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill,line_height:20.0})
         match field.kind {
-            .Flag=>hero.switch(mut v,"toggle",label,field.checked,t,hero.Choice { compact:true,disabled },
+            .Flag=>app_switch(s, mut v,"toggle",label,field.checked,t,hero.Choice { compact:true,disabled },
                 .Options(.Commit { index,revision,target:0 }))
             .Options=>{
                 action(mut v,"value",label,s.catalog.text(field.value),t,ActionStyle {

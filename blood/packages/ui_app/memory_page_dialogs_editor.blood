@@ -44,7 +44,7 @@ priv fn mp_editor_modal(s: Model, mut v: ui.View<Msg>) {
             hero.hero_icon(mut v, "icon", .Pin, 14.0, t.muted, "")
             hero.text(mut v, "label", pin_title, t,
                 hero.Text { size: 14.0, width: .Fill, line_height: 20.0 })
-            hero.switch(mut v, "toggle", pin_title, editor.pinned, t,
+            app_switch(s, mut v, "toggle", pin_title, editor.pinned, t,
                 hero.Choice { compact: true, disabled: saving },
                 .MemoryPage(.EditorTogglePin { value: !editor.pinned }))
         }

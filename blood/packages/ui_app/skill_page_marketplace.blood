@@ -58,7 +58,7 @@ priv fn sk_market_dialog(s:Model, mut v:ui.View<Msg>) {
             let visible = p.market_visible()
             let shown = std.num.min(200u64, visible.len())
             v.row("official-row", ui.Box { gap:8.0, align:.Center, pad:ui.Insets.xy(4.0,0.0), w:.Fill }) { mut v =>
-                hero.switch(mut v,"official",s.catalog.text("Official sources only"),p.market_official,t,hero.Choice {}, .SkillPage(.MarketOfficial { value:!p.market_official }))
+                app_switch(s, mut v,"official",s.catalog.text("Official sources only"),p.market_official,t,hero.Choice {}, .SkillPage(.MarketOfficial { value:!p.market_official }))
                 v.spacer("air", .Fill, .Hug)
                 hero.text(mut v,"showing",if shown == 1 {"Showing 1 skill"} else {"Showing $shown skills"},t,hero.Text { size:12.0, muted:true })
             }

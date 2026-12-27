@@ -1,0 +1,59 @@
+namespace ui_app
+
+test "switch tracks follow the surface and keep the accent foreground for checked and custom values" {
+    let model = new(.Desktop, true)
+    let dark = switch_theme(model, palette(true))
+    let light = switch_theme(model, palette(false))
+    assert dark.accent.packed() == 0x8892EFFFu32
+    assert dark.role(.Accent).foreground.packed() == 0x0A0A12FFu32
+    assert light.accent.packed() == 0x5F6CD9FFu32
+    assert light.role(.Accent).foreground.packed() == 0xFCFCFCFFu32
+    assert dark.muted.packed() == 0xFFFFFFFFu32 && light.muted.packed() == 0xFFFFFFFFu32
+    let track = packed_channels(dark.default)
+    assert track.r >= 73 && track.r <= 75 && track.b >= 78 && track.b <= 81
+    assert light.default.packed() == 0x727275FFu32
+    assert light.hover(.Default).packed() != light.default.packed()
+    model.appearance.preset = "custom"
+    let override = hero.theme.Theme {
+        surface: hero.core.rgba32(0x243546FF)
+        accent: hero.core.rgba32(0x56DDCCFF)
+        accent_foreground: hero.core.rgba32(0x0B181AFF)
+        ..palette(true)
+    }
+    let themed = switch_theme(model, override)
+    assert themed.default == hero.core.mix_oklab(override.surface, override.foreground, 0.30)
+    assert themed.accent == override.accent && themed.accent_foreground == override.accent_foreground
+    assert themed.success == override.success && themed.success_foreground == override.success_foreground
+}
+
+test "all wide settings pages use the same inset footer and preserve the return and collapse hit areas" {
+    for surface in [Surface.Browser, Surface.Desktop] {
+        let model = provide { std.sys.Host } { ready_model(surface)? }
+        let h = hero.scene.Harness.open<Model,Msg>(move model,1280.0,800.0,true)
+        for page in ["appearance","threads","git"] {
+            h.model.open_options(page, false)
+            h.redraw()
+            let .Some(edge) = h.find("surface/settings/sidebar/footer-inset/edge") else {assert false;return}
+            let .Some(back) = h.find("surface/settings/sidebar/back/action") else {assert false;return}
+            let .Some(collapse) = h.find("surface/settings/sidebar/expand/action") else {assert false;return}
+            assert edge.x == 8.0 && edge.w == 333.0 && edge.h == 1.0 && edge.y == 715.0
+            assert back.x == edge.x && back.w == edge.w && back.h == 32.0 && back.y == 724.0
+            assert collapse.h == 32.0 && collapse.y == 760.0 && collapse.w == back.w
+        }
+        assert h.click("surface/settings/sidebar/back/action")
+        h.redraw()
+        assert h.model.page != .Settings
+    }
+}
+
+test "shared hairlines use the configured CSS contrast on their actual surface" {
+    let model = new(.Desktop, true)
+    for (contrast, standard, soft) in [(80u64,0.05f64,0.01f64), (100u64,0.09f64,0.03f64), (140u64,0.17f64,0.07f64)] {
+        model.appearance.contrast = contrast
+        for dark in [true, false] {
+            let t = palette(dark)
+            assert surface_edge(model, t.background, t.foreground, false) == control_tint(t.background, t.foreground, standard)
+            assert surface_edge(model, t.surface, t.foreground, true) == control_tint(t.surface, t.foreground, soft)
+        }
+    }
+}

@@ -165,7 +165,7 @@ pub fn interface_section(s:Model,mut v:ui.View<Msg>,width:f32) {
                     row_title(s,mut v,"title",s.catalog.text("Colorful project badges"),phone)
                     row_desc(s,mut v,"description",s.catalog.text("Tint default project badges instead of using neutral tiles."),phone)
                 }
-                hero.switch(mut v,"toggle",s.catalog.text("Colorful project badges"),s.appearance.colorful_badges,t,hero.Choice {compact:true,disabled:busy},
+                app_switch(s, mut v,"toggle",s.catalog.text("Colorful project badges"),s.appearance.colorful_badges,t,hero.Choice {compact:true,disabled:busy},
                     .Appearance(.Badges {value:!s.appearance.colorful_badges}))
             }
             v.row("translucent",ui.Box {pad:row_padding(s,phone),gap:16.0,align:.Center}) { mut v =>
@@ -176,7 +176,7 @@ pub fn interface_section(s:Model,mut v:ui.View<Msg>,width:f32) {
                     row_title(s,mut v,"title",s.catalog.text("Translucent sidebar"),phone)
                     row_desc(s,mut v,"description",desc,phone)
                 }
-                hero.switch(mut v,"toggle",s.catalog.text("Translucent sidebar"),s.appearance.translucent,t,hero.Choice {compact:true,disabled:busy},
+                app_switch(s, mut v,"toggle",s.catalog.text("Translucent sidebar"),s.appearance.translucent,t,hero.Choice {compact:true,disabled:busy},
                     .Appearance(.Translucent {value:!s.appearance.translucent}))
             }
             if !remote && s.native_material {

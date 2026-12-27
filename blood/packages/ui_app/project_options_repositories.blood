@@ -103,7 +103,7 @@ priv fn po_repositories(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, comp
                     v.row("hidden-row", ui.Box { gap: 16.0, align: .Center }) { mut v =>
                         hero.text(mut v, "label", s.catalog.text("Hide from Git"), t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MEDIUM, width: .Fill })
                         let swatch_label = "Hide ${repo.name}"
-                        hero.switch(mut v, "hidden", swatch_label, repo.hidden, t, hero.Choice { compact: true },
+                        app_switch(s, mut v, "hidden", swatch_label, repo.hidden, t, hero.Choice { compact: true },
                             .ProjectOptions(.ToggleRepoHidden { index: i, value: !repo.hidden }))
                     }
                     if repo.source == "added" {

@@ -207,7 +207,7 @@ priv fn server_page_configured_controls(s: Model, mut v: ui.View<Msg>, scope: st
             server_page_ghost_icon(mut v, "signout", signout, .LogOut, t, t.foreground, oauth_busy, .ServerPage(.OAuthSignOut { scope: scope.clone(), server_id: server.id.clone() }))
         }
         server_page_ghost_icon(mut v, "probe", probe_label, .RefreshCw, t, t.foreground, !enabled || status == "checking", .ServerPage(.Probe { scope: scope.clone(), server_id: server.id.clone() }))
-        hero.switch(mut v, "toggle", if enabled { s.catalog.text("Disable {serverName}").to_owned().replace("{serverName}", name.clone()) } else { s.catalog.text("Enable {serverName}").to_owned().replace("{serverName}", name.clone()) },
+        app_switch(s, mut v, "toggle", if enabled { s.catalog.text("Disable {serverName}").to_owned().replace("{serverName}", name.clone()) } else { s.catalog.text("Enable {serverName}").to_owned().replace("{serverName}", name.clone()) },
             enabled, t, hero.Choice { compact: true, disabled: busy },
             .ServerPage(.Toggle { scope: scope.clone(), server_id: server.id.clone(), enabled: !enabled }))
         let edit_label = s.catalog.text("Edit {serverName}").to_owned().replace("{serverName}", name.clone())

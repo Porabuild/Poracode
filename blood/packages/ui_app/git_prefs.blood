@@ -148,13 +148,13 @@ pub fn git_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
         v.col("sections", ui.Box { gap: 24.0 }) { mut v =>
             v.col("device", ui.Box { gap: if compact_layout { 10.0 } else { 12.0 } }) { mut v =>
                 scoped_section_head(s, mut v, "head", .Device)
-                v.col("group", ui.Box { gap: 0.0, style: v.style(scoped_surface(t)) }) { mut v =>
+                v.col("group", ui.Box { gap: 0.0, style: v.style(scoped_surface(s,t)) }) { mut v =>
                     if !compact_layout {
                         scoped_setting_row(s, mut v, "review-mode", s.catalog.text("Git review mode"),
                             s.catalog.text("Open git review as a right-side panel or a full page."), compact_layout, stacked) { mut v =>
                             scoped_choice(s, mut v, "control", s.catalog.text("Git review mode"), review_value, device_disabled,compact_layout,180.0,.GitPrefs(.PickReviewMode))
                         }
-                        v.rect("review-divider", ui.Box { h: .Fixed(1.0), w: .Fill, style: v.style(scoped_hairline(t, false)) })
+                        v.rect("review-divider", ui.Box { h: .Fixed(1.0), w: .Fill, style: v.style(scoped_hairline(s,t, false)) })
                     }
                     scoped_setting_row(s, mut v, "create-pr", s.catalog.text("Default Create PR action"),
                         s.catalog.text("Open the PR dialog or auto-generate and create in one click."), compact_layout, stacked) { mut v =>
@@ -163,7 +163,7 @@ pub fn git_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                 }
             }
             v.col("host", ui.Box { gap: 0.0 }) { mut v =>
-                v.rect("divider", ui.Box { h: .Fixed(1.0), w: .Fill, style: v.style(scoped_hairline(t, true)) })
+                v.rect("divider", ui.Box { h: .Fixed(1.0), w: .Fill, style: v.style(scoped_hairline(s,t, true)) })
                 v.spacer("divider-gap", .Hug, .Fixed(20.0))
                 v.col("body", ui.Box { gap: if compact_layout { 10.0 } else { 12.0 } }) { mut v =>
                     scoped_section_head(s, mut v, "head", .Host, badge)
@@ -174,7 +174,7 @@ pub fn git_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                             muted: true, width: .Fill
                         })
                     } else if project.show_automation || project.show_merge {
-                        v.col("group", ui.Box { gap: 0.0, style: v.style(scoped_surface(t)) }) { mut v =>
+                        v.col("group", ui.Box { gap: 0.0, style: v.style(scoped_surface(s,t)) }) { mut v =>
                             if project.show_automation {
                                 scoped_setting_row(s, mut v, "automation", s.catalog.text("Default PR automation"),
                                     s.catalog.text("Default automation for new pull requests."), compact_layout, stacked) { mut v =>
@@ -182,7 +182,7 @@ pub fn git_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
                                 }
                             }
                             if project.show_automation && project.show_merge {
-                                v.rect("automation-divider", ui.Box { h: .Fixed(1.0), w: .Fill, style: v.style(scoped_hairline(t, false)) })
+                                v.rect("automation-divider", ui.Box { h: .Fixed(1.0), w: .Fill, style: v.style(scoped_hairline(s,t, false)) })
                             }
                             if project.show_merge {
                                 scoped_setting_row(s, mut v, "merge-method", s.catalog.text("Merge method"),

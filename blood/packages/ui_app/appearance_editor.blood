@@ -200,7 +200,7 @@ priv fn editor_body(s:Model,mut v:ui.View<Msg>,editor:state.ThemeEditor,width:f3
                 field_index+=1
             }
         }
-        hero.switch(mut v,"sidebar-fill",s.catalog.text("Use sidebar background for the docked sidebar"),palette.fill??false,t,hero.Choice {disabled:busy},
+        app_switch(s, mut v,"sidebar-fill",s.catalog.text("Use sidebar background for the docked sidebar"),palette.fill??false,t,hero.Choice {disabled:busy},
             .Appearance(.EditorFill {value:!(palette.fill??false)}))
         color_panel(s,mut v,editor,width,busy)
         v.col("contrast",ui.Box {gap:8.0,pad:ui.Insets.all(10.0),style:v.style(ui.Style {

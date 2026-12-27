@@ -18,7 +18,7 @@ priv fn tp_device_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool
     v.col("device-section", ui.Box { gap: header_gap }) { mut v =>
         scoped_section_head(s, mut v, "device-header", .Device)
         v.col("body", ui.Box { gap: body_gap }) { mut v =>
-            v.col("group",ui.Box {gap:1.0,style:v.style(scoped_surface(t))}) { mut v =>
+            v.col("group",ui.Box {gap:1.0,style:v.style(scoped_surface(s,t))}) { mut v =>
                 scoped_setting_row(s, mut v, "follow-up", s.catalog.text("Follow-up behavior"),
                     follow_description, phone,phone || width<430.0) { mut v =>
                     scoped_choice(s,mut v,"select",follow_select_name,follow_label,busy,phone,select_w,.ThreadPrefs(.OpenChoice {field:"follow-up"}))
@@ -26,7 +26,7 @@ priv fn tp_device_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool
                 let open_prs = state.thread_prefs_open_chat_prs(s.prefs.local)
                 scoped_setting_row(s, mut v, "open-chat-prs", s.catalog.text("Open GitHub pull requests in Poracode"),
                     s.catalog.text("Open PR links in Poracode when the repo is in your workspace."), phone, false) { mut v =>
-                    hero.switch(mut v, "toggle", s.catalog.text("Open GitHub pull requests in Poracode"),
+                    app_switch(s, mut v, "toggle", s.catalog.text("Open GitHub pull requests in Poracode"),
                         open_prs, t, hero.Choice { compact: true, disabled: busy },
                         .ThreadPrefs(.SetOpenChatPrs { value: !open_prs }))
                 }
@@ -37,7 +37,7 @@ priv fn tp_device_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool
                 let confirm = state.thread_prefs_confirm_delete(s.prefs.local)
                 scoped_setting_row(s, mut v, "confirm-delete", s.catalog.text("Confirm before deleting threads"),
                     s.catalog.text("Show a confirmation before permanently deleting a thread."), phone, false) { mut v =>
-                    hero.switch(mut v, "toggle", s.catalog.text("Confirm before deleting threads"),
+                    app_switch(s, mut v, "toggle", s.catalog.text("Confirm before deleting threads"),
                         confirm, t, hero.Choice { compact: true, disabled: busy },
                         .ThreadPrefs(.SetConfirmDelete { value: !confirm }))
                 }
@@ -67,11 +67,11 @@ priv fn tp_host_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) 
                     view.stale_minutes.is_some() ||
                     view.archive_days.is_some()
                 if has_rows {
-                    v.col("group",ui.Box {gap:1.0,style:v.style(scoped_surface(t))}) { mut v =>
+                    v.col("group",ui.Box {gap:1.0,style:v.style(scoped_surface(s,t))}) { mut v =>
                         if view.show_all_permission_modes is .Some(on) {
                             scoped_setting_row(s, mut v, "show-all-permission-modes", s.catalog.text("Show all permission modes"),
                                 s.catalog.text("Show every provider permission mode, not just Auto and Trusted."), phone, false) { mut v =>
-                                hero.switch(mut v, "toggle", s.catalog.text("Show all permission modes"),
+                                app_switch(s, mut v, "toggle", s.catalog.text("Show all permission modes"),
                                     on, t, hero.Choice { compact: true, disabled },
                                     .ThreadPrefs(.HostBool { field: "showAllPermissionModes", value: !on }))
                             }
@@ -79,7 +79,7 @@ priv fn tp_host_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) 
                         if view.mark_done_on_pr_merge is .Some(on) {
                             scoped_setting_row(s, mut v, "mark-done-on-merge", s.catalog.text("Mark done when the pull request merges"),
                                 s.catalog.text("Automatically mark worktree threads done when their PR merges."), phone, false) { mut v =>
-                                hero.switch(mut v, "toggle", s.catalog.text("Mark done when the pull request merges"),
+                                app_switch(s, mut v, "toggle", s.catalog.text("Mark done when the pull request merges"),
                                     on, t, hero.Choice { compact: true, disabled },
                                     .ThreadPrefs(.HostBool { field: "autoMarkDoneOnPrMerge", value: !on }))
                             }
@@ -106,7 +106,7 @@ priv fn tp_host_section(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) 
                             hero.text(mut v, "heading", std.text.upper(s.catalog.text("Concurrency limits").to_owned()), t,
                                 hero.Text { size: 11.0, face: ui.FACE_SEMIBOLD, muted: true, width: .Fill, line_height: 16.5 })
                         }
-                        v.col("group",ui.Box {gap:1.0,style:v.style(scoped_surface(t))}) { mut v =>
+                        v.col("group",ui.Box {gap:1.0,style:v.style(scoped_surface(s,t))}) { mut v =>
                             tp_number_control(s,mut v,ThreadNumber {
                                 key:"max-active-agent-sessions",title:"Max active agent sessions"
                                 description:"Concurrent agent sessions on this host (0 = unlimited)."
@@ -157,7 +157,7 @@ pub fn thread_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
         }
         tp_device_section(s, mut v, width, phone)
         v.spacer("scope-gap",.Hug,.Fixed(24.0))
-        v.rect("divider",ui.Box {h:.Fixed(1.0),w:.Fill,style:v.style(scoped_hairline(t,true))})
+        v.rect("divider",ui.Box {h:.Fixed(1.0),w:.Fill,style:v.style(scoped_hairline(s,t,true))})
         v.spacer("scope-inset",.Hug,.Fixed(20.0))
         tp_host_section(s, mut v, width, phone)
     }

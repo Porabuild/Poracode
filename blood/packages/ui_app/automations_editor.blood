@@ -54,7 +54,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
         }
         automation_row(mut v, s, "enabled", s.catalog.text("Active"), s.catalog.text("Run automatically at the times below."), t) { mut v =>
             let checked = draft.enabled
-            hero.switch(mut v, "toggle", s.catalog.text("Active"), checked, t, hero.Choice { compact: true }, .Automations(.Enabled { value: !checked }))
+            app_switch(s, mut v, "toggle", s.catalog.text("Active"), checked, t, hero.Choice { compact: true }, .Automations(.Enabled { value: !checked }))
         }
         automation_row(mut v, s, "project", s.catalog.text("Project"),
             if shell { "" } else { s.catalog.text("Where the run's conversation is created.").to_owned() }, t) { mut v =>
@@ -84,7 +84,7 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
                 if fast {
                     automation_row(mut v, s, "fast", s.catalog.text("Fast"), "", t) { mut v =>
                         let checked = draft.fast
-                        hero.switch(mut v, "toggle", "Fast", checked, t, hero.Choice { compact: true }, .Automations(.Fast { value: !checked }))
+                        app_switch(s, mut v, "toggle", "Fast", checked, t, hero.Choice { compact: true }, .Automations(.Fast { value: !checked }))
                     }
                 }
             }
@@ -239,14 +239,14 @@ fn automation_editor(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
             automation_row(mut v, s, "stop-on-error", s.catalog.text("Stop on error"),
                 s.catalog.text("Disable the automation after retries are exhausted.").to_owned(), t) { mut v =>
                 let checked = draft.stop_on_error
-                hero.switch(mut v, "toggle", s.catalog.text("Stop on error"), checked, t, hero.Choice { compact: true },
+                app_switch(s, mut v, "toggle", s.catalog.text("Stop on error"), checked, t, hero.Choice { compact: true },
                     .Automations(.StopOnError { value: !checked }))
             }
             if heartbeat {
                 automation_row(mut v, s, "ai-stop", s.catalog.text("AI stop condition"),
                     s.catalog.text("Evaluate the result after every iteration.").to_owned(), t) { mut v =>
                     let checked = draft.completion_kind == "ai-evaluated"
-                    hero.switch(mut v, "toggle", s.catalog.text("AI stop condition"), checked, t, hero.Choice { compact: true },
+                    app_switch(s, mut v, "toggle", s.catalog.text("AI stop condition"), checked, t, hero.Choice { compact: true },
                         .Automations(.CompletionKind { value: if checked { "none" } else { "ai-evaluated" } }))
                 }
                 if draft.completion_kind == "ai-evaluated" {

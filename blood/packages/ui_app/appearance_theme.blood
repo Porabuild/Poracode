@@ -16,6 +16,14 @@ pub fn control_tint(base:hero.core.RgbaColor,ink:hero.core.RgbaColor,amount:f64)
     rgb_color(protocol.mix_rgb(packed_channels(ink),packed_channels(base),amount))
 }
 
+/// CSS hairlines blend in sRGB. Resolve the color on the known parent
+/// before painting to a linear Metal or WebGPU target. Follow the same
+/// density-independent contrast curve as applyAppearancePrefs.
+priv fn surface_edge(s: Model, parent: hero.core.RgbaColor, ink: hero.core.RgbaColor, soft: bool) -> hero.core.RgbaColor {
+    let (low, normal, _) = protocol.contrast_percentages(s.appearance.contrast)
+    control_tint(parent, ink, (if soft { low } else { normal }) / 100.0)
+}
+
 priv fn rgb_alpha(c:protocol.Rgb,a:u8) -> hero.core.RgbaColor {
     hero.core.rgba32((c.r.to_u32()<<24)|(c.g.to_u32()<<16)|(c.b.to_u32()<<8)|a.to_u32())
 }

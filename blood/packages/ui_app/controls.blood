@@ -8,8 +8,11 @@ pub fn palette(dark: bool) -> hero.theme.Theme {
     t.backdrop = hero.core.rgba32(0x00000080)
     t.surface = hero.core.rgba32(if dark { 0x1B1B21FF } else { 0xE7E7E9FF })
     t.foreground = hero.core.rgba32(if dark { 0xFAFAFAFF } else { 0x18181BFF })
-    t.muted = hero.core.oklch(if dark { 0.70 } else { 0.48 }, 0.01, 255.0)
-    t.accent = hero.core.rgba32(if dark { 0x8B7BFFFF } else { 0x6759E9FF })
+    t.muted = if dark { hero.core.oklch(0.70, 0.01, 255.0) } else { hero.core.oklch(0.52, 0.01, 286.0) }
+    t.accent = hero.core.rgba32(if dark { 0x8892EFFF } else { 0x5F6CD9FF })
+    t.accent_foreground = hero.core.rgba32(if dark { 0x0A0A12FF } else { 0xFCFCFCFF })
+    t.focus = t.accent
+    t.link = t.accent
     t.default = hero.core.rgba32(if dark { 0x25252CFF } else { 0xEEEEF0FF })
     t.border = hero.core.rgba32(if dark { 0x3D3D41FF } else { 0xD3D3D7FF })
     t.success = hero.core.rgba32(if dark { 0x00E878FF } else { 0x006936FF })
@@ -104,4 +107,26 @@ fn label_control(mut v:ui.View<Msg>,toggle:ui.Id,name:str) {
     v.decl.text_at[i]=v.decl.bytes.len().to_u32()
     v.decl.text_len[i]=name.len().to_u32()
     std.buf.push_str(mut v.decl.bytes.items,name)
+}
+
+/// The default palette's content fill is one layer above the CSS surface.
+/// Derive neutral tracks from the underlying theme, keeping checked roles,
+/// disabled states, animation and semantics in HeroUI.
+priv fn switch_theme(s: Model, t: hero.theme.Theme) -> hero.theme.Theme {
+    let dark = t.is_dark()
+    let surface = if s.appearance.preset == protocol.DEFAULT_THEME_ID {
+        hero.core.rgba32(if dark { 0x0E0E14FF } else { 0xFAFAFBFF })
+    } else { t.surface }
+    let track = if dark { hero.core.mix_oklab(surface, t.foreground, 0.30) }
+        else { control_tint(surface, t.foreground, 0.60) }
+    hero.theme.Theme {
+        default: track, border_width: 0.0, muted: hero.core.rgba32(0xFFFFFFFF)
+        default_hover: if dark { .None } else { .Some(control_tint(surface, t.foreground, 0.65)) }
+        ..t
+    }
+}
+
+priv fn app_switch(s: Model, mut v: ui.View<Msg>, key: str, label: str, checked: bool,
+    t: hero.theme.Theme, spec: hero.Choice, move change: Msg) {
+    hero.switch(mut v, key, label, checked, switch_theme(s, t), spec, move change)
 }

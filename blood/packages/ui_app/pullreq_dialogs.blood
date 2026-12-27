@@ -24,7 +24,7 @@ priv fn merge_dialog(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, small: 
                 })
             }
             if ready.can_bypass {
-                hero.switch(mut v, "bypass", s.catalog.text("Bypass branch protection (admin merge)"), p.merge_bypass, t,
+                app_switch(s, mut v, "bypass", s.catalog.text("Bypass branch protection (admin merge)"), p.merge_bypass, t,
                     hero.Choice { size: .Sm }, .PullRequests(.ToggleBypass))
             }
         }

@@ -61,7 +61,7 @@ priv fn mp_toggle_row(s: Model, mut v: ui.View<Msg>, key: str, title: str, descr
     let t = s.theme
     let toggle_msg = Msg.MemoryPage(change.clone())
     mp_row_frame(s, mut v, key, title, description, disabled, false, false) { mut v =>
-        hero.switch(mut v, "toggle", title, checked, t, hero.Choice { compact: true, disabled },
+        app_switch(s, mut v, "toggle", title, checked, t, hero.Choice { compact: true, disabled },
             toggle_msg.clone())
     }
 }

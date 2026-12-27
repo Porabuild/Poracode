@@ -25,15 +25,16 @@ priv fn setting_surface(t:hero.theme.Theme) -> ui.Style {
     ui.Style {bg:.Some(hero.ink(t.surface)),radius:8.0}
 }
 
-priv fn scoped_surface(t: hero.theme.Theme) -> ui.Style {
+priv fn scoped_surface(s: Model, t: hero.theme.Theme) -> ui.Style {
     ui.Style {
-        border: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.03))), border_w: 1.0
+        border: .Some(hero.ink(surface_edge(s, t.surface, t.foreground, true))), border_w: 1.0
         ..setting_surface(t)
     }
 }
 
-priv fn scoped_hairline(t: hero.theme.Theme, strong: bool) -> ui.Style {
-    ui.Style { bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, if strong { 0.09 } else { 0.03 }))) }
+priv fn scoped_hairline(s: Model, t: hero.theme.Theme, strong: bool) -> ui.Style {
+    let parent = if strong { t.background } else { t.surface }
+    ui.Style { bg: .Some(hero.ink(surface_edge(s, parent, t.foreground, !strong))) }
 }
 
 priv fn scoped_badge(s: Model, mut v: ui.View<Msg>, text: str) {

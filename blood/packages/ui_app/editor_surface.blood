@@ -125,6 +125,7 @@ priv fn editor_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,s
             }
         } else {v.spacer("empty",.Fill,.Fill)}
         if !small {
+            sidebar_footer_edge(s, mut v, t, 4.0)
             action(mut v,"return",s.catalog.text("Return to app"),s.catalog.text("Return to app"),t,
                 ActionStyle {icon:.Some(.ArrowLeft),height:32.0,muted:true,size:13.0},
                 .Files(.Editor(.Back {small:false})))

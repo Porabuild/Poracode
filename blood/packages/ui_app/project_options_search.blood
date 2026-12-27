@@ -34,7 +34,7 @@ priv fn po_search(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compact_m
                         }
                     }
                     let label = s.catalog.text("Use ignore files")
-                    hero.switch(mut v, "toggle", label, effective, t, hero.Choice { compact: true }, .ProjectOptions(.SetUseIgnore { value: !effective }))
+                    app_switch(s, mut v, "toggle", label, effective, t, hero.Choice { compact: true }, .ProjectOptions(.SetUseIgnore { value: !effective }))
                 }
             }
         }

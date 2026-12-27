@@ -67,7 +67,7 @@ priv fn submenu_back(s:Model,mut v:ui.View<Msg>,title:str,small:bool) {
         ActionStyle {icon:.Some(.ChevronLeft),face:ui.FACE_MEDIUM,..row_style(small)},.Media(.Pane(.Root)))
 }
 
-priv fn add_switch(mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.Theme,row:ActionStyle,on:bool,move event:MediaAction) {
+priv fn add_switch(s:Model,mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.Theme,row:ActionStyle,on:bool,move event:MediaAction) {
     v.stack(key,ui.Box {h:.Fixed(row.height)}) {mut v=>
         // The entire row owns one native switch hit target, including
         // the name and the empty space before its visual indicator.
@@ -75,7 +75,7 @@ priv fn add_switch(mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.Theme,row:A
             v.decorative()
             if row.icon is .Some(icon) {hero.hero_icon(mut v,"icon",icon,row.glyph,t.muted,"")}
             hero.text(mut v,"title",title,t,hero.Text {size:row.size,width:.Fill,face:row.face})
-            hero.switch(mut v,"switch",title,on,t,hero.Choice {
+            app_switch(s, mut v,"switch",title,on,t,hero.Choice {
                 size:.Sm,color:.Success,compact:true,disabled:row.disabled
             },.Media(event))
         }
@@ -114,11 +114,11 @@ priv fn learning_actions(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:boo
     let row=row_style(small)
     submenu_back(s,mut v,"Memory",small)
     let edit=!s.prefs.pending && s.connection.permits("settings-write")
-    add_switch(mut v,"enabled",s.catalog.text("Use memory"),t,ActionStyle {disabled:!edit,..row},m.enabled,.EnableMemory)
-    add_switch(mut v,"training",s.catalog.text("Learn from chats"),t,ActionStyle {disabled:!edit || !m.enabled,..row},m.learning,.Train)
+    add_switch(s,mut v,"enabled",s.catalog.text("Use memory"),t,ActionStyle {disabled:!edit,..row},m.enabled,.EnableMemory)
+    add_switch(s,mut v,"training",s.catalog.text("Learn from chats"),t,ActionStyle {disabled:!edit || !m.enabled,..row},m.learning,.Train)
     if m.managed && !m.thread.is_empty() {
         let enabled=m.status is .Some(summary) && summary.learns
-        add_switch(mut v,"thread",s.catalog.text("Learn from this thread"),t,
+        add_switch(s,mut v,"thread",s.catalog.text("Learn from this thread"),t,
             ActionStyle {disabled:!m.enabled || m.waiting || m.status.is_none(),..row},enabled,.Learn)
     }
     menu_note(mut v,"summary",m.label,t)
@@ -150,7 +150,7 @@ priv fn run_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLayou
                 else {!s.connection.permits("mcp-settings-command")}
             let change=if plugins {MediaAction.Plugin {index:i,generation:m.generation}}
                 else {MediaAction.Server {index:i,revision:m.server_revision}}
-            add_switch(mut v,"toggle",target.name,t,ActionStyle {disabled:fixed || readonly,icon:.Some(if plugins {.Server} else {.Settings2}),..row},target.enabled,move change)
+            add_switch(s,mut v,"toggle",target.name,t,ActionStyle {disabled:fixed || readonly,icon:.Some(if plugins {.Server} else {.Settings2}),..row},target.enabled,move change)
         }
     }
     if !plugins && !m.active && s.servers.failed {

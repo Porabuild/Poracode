@@ -157,6 +157,15 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
     }
 }
 
+/// The inset top edge and eight points above the first navigation row
+/// belong to the shared sidebar footer. Account for the parent row gap.
+priv fn sidebar_footer_edge(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, gap: f32 = 0.0) {
+    let ink = surface_edge(s, sidebar_color(s), t.foreground, false)
+    v.col("footer-inset", ui.Box { h: .Fixed(9.0 - gap) }) { mut v =>
+        v.rect("edge", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(ink)) }) })
+    }
+}
+
 pub fn rail(s: Model, mut v: ui.View<Msg>) {
     let width = sidebar_width(v.width(), s.sidebar)
     if width == 48.0 { slim_rail(s, mut v); return }
@@ -192,6 +201,7 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
         }
         v.scroll("threads", ui.Box { h: .Fill, gap: 2.0 }) { mut v => thread_rows(s, mut v, false) }
         quota_rail(s,mut v,.None)
+        sidebar_footer_edge(s, mut v, t, 4.0)
         let entry = ActionStyle { muted: true, size: 14.0, glyph: 16.0 }
         action(mut v, "workspace", s.catalog.text("Switch workspace"), s.catalog.text("Work"), t,
             ActionStyle { icon: .Some(.Briefcase), trailing: .Some(.ChevronsUpDown), ..entry }, .Home)

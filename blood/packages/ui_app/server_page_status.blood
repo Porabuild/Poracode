@@ -126,7 +126,7 @@ priv fn server_page_builtin_row(s: Model, mut v: ui.View<Msg>, index: u64, built
         let toggle_label = if enabled { s.catalog.text("Disable {serverLabel}").to_owned().replace("{serverLabel}", label.clone()) }
             else { s.catalog.text("Enable {serverLabel}").to_owned().replace("{serverLabel}", label.clone()) }
         let pending = s.prefs.pending || p.write.active
-        hero.switch(mut v, "toggle", toggle_label, enabled, t, hero.Choice { compact: true, disabled: pending },
+        app_switch(s, mut v, "toggle", toggle_label, enabled, t, hero.Choice { compact: true, disabled: pending },
             .ServerPage(.BuiltinToggle { id: builtin.id.clone(), enabled: !enabled }))
     }
 }

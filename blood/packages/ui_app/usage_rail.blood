@@ -172,7 +172,7 @@ pub fn quota_rail(s:Model,mut v:ui.View<Msg>,budget:Option<state.RailBudget>) {
         }
         return
     }
-    v.col("quota-rail",ui.Box {gap:6.0,pad:ui.Insets {left:8.0,right:8.0,top:6.0,bottom:17.0}}) {mut v=>
+    v.col("quota-rail",ui.Box {gap:6.0,pad:ui.Insets {left:8.0,right:8.0,top:6.0,bottom:8.0}}) {mut v=>
         v.row("heading",ui.Box {h:.Fixed(16.0),gap:8.0,align:.Center}) {mut v=>
             hero.text(mut v,"label",rail.title,s.theme,hero.Text {size:10.0,muted:true,face:ui.FACE_SEMIBOLD})
             if rail.remote {usage_environment(s,mut v,false)}

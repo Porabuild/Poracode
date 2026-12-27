@@ -224,17 +224,18 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))})},
-                pad:ui.Insets.xy(if small {0.0} else {8.0},0.0) }) { mut v =>
+                pad:ui.Insets {left:if small {0.0} else {8.0},right:if small {0.0} else if sidebar==48.0 {8.0} else {9.0}} }) { mut v =>
                 options_header(s,mut v,small,root)
                 if small {phone_settings(s,mut v,t)} else {
                     options_list(s,mut v,false)
                     let collapsed=sidebar==48.0
-                    v.spacer("before-footer",.Hug,.Fixed(if collapsed {4.0} else {21.0}))
+                    if !collapsed {v.spacer("before-footer",.Hug,.Fixed(12.0))}
+                    sidebar_footer_edge(s, mut v, t)
                     let label=s.catalog.text("Return to app")
-                    action(mut v,"back",label,label,t,ActionStyle {icon:.Some(.ArrowLeft),height:32.0,label:!collapsed,center:collapsed,muted:true},.Options(.Close))
+                    action(mut v,"back",label,label,t,ActionStyle {icon:.Some(.ArrowLeft),height:32.0,label:!collapsed,center:collapsed,muted:true,size:14.0,face:ui.FACE_REGULAR,glyph:16.0,gap:8.0},.Options(.Close))
                     v.spacer("footer-gap",.Hug,.Fixed(4.0))
                     let side=if collapsed {s.catalog.text("Show sidebar")} else {s.catalog.text("Hide sidebar")}
-                    action(mut v,"expand",side,side,t,ActionStyle {extra:if collapsed {.Some(.PanelLeftOpen)} else {.Some(.PanelLeftClose)},height:32.0,label:!collapsed,center:collapsed,muted:true},.Options(.Expand))
+                    action(mut v,"expand",side,side,t,ActionStyle {extra:if collapsed {.Some(.PanelLeftOpen)} else {.Some(.PanelLeftClose)},height:32.0,label:!collapsed,center:collapsed,muted:true,size:14.0,face:ui.FACE_REGULAR,glyph:16.0,gap:8.0},.Options(.Expand))
                     v.spacer("air",.Hug,.Fixed(8.0))
                 }
             }

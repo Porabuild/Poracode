@@ -124,7 +124,7 @@ priv fn sk_row(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme, gi:u64, ri:u64, 
         if skill.mutable {
             let switch_label=state.profile_render(s.catalog,if enabled {"Disable {0}"} else {"Enable {0}"},[("0",skill.name.clone())])
             let switch_off = pending || (!skill.valid && !enabled)
-            hero.switch(mut v,"toggle",switch_label,enabled,t,hero.Choice { compact:true, disabled:switch_off },
+            app_switch(s, mut v,"toggle",switch_label,enabled,t,hero.Choice { compact:true, disabled:switch_off },
                 .SkillPage(.Toggle { id:skill.id.clone() }))
             hero.button(mut v,"delete",state.profile_render(s.catalog,"Delete {0}",[("0",skill.name.clone())]),t,hero.Button {
                 variant:.Tertiary, size:if small {.Md} else {.Sm}, icon:.Some(.Trash2), icon_only:true, disabled:pending, color:.Danger

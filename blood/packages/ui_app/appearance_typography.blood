@@ -113,7 +113,7 @@ pub fn typography_section(s:Model,mut v:ui.View<Msg>,width:f32) {
                     row_title(s,mut v,"title",s.catalog.text("Word wrap"),phone)
                     row_desc(s,mut v,"description",s.catalog.text("Wrap long lines in code blocks and diffs."),phone)
                 }
-                hero.switch(mut v,"toggle",s.catalog.text("Word wrap"),s.appearance.code_wrap,t,hero.Choice {compact:true,disabled:busy},
+                app_switch(s, mut v,"toggle",s.catalog.text("Word wrap"),s.appearance.code_wrap,t,hero.Choice {compact:true,disabled:busy},
                     .Appearance(.WordWrap {value:!s.appearance.code_wrap}))
             }
         }

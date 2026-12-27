@@ -171,7 +171,7 @@ priv fn server_page_builtin_tools_modal(s: Model, mut v: ui.View<Msg>) {
                 let enabled = !disabled_tools.contains(tool.clone())
                 v.row_ix(i, ui.Box { gap: 8.0, align: .Center, h: .Fixed(32.0), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                     hero.text(mut v, "name", tool.clone(), t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
-                    hero.switch(mut v, "toggle", if enabled { s.catalog.text("Disable {tool}").to_owned().replace("{tool}", tool.clone()) } else { s.catalog.text("Enable {tool}").to_owned().replace("{tool}", tool.clone()) },
+                    app_switch(s, mut v, "toggle", if enabled { s.catalog.text("Disable {tool}").to_owned().replace("{tool}", tool.clone()) } else { s.catalog.text("Enable {tool}").to_owned().replace("{tool}", tool.clone()) },
                         enabled,t,hero.Choice {compact:true,disabled:!p.access.available || p.access.in_flight || p.access.job.is_some()},.ServerPage(.BuiltinTool { id: id.clone(), tool: tool.clone(), enabled: !enabled }))
                 }
             }
@@ -211,7 +211,7 @@ priv fn server_page_tools_modal(s: Model, mut v: ui.View<Msg>) {
                 let enabled = !disabled.contains(tool.clone())
                 v.row_ix(i, ui.Box { gap: 8.0, align: .Center, h: .Fixed(32.0), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
                     hero.text(mut v, "name", tool.clone(), t, hero.Text { size: 12.0, line_height: 16.0, face: ui.FACE_MONO, width: .Fill })
-                    hero.switch(mut v, "toggle", if enabled { s.catalog.text("Disable {tool}").to_owned().replace("{tool}", tool.clone()) } else { s.catalog.text("Enable {tool}").to_owned().replace("{tool}", tool.clone()) },
+                    app_switch(s, mut v, "toggle", if enabled { s.catalog.text("Disable {tool}").to_owned().replace("{tool}", tool.clone()) } else { s.catalog.text("Enable {tool}").to_owned().replace("{tool}", tool.clone()) },
                         enabled, t, hero.Choice { compact: true, disabled: p.write.active },
                         .ServerPage(.ToggleTool { scope: scope.clone(), server_id: server_id.clone(), tool: tool.clone(), enabled: !enabled }))
                 }

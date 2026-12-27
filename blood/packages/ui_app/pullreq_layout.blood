@@ -73,6 +73,7 @@ priv fn full_sidebar(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32) {
         style:v.style(ui.Style {bg:.Some(hero.ink(bg))})}) {mut v=>
         list_panel(s,mut v,t,false,false)
         v.col("footer",ui.Box {gap:4.0,pad:ui.Insets {left:8.0,right:9.0}}) {mut v=>
+            sidebar_footer_edge(s, mut v, t, 4.0)
             let label=s.catalog.text("Return to app")
             let hide=s.catalog.text("Hide sidebar")
             let spec=ActionStyle {height:32.0,muted:true,size:14.0,glyph:16.0,gap:8.0,face:ui.FACE_REGULAR}

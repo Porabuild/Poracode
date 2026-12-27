@@ -152,7 +152,7 @@ priv fn po_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, collapsed
             }
         }
         v.col("footer", ui.Box { gap: 0.0, pad: ui.Insets { left: 8.0, right: 8.0, top: 0.0, bottom: 8.0 } }) { mut v =>
-            v.spacer("gap", .Hug, .Fixed(8.0))
+            sidebar_footer_edge(s, mut v, t)
             po_sidebar_footer_nav(s, mut v, t)
         }
     }

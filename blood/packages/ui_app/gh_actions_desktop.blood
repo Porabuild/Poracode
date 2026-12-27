@@ -138,6 +138,7 @@ priv fn gh_ui_sidebar(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 }
             }
             v.col("footer", ui.Box { gap: 4.0 }) { mut v =>
+                sidebar_footer_edge(s, mut v, t, 4.0)
                 let back_label = s.catalog.text("Return to app")
                 action(mut v, "back", back_label, back_label, t, ActionStyle { icon: .Some(.ArrowLeft), muted:true,height:32.0,size:14.0,glyph:16.0,gap:8.0,face:ui.FACE_REGULAR }, Msg.GitHubActions(.Close))
                 let hide_label = s.catalog.text("Hide sidebar")
