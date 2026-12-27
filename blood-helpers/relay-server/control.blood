@@ -1,0 +1,226 @@
+namespace relay_server
+
+priv fn valid_optional(obj: std.json.DocNode, key: str) -> bool {
+    if obj.get(key) is .Some(v) { return v.is_str() }
+    true
+}
+
+priv fn route_response(mut hub: Hub, p: Peer, obj: std.json.DocNode, kind: str, id: str) {
+    let .Some(fd) = hub.pending.lookup(id) else { return }
+    let .Some(link) = hub.peers.get_view(fd) else { return }
+    if link.owner_fd != p.fd || link.id != id || link.mode == .Ending { return }
+    let streaming = link.mode == .Stream
+    if kind == "res" {
+        let .Some(text) = obj.get("body") else { return }
+        let .Some(encoded) = text.as_str() else { return }
+        let .Some(bytes) = base64(encoded) else { return }
+        let .Some(head) = response_head(obj, .Some(bytes.len())) else { return }
+        let visitor = take_peer(mut hub, fd)
+        let _ = hub.pending.remove(id)
+        if bytes.len() > MAX_BODY { abort_http(mut visitor, "response too large for the relay link") }
+        else if streaming { visitor.mode = .Dead }
+        else {
+            visitor.output.push_str(head)
+            visitor.output.push_bytes(bytes)
+            visitor.mode = .Flush
+        }
+        put_peer(mut hub, move visitor)
+    } else if kind == "req-error" {
+        let .Some(message) = obj.get("message") else { return }
+        let .Some(text) = message.as_str() else { return }
+        let _ = hub.pending.remove(id)
+        let visitor = take_peer(mut hub, fd)
+        abort_http(mut visitor, text)
+        put_peer(mut hub, move visitor)
+    } else if kind == "res-open" && !streaming {
+        let .Some(head) = response_head(obj, .None) else { return }
+        let visitor = take_peer(mut hub, fd)
+        visitor.mode = .Stream
+        visitor.blocked = 0
+        visitor.output.push_str(head)
+        visitor.stream_parts.push_back(queued(visitor))
+        put_peer(mut hub, move visitor)
+    } else if kind == "res-end" && valid_optional(obj, "error") {
+        let visitor = take_peer(mut hub, fd)
+        if !streaming || obj.get("error").is_some() {
+            let _ = hub.pending.remove(id)
+            abort_http(mut visitor, "relay error")
+        } else {
+            visitor.output.push_str("0\r\n\r\n")
+            visitor.mode = .Ending
+        }
+        put_peer(mut hub, move visitor)
+    }
+}
+
+priv fn stream_chunk(mut hub: Hub, mut p: Peer, obj: std.json.DocNode, id: str) {
+    let .Some(fd) = hub.pending.lookup(id) else { return }
+    let .Some(link) = hub.peers.get_view(fd) else { return }
+    if link.owner_fd != p.fd || link.mode != .Stream || link.id != id { return }
+    let .Some(value) = obj.get("body") else { return }
+    let .Some(body) = value.as_str() else { return }
+    let .Some(bytes) = base64(body) else { return }
+    let target = take_peer(mut hub, fd)
+    if queued(target) + bytes.len() > 1048576 {
+        let _ = hub.pending.remove(id)
+        let _ = queue(mut p, 1, cancel_frame(id, false, false), true)
+        target.mode = .Dead
+    } else {
+        if !bytes.is_empty() {
+            let begin = target.output.len()
+            target.output.push_hex(bytes.len(), 0, .Lower)
+            target.output.push_str("\r\n")
+            target.output.push_bytes(bytes)
+            target.output.push_str("\r\n")
+            target.stream_parts.push_back(target.output.len() - begin)
+        } else if target.stream_parts.is_empty() {
+            target.deadline = request_deadline(hub.now, target.request_ms)
+        }
+    }
+    put_peer(mut hub, move target)
+}
+
+priv fn to_channel(mut hub: Hub, mut p: Peer, id: str, opcode: u8, data: [u8]) {
+    let .Some(fd) = hub.channels.lookup(id) else { return }
+    let .Some(link) = hub.peers.get_view(fd) else { return }
+    if link.owner_fd != p.fd || link.mode != .Visitor || link.id != id { return }
+    let visitor = take_peer(mut hub, fd)
+    if !queue(mut visitor, opcode, data, false) {
+        let _ = hub.channels.remove(id)
+        let _ = queue(mut p, 1, cancel_frame(id, true, false), true)
+        close_ws(mut visitor, 1013, "relay link congestion")
+    }
+    put_peer(mut hub, move visitor)
+}
+
+priv fn close_channel(mut hub: Hub, host: i64, id: str, reason: str) {
+    let .Some(fd) = hub.channels.lookup(id) else { return }
+    let .Some(link) = hub.peers.get_view(fd) else { return }
+    if link.owner_fd != host || link.id != id || link.mode != .Visitor { return }
+    let _ = hub.channels.remove(id)
+    let visitor = take_peer(mut hub, fd)
+    if reason == OVERSIZE { close_ws(mut visitor, 1009, OVERSIZE) }
+    else if reason == "relay link congestion" { close_ws(mut visitor, 1013, reason) }
+    else { close_ws(mut visitor, 0, "") }
+    put_peer(mut hub, move visitor)
+}
+
+priv fn control(mut hub: Hub, mut p: Peer, opcode: u8, payload: [u8]) needs { oscrypto.Native } {
+    if opcode == 2 {
+        if p.mode == .Register { close_ws(mut p, 1008, "host must register first"); return }
+        let .Some(id) = envelope_id(payload) else { return }
+        to_channel(mut hub, mut p, id, 2, payload[3 + id.len()..payload.len()])
+        return
+    }
+    let doc = wire.document(payload, .LastWins) catch {
+        std.json.Bad { .. } => return
+    }
+    let obj = doc.root()
+    if p.mode == .Register {
+        if registration(obj) is .Some(reg) { register(mut hub, mut p, reg) }
+        return
+    }
+    let .Some(t) = obj.get("t") else { return }
+    let .Some(kind) = t.as_str() else { return }
+    let .Some(channel) = obj.get("id") else { return }
+    let .Some(id) = channel.as_str() else { return }
+    if id.is_empty() { return }
+    match kind {
+        "ws-data" => {
+            if obj.get("data") is .Some(value) && value.as_str_bytes() is .Some(text) {
+                to_channel(mut hub, mut p, id, 1, text)
+            }
+        },
+        "ws-close" => {
+            if !valid_optional(obj, "reason") { return }
+            let reason = if obj.get("reason") is .Some(v) { v.as_str() ?? "" } else { "" }
+            close_channel(mut hub, p.fd, id, if reason == OVERSIZE { OVERSIZE } else { "" })
+        },
+        "res-chunk" => stream_chunk(mut hub, mut p, obj, id),
+        "res" | "res-open" | "req-error" | "res-end" => route_response(mut hub, p, obj, kind, id),
+        _ => {}
+    }
+}
+
+priv fn evict(mut hub: Hub, mut host: Peer, id: str) {
+    let _ = host.charges.remove(id)
+    if !hub.channels.contains(id) { return }
+    close_channel(mut hub, host.fd, id, "relay link congestion")
+    let frame = "{\"t\":\"ws-close\",\"id\":\"$id\",\"reason\":\"relay link congestion\"}"
+    let _ = queue(mut host, 1, frame, true)
+}
+
+priv fn to_host(mut hub: Hub, mut p: Peer, code: u8, bytes: [u8]) {
+    if hub.hosts.get_cloned_str(p.route.server) != .Some(p.owner_fd) {
+        retire(mut hub, mut p)
+        close_ws(mut p, 1012, "server offline")
+        return
+    }
+    if bytes.len() > FRAME_LIMIT {
+        notify_close(mut hub, p, true)
+        close_ws(mut p, 1009, OVERSIZE)
+        return
+    }
+    let host = take_peer(mut hub, p.owner_fd)
+    let before = queued(host)
+    if queue(mut host, code, bytes, false) {
+        let charge = (host.charges.lookup(p.id) ?? 0u64).saturating_add(queued(host) - before)
+        host.charges.insert_str_view(p.id, charge)
+    } else {
+        let worst = p.id.clone()
+        let max: u64 = 0
+        for key in host.charges.keys_view() {
+            let n = host.charges.lookup(key) ?? 0
+            if n > max { max = n; worst = key.clone() }
+        }
+        if worst != p.id { evict(mut hub, mut host, worst) }
+        let _ = hub.channels.remove(p.id)
+        let _ = host.charges.remove(p.id)
+        let frame = "{\"t\":\"ws-close\",\"id\":\"${p.id}\",\"reason\":\"relay link congestion\"}"
+        let _ = queue(mut host, 1, frame, true)
+        close_ws(mut p, 1013, "relay link congestion")
+    }
+    put_peer(mut hub, move host)
+}
+
+priv fn visitor_message(mut hub: Hub, mut p: Peer, code: u8, data: [u8]) {
+    if code == 2 {
+        if data.len() > BINARY_LIMIT {
+            notify_close(mut hub, p, true)
+            close_ws(mut p, 1009, OVERSIZE)
+            return
+        }
+        if envelope(p.id, data) is .Some(frame) { to_host(mut hub, mut p, 2, frame) }
+    } else {
+        let text = std.text.from_utf8_slice(data) ?? ""
+        let frame = "{\"t\":\"ws-data\",\"id\":\"${p.id}\",\"data\":${std.json.encode(text)}}"
+        to_host(mut hub, mut p, 1, frame)
+    }
+}
+
+priv fn process_websocket(mut hub: Hub, mut p: Peer) needs { oscrypto.Native } {
+    let at: u64 = 0
+    let bytes = std.mem.replace(mut p.input, std.bytes.Bytes.new())
+    while at < bytes.len() && (p.mode == .Host || p.mode == .Register || p.mode == .Visitor) {
+        let consumed: u64 = 0
+        let event = decode(mut p.fragments, bytes.view_range(at, bytes.len()), mut consumed)
+        at += consumed
+        match event {
+            .More => break,
+            .Partial => continue,
+            .Close { code, text } => {
+                retire(mut hub, mut p)
+                close_ws(mut p, code, text)
+                break
+            },
+            .Ping(data) => { let _ = queue(mut p, 10, data, true) },
+            .Pong => { p.last_pong = hub.now },
+            .Data { opcode, bytes: body } => {
+                if p.mode == .Visitor { visitor_message(mut hub, mut p, opcode, body) }
+                else { control(mut hub, mut p, opcode, body) }
+            }
+        }
+    }
+    bytes.consume(at)
+    if bytes.len() != 0 || at <= 1048576 { p.input = bytes }
+}

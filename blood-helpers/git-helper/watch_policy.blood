@@ -1,0 +1,125 @@
+namespace git_helper
+
+priv fn ignored_tree(name: str) -> bool {
+    if name == ".git" || name.starts_with(".git/") || name.contains("/.git/") { return true }
+    for prefix in [".poracode/worktrees/", "dist/", "build/"] {
+        if name.starts_with(prefix) { return true }
+    }
+    for part in ["node_modules/", ".next/", ".turbo/", "__pycache__/", ".venv/", "target/debug/",
+        "target/release/", ".vite/", ".cache/", ".swc/", ".parcel-cache/", ".tmp/"] {
+        if name.starts_with(part) || name.contains("/$part") { return true }
+    }
+    if name.contains("target/") {
+        let segments = name.split("/")
+        for i in 0..segments.len() {
+            if segments[i] != "target" || i + 3 >= segments.len() { continue }
+            let target = segments[i + 1]
+            let split = target.find("-") ?? 0
+            if split != 0 && split + 1 < target.len() && (segments[i + 2] == "debug" || segments[i + 2] == "release") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn git_noise(name: str) -> bool {
+    if name == "poracode-heavy-gate" || name.starts_with("poracode-heavy-gate/") { return true }
+    let rest = name.clone()
+    if name.starts_with("worktrees/") && name.len() > 10 {
+        let pos = name.find_from("/", 10) catch { NotFound { .. } => return true }
+        rest = name[pos + 1..name.len()].clone()
+        if rest == "index" { return true }
+    }
+    match rest {
+        "FETCH_HEAD" | "FETCH_HEAD.lock" | "index.lock" | "fsmonitor--daemon" | "fsmonitor--daemon.ipc" => true,
+        _ => rest.starts_with("fsmonitor--daemon/") || rest.starts_with(".watchman-cookie-") ||
+            rest.starts_with("logs/") || rest.starts_with("objects/")
+    }
+}
+
+priv fn pointer(path: str) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded(path, 65536) catch { std.sys.IoError { .. } => return "" }
+    wire.trim(data.to_str() ?? "").to_owned()
+}
+
+priv fn git_dirs(root: str) -> Vec<str> needs { Git, std.sys.Fs } {
+    let dot = wire.path(root, ".git")
+    let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dot)) catch { std.sys.IoError { .. } => return [] }
+    if meta.kind is .Dir {
+        let .Some(dir) = canonical(dot) else { return [] }
+        return [dir]
+    }
+    let target = pointer(dot)
+    if !target.starts_with("gitdir:") { return [] }
+    let .Some(git) = canonical(wire.path(root, wire.trim(target[7..target.len()]).to_owned())) else { return [] }
+    let linked = pointer(wire.path(git, "commondir"))
+    if !linked.is_empty() && canonical(wire.path(git, linked)) is .Some(common) && common != git {
+        return [git, common.clone()]
+    }
+    [git]
+}
+
+priv fn relative_to(root: str, absolute: str) -> Option<str> {
+    let prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
+    if absolute.len() <= prefix.len() || !absolute.is_char_boundary(prefix.len()) { return .None }
+    if std.os.target() is .Windows {
+        if !std.text.eq_ignore_ascii_case(absolute[0..prefix.len()], prefix) { return .None }
+    } else if !absolute.starts_with(prefix) { return .None }
+    .Some(absolute[prefix.len()..absolute.len()].clone())
+}
+
+priv fn config_fingerprint(repo: i64) -> Option<u64> needs { Git, std.sys.Env, std.sys.Fs } {
+    let entries = resolved(repo, options()) catch { Refusal.Fallback | Refusal.Transient => return .None }
+    let hash: u64 = 0xcbf29ce484222325
+    for entry in entries {
+        hash = std.hash.fnv1a_from(hash, entry.key)
+        hash = std.hash.fnv1a_from(hash, "\0")
+        hash = std.hash.fnv1a_from(hash, entry.value)
+        hash = std.hash.fnv1a_from(hash, "\0")
+    }
+    let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? ""
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? wire.path(home, ".config")
+    let ignore = config(repo, "core.excludesfile") ?? wire.path(xdg, "git/ignore")
+    let resolved = if ignore.starts_with("~/") { wire.path(home, ignore[2..ignore.len()].clone()) } else { ignore.clone() }
+    if !std.path.OsPath.from_str(resolved).is_absolute() { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded(resolved, 8388608) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Some(std.hash.fnv1a_from(hash, "\0")),
+        std.sys.IoError { .. } => return .None
+    }
+    // Rust hashes Option<Vec<u8>>. Creating or removing an empty excludes
+    // file changes the configuration even though there are no pattern bytes.
+    .Some(std.hash.fnv1a_from(std.hash.fnv1a_from(hash, "\u{1}"), bytes))
+}
+
+// Only an established, unchanged Git configuration can suppress a status
+// scan. Clients still receive the worktree event on every ignored write.
+priv fn ignored_only(root: str, paths: Set<str>, mut previous: Option<u64>) -> bool
+    needs { Git, std.sys.Env, std.sys.Fs } {
+    if paths.is_empty() { return false }
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"] {
+        if std.sys.Env.var(key).is_some() { return false }
+    }
+    let repo = open_repo(root)
+    if repo <= 0 { return false }
+    defer Git.close(repo)
+    let .Some(workdir) = text(repo, WORKDIR, "") else { return false }
+    if canonical(workdir) != .Some(root.clone()) { return false }
+    let .Some(fingerprint) = config_fingerprint(repo) else { return false }
+    let last = previous
+    previous = .Some(fingerprint)
+    if last != previous { return false }
+    let sparse = flag(repo, BOOLEAN, "core.sparsecheckout")
+    if (sparse != 0 && sparse != -3) || Git.index(repo) < 0 { return false }
+    for path in paths.items_view() {
+        let name = std.path.file_name(path) ?? ""
+        if name == ".gitignore" || name == ".gitattributes" || name == ".gitmodules" || name == ".gitconfig" ||
+            path == "git/ignore" || path.ends_with("/git/ignore") || path == "git/config" || path.ends_with("/git/config") ||
+            flag(repo, TRACKED, path) != 0 || flag(repo, IGNORED, path) != 1 { return false }
+        for i in 0..path.len() {
+            if path.byte(i) == 47 && flag(repo, TRACKED_FILE, path[0..i]) != 0 { return false }
+        }
+    }
+    true
+}

@@ -1,0 +1,119 @@
+namespace relay_server
+
+test "v3 binary envelopes preserve all payload bytes" (seed: u64) {
+    let count = seed % 256
+    let bytes = Vec.filled<u8>(count, (seed % 256).to_u8())
+    let id = "channel-猫-$seed"
+    let packet = envelope(id, bytes) ?? std.bytes.Bytes.new()
+    assert envelope_id(packet) == .Some(id.clone())
+    assert packet.len() == 3 + id.len() + count
+    for i in 0..count {
+        assert packet.view_of()[3 + id.len() + i] == bytes[i]
+    }
+    assert base64(std.enc.base64_str(bytes, .Standard)) == .Some(bytes)
+}
+
+test "framing refuses oversized lengths before allocating" {
+    let raw = [130u8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1, 2, 3, 4]
+    assert frame_header(raw, 0) is .Error(1009)
+    assert frame_header([130u8, 0], 0) is .Error(1002)
+    assert frame_header([137u8, 128], 0) is .More
+    assert frame_header([9u8, 128], 0) is .Error(1002)
+    assert FRAME_LIMIT == 90527062
+    assert BINARY_LIMIT == 90526931
+    assert envelope_id([1u8, 0, 0]).is_none()
+    assert envelope_id([1u8, 0, 1, 255]).is_none()
+    assert envelope("", "").is_none()
+}
+
+test "close frames carry only valid status codes and complete characters" {
+    let out = std.bytes.Bytes.new()
+    close_frame(mut out, 1006, "invalid")
+    assert out.len() == 2
+    out.clear()
+    let message = ""
+    for i in 0..80 { message.push("🦊") }
+    close_frame(mut out, 1009, message)
+    assert out.len() == 124
+    assert std.bytes.load_u16_be(out, 2) == 1009
+    std.bytes.validate_utf8(out.view_range(4, out.len()))?
+}
+
+test "registration and forward origin require the exact wire shape" {
+    for s in [
+        r#"{"t":"register","protocolVersion":2,"serverId":"s","secret":"k"}"#,
+        r#"{"t":"register","protocolVersion":3,"serverId":"s","secret":"k","label":null}"#,
+        r#"{"t":"register","protocolVersion":3,"serverId":"s","secret":"k","originSecret":"bad"}"#
+    ] {
+        let doc = std.json.Doc.parse(s)?
+        assert registration(doc.root()).is_none()
+    }
+    provide { oscrypto.Native } {
+        let key = origin_secret("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE") ?? []
+        assert owner(key, "srv-1") == .Some("4f1b56c1b0009ce9f47ea9ab")
+        assert origin_secret("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQB").is_none()
+    }
+}
+
+test "visitor identity uses the socket peer" {
+    let salt = [7u8; 32]
+    assert visitor_key(salt, "::ffff:192.0.2.3") == visitor_key(salt, "192.0.2.3")
+    assert visitor_key(salt, "") == visitor_key(salt, "unknown")
+    assert visitor_key(salt, "unknown").len() == 32
+}
+
+test "routing and percent-encoding do not confuse paths and queries" (seed: u64) {
+    let raw = "猫/$seed? 😀"
+    let encoded = percent_encode(raw)
+    assert percent_decode(encoded) == .Some(raw)
+    let route = visitor_path("/s/$encoded/api?hello=world")
+    assert route.is_some()
+    if route is .Some(target) { assert target.target == "/api?hello=world" }
+    assert !forward_host("example.test", .None)
+    assert strip_cookie("a=b; lc_relay=z; lc_relay2=y") == .Some("a=b; lc_relay2=y")
+}
+
+test "untrusted response metadata cannot add a second HTTP header" {
+    let doc = std.json.Doc.parse(r#"{"status":200,"headers":{"x":"a\r\nb"}}"#)?
+    assert response_head(doc.root(), .None).is_none()
+    let cookies = std.json.Doc.parse(r#"{"status":200,"headers":{},"setCookies":["a\nb"]}"#)?
+    assert response_head(cookies.root(), .Some(0)).is_none()
+    assert !wire.header_token("bad:key")
+}
+
+test "thread removal uses the longer window only on matching routes" {
+    let data = r#"{"kind":"remove-threads"}"#
+    assert removal("POST", "/api/threads/t/command", data)
+    assert removal("POST", "/api/environments/e/proxy/api/threads/t/command?q=2", data)
+    assert !removal("POST", "/api/threads/t/command", r#"{"kind":"read"}"#)
+    assert !removal("GET", "/api/threads/t/command", data)
+}
+
+test "partial progress extends the socket deadline, repeated stalls do not" {
+    let peer = Peer { fd: -1 }
+    peer.output.push_str("frame")
+    after_write(mut peer, 100, 0)
+    assert peer.blocked == 30100
+    after_write(mut peer, 600, 0)
+    assert peer.blocked == 30100
+    peer.sent = 2
+    after_write(mut peer, 30050, 2)
+    assert peer.blocked == 60050
+}
+
+test "a stream keeps its request interval until complete writes" {
+    let peer = Peer { fd: -1, mode: .Stream, request_ms: 300000, deadline: 300050 }
+    peer.output.push_str("headabcdef")
+    peer.stream_parts.push_back(4)
+    peer.stream_parts.push_back(6)
+    peer.sent = 2
+    after_write(mut peer, 4000, 2)
+    assert peer.deadline == 300050 && peer.blocked == 0
+    peer.sent = 7
+    after_write(mut peer, 5000, 5)
+    assert peer.deadline == 305000 && peer.stream_parts.len() == 1
+    peer.sent = 10
+    after_write(mut peer, 8000, 3)
+    assert peer.deadline == 308000 && peer.stream_parts.is_empty()
+    assert request_deadline(100, 0) == std.u64.MAX
+}

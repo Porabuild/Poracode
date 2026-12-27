@@ -1,0 +1,127 @@
+namespace execd
+
+priv fn open_epoch(mut s: Store, auth: Authority, incarnation: u64) needs { Sqlite } fails { StoreError } {
+    if !accepts(s.evidence, auth) || incarnation == 0 || incarnation > SAFE
+       || (auth.epoch == s.evidence.accepted.epoch && incarnation <= s.evidence.incarnation) { fail .Corrupt }
+    s.db.exec("UPDATE state SET highest_epoch=?1,authority=?2,highest_incarnation=?3 WHERE id=1",
+        [n(auth.epoch), t(auth.instance), n(incarnation)])?
+    s.evidence.accepted = auth.clone()
+    s.evidence.incarnation = incarnation
+}
+
+priv fn capacity(mut s: Store, id: Execution, scope: str, job: str) -> bool needs { Kernel, Sqlite } fails { StoreError } {
+    if s.recovery {
+        if !disk_ready(s.path) { return false }
+        let sql = r#"SELECT (SELECT count(*) FROM final_dispositions WHERE disposition='pending')
+            + (SELECT count(*) FROM executions e WHERE e.state NOT IN ('retired','not-admitted')
+               AND NOT EXISTS (SELECT 1 FROM final_dispositions f
+                 WHERE f.generation_id=e.generation_id AND f.disposition='pending'))"#
+        return s.db.one(sql, [])?.num(0)? < MAX_RECORDS
+    }
+    if s.saturated { return false }
+    let totals = s.db.one("SELECT count,bytes FROM inventory_totals WHERE id=1", [])?
+    let count = totals.num(0)?
+    let bytes = totals.num(1)? + count.saturating_sub(1) + inventory_fields(s.evidence, "").len() + 2
+    let row = Record { exec: id.clone(), scope: scope.clone(), job: job.clone(), state: "not-admitted" }
+    if count >= MAX_RECORDS || bytes + inventory_bytes(row) + (count + 1) * 200 + 1024 >= MAX_FRAME {
+        s.db.exec("UPDATE state SET saturated=1 WHERE id=1", [])?
+        s.saturated = true
+        return false
+    }
+    true
+}
+
+priv fn refresh_size(s: Store, generation: str, highest: u64) needs { Sqlite } fails { StoreError } {
+    if s.recovery { return }
+    let row = s.db.one("SELECT $RECORD_COLUMNS FROM executions WHERE generation_id=?1", [t(generation)])?
+    let item = stored_row(row, s.root, highest)?
+    s.db.exec("INSERT INTO inventory_sizes(seq,bytes) VALUES(?1,?2) ON CONFLICT(seq) DO UPDATE SET bytes=excluded.bytes",
+        [n(item.exec.seq), n(inventory_bytes(item))])?
+}
+
+priv fn record_start(mut s: Store, c: Command, job: str, refused: bool) -> bool needs { Kernel, Sqlite } fails { StoreError } {
+    let exec = c.execution
+    if c.auth != s.evidence.accepted || exec.seq <= s.evidence.highest { fail .Corrupt }
+    let used = "SELECT EXISTS(SELECT 1 FROM readoptions WHERE operation_id=?1 COLLATE NOCASE OR old_lease_id=?2 COLLATE NOCASE OR new_lease_id=?2 COLLATE NOCASE)"
+    if s.db.one(used, [t(exec.operation), t(exec.lease)])?.num(0)? != 0 { fail .Corrupt }
+    if s.recovery && refused {
+        if !disk_ready(s.path) { return false }
+    } else if !capacity(mut s, exec, c.scope, job)? { return false }
+    let .Some(start) = c.start else { fail .Corrupt }
+    let state = if refused { "not-admitted" } else { "starting" }
+    let sql = r#"INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,created_at,updated_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,unixepoch(),unixepoch())"#
+    s.db.batch("BEGIN")?
+    try {
+        s.db.exec(sql, [t(exec.generation), t(exec.operation), n(exec.seq), t(exec.lease), t(c.scope),
+            n(c.auth.epoch), t(state), t(job), t(s.session), n(start.cols.to_u64()), n(start.rows.to_u64())])?
+        s.db.exec("UPDATE state SET highest_seq=?1,admitted_count=admitted_count+1 WHERE id=1", [n(exec.seq)])?
+        refresh_size(s, exec.generation, exec.seq)?
+        s.db.batch("COMMIT")?
+    } catch { error => { s.db.rollback(); fail error } }
+    s.evidence.highest = exec.seq
+    true
+}
+
+priv fn record_pid(s: Store, generation: str, pid: u32, ticks: str) needs { Sqlite } fails { StoreError } {
+    if pid == 0 || (std.num.parse_u64(ticks) ?? 0) == 0 { fail .Corrupt }
+    s.db.batch("BEGIN")?
+    try {
+        let sql = "UPDATE executions SET state='running',pid=?2,creation_ticks=?3,updated_at=unixepoch() WHERE generation_id=?1 AND state='starting'"
+        s.db.exec(sql, [t(generation), n(pid.to_u64()), t(ticks)])?
+        refresh_size(s, generation, s.evidence.highest)?
+        s.db.batch("COMMIT")?
+    } catch { error => { s.db.rollback(); fail error } }
+}
+
+priv fn transition(s: Store, generation: str, state: str, code: i64, detail: str) needs { Sqlite } fails { StoreError } {
+    if state != "exited" && state != "retiring" && state != "retired" && state != "unresolved" { fail .Corrupt }
+    let proof = if state == "retired" { 1 } else { 0 }
+    let exit: Cell = if code < 0 { .Null } else { .Integer(code) }
+    s.db.batch("BEGIN")?
+    try {
+        let sql = "UPDATE executions SET state=?2,exit_code=COALESCE(?3,exit_code),proof=?4,error=?5,updated_at=unixepoch() WHERE generation_id=?1 AND state NOT IN ('retired','not-admitted')"
+        s.db.exec(sql, [t(generation), t(state), exit, n(proof), maybe_text(detail)])?
+        refresh_size(s, generation, s.evidence.highest)?
+        s.db.batch("COMMIT")?
+    } catch { error => { s.db.rollback(); fail error } }
+}
+
+priv fn record_adoption(mut s: Store, c: Command, claim: Adoption) needs { Kernel, Sqlite } fails { StoreError } {
+    let id = c.execution
+    if c.auth != s.evidence.accepted || id.seq <= s.evidence.highest || id.seq > SAFE
+        || std.text.ascii_lower_str(id.lease) == std.text.ascii_lower_str(claim.lease) { fail .Corrupt }
+    let occupied = r#"SELECT EXISTS(SELECT 1 FROM executions WHERE operation_id=?1 COLLATE NOCASE OR lease_id=?2 COLLATE NOCASE)
+        OR EXISTS(SELECT 1 FROM readoptions WHERE operation_id=?1 COLLATE NOCASE OR old_lease_id=?2 COLLATE NOCASE OR new_lease_id=?2 COLLATE NOCASE)"#
+    let update = "UPDATE executions SET lease_id=?3,updated_at=unixepoch() WHERE generation_id=?1 COLLATE NOCASE AND lease_id=?2 COLLATE NOCASE AND state='running'"
+    let insert = "INSERT INTO readoptions(operation_id,operation_seq,generation_id,old_lease_id,new_lease_id,stream_id,claim_epoch) VALUES(?1,?2,?3,?4,?5,?6,?7)"
+    s.db.batch("BEGIN")?
+    try {
+        if s.db.one(occupied, [t(id.operation), t(claim.lease)])?.num(0)? != 0 { fail StoreError.Corrupt }
+        s.db.exec(update, [t(id.generation), t(id.lease), t(claim.lease)])?
+        s.db.exec(insert, [t(id.operation), n(id.seq), t(id.generation), t(id.lease), t(claim.lease), t(id.stream), n(c.auth.epoch)])?
+        refresh_size(s, id.generation, s.evidence.highest)?
+        s.db.exec("UPDATE state SET highest_seq=?1,readoption_count=readoption_count+1 WHERE id=1", [n(id.seq)])?
+        if Kernel.alive(claim.pid, std.num.parse_u64(claim.ticks) ?? 0, 1) != 1 { fail StoreError.Corrupt }
+        s.db.batch("COMMIT")?
+    } catch { error => { s.db.rollback(); fail error } }
+    s.evidence.highest = id.seq
+}
+
+priv fn final_range(s: Store, generation: str, start: u64, end: u64) needs { Sqlite } fails { StoreError } {
+    if !s.recovery { return }
+    let current = disposition(s, generation)?
+    if start > end || end > SAFE || current.state == "gap" { fail .Corrupt }
+    if start == end {
+        s.db.exec("UPDATE final_dispositions SET disposition='acknowledged',from_byte=NULL,to_byte=NULL WHERE generation_id=?1", [t(generation)])?
+        return
+    }
+    if current.state != "unknown" && (current.state != "pending" || start < current.start || end != current.end) { fail .Corrupt }
+    s.db.exec("UPDATE final_dispositions SET disposition='pending',from_byte=?2,to_byte=?3 WHERE generation_id=?1",
+        [t(generation), n(start), n(end)])?
+}
+
+priv fn gap(s: Store, generation: str) needs { Sqlite } fails { StoreError } {
+    if !s.recovery { return }
+    s.db.exec("UPDATE final_dispositions SET disposition='gap',from_byte=NULL,to_byte=NULL WHERE generation_id=?1 AND disposition IN ('unknown','pending','gap')", [t(generation)])?
+}

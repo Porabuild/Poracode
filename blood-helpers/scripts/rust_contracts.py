@@ -1,0 +1,194 @@
+"""Compile the unmodified upstream integration tests with an explicit binary path.
+
+Cargo normally sets CARGO_BIN_EXE_* at rustc invocation time. Set the same
+compile-time variable for each arm without replacing a Cargo artifact.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import os
+import shutil
+import subprocess as sp
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+
+from lab import BIN, EXT, NATIVE, NAMES, RUST, SYSTEM, WINDOWS, executable, isolated, require
+
+DEPS = {
+    "credstore": ("poracode_credstore", "tempfile", "base64"),
+    "usage-scanner": ("poracode_usage_scanner", "tempfile"),
+    "git-helper": ("poracode_git_helper", "git2", "mimalloc"),
+    "mcp-relay": ("poracode_mcp_relay", "base64"),
+    "execd": ("base64", "uuid", "windows", "rusqlite") if WINDOWS else ("base64", "libc", "rusqlite"),
+}
+
+
+def target_flags():
+    return ["--target", "x86_64-pc-windows-msvc", "-Ctarget-feature=+crt-static"] if WINDOWS else []
+
+
+def link_dir(directory):
+    deps = RUST / "deps"
+    if deps.is_dir():
+        return deps
+    deps = directory / "deps"
+    deps.mkdir()
+    for lib in (RUST / "build").glob("*/*/out/*"):
+        if lib.suffix not in {".rlib", ".dll", ".so", ".dylib"}:
+            continue
+        dest = deps / lib.name
+        try:
+            os.link(lib, dest)
+        except OSError:
+            shutil.copyfile(lib, dest)
+    # A cross-target build stores procedural macro DLLs with the host compiler.
+    if WINDOWS and RUST.parent.name == "x86_64-pc-windows-msvc":
+        for lib in (RUST.parent.parent / "release/build").glob("*/*/out/*.dll"):
+            dest = deps / lib.name
+            if not dest.exists():
+                try:
+                    os.link(lib, dest)
+                except OSError:
+                    shutil.copyfile(lib, dest)
+    return deps
+
+
+def locate(deps, name):
+    path = RUST / f"lib{name}.rlib"
+    if path.exists():
+        return path
+    choices = list(deps.glob(f"lib{name}-*.rlib"))
+    require(choices, f"build the {name} dependency before running integration tests")
+    return max(choices, key=lambda item: item.stat().st_size)
+
+
+@contextlib.contextmanager
+def run_directory(parent):
+    # The Linux store-failure fixture appends over 60 bytes to TMPDIR.
+    # Keep both directory components short enough for the 100-byte UDS limit.
+    target = Path(tempfile.mkdtemp(prefix="bh-", dir=parent))
+    try:
+        yield target
+    finally:
+        # Windows can keep both an image section and its current directory
+        # open while an exiting fixture is being released. Only poll unlink.
+        deadline = time.monotonic() + 5
+        while target.exists():
+            try:
+                shutil.rmtree(target)
+            except PermissionError:
+                if not WINDOWS or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+
+def run_tests(argv, root, env):
+    if not WINDOWS:
+        sp.run(argv, cwd=root, env=env, check=True)
+        return
+    # Several unmodified upstream tests spawn their own cmd /c ping fixtures
+    # outside the executor. Closing cmd leaves ping holding the temporary cwd.
+    # Start the runner suspended and bind it to a private outer job first.
+    import _winapi
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    k = c.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.argtypes = [c.c_void_p, w.LPCWSTR]
+    k.CreateJobObjectW.restype = w.HANDLE
+    k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    k.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
+    k.ResumeThread.argtypes = [w.HANDLE]
+    k.ResumeThread.restype = w.DWORD
+    job = k.CreateJobObjectW(None, None)
+    if not job:
+        raise c.WinError(c.get_last_error())
+    try:
+        process, thread, _, _ = _winapi.CreateProcess(
+            None, sp.list2cmdline(argv), None, None, True, 4, env, str(root), sp.STARTUPINFO())
+        try:
+            if not k.AssignProcessToJobObject(job, process) or k.ResumeThread(thread) == 0xffffffff:
+                error = c.get_last_error()
+                _winapi.TerminateProcess(process, 1)
+                raise c.WinError(error)
+            _winapi.WaitForSingleObject(process, _winapi.INFINITE)
+            code = _winapi.GetExitCodeProcess(process)
+            if code:
+                raise sp.CalledProcessError(code, argv)
+        finally:
+            _winapi.CloseHandle(thread)
+            _winapi.CloseHandle(process)
+    finally:
+        cleaned = k.TerminateJobObject(job, 1)
+        _winapi.CloseHandle(job)
+        if not cleaned:
+            raise c.WinError(c.get_last_error())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("helper", choices=DEPS)
+    parser.add_argument("--arm", choices=("both", "rust", "blood"), default="both")
+    parser.add_argument("--suite")
+    parser.add_argument("--filter", action="append")
+    parser.add_argument("--ignored", action="store_true")
+    parser.add_argument("--extended", action="store_true", help="also run the opt-in executor reconnect test")
+    args = parser.parse_args()
+    helper = args.helper
+    crate = NATIVE / helper
+    version = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    with run_directory(None if WINDOWS else "/tmp") as scratch:
+        deps = link_dir(scratch)
+        modules = sorted((crate / "tests").glob("*.rs"))
+        if args.suite:
+            modules = [p for p in modules if args.suite == p.stem]
+        require(modules, "unknown test suite")
+        for source in modules:
+            if source.stem == ("posix" if WINDOWS else "windows"):
+                continue
+            for arm, folder in (("rust", RUST), ("blood", BIN)):
+                if args.arm not in ("both", arm):
+                    continue
+                binary = executable(folder, helper)
+                require(binary.is_file(), f"missing {binary}")
+                runner = scratch / f"{arm}_{source.stem}{EXT}"
+                flags = ["rustc", "--edition", "2024", "-Clto=thin", "-Copt-level=1",
+                         "--test", source, "-L", f"dependency={deps}", "-o", runner]
+                flags.extend(target_flags())
+                for dep in ("serde_json", *DEPS[helper]):
+                    flags.extend(["--extern", f"{dep}={locate(deps, dep)}"])
+                build = dict(os.environ, CARGO_PKG_VERSION=version, CARGO_MANIFEST_DIR=str(crate))
+                build["CARGO_BIN_EXE_" + NAMES[helper]] = str(binary)
+                print(f"{helper} {source.name} -> {arm}", flush=True)
+                sp.run(flags, cwd=NATIVE, env=build, check=True)
+                with run_directory(scratch) as root, contextlib.ExitStack() as stack:
+                    env = isolated(Path(root))
+                    env.pop("PORACODE_CREDSTORE_TEST_VAULT_DIR")
+                    env.pop("GIT_CONFIG_GLOBAL")
+                    env.pop("GIT_CONFIG_NOSYSTEM")
+                    env.update(GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.test",
+                               GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.test")
+                    if SYSTEM == "darwin" and helper == "credstore":
+                        from verify_credstore import local_keychain
+                        stack.enter_context(local_keychain(env))
+                        env["PORACODE_CREDSTORE_REAL_KEYCHAIN_TEST"] = "1"
+                    tests = [runner, "--test-threads=2"]
+                    if args.ignored:
+                        tests.append("--ignored")
+                    tests.extend(args.filter or [])
+                    if WINDOWS and helper == "execd" and os.environ.get("PORACODE_TEST_WSL_DISTRO"):
+                        env["PORACODE_TEST_WSL_DISTRO"] = os.environ["PORACODE_TEST_WSL_DISTRO"]
+                    run_tests(tests, root, env)
+                    if args.extended and helper == "execd" and source.stem in ("posix", "windows"):
+                        run_tests([runner, "--ignored", "--exact", "repeated_executor_reconnect_and_retirement"],
+                                  root, env)
+                        if WINDOWS and env.get("PORACODE_TEST_WSL_DISTRO"):
+                            run_tests([runner, "--ignored", "--exact", "wsl_pipe_forwards_stdin_and_retires_the_job"],
+                                      root, env)
+
+
+if __name__ == "__main__":
+    main()

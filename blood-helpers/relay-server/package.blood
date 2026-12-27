@@ -1,0 +1,14 @@
+Package {
+    name: "relay_server"
+    entry: "relay_server.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "oscrypto", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio, .Net, .Clock, .Random]
+    ffi: Ffi {
+        symbols: ["pc_listen", "pc_accept", "pc_close", "pc_wait", "pc_recv", "pc_send"]
+        common: Link { c_sources: ["sockets.c"] }
+        windows: Link { libs: ["ws2_32"] }
+    }
+}

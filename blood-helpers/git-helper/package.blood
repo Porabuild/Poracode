@@ -1,0 +1,29 @@
+Package {
+    name: "git_helper"
+    entry: "git_helper.main"
+    deps: [
+        Dep { name: "wire", caps: [] }
+        Dep { name: "childio", caps: [], allow_ffi: true }
+    ]
+    caps: [.Env, .Stdio, .Fs, .Process, .Clock, .Scheduler]
+    ffi: Ffi {
+        symbols: [
+            "pc_watch_open", "pc_watch_close", "pc_watch_add", "pc_watch_wait", "pc_watch_read",
+            "pc_dir_open", "pc_dir_next", "pc_dir_close", "pc_drive_mask",
+            "pc_git_init", "pc_git_shutdown", "pc_repo_open", "pc_repo_close",
+            "pc_repo_flag", "pc_repo_text", "pc_repo_distance", "pc_repo_unset",
+            "pc_repo_config_start", "pc_repo_config_next", "pc_repo_config_memory", "pc_config_parse",
+            "pc_index_open", "pc_index_intents", "pc_index_attributes",
+            "pc_status_open", "pc_status_get", "pc_diff_open", "pc_diff_path", "pc_diff_stats",
+            "pc_index_update", "pc_index_tree", "pc_index_identity", "pc_index_commit", "pc_index_reference"
+        ]
+        common: Link {
+            c_sources: ["repository.c", "index.c", "directories.c", "monitor.c"]
+            include_dirs: ["vendor/include"]
+            lib_dirs: ["vendor/lib"]
+            libs: ["git2", "z"]
+        }
+        macos: Link { libs: ["iconv"], frameworks: ["Security", "CoreFoundation", "CoreServices"] }
+        windows: Link { libs: ["winhttp", "rpcrt4", "ole32", "crypt32", "secur32", "advapi32", "ws2_32"] }
+    }
+}

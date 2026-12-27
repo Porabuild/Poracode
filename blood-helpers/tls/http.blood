@@ -1,0 +1,112 @@
+namespace transport
+
+pub extern service Native {
+    fn open() -> i64 = "pc_http_open"
+    fn close(client: i64) = "pc_http_close"
+    fn start(client: i64, method: u8, url: std.ffi.CStr, headers: [u8], body: [u8], timeout: u64, roots: std.ffi.CStr) -> i64 = "pc_http_start"
+    fn step(client: i64, ms: i32, stdin: i32) -> i32 = "pc_http_step"
+    fn state(request: i64) -> i32 = "pc_http_state"
+    fn status(request: i64) -> i32 = "pc_http_status"
+    fn available(request: i64, headers: u8) -> u64 = "pc_http_available"
+    fn read(request: i64, headers: u8, mut out: [u8]) -> u64 = "pc_http_read"
+    fn release(request: i64) = "pc_http_release"
+}
+
+pub struct Client { pub handle: i64, pub roots: str }
+pub struct Request {
+    pub method: u8,
+    pub url: str,
+    pub headers: Map<str, str>,
+    pub timeout: u64
+}
+
+pub struct Response {
+    pub status: i32,
+    pub state: i32,
+    pub headers: Map<str, str>,
+    pub body: std.bytes.Bytes
+}
+
+pub fn client() -> Option<Client> needs { Native, std.sys.Env, std.sys.Fs } {
+    let candidate = std.sys.Env.var_non_empty("SSL_CERT_FILE") ?? std.sys.Env.var_non_empty("NODE_EXTRA_CA_CERTS") ?? ""
+    let roots = ""
+    if !candidate.is_empty() {
+        let data = std.sys.Fs.read_regular_bounded(candidate, 16777216) ?? std.bytes.Bytes.new()
+        if std.bytes.find(data, 0, data.len(), "-----BEGIN CERTIFICATE-----") < data.len() {
+            roots = candidate.clone()
+        }
+    }
+    let handle = Native.open()
+    if handle == 0 { return .None }
+    .Some(Client { handle, roots })
+}
+
+pub fn valid_value(value: str) -> bool {
+    for ch in value.chars() {
+        if (ch < 32 && ch != 9) || ch == 127 { return false }
+    }
+    true
+}
+
+pub fn begin(c: Client, req: Request, body: [u8]) -> i64 needs { Native } {
+    let fields = std.bytes.Bytes.new()
+    for key in req.headers.keys_view() {
+        let .Some(value) = req.headers.get_view(key) else { continue }
+        if !wire.header_token(key) || !valid_value(value) { return 0 }
+        fields.push_str(key)
+        fields.push_str(if value.is_empty() { ";" } else { ": " })
+        fields.push_str(value)
+        fields.push_byte(0)
+    }
+    provide { std.mem.Arena } {
+        let url = std.ffi.CStr.from_str(req.url) catch { std.Malformed { .. } => return 0 }
+        let roots = std.ffi.CStr.from_str(c.roots) catch { std.Malformed { .. } => return 0 }
+        Native.start(c.handle, req.method, url, fields, body, req.timeout, roots)
+    }
+}
+
+pub fn drain(handle: i64, headers: bool, mut out: std.bytes.Bytes) -> u64 needs { Native } {
+    let which: u8 = if headers { 1 } else { 0 }
+    let n = Native.available(handle, which)
+    if n == 0 { return 0 }
+    let start = out.len()
+    out.resize(start + n, 0)
+    let written = Native.read(handle, which, mut out.slice_mut(start, start + n))
+    out.truncate(start + written)
+    written
+}
+
+pub fn parse_headers(data: [u8]) -> Map<str, str> {
+    let text = std.text.from_utf8_lossy(data)
+    let headers: Map<str, str> = Map.new()
+    for line in text.split("\r\n") {
+        if line.starts_with("HTTP/") { headers.clear(); continue }
+        let split = line.find(":") catch { NotFound { .. } => continue }
+        let name = std.text.ascii_lower_str(line[0..split].clone())
+        if !headers.contains(name) {
+            headers.insert(name, line[split + 1..line.len()].trim())
+        }
+    }
+    headers
+}
+
+pub fn collect(handle: i64) -> Response needs { Native } {
+    let head = std.bytes.Bytes.new()
+    let body = std.bytes.Bytes.new()
+    let _ = drain(handle, true, mut head)
+    let _ = drain(handle, false, mut body)
+    Response { status: Native.status(handle), state: Native.state(handle), headers: parse_headers(head), body }
+}
+
+// Synchronous requests (probes, DELETE) share the same multi handle with an
+// optional persistent SSE connection. Only the owner removes the easy handle.
+pub fn exchange(c: Client, req: Request, body: [u8]) -> Option<Response> needs { Native } {
+    let handle = begin(c, req, body)
+    if handle == 0 { return .None }
+    defer Native.release(handle)
+    if Native.step(c.handle, 0, 0) < 0 { return .None }
+    while Native.state(handle) == 0 {
+        if Native.step(c.handle, 200, 0) < 0 { return .None }
+    }
+    .Some(collect(handle))
+}

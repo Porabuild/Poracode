@@ -1,0 +1,139 @@
+"""Regression tests for the ledger gate, using actual source-bound evidence."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from check_parity import HERE, LEDGER, TMP, check, read_json
+
+
+class VerificationTests(unittest.TestCase):
+    def setUp(self):
+        TMP.mkdir(exist_ok=True)
+        self.scratch = tempfile.TemporaryDirectory(dir=TMP)
+        self.addCleanup(self.scratch.cleanup)
+        self.directory = Path(self.scratch.name)
+        (self.directory / "darwin").mkdir()
+        self.filename = self.directory / "darwin/credstore.json"
+        evidence = TMP if (TMP / "evidence").exists() else HERE
+        self.receipt = read_json(evidence / "evidence/darwin/credstore.json")
+        self.spec = read_json(LEDGER)["helpers"]["credstore"]
+
+    def verify(self, expected, message=""):
+        self.filename.write_text(json.dumps(self.receipt), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            ok = check("credstore", self.spec, ["darwin"], self.directory, live=False)
+        self.assertEqual(expected, ok, out.getvalue())
+        self.assertIn(message, out.getvalue())
+
+    def test_recorded_run(self):
+        self.verify(True)
+
+    def test_cannot_use_the_same_binary(self):
+        self.receipt["blood"] = self.receipt["rust"]
+        self.verify(False, "invalid darwin evidence")
+
+    def test_stale_reference_or_port(self):
+        for field in ("reference", "source"):
+            previous = self.receipt[field]
+            self.receipt[field] = "0" * 64
+            self.verify(False, "stale")
+            self.receipt[field] = previous
+
+    def test_no_dropped_rust_test(self):
+        self.spec["rustTests"].popitem()
+        self.verify(False, "stale Rust test list")
+
+    def test_no_unknown_credential_capability(self):
+        self.receipt["hello"]["capabilities"].append("different-grant")
+        self.verify(False, "capabilities differ")
+
+    def test_no_empty_mapping(self):
+        self.spec["commands"]["seal"] = []
+        self.verify(False, "seal is unwired")
+
+    def test_no_summary_in_place_of_corpus(self):
+        self.receipt["cases"]["corrupt"] = 1
+        self.verify(False, "corrupt comparisons")
+
+    def test_cannot_remove_a_cli_mode(self):
+        del self.spec["modes"]["--op"]
+        self.verify(False, "stale CLI inventory")
+
+    def test_wrong_platform_evidence(self):
+        self.receipt["cases"]["dpapi"] = 1
+        self.verify(False, "excluded by the ledger")
+
+    def test_omitting_either_wsl_case_fails(self):
+        evidence = TMP if (TMP / "evidence").exists() else HERE
+        original = read_json(evidence / "evidence/windows/execd.json")
+        spec = read_json(LEDGER)["helpers"]["execd"]
+        path = self.directory / "windows/execd.json"
+        path.parent.mkdir()
+        for case in ("pipe.wsl", "upstream.windows.wsl_pipe_forwards_stdin_and_retires_the_job"):
+            with self.subTest(case=case):
+                broken = json.loads(json.dumps(original))
+                del broken["cases"][case]
+                path.write_text(json.dumps(broken), encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertFalse(check("execd", spec, ["windows"], self.directory, live=False))
+                self.assertIn("windows/" + case, out.getvalue())
+
+    def test_cannot_remove_a_wire_command_even_if_scenarios_are_shared(self):
+        del self.spec["commands"]["unseal"]
+        self.verify(False, "missing wire commands")
+
+    def test_binary_contract_must_use_its_corresponding_case(self):
+        self.spec["rustTests"]["tests/cli.rs::hello_and_status_report_the_vault_backed_helper"] = ["status"]
+        self.verify(False, "must exercise its original executable contract")
+
+    def test_stack_cannot_mix_images_from_another_run(self):
+        evidence = TMP if (TMP / "evidence").exists() else HERE
+        for path in (evidence / "evidence/darwin").glob("*.json"):
+            (self.filename.parent / path.name).write_bytes(path.read_bytes())
+        filename = self.filename.parent / "execd.json"
+        receipt = read_json(filename)
+        receipt["stack"]["blood"]["mcp-relay"] = "0" * 64
+        filename.write_text(json.dumps(receipt), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            spec = read_json(LEDGER)["helpers"]["execd"]
+            self.assertFalse(check("execd", spec, ["darwin"], self.directory, live=False))
+        self.assertIn("complete stack image evidence", out.getvalue())
+
+    def test_compiler_and_host_source_closure(self):
+        from lab import HELPERS, NATIVE, ROOT, source_paths
+        reference = source_paths("execd", rust=True)
+        for path in ("hostdb-writer/Cargo.toml", "chrome-native-host/Cargo.toml", "mcp-relay/Cargo.toml",
+                     "rust-toolchain.toml", ".cargo/config.toml", "../package.json"):
+            self.assertIn((NATIVE / path).resolve(), reference)
+        stack = source_paths("execd")
+        for helper in HELPERS:
+            self.assertIn(ROOT / helper / "main.blood", stack)
+        mcp = source_paths("mcp-relay")
+        self.assertIn(ROOT / "scripts/mcp_recovery.py", mcp)
+        self.assertNotIn(ROOT / "scripts/verify_git_helper.py", mcp)
+        self.assertNotIn(ROOT / "crypto/package.blood", mcp)
+
+    def test_linux_cannot_stage_a_dynamic_portable_image(self):
+        evidence = TMP if (TMP / "evidence").exists() else HERE
+        receipt = read_json(evidence / "evidence/linux/credstore.json")
+        receipt["elf"]["static"] = False
+        path = self.directory / "linux/credstore.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(check("credstore", self.spec, ["linux"], self.directory, live=False))
+        self.assertIn("requires static linkage", out.getvalue())
+
+    def test_duplicate_fields_are_invalid(self):
+        self.filename.write_text('{"cases":{"probe":10,"probe":1}}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "duplicate key"):
+            read_json(self.filename)
+
+
+if __name__ == "__main__":
+    unittest.main()

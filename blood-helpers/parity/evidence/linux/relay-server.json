@@ -1,0 +1,45 @@
+{
+  "helper": "relay-server",
+  "platform": "linux",
+  "kernel": "aarch64",
+  "arch": "arm64",
+  "hello": {
+    "helper": "poracode-relay",
+    "helperVersion": "0.1.0",
+    "protocolVersion": 3,
+    "platform": "linux",
+    "arch": "arm64"
+  },
+  "cases": {
+    "hello": 1,
+    "usage": 8,
+    "invalid-origin": 8,
+    "http_basics": 1,
+    "forwarding": 1,
+    "streaming": 1,
+    "websocket": 1,
+    "live": 1,
+    "registration": 1,
+    "reconnect": 1,
+    "origins": 1,
+    "disconnect": 1,
+    "error_frames": 1,
+    "ws_errors": 1,
+    "concurrent": 1,
+    "oversized": 1,
+    "shutdown": 1,
+    "version_timeout": 1,
+    "stream_abort": 1,
+    "binding-expiry": 1,
+    "binding-forever": 1
+  },
+  "source": "8b4bcc557ce3afa2ce631b34ee05b8afd9cacacad25bd3fd41419074908d1903",
+  "reference": "0903951e6ad4a04013b05507c54b419714559c2ade57bf77ab0dccfc0d08f409",
+  "rust": "a4cf1bc8b14e535703a972fda64fcb0b3e05279a084c639711a623de653b2309",
+  "blood": "30fb31460cc0c4c20101de47bffba9eba4db3ac0d9b831b430f77434e18ad641",
+  "hostd": "a6c92fdd49635e169fd824f993e48a280d2aec4d84a25b223b9c0777ac286c5b",
+  "elf": {
+    "arch": "arm64",
+    "static": true
+  }
+}

@@ -1,0 +1,201 @@
+namespace execd
+
+priv const FILE_ID: u64 = 1346721860
+priv const MAX_RECORDS: u64 = 4096
+priv const SELECT_STATE: str = "SELECT root_id,store_id,highest_epoch,authority,highest_seq,admitted_count,saturated FROM state WHERE id=1"
+priv const ADD_INSTANCE: str = "INSERT INTO instances VALUES(?1,?2,?3,?4,?5,0,unixepoch())"
+
+priv fn header(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 100 {
+        let missing = 100 - bytes.len()
+        if std.sys.Fs.read_some_max(fd, mut bytes, missing)? == 0 { break }
+    }
+    bytes
+}
+
+priv fn check_header(cfg: Provision, file: str) needs { std.sys.Fs, Sqlite } fails { StoreError } {
+    let st = std.sys.Fs.lstat(file) catch { _ => fail .Corrupt }
+    if !(st.kind is .File) || (std.sys.Fs.exists("$file-wal") ?? true) { fail .Corrupt }
+    let h = header(file) catch { _ => fail .Corrupt }
+    if h.len() != 100 || std.bytes.find(h, 0, 16, "SQLite format 3\0") != 0
+        || h.view_of()[18] != 1 || h.view_of()[19] != 1 || std.bytes.load_u32_be(h, 68).to_u64() != FILE_ID { fail .Corrupt }
+    let version = std.bytes.load_u32_be(h, 60)
+    if version != 4 && version != 5 && !(cfg.version == INVENTORY_VERSION && version == 6) { fail .Corrupt }
+    let ro = db_open(file, true)?
+    defer Sqlite.close(ro.handle)
+    if ro.one("SELECT root_id FROM state WHERE id=1", [])?.text(0)? != cfg.root { fail .Corrupt }
+}
+
+priv fn acquire(cfg: Provision, dir: str) -> Db needs { std.sys.Fs, Sqlite } fails { StoreError } {
+    let file = wire.path(dir, "custody.sqlite3")
+    if cfg.create {
+        std.sys.Fs.make_dir_all(dir) catch { _ => fail .Corrupt }
+        let fd = std.sys.Fs.open(file, .CreateNew) catch { _ => fail .Corrupt }
+        std.sys.Fs.close(move fd) catch { _ => fail .Corrupt }
+    } else { check_header(cfg, file)? }
+    db_open(file, false)?
+}
+
+priv fn validate_state(s: Store, version: u64, row: Row) needs { Sqlite } fails { StoreError } {
+    let e = s.evidence
+    let epoch = e.accepted.epoch
+    if row.text(0)? != s.root || !is_uuid(e.store) || epoch > SAFE || e.highest > SAFE
+       || (epoch == 0) != row.is_null(3) || (epoch != 0 && !is_uuid(e.accepted.instance))
+       || row.num(6)? > 1 { fail .Corrupt }
+    let summary = s.db.one("SELECT COUNT(*),COALESCE(MAX(operation_seq),0),COALESCE(MAX(claim_epoch),0) FROM executions", [])?
+    let count = summary.num(0)?
+    let high = summary.num(1)?
+    if count != row.num(5)? || (version < 6 && count > MAX_RECORDS) || summary.num(2)? > epoch { fail .Corrupt }
+    if version >= 5 {
+        let info = s.db.one("SELECT highest_incarnation,incarnation_instance,readoption_count FROM state WHERE id=1", [])?
+        let adoption = s.db.one("SELECT COUNT(*),COALESCE(MAX(operation_seq),0) FROM readoptions", [])?
+        let incarnation = info.num(0)?
+        if incarnation > SAFE || info.num(2)? != adoption.num(0)? || (epoch == 0 && incarnation != 0)
+          || (incarnation > 0 && info.is_null(1)) { fail .Corrupt }
+        if !info.is_null(1) {
+            let id = info.text(1)?
+            if !is_uuid(id) || s.db.one("SELECT EXISTS(SELECT 1 FROM instances WHERE id=?1)", [t(id)])?.num(0)? != 1 {
+                fail .Corrupt
+            }
+        }
+        high = std.num.max(high, adoption.num(1)?)
+    }
+    if high != e.highest { fail .Corrupt }
+    if version == 6 {
+        let meta = s.db.one("SELECT revision,(SELECT count(*) FROM final_dispositions) FROM recovery_meta WHERE id=1", [])?
+        if meta.num(0)? == 0 || meta.num(0)? > SAFE || meta.num(1)? != count { fail .Corrupt }
+    }
+}
+
+// Use indexed queries and bounded pages. An inventory may contain years of
+// retired v6 records, while only outstanding records count toward capacity.
+priv fn verify_rows(s: Store, version: u64) needs { Sqlite } fails { StoreError } {
+    s.db.batch(CREATE_TOTALS)?
+    let after: u64 = 0
+    loop {
+        let rows = page(s, after, 128, false)?
+        if rows.is_empty() { break }
+        for item in rows {
+            if item.exec.seq <= after { fail .Corrupt }
+            after = item.exec.seq
+            if version == 6 { let _ = disposition(s, item.exec.generation)? }
+            else { s.db.exec("INSERT INTO inventory_sizes VALUES(?1,?2)", [n(after), n(inventory_bytes(item))])? }
+        }
+    }
+    if version < 5 { return }
+    after = 0
+    loop {
+        let sql = "SELECT operation_id,operation_seq,generation_id,old_lease_id,new_lease_id,stream_id,claim_epoch FROM readoptions WHERE operation_seq>?1 ORDER BY operation_seq LIMIT 128"
+        let rows = s.db.query(sql, [n(after)])?
+        if rows.is_empty() { break }
+        for row in rows {
+            let operation = row.text(0)?
+            let seq = row.num(1)?
+            let generation = row.text(2)?
+            let old = row.text(3)?
+            let fresh = row.text(4)?
+            let stream = row.text(5)?
+            let epoch = row.num(6)?
+            let .Some(rec) = by_generation(s, generation)? else { fail .Corrupt }
+            if !is_uuid(operation) || !is_uuid(generation) || !is_uuid(old) || !is_uuid(fresh) || !is_uuid(stream)
+                || std.text.ascii_lower_str(old) == std.text.ascii_lower_str(fresh)
+                || seq <= rec.exec.seq || seq <= after || seq > s.evidence.highest || epoch == 0 || epoch > s.evidence.accepted.epoch {
+                fail .Corrupt
+            }
+            let conflict = if version == 6 {
+                "SELECT EXISTS(SELECT 1 FROM executions WHERE operation_id=?1 OR operation_seq=?2 OR (lease_id IN (?3,?4) AND generation_id!=?5 COLLATE NOCASE))"
+            } else { "SELECT EXISTS(SELECT 1 FROM executions WHERE operation_id=?1 OR operation_seq=?2)" }
+            let args: Vec<Cell> = if version == 6 { [t(operation), n(seq), t(old), t(fresh), t(generation)] } else { [t(operation), n(seq)] }
+            if s.db.one(conflict, args)?.num(0)? != 0 { fail .Corrupt }
+            let preceding = s.db.query("SELECT new_lease_id FROM readoptions WHERE generation_id=?1 AND operation_seq<?2 ORDER BY operation_seq DESC LIMIT 1", [t(generation), n(seq)])?
+            if !preceding.is_empty() && std.text.ascii_lower_str(preceding[0].text(0)?) != std.text.ascii_lower_str(old) { fail .Corrupt }
+            let later = s.db.one("SELECT EXISTS(SELECT 1 FROM readoptions WHERE generation_id=?1 AND operation_seq>?2)", [t(generation), n(seq)])?
+            if later.num(0)? == 0 && std.text.ascii_lower_str(rec.exec.lease) != std.text.ascii_lower_str(fresh) { fail .Corrupt }
+            after = seq
+        }
+    }
+}
+
+priv fn close_instance(db: Db, instance: str) needs { Sqlite } fails { StoreError } {
+    db.exec("UPDATE instances SET closed=1 WHERE id=?1 AND closed=0", [t(instance)])?
+}
+
+priv fn check_instances(db: Db, instance: str, session: str) needs { Kernel, Sqlite } fails { StoreError } {
+    let entries = db.query("SELECT id,boot_id,pid,creation_ticks,session_id FROM instances WHERE closed=0 AND id!=?1", [t(instance)])?
+    for entry in entries {
+        let id = entry.text(0)?
+        let pid = entry.num(2)?
+        let ticks = std.num.parse_u64(entry.text(3)?) ?? 0
+        if !is_uuid(id) || !is_uuid(entry.text(1)?) || ticks == 0 || pid == 0 || pid > 4294967295 { fail .Corrupt }
+        let retired = std.os.target() is .Windows && rebooted(entry.text(4)?, session)
+        if !retired && Kernel.alive(pid.to_u32(), ticks, 0) != 0 { fail .Corrupt }
+        close_instance(db, id)?
+    }
+}
+
+priv fn enable_v5(db: Db) needs { Sqlite } fails { StoreError } {
+    db.batch("BEGIN")?
+    db.batch(UPGRADE_V5)?
+    db.batch("COMMIT")?
+}
+
+priv fn enable_recovery(db: Db, version: u64, migration: str) needs { Sqlite } fails { StoreError } {
+    if version < 5 { enable_v5(db)? }
+    if version < 6 {
+        db.batch("BEGIN")?
+        db.batch(UPGRADE_V6)?
+        db.exec("INSERT INTO recovery_meta(id,migration_id,revision) VALUES(1,?1,1)", [t(migration)])?
+        db.batch("PRAGMA user_version=6; COMMIT")?
+    }
+    db.exec("UPDATE recovery_meta SET fence_key=NULL,fence_revision=NULL WHERE id=1", [])?
+    let _ = db.change("UPDATE final_dispositions SET disposition='gap',from_byte=NULL,to_byte=NULL WHERE disposition IN ('unknown','pending') AND generation_id IN (SELECT generation_id FROM executions WHERE state!='not-admitted')", [])?
+}
+
+priv fn init_store(db: Db, cfg: Provision, dir: str, session: str, pid: u32, boot: str, ticks: str) -> Store
+    needs { Sqlite, Kernel, oscrypto.Native } fails { StoreError } {
+    if cfg.create {
+        db.batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE; COMMIT;")?
+        db.batch(CREATE_V4)?
+        let .Some(id) = oscrypto.uuid() else { fail .Corrupt }
+        db.exec("INSERT INTO state VALUES(1,?1,?2,0,NULL,0,0,0)", [t(cfg.root), t(id)])?
+        db.batch("COMMIT")?
+    } else {
+        if Sqlite.busy(db.handle, 10000) != 0 { fail .Corrupt }
+        db.batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE; COMMIT;")?
+        if Sqlite.busy(db.handle, 5000) != 0 { fail .Corrupt }
+    }
+    let version = db.one("PRAGMA user_version", [])?.num(0)?
+    let recovery = cfg.version == INVENTORY_VERSION
+    if db.one("PRAGMA application_id", [])?.num(0)? != FILE_ID || (version != 4 && version != 5 && !(version == 6 && recovery))
+       || db.one("PRAGMA integrity_check", [])?.text(0)? != "ok" { fail .Corrupt }
+    let row = db.one(SELECT_STATE, [])?
+    let auth = Authority { epoch: row.num(2)?, instance: row.optional(3)? }
+    let evidence = Evidence { store: row.text(1)?, boot: boot.clone(), pid, ticks: ticks.clone(), accepted: auth, highest: row.num(4)? }
+    let store = Store { db, session: session.clone(), root: cfg.root.clone(), path: dir.clone(),
+        evidence, recovery, saturated: row.num(6)? == 1 }
+    validate_state(store, version, row)?
+    if version == 6 && db.one("SELECT migration_id FROM recovery_meta WHERE id=1", [])?.text(0)? != cfg.migration { fail .Corrupt }
+    verify_rows(store, version)?
+    db.exec(ADD_INSTANCE, [t(cfg.instance), t(boot), n(pid.to_u64()), t(ticks), t(session)])?
+    if recovery { enable_recovery(db, version, cfg.migration)? }
+    check_instances(db, cfg.instance, session)?
+    if !recovery && version < 5 { enable_v5(db)? }
+    db.exec("UPDATE state SET incarnation_instance=?1,highest_incarnation=0 WHERE id=1", [t(cfg.instance)])?
+    store
+}
+
+priv fn open_store(cfg: Provision, dir: str) -> Store
+    needs { Sqlite, Kernel, oscrypto.Native, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { StoreError } {
+    let session = kernel_session()?
+    let .Some(boot) = oscrypto.uuid() else { fail .Corrupt }
+    let pid = std.sys.Process.pid()
+    let ticks = service_ticks()?
+    let db = acquire(cfg, dir)?
+    init_store(db, cfg, dir, session, pid, boot, ticks) catch { error => {
+        Sqlite.close(db.handle)
+        fail error
+    } }
+}

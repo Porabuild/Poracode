@@ -1,0 +1,158 @@
+namespace git_helper
+
+priv struct DirEntry { name: str, kind: u8 }
+
+priv fn valid_part(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." || name.contains("/") || name.contains("\\") ||
+        name.contains(":") || name.contains("\0") { return false }
+    if !(std.os.target() is .Windows) { return true }
+    if name.ends_with(" ") || name.ends_with(".") { return false }
+    let end = name.find(".") ?? name.len()
+    let stem = std.text.ascii_upper_str(name[0..end].clone()).replace("¹", "1").replace("²", "2").replace("³", "3")
+    if stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" { return false }
+    !(stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) &&
+        std.text.is_ascii_digit(stem.byte(3)))
+}
+
+priv fn components(raw: str) -> Vec<str> fails { Failure } {
+    let path = slash(raw)
+    let parts: Vec<str> = []
+    for item in path.split("/") {
+        if item == ".." { fail Failure { reason: "Path traversal is not allowed." } }
+        if !item.is_empty() && item != "." { parts.push(item.clone()) }
+    }
+    parts
+}
+
+priv fn open_dir(root: i64, parent: i64, name: str) -> i64 needs { Git } {
+    let empty: Vec<u8> = []
+    open_component(root, parent, name, mut empty)
+}
+
+priv fn open_component(root: i64, parent: i64, name: str, mut target: [u8]) -> i64 needs { Git } {
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => return -10003 }
+        Git.dir_open(root, parent, path, mut target)
+    }
+}
+
+priv fn dir_failure(code: i64, child: bool) -> Failure {
+    if std.os.target() is .Windows && code < -2147483647 {
+        let status = std.text.fmt_hex_u64((-code).to_u64(), 8)
+        return Failure { reason: "NtCreateFile: NTSTATUS 0x$status" }
+    }
+    let reason = match code {
+        -10004 | -10005 => "containment refused: path traverses a symlink or reparse point",
+        -10001 => "containment refused: link target escapes the containment root",
+        -10002 => "containment refused: link resolution depth exceeded",
+        -10003 => "containment refused: path component is not a valid contained component",
+        -20 | -267 => if child { "containment refused: final object has the wrong kind" } else { os_error(.NotDir) },
+        -2 => if child && std.os.target() is .Windows { "NtCreateFile: NTSTATUS 0xc0000034" } else { os_error(.NotFound) },
+        -3 => if std.os.target() is .Windows { "The system cannot find the path specified. (os error 3)" } else { os_error(.NotFound) },
+        -13 | -5 => os_error(.Denied),
+        _ => os_error(.Invalid)
+    }
+    Failure { reason }
+}
+
+priv fn dir_entry(dir: i64, contained: bool) -> Option<DirEntry> needs { Git } fails { Failure } {
+    let bytes = [0u8; 4096]
+    let kind = [0u8]
+    loop {
+        let length = Git.dir_next(dir, mut kind, mut bytes)
+        if length == 0 { return .None }
+        if length < 0 || length > 4096 { fail dir_failure(length, false) }
+        let name = std.text.from_utf8_lossy(bytes[0..length.to_u64()])
+        if contained && (!valid_part(name) || name == ".git") { continue }
+        return .Some(DirEntry { name, kind: kind[0] })
+    }
+}
+
+priv fn write_entry(mut w: std.json.Writer, path: str, name: str, directory: bool, children: Option<bool>) {
+    w.begin_object()
+    w.field_str("path", path)
+    w.field_str("name", name)
+    w.field_str("type", if directory { "directory" } else { "file" })
+    w.field_opt("hasChildren", children)
+    w.end_object()
+}
+
+priv fn drives(mut w: std.json.Writer) needs { Git, std.sys.Fs } {
+    let mask = Git.drives()
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    for i in 0..26 {
+        if (mask >> i.to_u32()) & 1 == 0 { continue }
+        let name = "${alphabet[i..i + 1]}:"
+        let path = "$name\\"
+        if (try std.sys.Fs.stat(path)) is .Ok(meta) && meta.kind is .Dir {
+            write_entry(mut w, path, name, true, .None)
+        }
+    }
+}
+
+priv fn list_directory(req: Request, base: str, browse: bool) -> str needs { Git, std.sys.Clock, std.sys.Fs }
+    fails { Failure } {
+    let w = reply_start(req.id, true)
+    w.key(if browse { "hostEntries" } else { "treeEntries" })
+    w.begin_array()
+    if browse && base == "::drives::" {
+        drives(mut w)
+        w.end_array()
+        w.field_bool("truncated", false)
+        return finish(move w)
+    }
+    if browse {
+        if !std.path.OsPath.from_str(base).is_absolute() { fail Failure { reason: "Host directory path must be absolute." } }
+        let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(base)) catch {
+            std.sys.IoError { kind, .. } => fail Failure { reason: os_error(kind) }
+        }
+        if !(stat.kind is .Dir) { fail Failure { reason: "Not a directory." } }
+    }
+    let start = wire.milliseconds()
+    let parts: Vec<str> = if browse { [] } else { components(req.directory)? }
+    let prefix = std.text.join(parts, "/")
+    let root = open_dir(0, 0, base)
+    if root <= 0 { fail dir_failure(root, false) }
+    defer Git.dir_close(root)
+    let dir = open_beneath(root, base, parts, true)?
+    defer close_child(root, dir)
+    let count: u64 = 0
+    let truncated = false
+    while dir_entry(dir, !browse)? is .Some(entry) {
+        if wire.milliseconds().saturating_sub(start) >= req.timeout {
+            fail Failure { reason: "${req.kind} timed out" }
+        }
+        if browse && count == 4000 { truncated = true; break }
+        let name = entry.name
+        let path = if browse { wire.path(base, name) }
+            else if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
+        let is_dir = false
+        let children: Option<bool> = .None
+        if entry.kind == 1 && browse { is_dir = true }
+        else if entry.kind != 0 {
+            let child = open_dir(if browse { 0 } else { root }, dir, name)
+            if child == -10004 && !browse {
+                let target = parts.clone()
+                target.push(name.clone())
+                child = open_beneath(root, base, target, true) ?? -10005
+            }
+            if child > 0 {
+                is_dir = true
+                if !browse { children = .Some((dir_entry(child, true) ?? .None).is_some()) }
+                Git.dir_close(child)
+            }
+        }
+        write_entry(mut w, path, name, is_dir, children)
+        count += 1
+    }
+    if !browse && wire.milliseconds().saturating_sub(start) >= req.timeout {
+        fail Failure { reason: "listTree timed out" }
+    }
+    w.end_array()
+    if browse { w.field_bool("truncated", truncated) }
+    finish(move w)
+}
+
+priv fn close_child(root: i64, dir: i64) needs { Git } {
+    if dir != root { Git.dir_close(dir) }
+}

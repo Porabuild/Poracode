@@ -1,0 +1,213 @@
+namespace git_helper
+
+priv const TREE_LIMIT: u64 = 50000
+priv const FILE_LIMIT: u64 = 100000
+
+priv struct Slot {
+    root: str,
+    tree: bool,
+    created: u64,
+    used: u64,
+    entries: Vec<Indexed>
+}
+
+priv struct Slots {
+    epoch: u64 = 0,
+    entries: Map<str, Slot> = Map.new()
+}
+
+priv fn root_key(root: str) -> str {
+    if std.os.target() is .Windows { std.text.ascii_lower_str(slash(root)) } else { root.clone() }
+}
+
+priv fn search_key(req: Request, root: str, tree: bool) -> str {
+    let patterns = req.exclude.clone()
+    patterns.sort()
+    "$tree:${root_key(root)}:${req.ignore}:${std.json.encode(patterns)}"
+}
+
+priv fn expired(slot: Slot, now: u64) -> bool {
+    now.saturating_sub(slot.created) >= (if slot.tree { 10000 } else { 15000 })
+}
+
+priv fn sweep(service: Service) needs { std.sys.Clock } {
+    let now = wire.milliseconds()
+    service.indexes.with { mut cache =>
+        let keys = cache.entries.keys()
+        for key in keys {
+            if cache.entries.get_view(key) is .Some(slot) && expired(slot, now) {
+                let _ = cache.entries.remove(key)
+            }
+        }
+    }
+}
+
+priv fn invalidate(service: Service, target: Option<str>) {
+    service.indexes.with { mut cache =>
+        cache.epoch += 1
+        if target is .Some(root) {
+            let normalized = root_key(root)
+            let keys = cache.entries.keys()
+            for key in keys {
+                if cache.entries.get_view(key) is .Some(slot) && slot.root == normalized {
+                    let _ = cache.entries.remove(key)
+                }
+            }
+        } else { cache.entries = Map.new() }
+    }
+}
+
+priv fn publish(service: Service, key: str, epoch: u64, move fresh: Slot) {
+    let value: Option<Slot> = .Some(move fresh)
+    service.indexes.with { mut cache =>
+        if cache.epoch == epoch {
+            let .Some(slot) = std.mem.replace(mut value, .None) else { return }
+            let keys = cache.entries.keys_view()
+            let count: u64 = 0
+            let last = std.u64.MAX
+            let victim = ""
+            for name in keys {
+                if cache.entries.get_view(name) is .Some(item) && item.tree == slot.tree {
+                    count += 1
+                    if item.used <= last { last = item.used; victim = name.clone() }
+                }
+            }
+            if count >= 4 { let _ = cache.entries.remove(victim) }
+            cache.entries.insert(key.clone(), move slot)
+        }
+    }
+}
+
+priv fn add_lines(mut paths: Vec<str>, mut pending: std.bytes.Bytes, f: Filters, tree: bool, eof: bool) {
+    let cap: u64 = if tree { TREE_LIMIT } else { FILE_LIMIT }
+    if paths.len() >= cap { pending.clear(); return }
+    let pos: u64 = 0
+    while pos < pending.len() {
+        let end = std.bytes.find_byte(pending, pos, pending.len(), 10)
+        if end == pending.len() && !eof { break }
+        let line = pending.view_range(pos, end)
+        let text = slash(std.text.from_utf8_lossy(line))
+        if !text.is_empty() && !excluded(f, text, tree) { paths.push(text) }
+        pos = std.num.min(end + 1, pending.len())
+        if paths.len() >= cap { pos = pending.len(); break }
+    }
+    pending.consume(pos)
+}
+
+priv fn tracked_files(root: str, req: Request, env: Vec<str>, f: Filters, tree: bool) -> Option<Vec<str>>
+    needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-c", "core.quotepath=false", "ls-files", "--cached", "--others"]
+    if req.ignore { cmd.args.push("--exclude-standard") }
+    cmd.cwd = root.clone()
+    cmd.env = .Some(env.clone())
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return .None }
+    let deadline = wire.milliseconds().saturating_add(std.num.max(req.timeout, 250))
+    let pending = std.bytes.Bytes.with_capacity(65536)
+    let paths: Vec<str> = []
+    loop {
+        let wait = deadline.saturating_sub(wire.milliseconds())
+        if wait == 0 { std.sys.IoChild.abort(move child); return .None }
+        let n = child.read_stdout_within(mut pending, wait.saturating_mul(1000000)) catch {
+            std.sys.IoError { .. } => { std.sys.IoChild.abort(move child); return .None }
+        }
+        add_lines(mut paths, mut pending, f, tree, n == 0)
+        if pending.len() > 2097152 { std.sys.IoChild.abort(move child); return .None }
+        if n == 0 { break }
+    }
+    let remaining = deadline.saturating_sub(wire.milliseconds())
+    let status = child.wait_within(remaining.saturating_mul(1000000)) ?? .None
+    if status.is_none() { std.sys.IoChild.abort(move child); return .None }
+    let exit = std.sys.IoChild.close_exit(move child) ?? std.sys.Exit.Unknown
+    if exit is .Code { code: 0 } { return .Some(paths) }
+    .None
+}
+
+priv fn git_entries(paths: Vec<str>, f: Filters, tree: bool) -> Vec<Indexed> {
+    let result: Vec<Indexed> = []
+    let dirs: Set<str> = Set.new()
+    for path in paths {
+        for i in 1..path.len() {
+            if path.byte(i) == 47 { let _ = dirs.insert(path[0..i].clone()) }
+        }
+        if !tree || !excluded(f, path, false) { result.push(indexed(path, false, tree)) }
+    }
+    for dir in dirs.items_view() {
+        if !tree || !excluded(f, dir, false) { result.push(indexed(dir, true, tree)) }
+    }
+    result
+}
+
+priv fn walk_tree(base: str, f: Filters) -> Vec<Indexed> needs { Git, std.sys.Fs } {
+    let root = open_dir(0, 0, base)
+    if root <= 0 { return [] }
+    defer Git.dir_close(root)
+    let stack: Vec<str> = [""]
+    let entries: Vec<Indexed> = []
+    let count: u64 = 0
+    while !stack.is_empty() && count < TREE_LIMIT {
+        let rel = stack.pop() ?? ""
+        let parts: Vec<str> = if rel.is_empty() { [] } else { rel.split("/") }
+        let dir = open_beneath(root, base, parts, false) catch { Failure { .. } => continue }
+        defer close_child(root, dir)
+        while count < TREE_LIMIT {
+            let .Some(entry) = dir_entry(dir, true) ?? .None else { break }
+            if f.names.contains(entry.name) { continue }
+            let path = if rel.is_empty() { entry.name.clone() } else { "$rel/${entry.name}" }
+            count += 1
+            if !excluded(f, path, false) { entries.push(indexed(path, entry.kind == 1, true)) }
+            if entry.kind == 1 { stack.push(path.clone()) }
+        }
+    }
+    entries
+}
+
+priv fn build_index(root: str, req: Request, env: Vec<str>, tree: bool) -> Vec<Indexed>
+    needs { Git, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root)) catch { std.sys.IoError { .. } => return [] }
+    if !(meta.kind is .Dir) { return [] }
+    let f = filters(req.exclude, tree)
+    if !tree || req.ignore {
+        if tracked_files(root, req, env, f, tree) is .Some(files) {
+            return git_entries(files, f, tree)
+        }
+    }
+    if tree { walk_tree(root, f) } else { [] }
+}
+
+priv fn query_index(service: Service, req: Request, root: str, query: Query) -> str
+    needs { Git, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let key = search_key(req, root, query.tree)
+    let now = wire.milliseconds()
+    let (epoch, cached) = service.indexes.with { mut store =>
+        (store.epoch, store.entries.remove(key))
+    }
+    let slot = match move cached {
+        .Some(old) if !expired(old, now) => old,
+        _ => {
+        let entries = build_index(root, req, service.opts.search_env, query.tree)
+        Slot { root: root_key(root), tree: query.tree, created: wire.milliseconds(), used: now, entries }
+        }
+    }
+    slot.used = now
+    let response = rank(req, slot.entries, query)
+    publish(service, key, epoch, move slot)
+    response
+}
+
+priv fn search(service: Service, req: Request, root: str) -> str
+    needs { Git, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let query = make_query(req, req.kind == "searchTree")
+    if query.tree && (query.words.is_empty() || req.limit == 0) { return rank(req, [], query) }
+    sweep(service)
+    if query.tree {
+        service.tree_gate.acquire(1)
+        defer service.tree_gate.release(1)
+        query_index(service, req, root, query)
+    } else {
+        service.file_gate.acquire(1)
+        defer service.file_gate.release(1)
+        query_index(service, req, root, query)
+    }
+}

@@ -1,0 +1,19 @@
+Package {
+    name: "transport"
+    deps: [Dep { name: "wire", caps: [] }]
+    caps: [.Env, .Fs]
+    ffi: Ffi {
+        symbols: [
+            "pc_http_open", "pc_http_close", "pc_http_start", "pc_http_step",
+            "pc_http_state", "pc_http_status", "pc_http_available", "pc_http_read", "pc_http_release"
+        ]
+        common: Link { c_sources: ["http.c"] }
+        macos: Link { libs: ["curl"] }
+        linux: Link { libs: ["curl", "ssl", "crypto"] }
+        windows: Link {
+            include_dirs: ["vendor/include"]
+            lib_dirs: ["vendor/lib"]
+            libs: ["libcurl", "ws2_32", "crypt32", "bcrypt", "secur32", "advapi32", "normaliz", "iphlpapi"]
+        }
+    }
+}

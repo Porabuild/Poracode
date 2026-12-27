@@ -1,0 +1,112 @@
+namespace execd
+
+@derive(Copy)
+pub enum Invalid { Rejected }
+
+// Protocol objects are closed records. Consume each key exactly once, reject
+// unknown fields, and check duplicate keys recursively before materializing
+// a map (including escaped spellings and nested rule/argument objects).
+pub struct Fields { data: Map<str, std.json.Value> = Map.new() }
+
+priv fn fields(value: std.json.Value) -> Fields fails { Invalid } {
+    let .Object { keys, values } = value else { fail .Rejected }
+    let f = Fields {}
+    for i in 0..keys.len() { f.data.insert(keys[i].clone(), values[i].clone()) }
+    f
+}
+
+priv fn decode(raw: [u8]) -> Fields fails { Invalid } {
+    let doc = wire.document(raw, .Unique) catch { _ => fail .Rejected }
+    if !doc.root().is_object() { fail .Rejected }
+    let f = Fields {}
+    let it = doc.root().fields()
+    while it.next(doc.root()) is .Some(entry) { f.data.insert(entry.key_str(), entry.value.to_value()) }
+    f
+}
+
+pub fn Fields.finish(f: Fields) fails { Invalid } {
+    if !f.data.is_empty() { fail .Rejected }
+}
+
+pub fn Fields.take(mut f: Fields, key: str) -> std.json.Value fails { Invalid } {
+    let .Some(value) = f.data.remove(key) else { fail .Rejected }
+    value
+}
+
+pub fn Fields.text(mut f: Fields, key: str) -> str fails { Invalid } {
+    let .Some(value) = f.take(key)?.as_str() else { fail .Rejected }
+    value
+}
+
+pub fn Fields.number(mut f: Fields, key: str) -> u64 fails { Invalid } {
+    let .Some(n) = f.take(key)?.as_u64() else { fail .Rejected }
+    if n > SAFE { fail .Rejected }
+    n
+}
+
+pub fn Fields.positive(mut f: Fields, key: str) -> u64 fails { Invalid } {
+    let n = f.number(key)?
+    if n == 0 { fail .Rejected }
+    n
+}
+
+pub fn Fields.size(mut f: Fields, key: str) -> u16 fails { Invalid } {
+    let n = f.positive(key)?
+    if n > 32767 { fail .Rejected }
+    n.to_u16()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_uuid(value: str) -> bool {
+    if value.len() != 36 { return false }
+    let nil = true
+    let max = true
+    for i in 0..36 {
+        let b = value.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return false }
+        } else {
+            if !std.text.is_ascii_hexdigit(b) { return false }
+            if b != 48 { nil = false }
+            if b != 102 && b != 70 { max = false }
+        }
+    }
+    let v = value.byte(14)
+    let variant = value.byte(19)
+    nil || max || (v >= 49 && v <= 56 && std.bytes.find_byte_opt("89abAB", variant).is_some())
+}
+
+pub fn Fields.uuid(mut f: Fields, key: str) -> str fails { Invalid } {
+    let text = f.text(key)?
+    if !is_uuid(text) { fail .Rejected }
+    text
+}
+
+pub fn Fields.canonical(mut f: Fields, key: str) -> str fails { Invalid } {
+    let value = f.uuid(key)?
+    if std.text.ascii_lower_str(value) != value { fail .Rejected }
+    value
+}
+
+pub fn Fields.hex(mut f: Fields, key: str, length: u64) -> str fails { Invalid } {
+    let s = f.text(key)?
+    if s.len() != length || !std.enc.is_lower_hex(s) { fail .Rejected }
+    s
+}
+
+pub fn Fields.proof(mut f: Fields, key: str) -> Vec<u8> fails { Invalid } {
+    std.enc.hex_decode_vec(f.hex(key, 64)?) catch { _ => fail .Rejected }
+}
+
+priv fn valid_text(s: str, limit: u64, required: bool) -> bool {
+    if s.is_empty() { return !required }
+    let size: u64 = 0
+    for c in s.chars() {
+        if c == 0 { return false }
+        size += if c > 65535 { 2 } else { 1 }
+        if size > limit { return false }
+    }
+    true
+}
+
+priv fn quote(s: str) -> str { std.json.encode(s) }

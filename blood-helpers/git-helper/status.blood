@@ -1,0 +1,241 @@
+namespace git_helper
+
+@derive(Copy)
+priv enum Refusal { Fallback, Transient }
+
+@derive(Copy)
+priv struct Counts { added: u64 = 0, removed: u64 = 0 }
+
+priv struct Change {
+    path: str,
+    old: Option<str> = .None,
+    status: str,
+    staged: bool = false,
+    counts: Counts = Counts {}
+}
+
+priv struct Changes {
+    staged: Vec<Change> = [],
+    work: Vec<Change> = [],
+    untracked: Vec<Change> = [],
+    conflicts: Vec<Change> = []
+}
+
+priv fn write_changes(mut w: std.json.Writer, name: str, entries: Vec<Change>, mut totals: Counts) {
+    w.key(name)
+    w.begin_array()
+    for c in entries {
+        w.begin_object()
+        w.field_str("path", c.path)
+        w.field_opt("oldPath", c.old)
+        w.field_str("status", c.status)
+        w.field_bool("staged", c.staged)
+        w.field_u64("insertions", c.counts.added)
+        w.field_u64("deletions", c.counts.removed)
+        w.end_object()
+        totals.added += c.counts.added
+        totals.removed += c.counts.removed
+    }
+    w.end_array()
+}
+
+priv fn index_status(flags: u32) -> str {
+    if flags & 1 != 0 { return "A" }
+    if flags & 4 != 0 { return "D" }
+    if flags & 8 != 0 { return "R" }
+    if flags & 16 != 0 { return "T" }
+    if flags & 2 != 0 { return "M" }
+    ""
+}
+
+priv fn work_status(flags: u32) -> str {
+    if flags & 512 != 0 { return "D" }
+    if flags & 2048 != 0 { return "R" }
+    if flags & 1024 != 0 { return "T" }
+    if flags & 256 != 0 { return "M" }
+    ""
+}
+
+priv fn renames(repo: i64, key: str) -> Option<bool> needs { Git } fails { Refusal } {
+    if config(repo, key) == .Some("copies") { fail .Fallback }
+    let flag_value = flag(repo, BOOLEAN, key)
+    if flag_value == -3 { return .None }
+    if flag_value < 0 { fail .Fallback }
+    .Some(flag_value == 1)
+}
+
+priv fn changes(repo: i64, deadline: u64) -> Changes needs { Git, std.sys.Clock } fails { Refusal } {
+    let status_renames = renames(repo, "status.renames")?
+    let diff_renames = renames(repo, "diff.renames")?
+    let rename = status_renames ?? diff_renames ?? true
+    let untracked = match config(repo, "status.showuntrackedfiles") ?? "normal" {
+        "normal" | "all" => true, "no" => false, _ => fail .Fallback
+    }
+    let count = Git.status(repo, as_bit(untracked), as_bit(rename))
+    if count < 0 { fail .Transient }
+    let rows = Changes {}
+    let paths = Vec.filled<u8>(65536, 0)
+    let bits = [0u32]
+    for i in 0..count.to_u64() {
+        if wire.milliseconds() >= deadline { fail .Transient }
+        let n = Git.entry(repo, i, mut bits, mut paths.slice_mut(0, 65536))
+        if n <= 0 || n > 65536 { fail .Transient }
+        let size = n.to_u64()
+        let offset = std.bytes.find_byte(paths, 0, size, 0)
+        if offset == size { fail .Transient }
+        let path = slash(std.text.from_utf8_lossy(paths[0..offset]))
+        let old: Option<str> = if size == offset + 1 { .None }
+            else { .Some(slash(std.text.from_utf8_lossy(paths[offset + 1..size]))) }
+        if bits[0] & 32768 != 0 {
+            rows.conflicts.push(Change { path, status: "U" })
+            continue
+        }
+        let staged = index_status(bits[0])
+        if !staged.is_empty() {
+            rows.staged.push(Change { path: path.clone(), old: old.clone(), status: staged, staged: true })
+        }
+        if bits[0] & 128 != 0 {
+            rows.untracked.push(Change { path, status: "?" })
+        } else {
+            let work = work_status(bits[0])
+            if !work.is_empty() { rows.work.push(Change { path, old, status: work }) }
+        }
+    }
+    rows.staged.sort_by { a, b => std.Ord.cmp(a.path, b.path) }
+    rows.work.sort_by { a, b => std.Ord.cmp(a.path, b.path) }
+    rows.untracked.sort_by { a, b => std.Ord.cmp(a.path, b.path) }
+    rows.conflicts.sort_by { a, b => std.Ord.cmp(a.path, b.path) }
+    rows
+}
+
+priv fn diff_stats(repo: i64, mode: i32, mut files: Vec<Change>) needs { Git } fails { Refusal } {
+    if files.is_empty() { return }
+    let rename = mode != 2 && (renames(repo, "diff.renames")? ?? true)
+    let n = Git.diff(repo, mode, as_bit(rename), c"")
+    if n < 0 { fail .Transient }
+    let stats: Map<str, Counts> = Map.new()
+    let paths: Set<str> = Set.new()
+    if mode == 2 { for file in files { let _ = paths.insert(file.path.clone()) } }
+    let buf = Vec.filled<u8>(65536, 0)
+    let kind = [0i32]
+    let counts = [0u64; 2]
+    for i in 0..n.to_u64() {
+        let end = Git.delta(repo, i, mut kind, mut buf.slice_mut(0, 65536))
+        if end < 0 || end > 65536 { fail .Transient }
+        let path = slash(std.text.from_utf8_lossy(buf[0..end.to_u64()]))
+        if mode == 2 && !paths.contains(path) { continue }
+        let rc = Git.stats(repo, i, mut counts)
+        if rc < 0 { fail .Transient }
+        if rc == 1 { stats.insert(path, Counts { added: counts[0], removed: counts[1] }) }
+    }
+    let result: Vec<Change> = []
+    for file in files {
+        if stats.lookup(file.path) is .Some(count) {
+            let item = file.clone()
+            item.counts = count
+            result.push(item)
+        } else if mode == 2 { result.push(file.clone()) }
+    }
+    files = result
+}
+
+priv fn merge_message(repo: i64) -> Option<str> needs { Git, std.sys.Fs } {
+    let path = wire.path(text(repo, GIT_DIR, "")?, "MERGE_MSG")
+    let data = std.sys.Fs.read_regular_bounded(path, 65536) catch { std.sys.IoError { .. } => return .None }
+    let raw = data.to_str() ?? ""
+    let lines: Vec<str> = []
+    for piece in raw.split("\n") {
+        if !wire.trim(piece).starts_with("#") { lines.push(piece.clone()) }
+    }
+    let clean = wire.trim(std.text.join(lines, "\n")).to_owned()
+    if clean.is_empty() { .None } else { .Some(clean) }
+}
+
+priv fn status_json(full: bool, branch: Option<Branch>, rows: Changes, remote: str, ssh: bool,
+    merge: Option<str>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    if !full { w.field_str("detail", "summary") }
+    w.field_bool("isRepo", branch.is_some())
+    let b = branch ?? Branch { name: "", head: "", tracking: "", ahead: 0, behind: 0 }
+    w.field_str("branch", b.name)
+    if !b.head.is_empty() { w.field_str("headSha", b.head) }
+    w.field_str("tracking", b.tracking)
+    w.field_bool("hasRemote", if full { !wire.trim(remote).is_empty() } else { !b.tracking.is_empty() })
+    if full && !b.head.is_empty() {
+        w.field_str("remoteOutput", remote)
+        w.field_bool("hasSshOverrides", ssh)
+    }
+    w.field_u64("ahead", b.ahead)
+    w.field_u64("behind", b.behind)
+    let counts = Counts {}
+    write_changes(mut w, "staged", rows.staged, mut counts)
+    write_changes(mut w, "unstaged", rows.work, mut counts)
+    w.field_u64("totalInsertions", counts.added)
+    w.field_u64("totalDeletions", counts.removed)
+    if !rows.conflicts.is_empty() {
+        w.field_bool("mergeInProgress", true)
+        write_changes(mut w, "conflictFiles", rows.conflicts, mut counts)
+        w.field_opt("mergeMessage", merge)
+    }
+    finish(move w)
+}
+
+priv fn non_repo(full: bool) -> str { status_json(full, .None, Changes {}, "", false, .None) }
+
+priv fn collect(path: str, req: Request, opts: Options, cache: std.sync.Mutex<Map<str, FileCount>>) -> str
+    needs { Git, std.sys.Fs, std.sys.Clock } fails { Refusal } {
+    let deadline = wire.milliseconds().saturating_add(std.num.max(req.timeout, 250))
+    if opts.inherited_config { fail .Fallback }
+    let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { .. } => return non_repo(req.full)
+    }
+    if !(meta.kind is .Dir) { return non_repo(req.full) }
+    let repo = open_repo(path)
+    if repo == -3 { return non_repo(req.full) }
+    if repo <= 0 { if unsupported() { fail .Fallback }; fail .Transient }
+    defer Git.close(repo)
+    if flag(repo, BARE, "") != 0 { return non_repo(req.full) }
+    let entries = resolved(repo, opts)?
+    if Git.index(repo) < 0 { if unsupported() { fail .Fallback }; fail .Transient }
+    if Git.intent(repo) != 0 || !attributes(repo, opts) { fail .Fallback }
+    let rows = changes(repo, deadline)?
+    if req.full {
+        diff_stats(repo, 0, mut rows.staged)?
+        diff_stats(repo, 1, mut rows.work)?
+        diff_stats(repo, 2, mut rows.conflicts)?
+        for item in mut rows.untracked { item.counts.added = insertions(cache, path, item.path) }
+    }
+    rows.work.append_move(std.mem.take(mut rows.untracked))
+    if wire.milliseconds() >= deadline { fail .Transient }
+    let .Some(branch) = branch_info(repo) else { fail .Transient }
+    let remote = if req.full { remote_output(repo, entries)? } else { "" }
+    let ssh = req.full && (config(repo, "core.sshcommand").is_some() || config(repo, "ssh.variant").is_some())
+    let merge: Option<str> = if req.full && !rows.conflicts.is_empty() { merge_message(repo) } else { .None }
+    status_json(req.full, .Some(branch), rows, remote, ssh, merge)
+}
+
+priv fn batch(req: Request, opts: Options, cache: std.sync.Mutex<Map<str, FileCount>>) -> str
+    needs { Git, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let max = std.num.clamp(req.concurrency, 1, 8)
+    let outcomes = std.tasks.for_n_bounded(req.paths.len(), max) { i => try collect(req.paths[i], req, opts, cache) }
+    let statuses: Map<str, str> = Map.new()
+    for i in 0..outcomes.len() {
+        match outcomes[i] {
+            .Ok(result) => statuses.insert_str_view(req.paths[i], result.clone()),
+            .Err(Refusal.Transient) => continue,
+            .Err(Refusal.Fallback) => return failure(req.id, "Native Git repository or configuration requires TypeScript fallback")
+        }
+    }
+    let keys = statuses.keys()
+    keys.sort()
+    let out = "{\"protocolVersion\":$PROTOCOL,\"id\":${req.id},\"ok\":true,\"statuses\":{"
+    for i in 0..keys.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(keys[i]))
+        out.push(":")
+        out.push(statuses.lookup(keys[i]) ?? "{}")
+    }
+    out.push("}}")
+    out
+}

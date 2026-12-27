@@ -1,0 +1,193 @@
+namespace execd
+
+@derive(Copy)
+priv struct Flags {
+    insensitive: bool = false,
+    unicode: bool = true,
+    multiline: bool = false,
+    dot_all: bool = false,
+    extended: bool = false,
+    crlf: bool = false
+}
+
+priv struct ParseState {
+    text: Vec<u32> = [],
+    pos: u64 = 0,
+    flags: Flags = Flags {},
+    groups: Set<str> = Set.new(),
+    sets: Vec<CharSet> = [],
+    cache: Map<str, u64> = Map.new(),
+    tree: Vec<Expr> = [],
+    boundary: bool = false,
+    set_bytes: u64 = 0
+}
+
+priv fn peek(p: ParseState) -> u32 {
+    if p.pos < p.text.len() { p.text[p.pos] } else { SCALAR_END }
+}
+
+priv fn peek_next(p: ParseState) -> u32 {
+    if p.pos + 1 < p.text.len() { p.text[p.pos+1] } else { SCALAR_END }
+}
+
+priv fn take(mut p: ParseState) -> u32 fails { Invalid } {
+    let c = peek(p)
+    if c == SCALAR_END { fail .Rejected }
+    p.pos += 1
+    c
+}
+
+priv fn eat(mut p: ParseState, c: u32) -> bool {
+    if peek(p) != c { return false }
+    p.pos += 1
+    true
+}
+
+priv fn in_chars(cp: u32, chars: str) -> bool {
+    cp < 128 && std.bytes.find_byte_opt(chars, cp.to_u8()).is_some()
+}
+
+priv fn skip_extended(mut p: ParseState) {
+    if !p.flags.extended { return }
+    loop {
+        let c = peek(p)
+        if c < 128 && std.text.is_ascii_space(c.to_u8()) { p.pos += 1 }
+        else if c == 35 {
+            while peek(p) != SCALAR_END && peek(p) != 10 { p.pos += 1 }
+        } else { return }
+    }
+}
+
+priv fn inside(mut p: ParseState, end: u32) -> str fails { Invalid } {
+    let text = ""
+    while !eat(mut p, end) { text.push_scalar(take(mut p)?) }
+    if text.is_empty() { fail .Rejected }
+    text
+}
+
+priv fn hex_escape(mut p: ParseState, width: u64) -> u32 fails { Invalid } {
+    let braces = eat(mut p, 123)
+    let size: u64 = 0
+    let value: u32 = 0
+    loop {
+        if braces && eat(mut p, 125) { break }
+        if !braces && size == width { break }
+        let ch = take(mut p)?
+        if ch > 127 { fail .Rejected }
+        let .Some(digit) = std.enc.hex_nibble(ch.to_u8()) else { fail .Rejected }
+        value = value * 16 + digit.to_u32()
+        if value >= SCALAR_END { fail .Rejected }
+        size += 1
+    }
+    if size == 0 || (value >= 0xd800 && value <= 0xdfff) || (!p.flags.unicode && value > 127 && width == 2) { fail .Rejected }
+    value
+}
+
+priv fn escaped(mut p: ParseState, c: u32) -> u32 fails { Invalid } {
+    match c {
+        97 => 7, 102 => 12, 110 => 10, 114 => 13, 116 => 9, 118 => 11,
+        120 => hex_escape(mut p, 2)?, 117 => hex_escape(mut p, 4)?, 85 => hex_escape(mut p, 8)?,
+        _ => {
+            if c > 127 || std.text.is_ascii_alnum(c.to_u8()) || c == 60 || c == 62 { fail .Rejected }
+            c
+        }
+    }
+}
+
+priv fn numbered_set(mut p: ParseState, move set: CharSet) -> u64 fails { Invalid } {
+    p.set_bytes += set.edges.len() * 4
+    if p.set_bytes > 10485760 { fail .Rejected }
+    let id = p.sets.len()
+    p.sets.push(move set)
+    id
+}
+
+priv fn escape_set(mut p: ParseState, ch: u32) -> u64 fails { Invalid } {
+    let name = ""
+    let inverted = in_chars(ch, "PWDS")
+    if ch == 112 || ch == 80 {
+        if !p.flags.unicode { fail .Rejected }
+        let raw = if eat(mut p, 123) { inside(mut p, 125)? } else { std.text.from_scalar(take(mut p)?) }
+        if raw.contains("!=") { inverted = !inverted; raw = std.text.replace(raw, "!=", "=") }
+        name = property_key(raw)?
+    } else if in_chars(ch, "wW") { name = if p.flags.unicode { "perlword" } else { "word" } }
+    else if in_chars(ch, "dD") { name = if p.flags.unicode { "decimalnumber" } else { "digit" } }
+    else { name = if p.flags.unicode { "whitespace" } else { "space" } }
+    let key = "${p.flags.unicode}:${p.flags.insensitive}:$inverted:$name"
+    if p.cache.get_cloned(key) is .Some(i) { return i }
+    let set = if p.flags.unicode { unicode_class(name)? } else { ascii_class(name)? }
+    if p.flags.insensitive && (ch == 112 || ch == 80) { set = caseless(set, true) }
+    if inverted { set = inverse(set) }
+    let index = numbered_set(mut p, move set)?
+    p.cache.insert(key, index)
+    index
+}
+
+priv fn class_scalar(mut p: ParseState) -> u32 fails { Invalid } {
+    let c = take(mut p)?
+    if c != 92 { return c }
+    let next = take(mut p)?
+    escaped(mut p, next)?
+}
+
+priv fn bracket_class(mut p: ParseState, depth: u64) -> CharSet fails { Invalid } {
+    if depth > 250 { fail .Rejected }
+    if eat(mut p, 58) {
+        let neg = eat(mut p, 94)
+        let name = inside(mut p, 58)?
+        if !eat(mut p, 93) { fail .Rejected }
+        let ascii = ascii_class(name)?
+        if p.flags.insensitive { ascii = caseless(ascii, p.flags.unicode) }
+        return if neg { inverse(ascii) } else { ascii }
+    }
+    skip_extended(mut p)
+    let negative = eat(mut p, 94)
+    let part = CharSet {}
+    let result = CharSet {}
+    let op = SetOp.Union
+    let first = true
+    let single = false
+    loop {
+        skip_extended(mut p)
+        let c = peek(p)
+        if c == SCALAR_END { fail .Rejected }
+        if (c == 93 && !first) || (c == peek_next(p) && in_chars(c, "&~-")) {
+            if p.flags.insensitive && single { part = caseless(part, p.flags.unicode) }
+            result = combine(result, part, op)
+            if c == 93 { p.pos += 1; break }
+            p.pos += 2
+            op = if c == 38 { .Intersect } else if c == 45 { .Subtract } else { .Xor }
+            part = CharSet {}
+            single = false
+            first = false
+            continue
+        }
+        first = false
+        if c == 91 {
+            p.pos += 1
+            let nested = bracket_class(mut p, depth + 1)?
+            part = combine(part, nested, .Union)
+        } else if c == 92 && in_chars(peek_next(p), "dDsSwWpP") {
+            p.pos += 1
+            let ch = take(mut p)?
+            let i = escape_set(mut p, ch)?
+            if peek(p) == 45 && peek_next(p) != 45 && peek_next(p) != 93 { fail .Rejected }
+            part = combine(part, p.sets[i], .Union)
+        } else {
+            let lo = class_scalar(mut p)?
+            let hi = lo
+            skip_extended(mut p)
+            if peek(p) == 45 && peek_next(p) != 45 && peek_next(p) != 93 && peek_next(p) != 91 {
+                p.pos += 1
+                skip_extended(mut p)
+                hi = class_scalar(mut p)?
+                if hi < lo { fail .Rejected }
+            }
+            add_range(mut part, lo, hi)
+            single = true
+        }
+    }
+    let set = if negative { inverse(result) } else { result }
+    if !p.flags.unicode && !set.edges.is_empty() && set.edges[set.edges.len()-1] > 128 { fail .Rejected }
+    set
+}

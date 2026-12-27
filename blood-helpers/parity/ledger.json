@@ -1,0 +1,2282 @@
+{
+  "version": 1,
+  "helpers": {
+    "credstore": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-credstore",
+          "helperVersion": "0.1.0",
+          "protocolVersion": 1
+        },
+        "platformHello": {
+          "darwin": {
+            "backend": "macos-keychain",
+            "capabilities": ["macos-keychain-write-v1"]
+          },
+          "linux": {
+            "backend": "linux-secret-service",
+            "capabilities": []
+          },
+          "windows": {
+            "backend": "windows-dpapi",
+            "capabilities": []
+          }
+        }
+      },
+      "modes": {
+        "--hello": ["hello", "precedence"],
+        "--op": ["status", "first-line"]
+      },
+      "commands": {
+        "seal": ["seal-unseal-delete", "create-if-absent-type"],
+        "unseal": ["seal-unseal-delete", "cross-version-record"],
+        "delete": ["corrupt", "seal-unseal-delete"],
+        "status": ["status", "relative"],
+        "write_generic_password": ["keychain-isolation", "generic-target"]
+      },
+      "errors": {
+        "collision": ["seal-unseal-delete"],
+        "not_found": ["seal-unseal-delete"],
+        "unavailable": ["relative", "keychain-isolation", "stale-temporary"],
+        "invalid": ["malformed", "corrupt", "identifier"],
+        "usage": ["usage"]
+      },
+      "edges": {
+        "real owner shutdown and restart": ["hostd.probe-restart"],
+        "bounded single JSON line": ["request-cap", "first-line", "valid-framing"],
+        "canonical 32-byte key": ["canonical-base64"],
+        "OS backend": ["macos-keychain", "dpapi", "secret-tool", "secret-service"]
+      },
+      "platforms": {
+        "macos-keychain": ["darwin"],
+        "dpapi": ["windows"],
+        "secret-tool": ["linux"],
+        "secret-service": ["linux"],
+        "upstream.cli.real_macos_keychain_roundtrip": ["darwin"]
+      },
+      "internalFlags": {},
+      "rustTests": {
+        "src/lib.rs::hello_reports_protocol_one_and_platform_backend": ["hello"],
+        "src/lib.rs::key_decoding_requires_exactly_32_canonical_bytes": ["canonical-base64"],
+        "src/lib.rs::vault_round_trip_covers_idempotent_seal_collision_and_delete": [
+          "seal-unseal-delete"
+        ],
+        "src/lib.rs::vault_rejects_wrong_service_and_short_keys": ["corrupt", "canonical-base64"],
+        "src/lib.rs::windows_record_filename_never_uses_legacy_prefix": ["dpapi"],
+        "src/lib.rs::identifiers_reject_path_separators": ["identifier"],
+        "src/lib.rs::malformed_op_lines_fail_closed_without_secrets": ["malformed"],
+        "src/mac_keychain_write.rs::provider_target_is_scoped_without_accessing_keychain": [
+          "generic-target",
+          "keychain-isolation"
+        ],
+        "tests/cli.rs::hello_and_status_report_the_vault_backed_helper": [
+          "hello",
+          "status",
+          "upstream.cli.hello_and_status_report_the_vault_backed_helper"
+        ],
+        "tests/cli.rs::seal_unseal_delete_round_trip_with_collision_and_idempotence": [
+          "seal-unseal-delete",
+          "cross-version-record",
+          "upstream.cli.seal_unseal_delete_round_trip_with_collision_and_idempotence"
+        ],
+        "tests/cli.rs::seal_rejects_keys_that_are_not_32_bytes": [
+          "canonical-base64",
+          "upstream.cli.seal_rejects_keys_that_are_not_32_bytes"
+        ],
+        "tests/cli.rs::windows_record_filename_keeps_the_legacy_prefix_invariant": ["dpapi"],
+        "tests/cli.rs::real_macos_keychain_roundtrip": [
+          "macos-keychain",
+          "upstream.cli.real_macos_keychain_roundtrip"
+        ]
+      },
+      "protocol": 1,
+      "minimumComparisons": {
+        "canonical-base64": 9,
+        "corrupt": 24,
+        "create-if-absent-type": 3,
+        "cross-version-record": 2,
+        "generic-target": 5,
+        "identifier": 25,
+        "malformed": 16,
+        "relative": 2,
+        "request-cap": 3,
+        "valid-framing": 5,
+        "secret-service": 2
+      }
+    },
+    "usage-scanner": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-usage-scanner",
+          "helperVersion": "0.1.0",
+          "protocolVersion": 2
+        },
+        "cacheVersion": 3,
+        "sidecarVersion": 1
+      },
+      "modes": {
+        "--hello": ["hello", "precedence"],
+        "--scan": ["cold", "hostd.refresh"]
+      },
+      "commands": {
+        "scan": ["nested", "projection", "defaults"],
+        "previousSignature": ["inventory-memo"],
+        "cachePath": ["cache-exchange", "append"],
+        "fieldSpec": ["field-invalidation", "no-usage-field"]
+      },
+      "errors": {
+        "usage": ["usage"],
+        "invalid scan request": ["malformed", "request-corpus"],
+        "request exceeds 8388608 bytes": ["request-cap"],
+        "could not read complete usage logs": ["unreadable"]
+      },
+      "edges": {
+        "generation commit and rollback": [
+          "initial-generation",
+          "interrupted-spec",
+          "reserved-temp"
+        ],
+        "metadata and partial tails": [
+          "invalid-window",
+          "root-retention",
+          "replacement",
+          "shrink",
+          "partial",
+          "delete"
+        ],
+        "file ordering and collisions": ["earlier-key-removed", "earlier-key-added", "cross-file"],
+        "scan on isolated host": ["hostd.refresh"],
+        "saturating counts": ["saturation"],
+        "empty window": ["window-empty"],
+        "partially overlapping window": ["window-partial"],
+        "widening window": ["window-wide"],
+        "all cached records expired": ["window-expired"],
+        "untimed records": ["untimed"],
+        "expired appended duplicate": ["expired-append"],
+        "missing sidecar": ["missing-sidecar"],
+        "corrupt main cache": ["corrupt-main"],
+        "invalid key length": ["bad-key-length"],
+        "corrupt sidecar rollback": ["sidecar-rollback"],
+        "cache version change": ["version"],
+        "duplicate cache metadata or counters": ["duplicate-field"],
+        "skipping unselected JSON": ["skipped-fields"],
+        "invalid projected values": ["invalid-selected-fields"],
+        "Unicode whitespace": ["unicode-trim"]
+      },
+      "platforms": {
+        "symlinks": ["darwin", "linux"]
+      },
+      "internalFlags": {},
+      "rustTests": {
+        "src/fields.rs::streaming_projection_matches_full_record_and_propagates_read_errors": [
+          "oversized",
+          "unreadable"
+        ],
+        "src/fields.rs::line_parser_matches_a_full_parse": ["projection", "no-usage-field"],
+        "src/fields.rs::odd_values_in_skipped_fields_do_not_discard_the_record": ["skipped-fields"],
+        "src/fields.rs::parses_rfc3339_variants": ["timestamps"],
+        "src/fields.rs::normalizes_tokens_and_ignores_negative_or_non_numeric_values": [
+          "projection",
+          "saturation"
+        ],
+        "src/fields.rs::rejects_other_record_types_and_missing_usage": ["projection"],
+        "src/fields.rs::counts_an_empty_usage_object_as_a_zero_record": ["projection"],
+        "tests/scanner.rs::streams_multiple_files_and_aggregates_per_model": ["nested"],
+        "tests/scanner.rs::discovers_nested_recent_and_future_mtime_logs_once_and_ignores_old_and_cache_files": [
+          "nested"
+        ],
+        "tests/scanner.rs::does_not_follow_symlinked_log_files_or_nested_directories": ["symlinks"],
+        "tests/scanner.rs::accepts_a_symlink_as_the_requested_root": ["symlinks"],
+        "tests/scanner.rs::reports_a_stable_inventory_signature_and_detects_new_nested_logs": [
+          "inventory-memo"
+        ],
+        "tests/scanner.rs::invalidates_memo_and_cache_when_the_request_changes": [
+          "inventory-memo",
+          "field-invalidation"
+        ],
+        "tests/scanner.rs::deduplicates_first_wins_on_the_configured_key": ["nested"],
+        "tests/scanner.rs::skips_records_outside_the_window_and_wrong_record_types": [
+          "window-partial",
+          "projection"
+        ],
+        "tests/scanner.rs::incremental_append_reads_only_new_bytes": ["append"],
+        "tests/scanner.rs::replacement_with_shared_header_rescans_before_appending": [
+          "replacement"
+        ],
+        "tests/scanner.rs::retries_a_partial_trailing_line_on_the_next_scan": ["partial"],
+        "tests/scanner.rs::shrinking_and_rewriting_a_file_invalidates_the_offset": ["shrink"],
+        "tests/scanner.rs::drops_totals_for_deleted_files": ["delete"],
+        "tests/scanner.rs::deduplicates_across_files_and_cache_keeps_corrected_totals": [
+          "cross-file"
+        ],
+        "tests/scanner.rs::re_evaluates_cached_cross_file_duplicates_when_an_earlier_file_changes": [
+          "earlier-key-removed"
+        ],
+        "tests/scanner.rs::suppresses_a_cached_later_duplicate_when_an_earlier_file_gains_its_key": [
+          "earlier-key-added"
+        ],
+        "tests/scanner.rs::widening_a_cached_empty_window_recounts_newly_visible_records": [
+          "window-empty",
+          "window-partial"
+        ],
+        "tests/scanner.rs::counts_a_record_when_a_widened_window_fully_contains_a_cached_empty_file": [
+          "window-wide"
+        ],
+        "tests/scanner.rs::appended_expired_key_does_not_hide_later_in_window_duplicate": [
+          "expired-append"
+        ],
+        "tests/scanner.rs::oversized_append_streams_selected_fields_and_retries_incomplete_tail": [
+          "oversized"
+        ],
+        "tests/scanner.rs::counts_every_line_across_read_buffer_boundaries": ["boundaries"],
+        "tests/scanner.rs::cache_publication_preserves_unrelated_files_and_existing_temporaries": [
+          "reserved-temp"
+        ],
+        "tests/scanner.rs::interrupted_field_change_preserves_previous_dedup_contributions": [
+          "interrupted-spec"
+        ],
+        "tests/scanner.rs::corrupt_sidecar_rolls_back_new_keys_before_rescan": ["sidecar-rollback"],
+        "tests/scanner.rs::malformed_key_lengths_discard_cache": ["bad-key-length"],
+        "tests/scanner.rs::scans_more_than_the_former_64_mib_cap": ["large-log"],
+        "tests/scanner.rs::cli_handshake_and_scan_round_trip": [
+          "hello",
+          "cold",
+          "hostd.refresh",
+          "upstream.scanner.cli_handshake_and_scan_round_trip"
+        ],
+        "tests/scanner.rs::rejects_a_malformed_request_without_panicking": ["malformed"],
+        "tests/scanner.rs::cache_file_version_mismatch_is_discarded": ["version"]
+      },
+      "protocol": 2,
+      "cache": 3,
+      "sidecar": 1,
+      "minimumComparisons": {
+        "bad-key-length": 5,
+        "cross-file": 2,
+        "field-invalidation": 2,
+        "interrupted-spec": 2,
+        "inventory-memo": 2,
+        "malformed": 12,
+        "oversized": 3,
+        "request-cap": 2,
+        "request-corpus": 596,
+        "reserved-temp": 2,
+        "root-retention": 2,
+        "symlinks": 2,
+        "timestamps": 2,
+        "untimed": 2,
+        "usage": 2,
+        "version": 2,
+        "window-expired": 2,
+        "duplicate-field": 4
+      }
+    },
+    "relay-server": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-relay",
+          "helperVersion": "0.1.0",
+          "protocolVersion": 3
+        }
+      },
+      "modes": {
+        "--hello": ["hello"],
+        "--serve": ["http_basics", "live"],
+        "--host": ["usage", "http_basics"],
+        "--port": ["usage", "http_basics"],
+        "--forward-base-url": ["origins", "invalid-origin"]
+      },
+      "commands": {
+        "register": ["registration", "version_timeout"],
+        "registered": ["registration", "reconnect", "origins"],
+        "req": ["forwarding"],
+        "res": ["forwarding"],
+        "req-cancel": ["disconnect", "binding-expiry"],
+        "req-error": ["error_frames"],
+        "res-open": ["streaming", "stream_abort"],
+        "res-chunk": ["streaming", "stream_abort"],
+        "res-end": ["streaming", "error_frames"],
+        "ws-open": ["websocket", "origins"],
+        "ws-data": ["websocket"],
+        "ws-close": ["websocket", "origins", "oversized"],
+        "v3 binary": ["websocket", "concurrent"],
+        "/healthz": ["http_basics", "live"],
+        "/host": ["registration"],
+        "/s/<id>": ["forwarding"],
+        "forwarded authority": ["origins"]
+      },
+      "errors": {
+        "usage": ["usage"],
+        "origin rejected": ["invalid-origin"],
+        "HTTP 403": ["origins"],
+        "HTTP 413": ["streaming"],
+        "HTTP 429": ["concurrent"],
+        "HTTP 502": ["disconnect", "error_frames", "version_timeout"],
+        "WS 1008": ["registration", "version_timeout"],
+        "WS 1009": ["oversized", "origins"],
+        "WS 1013": ["concurrent"],
+        "HTTP 400": ["http_basics"],
+        "HTTP 404": ["http_basics"],
+        "HTTP 426": ["http_basics"],
+        "HTTP 431": ["http_basics"],
+        "WS 1001": ["reconnect"],
+        "WS 1012": ["reconnect"],
+        "WS 1002": ["ws_errors"],
+        "WS 1007": ["ws_errors"]
+      },
+      "edges": {
+        "shutdown and partial reads": ["shutdown"],
+        "registration deadline": ["version_timeout"],
+        "no binding expiry": ["binding-forever"],
+        "idle binding expiration and stream deadline": ["binding-expiry"],
+        "write pressure": ["stream_abort"],
+        "real owner": ["live"],
+        "visitor cancellation and host replacement": ["disconnect", "reconnect"],
+        "channel isolation": ["concurrent", "oversized"]
+      },
+      "platforms": {},
+      "internalFlags": {},
+      "rustTests": {
+        "src/base64.rs::base64_round_trips_every_length": ["forwarding"],
+        "src/base64.rs::base64_known_vectors": ["forwarding"],
+        "src/base64.rs::base64_rejects_malformed_input": ["forwarding"],
+        "src/base64.rs::sha1_known_vectors": ["websocket"],
+        "src/forward.rs::sha256_matches_known_vectors": ["origins"],
+        "src/forward.rs::hmac_sha256_matches_rfc4231_case_one": ["origins"],
+        "src/forward.rs::derives_the_same_owner_as_the_node_policy": ["origins"],
+        "src/forward.rs::origin_secret_schema_is_canonical": ["registration", "origins"],
+        "src/forward.rs::policy_builds_and_resolves_child_hostnames": ["origins"],
+        "src/forward.rs::policy_accepts_explicit_ports_and_rejects_bad_origins": [
+          "invalid-origin",
+          "origins"
+        ],
+        "src/http.rs::parses_request_headers_case_insensitively": ["forwarding"],
+        "src/http.rs::rejects_request_smuggling_shapes": ["http_basics"],
+        "src/http.rs::parses_visitor_paths": ["http_basics", "forwarding"],
+        "src/http.rs::percent_encodes_path_segments": ["forwarding"],
+        "src/http.rs::strips_only_the_routing_cookie": ["forwarding", "websocket"],
+        "src/http.rs::chunked_body_is_bounded_and_decoded": ["streaming"],
+        "src/ids.rs::uuid_is_v4_shaped_and_unique": ["concurrent"],
+        "src/ids.rs::visitor_id_is_stable_and_normalizes_mapped_ipv4": ["concurrent", "forwarding"],
+        "src/ids.rs::visitor_id_handles_a_missing_peer": ["forwarding"],
+        "src/lib.rs::hello_identifies_the_relay_and_protocol": ["hello"],
+        "src/limits.rs::payload_limit_matches_the_node_formula": ["oversized"],
+        "src/limits.rs::control_limit_is_the_tighter_receive_budget": ["ws_errors", "oversized"],
+        "src/limits.rs::binary_limit_never_underflows": ["ws_errors"],
+        "src/protocol.rs::accepts_register_at_the_exact_protocol_version": [
+          "registration",
+          "version_timeout"
+        ],
+        "src/protocol.rs::response_status_is_bounded": ["forwarding"],
+        "src/protocol.rs::parses_streaming_and_channel_frames": ["streaming", "websocket"],
+        "src/protocol.rs::rejects_unknown_frames_and_bad_field_types": [
+          "forwarding",
+          "registration"
+        ],
+        "src/protocol.rs::binary_envelope_round_trips_binary_payloads": ["websocket"],
+        "src/protocol.rs::binary_envelope_rejects_malformed_frames": ["websocket"],
+        "src/protocol.rs::builds_frames_with_the_documented_fields": ["forwarding", "websocket"],
+        "src/protocol.rs::register_origin_secret_must_be_canonical": ["registration", "origins"],
+        "src/server.rs::idle_listener_and_unfinished_request_shutdown_promptly": ["shutdown"],
+        "src/server.rs::shutdown_interrupts_a_partial_websocket_frame": ["shutdown"],
+        "src/server.rs::shutdown_interrupts_a_blocked_request_reader": ["shutdown"],
+        "src/server.rs::accepted_socket_waits_for_delayed_request_data": ["http_basics"],
+        "src/server.rs::public_base_url_normalization": ["forwarding"],
+        "src/server.rs::invalid_public_base_url_fails_startup": ["invalid-origin"],
+        "src/server.rs::secrets_compare_without_early_exit": ["registration"],
+        "src/server.rs::failed_stream_head_cancels_the_host_request": ["disconnect"],
+        "src/server.rs::stream_write_respects_the_original_idle_deadline": ["binding-expiry"],
+        "src/server.rs::host_loss_interrupts_a_stalled_stream_after_end": ["stream_abort"],
+        "src/server.rs::reconnect_orders_ack_and_preserves_successor_traffic": ["reconnect"],
+        "src/server.rs::sweep_removes_only_expired_abandoned_bindings": ["binding-expiry"],
+        "src/server.rs::sweep_preserves_bindings_when_ttl_disabled": ["binding-forever"],
+        "src/server.rs::host_registration_rejects_a_different_secret": [
+          "registration",
+          "reconnect"
+        ],
+        "src/server.rs::expiry_reclaims_an_abandoned_binding": ["binding-expiry"],
+        "src/server.rs::public_url_percent_encodes_the_server_id": ["forwarding"],
+        "src/server.rs::visitor_target_keeps_the_query": ["forwarding"],
+        "src/ws.rs::accept_key_matches_the_rfc_example": ["websocket"],
+        "src/ws.rs::encodes_small_medium_and_large_frames": ["websocket"],
+        "src/ws.rs::close_payload_carries_code_and_reason": ["ws_errors", "websocket"],
+        "src/ws.rs::recognizes_upgrade_headers_case_insensitively": ["websocket"],
+        "tests/relay_loopback.rs::healthz_and_unknown_paths": ["http_basics"],
+        "tests/relay_loopback.rs::host_registers_with_public_url_and_streaming_capability": [
+          "registration"
+        ],
+        "tests/relay_loopback.rs::http_requests_are_proxied_with_headers_cookies_and_body": [
+          "forwarding"
+        ],
+        "tests/relay_loopback.rs::streaming_responses_reach_the_visitor_chunked": ["streaming"],
+        "tests/relay_loopback.rs::websocket_channels_forward_text_and_binary_both_ways": [
+          "websocket"
+        ],
+        "tests/relay_loopback.rs::visitor_websocket_close_notifies_the_host": ["websocket"],
+        "tests/relay_loopback.rs::host_disconnect_fails_pending_requests": ["disconnect"],
+        "tests/relay_loopback.rs::visitor_disconnect_cancels_the_host_request_before_the_deadline": [
+          "disconnect"
+        ],
+        "tests/relay_loopback.rs::forward_origin_registration_routes_child_hostname_http_requests": [
+          "origins"
+        ],
+        "tests/relay_loopback.rs::forward_origin_ws_upgrades_require_the_exact_browser_origin": [
+          "origins"
+        ],
+        "tests/relay_loopback.rs::oversized_requests_are_rejected_before_the_control_socket": [
+          "streaming"
+        ],
+        "tests/relay_loopback.rs::oversized_binary_channel_payloads_close_only_that_channel": [
+          "oversized"
+        ],
+        "tests/relay_loopback.rs::shutdown_stops_listening_and_closes_clients": ["shutdown"],
+        "tests/relay_loopback.rs::only_thread_removal_outlasts_the_request_deadline": [
+          "binding-expiry"
+        ]
+      },
+      "protocol": 3,
+      "minimumComparisons": {
+        "invalid-origin": 8,
+        "usage": 8
+      }
+    },
+    "git-helper": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-git-helper",
+          "helperVersion": "0.8.7",
+          "protocolVersion": 6
+        }
+      },
+      "modes": {
+        "--hello": ["hello"],
+        "--serve-v3": ["batch", "hostd.git"],
+        "--watch-v3": ["watch-events"],
+        "--exec-v1": ["commands", "workflow"]
+      },
+      "commands": {
+        "exec": ["commands"],
+        "cancel": ["cancel"],
+        "ping": ["idle"],
+        "statusBatch": ["changes", "batch"],
+        "listTree": ["contained", "link-resolution"],
+        "browseHostDirectory": ["browse", "truncate"],
+        "searchTree": ["search-ranking", "search-links"],
+        "searchFiles": ["search-ranking"],
+        "invalidateSearch": ["invalidate-root", "invalidate-all", "inflight"],
+        "checkpoint": [
+          "checkpoint-subtree",
+          "checkpoint-update",
+          "checkpoint-unborn",
+          "checkpoint-alias"
+        ],
+        "watch": ["watch-events", "watch-path"],
+        "unwatch": ["watch-events"],
+        "ready": ["watch-events"],
+        "changed": ["watch-events"],
+        "unwatched": ["watch-events"],
+        "error": ["watch-json"]
+      },
+      "errors": {
+        "usage": ["usage"],
+        "Incompatible protocolVersion": ["serve-version", "watch-version"],
+        "Invalid request JSON": ["serve-json", "watch-json"],
+        "exec oversized line": ["long_lines"],
+        "serve oversized line": ["serve-limit"],
+        "invalid watch id": ["watch-id"],
+        "invalid watch path": ["watch-path"],
+        "unknown watch command or field": ["watch-unknown"],
+        "watch command too large": ["watch-limit"],
+        "invalid checkpoint inputs": ["bad-message", "bad-ref", "index-fallback"],
+        "missing fields": ["missing-fields"],
+        "ENOENT": ["commands"],
+        "ERR_INVALID_ARG_VALUE": ["commands"],
+        "ERR_CHILD_PROCESS_STDIO_MAXBUFFER": ["commands"],
+        "SIGTERM": ["cancel", "commands"],
+        "unsupported config": ["unsupported", "attributes", "intent", "env-fallback"],
+        "transient index corruption": ["corrupt-index"]
+      },
+      "edges": {
+        "binary detection, untracked counts and eviction": [
+          "changes",
+          "cache-eviction",
+          "untracked-hidden"
+        ],
+        "submodule and unresolved merge": ["submodule", "conflict"],
+        "remote URL rewriting and repair": ["remotes", "inherited-upstream"],
+        "recursive config": ["hasconfig", "forbidden-remote", "recursion"],
+        "owner shutdown": ["hostd.git"],
+        "no outside traversal": ["contained", "links", "link-resolution", "search-links"],
+        "cache expiry and invalidation": ["cache-expiry", "invalidate-all", "inflight"],
+        "debounce, ignored changes, metadata and EOF": ["watch-events"],
+        "idle clock and retirement": ["idle"],
+        "positional requests and typed field diagnostics": [
+          "serve-positional",
+          "watch-positional",
+          "exec-positional",
+          "serve-json",
+          "serve-version"
+        ],
+        "child environment overrides and working directory errors": [
+          "exec-environment",
+          "exec-chdir"
+        ],
+        "status and single-file diff": ["workflow", "changes"],
+        "multi-path numstat and staged diff": ["workflow"],
+        "rename and Unicode paths": ["workflow", "changes"],
+        "stage and unstage": ["workflow", "hostd.git"],
+        "commit and branch lifecycle": ["workflow"],
+        "linked worktree lifecycle": ["workflow"]
+      },
+      "platforms": {
+        "links": ["darwin", "linux"],
+        "inflight": ["darwin", "linux"],
+        "upstream.watch_integration.keeps_non_ascii_tracked_filenames_fresh": ["darwin", "linux"],
+        "upstream.watch_integration.invalidates_after_windows_discards_os_notification_details": [
+          "windows"
+        ],
+        "exec-chdir": ["darwin", "linux"]
+      },
+      "internalFlags": {
+        "--cached": "argument to git ls-files",
+        "--others": "argument to git ls-files",
+        "--exclude-standard": "argument to git ls-files",
+        "--stdin": "git hash-object fixture argument",
+        "--version": "git version fixture argument"
+      },
+      "rustTests": {
+        "src/allocator.rs::trim_memory_runs_before_and_after_allocations": ["cache-eviction"],
+        "src/checkpoint.rs::stages_tracked_untracked_deleted_and_ignored_files_like_git_add_all": [
+          "checkpoint-update"
+        ],
+        "src/checkpoint.rs::falls_back_when_untracked_paths_have_content_attributes": [
+          "attributes"
+        ],
+        "src/checkpoint.rs::writes_an_unparented_commit_for_an_unborn_repository": [
+          "checkpoint-unborn"
+        ],
+        "src/checkpoint.rs::limits_staging_to_the_project_root_subtree": ["checkpoint-subtree"],
+        "src/checkpoint.rs::updates_an_existing_checkpoint_ref_and_keeps_head": [
+          "checkpoint-update"
+        ],
+        "src/exec_server.rs::git_version_succeeds": ["commands"],
+        "src/exec_server.rs::git_stdin_is_plumbed_to_hash_object": ["commands"],
+        "src/exec_server.rs::nonzero_exit_captures_code_and_stderr": ["commands"],
+        "src/exec_server.rs::stdin_echo_round_trips_through_cat": ["commands"],
+        "src/exec_server.rs::nonzero_sh_exit_captures_stderr": ["commands"],
+        "src/exec_server.rs::stderr_preview_passes_short_stderr_through": ["commands"],
+        "src/exec_server.rs::stderr_preview_truncates_on_a_char_boundary": ["commands"],
+        "src/exec_server.rs::large_stderr_is_truncated_in_message_but_kept_in_field": ["commands"],
+        "src/exec_server.rs::env_values_are_applied_after_clearing": ["commands"],
+        "src/exec_server.rs::timeout_kills_sleeping_child": ["commands"],
+        "src/exec_server.rs::max_buffer_kills_chatty_child": ["commands"],
+        "src/exec_server.rs::cancel_kills_in_flight_child": ["cancel"],
+        "src/exec_server.rs::nul_argument_is_rejected_like_node": ["commands"],
+        "src/exec_server.rs::streamed_oversized_request_keeps_its_id_and_serves_the_next_line": [
+          "long_lines"
+        ],
+        "src/exec_server.rs::oversized_line_is_drained_and_reported_by_id": ["long_lines"],
+        "src/exec_server.rs::finished_exec_handles_are_pruned_while_live_ones_remain": ["cancel"],
+        "src/git_exec.rs::splits_lines_across_chunk_boundaries_without_buffering_the_stream": [
+          "long_lines"
+        ],
+        "src/git_exec.rs::keeps_valid_utf8_in_the_streamed_bytes": ["commands"],
+        "src/git_exec.rs::adopts_valid_utf8_without_copying_its_buffer": ["commands"],
+        "src/git_exec.rs::replaces_invalid_utf8_lossily": ["commands"],
+        "src/main.rs::request_worker_trim_wakes_worker_once_per_epoch_without_blocking_requests_or_close": [
+          "invalidate-all"
+        ],
+        "src/main.rs::daemon_loop_holds_idle_exit_while_in_flight_until_guard_drops": ["idle"],
+        "src/parser.rs::inherited_start_point_upstream_matches_ts_rules": ["inherited-upstream"],
+        "src/parser.rs::unquotes_octal_and_simple_escapes": ["changes"],
+        "src/parser.rs::parses_porcelain_headers_renames_conflicts_and_quotes": [
+          "changes",
+          "conflict"
+        ],
+        "src/parser.rs::parses_diff_numstat_including_renames_and_binaries": [
+          "changes",
+          "workflow"
+        ],
+        "src/parser.rs::prunes_phantom_rows_and_expands_untracked": ["changes"],
+        "src/search.rs::invalidation_fences_in_flight_builds": ["inflight"],
+        "src/search.rs::folds_diacritics_and_combining_marks_identically_to_ts": ["search-ranking"],
+        "src/search.rs::lowercases_the_whole_string_after_removing_marks": ["search-ranking"],
+        "src/search.rs::scores_literal_ahead_of_abbreviation_and_reordered_terms": [
+          "search-ranking"
+        ],
+        "src/search.rs::glob_matcher_handles_double_star_and_wildcards": ["search-ranking"],
+        "src/search.rs::bounded_file_search_matches_full_ranking": ["search-ranking"],
+        "src/search.rs::unordered_file_index_preserves_search_and_empty_listing_order": [
+          "search-ranking"
+        ],
+        "src/search.rs::natural_comparator_sorts_numbers_numerically": ["search-ranking"],
+        "src/search.rs::sweeps_expired_slots_without_a_lookup_hit": ["cache-expiry"],
+        "src/search.rs::periodic_search_cadence_sweeps_expired_slots": ["cache-expiry"],
+        "src/service/attributes.rs::detects_worktree_index_macro_and_shared_rules_without_scanning_ordinary_files": [
+          "attributes"
+        ],
+        "src/service/browse.rs::includes_hidden_entries_and_classifies_symlink_directories": [
+          "browse",
+          "links"
+        ],
+        "src/service/browse.rs::rejects_files_and_caps_large_directories": ["truncate", "browse"],
+        "src/service/browse.rs::drive_list_is_empty_on_non_windows": ["browse"],
+        "src/service/config.rs::hasconfig_looks_ahead_and_preserves_order_relative_paths_and_sources": [
+          "hasconfig"
+        ],
+        "src/service/config.rs::hasconfig_files_cannot_define_remote_urls_even_when_unmatched_or_indirect": [
+          "forbidden-remote"
+        ],
+        "src/service/config.rs::enforces_gits_ten_include_recursion_limit": ["recursion"],
+        "src/service/config.rs::resolves_relative_gitdir_and_nested_onbranch_conditions": [
+          "hasconfig"
+        ],
+        "src/service/status.rs::diff_stats_only_builds_requested_paths": ["conflict"],
+        "src/service/status.rs::unborn_repository_with_ssh_remote_is_native": ["batch"],
+        "src/service/tree.rs::lists_child_directories_and_visible_children": ["contained"],
+        "src/service/tree.rs::rejects_traversal_before_accessing_root": ["contained"],
+        "src/service.rs::status_worker_count_is_bounded_and_handles_empty_and_single_batches": [
+          "batch"
+        ],
+        "src/service.rs::persistent_format_limits_require_fallback_but_corruption_remains_transient": [
+          "corrupt-index",
+          "unsupported"
+        ],
+        "src/untracked.rs::binary_detection_matches_ts_threshold": ["changes"],
+        "src/untracked.rs::line_counter_matches_ts_semantics": ["changes"],
+        "src/untracked.rs::capacity_eviction_resets_and_shrinks_cache": ["cache-eviction"],
+        "src/watch.rs::sustained_events_cannot_starve_a_scope": [
+          "watch-events",
+          "upstream.watch_integration.coalesces_real_changes_and_filters_noise_without_crossing_scopes"
+        ],
+        "src/watch.rs::event_overflow_is_bounded_nonblocking_and_retains_watcher_failures": [
+          "watch-events",
+          "upstream.watch_integration.invalidates_after_windows_discards_os_notification_details"
+        ],
+        "src/watch.rs::access_rescan_still_invalidates_both_scopes": [
+          "watch-events",
+          "upstream.watch_integration.invalidates_after_windows_discards_os_notification_details"
+        ],
+        "src/watch.rs::preserves_noise_and_scope_filters": [
+          "watch-events",
+          "upstream.watch_integration.coalesces_real_changes_and_filters_noise_without_crossing_scopes"
+        ],
+        "src/watch.rs::lossy_event_paths_keep_status_unknown": [
+          "watch-events",
+          "upstream.watch_integration.keeps_non_ascii_tracked_filenames_fresh"
+        ],
+        "tests/allocator_init.rs::configure_process_libgit2_sets_allocator_purge_delay_and_bounds": [
+          "cache-eviction",
+          "batch"
+        ],
+        "tests/daemon_integration.rs::hello_handshake_reports_protocol_v5": [
+          "hello",
+          "upstream.daemon_integration.hello_handshake_reports_protocol_v5"
+        ],
+        "tests/daemon_integration.rs::unknown_flag_and_protocol_mismatch_fail_closed": [
+          "usage",
+          "serve-version",
+          "upstream.daemon_integration.unknown_flag_and_protocol_mismatch_fail_closed"
+        ],
+        "tests/daemon_integration.rs::previous_protocol_cannot_accept_list_tree": [
+          "serve-version",
+          "upstream.daemon_integration.previous_protocol_cannot_accept_list_tree"
+        ],
+        "tests/daemon_integration.rs::lists_directories_without_git_and_refuses_traversal": [
+          "contained",
+          "upstream.daemon_integration.lists_directories_without_git_and_refuses_traversal"
+        ],
+        "tests/daemon_integration.rs::concurrent_tree_requests_keep_ids_and_child_presence_isolated": [
+          "contained",
+          "upstream.daemon_integration.concurrent_tree_requests_keep_ids_and_child_presence_isolated"
+        ],
+        "tests/daemon_integration.rs::contained_symlinks_and_root_replacement_are_resolved_on_each_listing": [
+          "links",
+          "link-resolution",
+          "root-replacement"
+        ],
+        "tests/daemon_integration.rs::native_status_succeeds_without_git_in_path": [
+          "batch",
+          "changes",
+          "upstream.daemon_integration.native_status_succeeds_without_git_in_path"
+        ],
+        "tests/daemon_integration.rs::walk_lists_symlinks_as_files_without_traversing_targets": [
+          "links",
+          "search-ranking",
+          "upstream.daemon_integration.walk_lists_symlinks_as_files_without_traversing_targets",
+          "search-links"
+        ],
+        "tests/daemon_integration.rs::serves_parallel_worktree_batches_and_search_indexes": [
+          "batch",
+          "search-ranking",
+          "upstream.daemon_integration.serves_parallel_worktree_batches_and_search_indexes"
+        ],
+        "tests/daemon_integration.rs::invalidates_both_search_caches_by_root_and_globally": [
+          "invalidate-root",
+          "invalidate-all",
+          "upstream.daemon_integration.invalidates_both_search_caches_by_root_and_globally"
+        ],
+        "tests/daemon_integration.rs::checkpoint_writes_the_git_add_all_tree_without_git_subprocesses": [
+          "checkpoint-update",
+          "upstream.daemon_integration.checkpoint_writes_the_git_add_all_tree_without_git_subprocesses",
+          "checkpoint-alias"
+        ],
+        "tests/daemon_integration.rs::checkpoint_uses_the_fallback_identity_without_configured_git_identity": [
+          "checkpoint-unborn",
+          "upstream.daemon_integration.checkpoint_uses_the_fallback_identity_without_configured_git_identity"
+        ],
+        "tests/daemon_integration.rs::idle_serve_v3_exits_when_idle_and_retires_cleanly": [
+          "idle",
+          "upstream.daemon_integration.idle_serve_v3_exits_when_idle_and_retires_cleanly"
+        ],
+        "tests/daemon_integration.rs::idle_serve_v3_resets_deadline_on_activity_before_retiring": [
+          "idle",
+          "upstream.daemon_integration.idle_serve_v3_resets_deadline_on_activity_before_retiring"
+        ],
+        "tests/daemon_integration.rs::idle_serve_v3_zero_setting_stays_resident_until_stdin_eof": [
+          "idle",
+          "upstream.daemon_integration.idle_serve_v3_zero_setting_stays_resident_until_stdin_eof"
+        ],
+        "tests/daemon_integration.rs::idle_serve_v3_completes_status_batch_before_retiring": [
+          "idle",
+          "batch",
+          "upstream.daemon_integration.idle_serve_v3_completes_status_batch_before_retiring"
+        ],
+        "tests/watch_integration.rs::keeps_file_notifications_for_ignored_writes_and_git_fresh_for_tracked_and_rule_changes": [
+          "watch-events",
+          "upstream.watch_integration.keeps_file_notifications_for_ignored_writes_and_git_fresh_for_tracked_and_rule_changes"
+        ],
+        "tests/watch_integration.rs::keeps_git_refresh_for_ignored_configuration_sources": [
+          "watch-events",
+          "upstream.watch_integration.keeps_git_refresh_for_ignored_configuration_sources"
+        ],
+        "tests/watch_integration.rs::reconciles_status_after_external_excludes_change": [
+          "watch-events",
+          "upstream.watch_integration.reconciles_status_after_external_excludes_change"
+        ],
+        "tests/watch_integration.rs::reconciles_status_after_default_global_ignore_changes": [
+          "watch-events",
+          "upstream.watch_integration.reconciles_status_after_default_global_ignore_changes"
+        ],
+        "tests/watch_integration.rs::keeps_non_ascii_tracked_filenames_fresh": [
+          "watch-events",
+          "upstream.watch_integration.keeps_non_ascii_tracked_filenames_fresh"
+        ],
+        "tests/watch_integration.rs::invalidates_after_windows_discards_os_notification_details": [
+          "watch-events",
+          "upstream.watch_integration.invalidates_after_windows_discards_os_notification_details"
+        ],
+        "tests/watch_integration.rs::coalesces_real_changes_and_filters_noise_without_crossing_scopes": [
+          "watch-events",
+          "upstream.watch_integration.coalesces_real_changes_and_filters_noise_without_crossing_scopes"
+        ],
+        "tests/watch_integration.rs::discovers_late_git_and_linked_worktree_metadata": [
+          "watch-events",
+          "upstream.watch_integration.discovers_late_git_and_linked_worktree_metadata"
+        ],
+        "tests/watch_integration.rs::replacement_and_eof_drop_pending_notifications_and_handles": [
+          "watch-events",
+          "upstream.watch_integration.replacement_and_eof_drop_pending_notifications_and_handles"
+        ],
+        "tests/watch_integration.rs::removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage": [
+          "watch-events",
+          "upstream.watch_integration.removing_overlapping_roots_preserves_live_linked_metadata_and_parent_coverage"
+        ],
+        "tests/watch_integration.rs::rejects_previous_protocol_and_invalid_watch_paths": [
+          "watch-version",
+          "watch-path",
+          "upstream.watch_integration.rejects_previous_protocol_and_invalid_watch_paths"
+        ]
+      },
+      "protocol": 6,
+      "minimumComparisons": {
+        "attributes": 2,
+        "bad-ref": 3,
+        "cache-expiry": 14,
+        "forbidden-remote": 2,
+        "invalidate-all": 7,
+        "invalidate-root": 7,
+        "serve-json": 67,
+        "serve-version": 3,
+        "submodule": 3,
+        "watch-id": 2,
+        "watch-path": 3,
+        "watch-unknown": 2,
+        "serve-positional": 5,
+        "watch-positional": 3,
+        "exec-positional": 5,
+        "exec-environment": 2,
+        "exec-chdir": 2,
+        "watch-limit": 2
+      }
+    },
+    "mcp-relay": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-mcp-relay",
+          "helperVersion": "0.4.0",
+          "relayConfigVersion": 1,
+          "probe": true,
+          "scopedLaunch": true,
+          "httpRelay": true
+        },
+        "versions": ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"]
+      },
+      "modes": {
+        "--hello": ["hello"],
+        "--probe": [
+          "probe.versions",
+          "probe.http.normal",
+          "probe.sse.normal",
+          "hostd.mcp-probe",
+          "tls.sse.probe-deadline"
+        ],
+        "--launch-file": [
+          "launcher.scoped",
+          "relay.scoped",
+          "proxy.filter.v3",
+          "proxy.schema.v3",
+          "config.scoped"
+        ],
+        "--launch-": ["config.invalid"]
+      },
+      "commands": {
+        "stdio launcher": ["launcher.stdio", "launcher.signal", "launcher.missing"],
+        "httpRelay v1": ["relay.http", "relay.scoped"],
+        "initialize": ["relay.generations", "proxy.http.filter", "proxy.sse.filter"],
+        "notifications/initialized": ["proxy.http.schema", "proxy.sse.schema"],
+        "notifications/cancelled": ["relay.cancel", "relay.initialize", "relay.reverse"],
+        "notifications/tools/list_changed": ["reverse.filter", "reverse.schema"],
+        "tools/list": ["proxy.depth-patterns", "relay.http"],
+        "tools/call": ["proxy.http.filter", "proxy.sse.filter"],
+        "streamable SSE": ["probe.http.streamable", "relay.partial"],
+        "hostd --mcp-relay and PORACODE_MCP_RELAY_BIN": ["hostd.probe-restart", "hostd.mcp-probe"],
+        "filter unversioned": ["proxy.filter.v0"],
+        "filter v1": ["proxy.filter.v1"],
+        "filter v2": ["proxy.filter.v2"],
+        "filter v3": ["proxy.filter.v3"],
+        "schema-only v2": ["proxy.schema.v2"],
+        "schema-only v3": ["proxy.schema.v3"],
+        "ping": [
+          "relay.workers",
+          "upstream.sse.filter_proxy_over_sse_filters_calls_and_reacts_to_list_changed_and_ping"
+        ],
+        "server/discover": [
+          "upstream.relay.server_discover_before_initialize_is_forwarded_and_errors_normally"
+        ],
+        "reverse requests": ["reverse.filter", "reverse.schema", "relay.reverse"],
+        "HTTP POST": ["relay.http", "probe.http.normal", "probe.http.fresh", "tls.http.fresh"],
+        "HTTP DELETE": ["relay.http", "probe.http.normal"],
+        "legacy SSE GET": ["probe.sse.normal", "reverse.inline"],
+        "legacy SSE negotiated POST": ["probe.sse.normal", "reverse.inline"]
+      },
+      "errors": {
+        "invalid-config": ["probe.invalid-config"],
+        "unsupported version, schema depth or schema-only configuration": [
+          "config.invalid",
+          "config.scoped"
+        ],
+        "command-not-found": ["probe.missing", "launcher.missing", "proxy.missing"],
+        "protocol-error": ["probe.invalid", "probe.cycle", "probe.malformed", "probe.2026-03-15"],
+        "timeout": ["probe.hang"],
+        "unavailable during startup": [
+          "isolation.failure",
+          "isolation.connect-required",
+          "isolation.sse",
+          "proxy.closed"
+        ],
+        "-32000 upstream error": ["reverse.upstream-error"],
+        "-32001 request timeout": ["relay.timeout", "relay.init-timeout"],
+        "-32603 malformed, empty, null, HTTP rejected, no reply": [
+          "relay.http",
+          "relay.raw-errors",
+          "relay.refused"
+        ],
+        "auth-required": ["probe.auth"],
+        "oauth challenge": ["probe.http.oauth"],
+        "bearer challenge": ["probe.http.bearer"],
+        "other auth scheme": ["probe.sse.basic"],
+        "unknown auth scheme": ["probe.sse.auth"],
+        "connection-failed": ["probe.http.failure", "probe.close"],
+        "403 without challenge": ["probe.http.forbidden"],
+        "-32601 unknown method": ["proxy.filter.v3"],
+        "-32602 invalid params": ["proxy.filter.v3"],
+        "schema-only incompatible peer": ["proxy.unsupported"],
+        "invalid stdio frame": ["proxy.bad-frame"],
+        "diagnostic tool": ["isolation.list-fail"],
+        "recoverable call errors": ["isolation.call-fail", "isolation.discovery"]
+      },
+      "edges": {
+        "version negotiation and safe metadata": [
+          "probe.versions",
+          "probe.sanitize",
+          "probe.empty"
+        ],
+        "first-wins session id and settlement by numeric id": [
+          "relay.duplicate",
+          "relay.init-timeout"
+        ],
+        "gated replacement, cancellation and timeout": [
+          "relay.gate",
+          "relay.initialize",
+          "relay.generations"
+        ],
+        "independent request and notification capacity": ["relay.workers"],
+        "bounded, split and malformed UTF-8": [
+          "relay.cap.ascii",
+          "relay.cap.invalid",
+          "relay.cap.units"
+        ],
+        "64 MiB entity and individual SSE event limits": [
+          "relay.oversize-json",
+          "relay.oversize-sse",
+          "relay.large-sse",
+          "relay.partial"
+        ],
+        "fallback-free scoped launch and symlinks": ["config.scoped", "config.linked"],
+        "HTTP and SSE peer and host verification": [
+          "tls.http.trusted",
+          "tls.http.untrusted",
+          "tls.http.wrong-name",
+          "tls.http.rotate",
+          "tls.sse.trusted",
+          "tls.sse.untrusted",
+          "tls.sse.wrong-name",
+          "tls.sse.probe-deadline"
+        ],
+        "same-origin SSE endpoints": ["probe.sse.cross-origin"],
+        "credential scrubbing and process tree lifetime": [
+          "proxy.process-group",
+          "launcher.stdio",
+          "proxy.schema.v2",
+          "proxy.filter.v2"
+        ],
+        "Windows argv and search order": ["win.cmd", "win.shebang", "win.pathext"],
+        "visibility, local references and regex validation": [
+          "proxy.depth-patterns",
+          "proxy.filter.v3"
+        ],
+        "inline and out-of-band upstream events": [
+          "probe.sse.inline",
+          "reverse.inline",
+          "reverse.filter",
+          "reverse.schema"
+        ],
+        "cumulative probe body limit": ["probe.http.cumulative-sse"],
+        "HTTPS relay verified session and certificate rejection": [
+          "tls.relay.session",
+          "tls.relay.persistent",
+          "tls.relay.rotate",
+          "tls.relay.untrusted",
+          "tls.relay.wrong-name"
+        ],
+        "HTTPS filter verified session and certificate rejection": [
+          "tls.filter.session",
+          "tls.filter.persistent",
+          "tls.filter.rotate",
+          "tls.filter.tickets",
+          "tls.filter.untrusted",
+          "tls.filter.wrong-name"
+        ],
+        "HTTPS schema verified session and certificate rejection": [
+          "tls.schema.session",
+          "tls.schema.persistent",
+          "tls.schema.rotate",
+          "tls.schema.tickets",
+          "tls.schema.untrusted",
+          "tls.schema.wrong-name"
+        ],
+        "SSE filter reconnect": ["sse.reconnect.filter"],
+        "SSE schema reconnect": ["sse.reconnect.schema"],
+        "interim response and fragmented final session header": ["probe.http.interim"]
+      },
+      "platforms": {
+        "win.cmd": ["windows"],
+        "win.shebang": ["windows"],
+        "win.pathext": ["windows"],
+        "config.linked": ["darwin", "linux"],
+        "launcher.signal": ["darwin", "linux"]
+      },
+      "internalFlags": {},
+      "rustTests": {
+        "src/config.rs::scoped_launch_accepts_only_v1_and_v3_envelopes": [
+          "launcher.scoped",
+          "proxy.filter.v3"
+        ],
+        "src/config.rs::scoped_http_relay_requires_unambiguous_explicit_kind": [
+          "relay.scoped",
+          "config.scoped"
+        ],
+        "src/config.rs::parses_valid_config": ["relay.http"],
+        "src/config.rs::accepts_padded_base64url": ["launcher.stdio", "relay.raw-errors"],
+        "src/config.rs::missing_or_empty_is_missing": ["config.invalid"],
+        "src/config.rs::rejects_bad_envelopes": ["config.invalid"],
+        "src/config.rs::rejects_malformed_base64_and_json": ["config.invalid"],
+        "src/config.rs::non_string_disabled_tools_are_ignored_like_the_js_set": [
+          "relay.raw-errors"
+        ],
+        "src/config.rs::parses_stdio_launcher_config_and_rejects_bad_versions": [
+          "config.invalid",
+          "launcher.stdio"
+        ],
+        "src/config.rs::parses_filter_configs_and_enforces_version_and_schema_only_guards": [
+          "config.invalid",
+          "proxy.filter.v3"
+        ],
+        "src/config.rs::accepts_https_relay_config": [
+          "tls.http.trusted",
+          "tls.relay.session",
+          "tls.relay.untrusted",
+          "tls.relay.wrong-name"
+        ],
+        "src/framing.rs::decodes_mixed_line_and_content_length_frames": ["proxy.schema.v2"],
+        "src/framing.rs::waits_for_partial_content_length_prefix_and_body": ["proxy.schema.v2"],
+        "src/framing.rs::filtered_env_excludes_unlisted_vars_and_applies_explicit": [
+          "proxy.filter.v2"
+        ],
+        "src/framing.rs::http_body_and_sse_events_are_bounded_independently": [
+          "relay.oversize-json",
+          "relay.oversize-sse",
+          "probe.http.cumulative-sse"
+        ],
+        "src/framing.rs::streams_large_messages_and_trailing_partial_events": [
+          "relay.large-sse",
+          "relay.partial"
+        ],
+        "src/framing.rs::streamable_sse_stops_at_matching_reply_without_waiting_for_eof": [
+          "relay.http"
+        ],
+        "src/framing.rs::resolves_sse_endpoint_urls": ["probe.sse.cross-origin"],
+        "src/framing.rs::parses_extra_root_certificates_from_pem": [
+          "tls.http.trusted",
+          "tls.sse.trusted"
+        ],
+        "src/framing.rs::close_terminates_grandchildren_in_child_process_group": [
+          "proxy.process-group"
+        ],
+        "src/main.rs::lone_continuation_bytes_each_cost_one_unit": ["relay.cap.invalid"],
+        "src/main.rs::sequences_split_across_chunks_count_once": ["relay.cap.units"],
+        "src/main.rs::truncated_sequence_interrupted_counts_replacement_chars": ["relay.cap.units"],
+        "src/main.rs::astral_sequence_split_mid_sequence_costs_two_units": ["relay.cap.units"],
+        "src/messages.rs::id_key_matches_js_map_semantics": ["relay.duplicate", "relay.raw-errors"],
+        "src/messages.rs::tool_visibility_matches_shared_helper": ["proxy.http.filter"],
+        "src/messages.rs::filters_disabled_and_invisible_tools": ["relay.http"],
+        "src/messages.rs::filter_tools_list_leaves_other_shapes_alone": ["relay.http"],
+        "src/messages.rs::parses_json_body_single_and_array": ["relay.http"],
+        "src/messages.rs::keeps_raw_text_for_unmodified_messages": ["relay.http"],
+        "src/messages.rs::parses_sse_events": ["relay.http"],
+        "src/messages.rs::sse_trailing_event_without_blank_line_still_parses": ["relay.partial"],
+        "src/messages.rs::parses_client_message_fields": ["relay.raw-errors"],
+        "src/probe.rs::parses_valid_stdio_http_and_sse_configs": [
+          "probe.versions",
+          "probe.http.normal",
+          "probe.sse.normal"
+        ],
+        "src/probe.rs::rejects_invalid_configs_with_fallback_environment": ["probe.invalid-config"],
+        "src/probe.rs::classifies_auth_schemes_like_the_ts_probe": [
+          "probe.http.oauth",
+          "probe.http.bearer",
+          "probe.sse.auth",
+          "probe.sse.basic"
+        ],
+        "src/probe.rs::sanitizes_server_metadata_like_the_ts_probe": ["probe.sanitize"],
+        "src/probe.rs::extracts_replies_and_classifies_rpc_errors": ["probe.auth", "probe.invalid"],
+        "src/probe.rs::rejects_unsupported_protocol_versions": ["probe.2026-03-15"],
+        "src/probe.rs::missing_command_is_command_not_found": ["probe.missing"],
+        "src/probe.rs::stdio_probe_round_trips": ["probe.versions"],
+        "src/probe.rs::stdio_probe_times_out_on_unresponsive_server": ["probe.hang"],
+        "src/probe.rs::http_fixture_accepts_a_split_request": ["probe.http.normal"],
+        "src/probe.rs::http_probe_paginates_and_terminates_session": ["probe.http.normal"],
+        "src/probe.rs::http_probe_classifies_oauth_challenge": ["probe.http.oauth"],
+        "src/probe.rs::http_probe_does_not_mislabel_unchallenged_403": ["probe.http.forbidden"],
+        "src/relay.rs::workers_spawn_on_demand_and_stop_on_close": ["relay.workers"],
+        "src/relay.rs::workers_exit_cleanly_around_the_idle_boundary": [
+          "relay.workers",
+          "relay.cancel"
+        ],
+        "src/relay.rs::settle_if_current_only_removes_the_current_serial": ["relay.duplicate"],
+        "src/relay.rs::write_stripped_removes_only_cr_and_lf": ["relay.partial"],
+        "src/relay.rs::cancel_line_embeds_raw_id": ["relay.timeout"],
+        "src/relay.rs::fail_reply_preserves_raw_id_lexeme": ["relay.raw-errors"],
+        "src/schema.rs::validates_unicode_regex_cases": ["proxy.depth-patterns"],
+        "src/schema.rs::omits_rejected_patterns_across_nested_schemas_without_touching_data": [
+          "proxy.depth-patterns"
+        ],
+        "src/schema.rs::retains_valid_unicode_patterns_boolean_schemas_and_tuple_items": [
+          "proxy.depth-patterns"
+        ],
+        "src/schema.rs::limits_tool_schema_depth_matching_js_helper_semantics": [
+          "proxy.depth-patterns"
+        ],
+        "src/stdio_launcher.rs::builds_env_with_overrides_and_scrubs_stdio_config_key": [
+          "launcher.stdio"
+        ],
+        "src/win_spawn.rs::escapes_spaces_ampersands_and_parentheses_like_cross_spawn": ["win.cmd"],
+        "src/win_spawn.rs::node_modules_cmd_shim_forwards_arguments_without_running_shell_syntax": [
+          "win.cmd"
+        ],
+        "src/win_spawn.rs::launches_extensionless_and_js_shebang_scripts_like_cross_spawn": [
+          "win.shebang"
+        ],
+        "src/win_spawn.rs::searches_all_pathext_directories_before_literal_files": ["win.pathext"],
+        "src/win_spawn.rs::matches_cross_spawn_escape_for_cmd_shims_and_node_modules_bin": [
+          "win.cmd"
+        ],
+        "tests/modes.rs::scoped_launch_ignores_other_inherited_envelopes": [
+          "launcher.scoped",
+          "upstream.modes.scoped_launch_ignores_other_inherited_envelopes"
+        ],
+        "tests/modes.rs::invalid_scoped_launch_does_not_fall_back_or_print_configuration": [
+          "config.scoped",
+          "upstream.modes.invalid_scoped_launch_does_not_fall_back_or_print_configuration"
+        ],
+        "tests/modes.rs::scoped_http_relay_preserves_initialization_and_image_content": [
+          "relay.scoped",
+          "upstream.modes.scoped_http_relay_preserves_initialization_and_image_content"
+        ],
+        "tests/modes.rs::scoped_launch_rejects_relative_oversized_and_linked_files": [
+          "config.linked",
+          "config.scoped"
+        ],
+        "tests/modes.rs::stdio_launcher_executes_child_with_cwd_and_scrubs_config_env": [
+          "launcher.stdio",
+          "upstream.modes.stdio_launcher_executes_child_with_cwd_and_scrubs_config_env"
+        ],
+        "tests/modes.rs::stdio_launcher_reports_clean_message_when_command_missing": [
+          "launcher.missing",
+          "upstream.modes.stdio_launcher_reports_clean_message_when_command_missing"
+        ],
+        "tests/modes.rs::schema_proxy_preserves_content_length_and_normalizes_only_tool_schemas": [
+          "proxy.schema.v2",
+          "proxy.http.schema",
+          "upstream.modes.schema_proxy_preserves_content_length_and_normalizes_only_tool_schemas"
+        ],
+        "tests/modes.rs::filter_proxy_paginates_filters_normalizes_and_blocks_disabled_or_app_only_tools": [
+          "proxy.http.filter",
+          "upstream.modes.filter_proxy_paginates_filters_normalizes_and_blocks_disabled_or_app_only_tools"
+        ],
+        "tests/modes.rs::v3_filter_limits_deep_schemas_and_omits_invalid_patterns": [
+          "proxy.depth-patterns",
+          "upstream.modes.v3_filter_limits_deep_schemas_and_omits_invalid_patterns"
+        ],
+        "tests/modes.rs::filter_proxy_isolates_connect_failure_and_keeps_the_downstream_alive": [
+          "isolation.failure",
+          "upstream.modes.filter_proxy_isolates_connect_failure_and_keeps_the_downstream_alive"
+        ],
+        "tests/modes.rs::filter_proxy_isolates_tools_list_failure_without_dropping_the_downstream": [
+          "isolation.list-fail",
+          "upstream.modes.filter_proxy_isolates_tools_list_failure_without_dropping_the_downstream",
+          "isolation.discovery"
+        ],
+        "tests/modes.rs::filter_proxy_reports_a_call_failure_without_poisoning_later_requests": [
+          "isolation.call-fail",
+          "upstream.modes.filter_proxy_reports_a_call_failure_without_poisoning_later_requests"
+        ],
+        "tests/modes.rs::filter_proxy_isolates_stdio_spawn_failure": [
+          "proxy.missing",
+          "upstream.modes.filter_proxy_isolates_stdio_spawn_failure"
+        ],
+        "tests/modes.rs::filter_proxy_isolates_an_upstream_that_exits_before_initialize": [
+          "proxy.closed",
+          "upstream.modes.filter_proxy_isolates_an_upstream_that_exits_before_initialize"
+        ],
+        "tests/modes.rs::filter_proxy_without_isolation_still_exits_on_connect_failure": [
+          "isolation.connect-required",
+          "upstream.modes.filter_proxy_without_isolation_still_exits_on_connect_failure"
+        ],
+        "tests/relay.rs::hello_reports_helper_and_config_version": [
+          "hello",
+          "upstream.relay.hello_reports_helper_and_config_version"
+        ],
+        "tests/relay.rs::missing_config_fails_closed": [
+          "config.invalid",
+          "upstream.relay.missing_config_fails_closed"
+        ],
+        "tests/relay.rs::https_relay_config_is_accepted_and_fails_as_transport_error": [
+          "tls.http.untrusted",
+          "upstream.relay.https_relay_config_is_accepted_and_fails_as_transport_error",
+          "tls.relay.session",
+          "tls.relay.untrusted",
+          "tls.relay.wrong-name"
+        ],
+        "tests/relay.rs::unsupported_config_versions_and_schemes_fail_closed": [
+          "config.invalid",
+          "upstream.relay.unsupported_config_versions_and_schemes_fail_closed"
+        ],
+        "tests/relay.rs::initialize_and_request_roundtrip_with_session_headers": [
+          "relay.http",
+          "upstream.relay.initialize_and_request_roundtrip_with_session_headers"
+        ],
+        "tests/relay.rs::disabled_tool_call_replies_immediately_without_forwarding": [
+          "relay.gate",
+          "upstream.relay.disabled_tool_call_replies_immediately_without_forwarding"
+        ],
+        "tests/relay.rs::framing_ignores_blank_invalid_and_non_object_lines": [
+          "relay.http",
+          "upstream.relay.framing_ignores_blank_invalid_and_non_object_lines"
+        ],
+        "tests/relay.rs::crlf_lines_and_trailing_cr_are_stripped": [
+          "relay.raw-errors",
+          "upstream.relay.crlf_lines_and_trailing_cr_are_stripped"
+        ],
+        "tests/relay.rs::initialize_gate_holds_other_traffic_until_it_completes": [
+          "relay.gate",
+          "upstream.relay.initialize_gate_holds_other_traffic_until_it_completes"
+        ],
+        "tests/relay.rs::requests_settled_while_gated_are_never_sent": [
+          "relay.gate",
+          "upstream.relay.requests_settled_while_gated_are_never_sent"
+        ],
+        "tests/relay.rs::server_discover_before_initialize_is_forwarded_and_errors_normally": [
+          "relay.workers",
+          "upstream.relay.server_discover_before_initialize_is_forwarded_and_errors_normally"
+        ],
+        "tests/relay.rs::duplicate_id_replaces_pending_request_and_drops_late_reply": [
+          "relay.duplicate",
+          "upstream.relay.duplicate_id_replaces_pending_request_and_drops_late_reply"
+        ],
+        "tests/relay.rs::request_timeout_emits_error_cancels_upstream_and_drops_late_reply": [
+          "relay.timeout",
+          "upstream.relay.request_timeout_emits_error_cancels_upstream_and_drops_late_reply"
+        ],
+        "tests/relay.rs::initialize_timeout_releases_gate_without_cancel": [
+          "relay.init-timeout",
+          "upstream.relay.initialize_timeout_releases_gate_without_cancel"
+        ],
+        "tests/relay.rs::client_cancel_settles_request_and_forwards_notification": [
+          "relay.cancel",
+          "upstream.relay.client_cancel_settles_request_and_forwards_notification"
+        ],
+        "tests/relay.rs::cancel_for_unknown_id_is_forwarded_unchanged": [
+          "relay.reverse",
+          "upstream.relay.cancel_for_unknown_id_is_forwarded_unchanged"
+        ],
+        "tests/relay.rs::cancel_initialize_aborts_without_forwarding": [
+          "relay.initialize",
+          "upstream.relay.cancel_initialize_aborts_without_forwarding"
+        ],
+        "tests/relay.rs::sse_responses_parse_events_and_multiline_data": [
+          "relay.partial",
+          "upstream.relay.sse_responses_parse_events_and_multiline_data"
+        ],
+        "tests/relay.rs::json_array_and_keepalive_whitespace_bodies_parse": [
+          "relay.http",
+          "upstream.relay.json_array_and_keepalive_whitespace_bodies_parse"
+        ],
+        "tests/relay.rs::http_error_status_becomes_internal_error": [
+          "relay.http",
+          "upstream.relay.http_error_status_becomes_internal_error"
+        ],
+        "tests/relay.rs::transport_failure_becomes_internal_error": [
+          "relay.refused",
+          "upstream.relay.transport_failure_becomes_internal_error"
+        ],
+        "tests/relay.rs::empty_and_notification_only_responses_report_no_response": [
+          "relay.raw-errors",
+          "upstream.relay.empty_and_notification_only_responses_report_no_response"
+        ],
+        "tests/relay.rs::tools_list_result_is_filtered_for_disabled_and_visibility": [
+          "relay.http",
+          "upstream.relay.tools_list_result_is_filtered_for_disabled_and_visibility"
+        ],
+        "tests/relay.rs::unmodified_messages_pass_through_byte_for_byte": [
+          "relay.http",
+          "upstream.relay.unmodified_messages_pass_through_byte_for_byte"
+        ],
+        "tests/relay.rs::session_delete_runs_on_close_with_session_headers": [
+          "relay.http",
+          "upstream.relay.session_delete_runs_on_close_with_session_headers"
+        ],
+        "tests/relay.rs::proxy_environment_variables_are_ignored": [
+          "relay.http",
+          "upstream.relay.proxy_environment_variables_are_ignored"
+        ],
+        "tests/relay.rs::oversized_unterminated_line_closes_the_relay": [
+          "relay.cap.ascii",
+          "upstream.relay.oversized_unterminated_line_closes_the_relay"
+        ],
+        "tests/relay.rs::oversized_line_of_invalid_utf8_closes_the_relay": [
+          "relay.cap.invalid",
+          "upstream.relay.oversized_line_of_invalid_utf8_closes_the_relay"
+        ],
+        "tests/relay.rs::forwarded_notification_response_messages_reach_the_client": [
+          "relay.reverse",
+          "upstream.relay.forwarded_notification_response_messages_reach_the_client"
+        ],
+        "tests/relay.rs::later_initialize_does_not_release_earlier_waiters": [
+          "relay.generations",
+          "upstream.relay.later_initialize_does_not_release_earlier_waiters"
+        ],
+        "tests/relay.rs::line_cap_counts_utf16_units_not_bytes": [
+          "relay.cap.units",
+          "upstream.relay.line_cap_counts_utf16_units_not_bytes"
+        ],
+        "tests/relay.rs::hung_forwards_cannot_starve_requests": [
+          "relay.workers",
+          "upstream.relay.hung_forwards_cannot_starve_requests"
+        ],
+        "tests/relay.rs::late_initialize_reply_does_not_capture_session": [
+          "relay.init-timeout",
+          "upstream.relay.late_initialize_reply_does_not_capture_session"
+        ],
+        "tests/relay.rs::replies_to_server_requests_are_forwarded_upstream": [
+          "relay.reverse",
+          "upstream.relay.replies_to_server_requests_are_forwarded_upstream"
+        ],
+        "tests/sse.rs::filter_proxy_over_sse_filters_calls_and_reacts_to_list_changed_and_ping": [
+          "reverse.filter",
+          "upstream.sse.filter_proxy_over_sse_filters_calls_and_reacts_to_list_changed_and_ping"
+        ],
+        "tests/sse.rs::schema_proxy_over_sse_rewrites_only_tool_schemas_and_forwards_reverse_requests": [
+          "reverse.schema",
+          "upstream.sse.schema_proxy_over_sse_rewrites_only_tool_schemas_and_forwards_reverse_requests"
+        ],
+        "tests/sse.rs::filter_proxy_over_sse_surfaces_upstream_errors": [
+          "reverse.upstream-error",
+          "upstream.sse.filter_proxy_over_sse_surfaces_upstream_errors"
+        ],
+        "tests/sse.rs::filter_proxy_over_sse_accepts_inline_post_replies": [
+          "reverse.inline",
+          "upstream.sse.filter_proxy_over_sse_accepts_inline_post_replies"
+        ],
+        "tests/sse.rs::filter_proxy_isolates_an_unreachable_sse_upstream": [
+          "isolation.sse",
+          "upstream.sse.filter_proxy_isolates_an_unreachable_sse_upstream"
+        ],
+        "tests/sse.rs::https_filter_upstream_is_accepted_by_config": [
+          "tls.http.trusted",
+          "upstream.sse.https_filter_upstream_is_accepted_by_config",
+          "tls.filter.session",
+          "tls.filter.untrusted",
+          "tls.filter.wrong-name"
+        ]
+      },
+      "minimumComparisons": {
+        "config.invalid": 62,
+        "config.linked": 3,
+        "config.scoped": 8,
+        "launcher.stdio": 2,
+        "probe.invalid-config": 31,
+        "probe.versions": 5,
+        "win.cmd": 3,
+        "win.shebang": 4
+      }
+    },
+    "execd": {
+      "contract": {
+        "hello": {
+          "helper": "poracode-execd",
+          "helperVersion": "0.5.0",
+          "protocolVersion": 5
+        },
+        "platformHello": {
+          "darwin": {
+            "capabilities": [
+              "posix-pty-v1",
+              "executor-inventory-v2",
+              "epoch-barrier-v1",
+              "process-group-custody-v1",
+              "pipe-custody-v1",
+              "unix-socket-custody-v1",
+              "mutual-hmac-v1",
+              "lease-renewal-v1",
+              "execution-readoption-v1",
+              "stream-writeback-v1",
+              "pipe-stderr-merge-v1",
+              "pipe-stderr-tail-v1"
+            ]
+          },
+          "linux": {
+            "capabilities": [
+              "posix-pty-v1",
+              "executor-inventory-v2",
+              "epoch-barrier-v1",
+              "process-group-custody-v1",
+              "pipe-custody-v1",
+              "unix-socket-custody-v1",
+              "mutual-hmac-v1",
+              "lease-renewal-v1",
+              "execution-readoption-v1",
+              "stream-writeback-v1",
+              "pipe-stderr-merge-v1",
+              "pipe-stderr-tail-v1"
+            ]
+          },
+          "windows": {
+            "capabilities": [
+              "windows-conpty-v2",
+              "executor-inventory-v2",
+              "epoch-barrier-v1",
+              "named-job-custody-v1",
+              "named-pipe-custody-v1",
+              "mutual-hmac-v1",
+              "lease-renewal-v1",
+              "execution-readoption-v1",
+              "stream-writeback-v1",
+              "pipe-custody-v1",
+              "pipe-stderr-merge-v1",
+              "pipe-stderr-tail-v1"
+            ]
+          }
+        },
+        "inventoryHello": {
+          "protocolVersion": 6,
+          "additionalCapability": "executor-inventory-pages-v1"
+        },
+        "storeVersions": [4, 5, 6]
+      },
+      "modes": {
+        "--hello": ["hello"],
+        "--hello-v6": ["cli"],
+        "--serve": ["auth.v5.ndjson", "auth.v6.env", "hostd.all-six"],
+        "--binary-framing": ["auth.v5.flag", "pipe.v6.pipe"],
+        "--pty": ["pty.natural", "pty.signal", "pty.eof", "pty.ctrl-c"]
+      },
+      "commands": {
+        "inventory": ["control.multiplex"],
+        "inventory-stale": ["recovery.stale"],
+        "collect-final": ["recovery.pending"],
+        "orphan-retired": ["recovery.orphan-retired"],
+        "provision": ["auth.v5.ndjson", "auth.v6.env", "provision.split"],
+        "service-ready": ["auth.v5.ndjson", "auth.v6.env", "provision.split"],
+        "server-challenge": ["auth.v5.flag", "auth.v6.env"],
+        "connect": ["auth.v5.flag", "auth.v6.env"],
+        "connect-accept": ["auth.v5.flag", "auth.v6.env"],
+        "connect-reject": ["auth.v5.flag", "auth.v6.env"],
+        "v5 barrier": ["auth.v5.ndjson"],
+        "v5 open": ["auth.v5.ndjson"],
+        "v5 opened": ["auth.v5.ndjson", "auth.v5.flag"],
+        "inventory-begin": ["recovery.pages"],
+        "inventory-next": ["recovery.pages"],
+        "inventory-page": ["recovery.pages"],
+        "inventory-end": ["recovery.pages"],
+        "v6 inventory-commit": ["recovery.invalid", "recovery.pages"],
+        "v6 inventory-fenced": ["recovery.invalid", "recovery.pages"],
+        "v6 open": ["auth.v6.env", "recovery.pages", "recovery.invalid"],
+        "v6 opened": ["auth.v6.env", "recovery.pages"],
+        "start": ["pipe.v5.pipe", "hostd.all-six", "windows.failed-launch"],
+        "started": ["pipe.v5.pipe", "hostd.all-six", "windows.failed-launch"],
+        "readopt": [
+          "adopt.v5.preserved",
+          "adopt.v5.replaced",
+          "adopt.v6.preserved",
+          "adopt.v6.replaced",
+          "windows.orphan-gap"
+        ],
+        "readopted": [
+          "adopt.v5.preserved",
+          "adopt.v5.replaced",
+          "adopt.v6.preserved",
+          "adopt.v6.replaced",
+          "windows.orphan-gap"
+        ],
+        "renew": ["custody.expiry"],
+        "renewed": ["custody.expiry"],
+        "stderr-take": ["pipe.tail"],
+        "stderr": ["pipe.tail"],
+        "output": ["budget.output", "terminal.split-scalars", "recovery.pending", "pipe.v6.pipe"],
+        "output-ack": [
+          "budget.output",
+          "terminal.split-scalars",
+          "recovery.pending",
+          "pipe.v6.pipe"
+        ],
+        "input": ["control.multiplex"],
+        "resize": ["control.multiplex"],
+        "pause": ["control.multiplex"],
+        "resume": ["control.multiplex"],
+        "clear": ["control.multiplex"],
+        "close": ["control.multiplex"],
+        "terminal-osc": ["terminal.flag", "terminal.ndjson"],
+        "terminal-status": ["terminal.flag", "terminal.ndjson"],
+        "terminal-auto-response": ["terminal.flag", "terminal.ndjson"],
+        "exited": ["pipe.v5.pipe", "pipe.v6.pipe", "windows.failed-launch"],
+        "retired": ["pipe.v5.pipe", "pipe.v6.pipe", "windows.failed-launch"],
+        "shutdown": ["auth.v5.ndjson", "store.abort-closed", "windows.preopen-shutdown"],
+        "shutdown-complete": ["auth.v5.ndjson", "auth.v6.env", "windows.preopen-shutdown"],
+        "bridge started": ["pty.natural", "pty.ctrl-c", "pty.eof", "pty.signal"],
+        "bridge data": ["pty.natural", "pty.ctrl-c", "pty.split"],
+        "bridge input": ["pty.natural", "pty.ctrl-c", "pty.eof", "pty.signal"],
+        "bridge resize": ["pty.natural", "pty.ctrl-c", "pty.eof", "pty.signal"],
+        "bridge kill": ["pty.signal"],
+        "bridge exit": ["pty.natural", "pty.ctrl-c", "pty.eof", "pty.signal"],
+        "hostd PTY launch": ["hostd.all-six", "hostd.probe-restart"],
+        "hostd PTY resize": ["hostd.all-six", "hostd.probe-restart"],
+        "hostd PTY retirement": ["hostd.all-six", "hostd.probe-restart"],
+        "hostd PTY write and read scrollback": ["hostd.all-six", "hostd.probe-restart"],
+        "error": [
+          "control.invalid.unknown",
+          "control.multiplex",
+          "store.saturation",
+          "windows.failed-launch"
+        ]
+      },
+      "errors": {
+        "executor store busy": ["store.lock-busy"],
+        "executor store unavailable": [
+          "store.reject-foreign",
+          "store.reject-future",
+          "store.reject-header",
+          "store.reject-other-root",
+          "store.reject-wal"
+        ],
+        "invalid arguments": ["cli"],
+        "invalid provisioning": ["provision.invalid", "pty.invalid"],
+        "authentication": ["auth.v5.ndjson", "auth.v6.env"],
+        "stale-epoch": ["auth.v5.ndjson", "auth.v6.env"],
+        "stale-incarnation": ["auth.v5.ndjson", "auth.v6.env"],
+        "protocol version mismatch": ["control.invalid.wrong-version"],
+        "unknown request": ["control.invalid.unknown"],
+        "unexpected field": ["control.invalid.extra"],
+        "duplicate field": ["control.invalid.duplicate"],
+        "nested duplicate": ["control.invalid.nested"],
+        "invalid UTF-8": ["control.invalid.utf8"],
+        "incomplete input": ["control.partial"],
+        "frame limit": ["control.invalid.size"],
+        "unsupported start mode": ["control.invalid.bad-mode"],
+        "invalid base64 input": ["control.invalid.base64"],
+        "malformed rules": ["control.invalid.rules"],
+        "invalid dimensions": ["control.invalid.dimensions"],
+        "unsafe operation sequence": ["control.invalid.unsafe-integer"],
+        "epoch mismatch": ["control.invalid.wrong-epoch"],
+        "ownership mismatch": ["control.identity-mismatch"],
+        "stale execution control": ["control.multiplex"],
+        "terminal input budget exhausted": ["budget.input"],
+        "terminal launch not admitted": ["store.saturation"],
+        "terminal launch failed": [
+          "store.abort-started",
+          "windows.failed-launch",
+          "store.saturation"
+        ],
+        "retirement unconfirmed": [
+          "upstream.windows.earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends"
+        ],
+        "store close failed": ["store.abort-closed"],
+        "invalid recovery page": ["recovery.invalid"],
+        "invalid recovery receipt": ["recovery.invalid"]
+      },
+      "edges": {
+        "max 16 sockets and handshake deadline": ["custody.handshake-limit"],
+        "POSIX child descriptor isolation": ["posix.descriptors"],
+        "PTY output disconnect retires the child while stdin stays open": ["pty.detached"],
+        "POSIX session and process group verification": ["posix.groups", "custody.reconciliation"],
+        "Windows ordinal environment aliases": ["windows.environment"],
+        "base64 and binary cursor spans": ["terminal.ndjson", "terminal.flag"],
+        "lease rotation, replay prefix and gaps": ["adopt.v6.preserved", "adopt.v6.replaced"],
+        "stderr privacy, merge, discard": ["pipe.tail", "pipe.v5.pipe-merged", "pipe.v5.pipe"],
+        "exclusive owner, rollback journal, v4 migration": [
+          "store.lock-wait",
+          "store.hot-journal",
+          "store.upgrade"
+        ],
+        "cross-implementation v5 and v6 restart": ["store.swap-v5", "store.swap-v6"],
+        "durable witness and record validation": [
+          "store.reject-incarnation",
+          "store.reject-readoptions",
+          "store.reject-invalid-instance",
+          "store.reject-epoch",
+          "store.reject-bad-proof",
+          "store.reject-missing",
+          "store.reject-witness",
+          "store.reject-old"
+        ],
+        "interrupted writes": ["store.abort-insert", "store.abort-started", "store.abort-closed"],
+        "history and live admission limits": ["store.capacity", "store.saturation"],
+        "v6 receipt fence, abandoned page, stale snapshot": [
+          "recovery.invalid",
+          "recovery.pages",
+          "recovery.stale"
+        ],
+        "NDJSON, binary flag and environment opt-in": [
+          "auth.v5.ndjson",
+          "auth.v5.flag",
+          "auth.v6.env"
+        ],
+        "WINDOWS blocked writer completion": [
+          "upstream.windows.close_remains_bounded_when_supervisor_stops_reading_stdout",
+          "upstream.windows.close_after_natural_retirement_remains_bounded_when_stdout_is_stalled",
+          "upstream.windows.matching_close_after_retirement_allows_delivery_and_shutdown"
+        ],
+        "Windows named job refusal and crash reconciliation": [
+          "upstream.windows.named_job_collision_reports_no_admission_without_touching_foreign_job",
+          "upstream.windows.contradictory_live_root_membership_never_terminates_foreign_job",
+          "upstream.windows.created_process_before_started_commit_is_terminated_via_named_job"
+        ],
+        "fragmented bootstrap and multibyte stream cursor": [
+          "provision.split",
+          "pty.split",
+          "terminal.split-scalars"
+        ],
+        "Windows launch failure, replay gaps and barrier shutdown": [
+          "windows.preopen-shutdown",
+          "windows.failed-launch",
+          "windows.orphan-gap"
+        ]
+      },
+      "platforms": {
+        "posix.descriptors": ["darwin", "linux"],
+        "posix.groups": ["darwin", "linux"],
+        "windows.environment": ["windows"],
+        "pipe.wsl": ["windows"],
+        "upstream.hello.non_windows_serve_rejects_windows_pipe_endpoints": ["darwin", "linux"],
+        "upstream.posix.serve_handshake_start_io_resize_inventory_close_and_shutdown": [
+          "darwin",
+          "linux"
+        ],
+        "upstream.posix.pty_bridge_reaps_term_ignoring_shell_on_close_and_owner_loss": [
+          "darwin",
+          "linux"
+        ],
+        "upstream.posix.pty_bridge_spawns_streams_resizes_kills_and_reports_exit": [
+          "darwin",
+          "linux"
+        ],
+        "upstream.posix.durable_store_failures_never_launch_or_confirm_retirement": ["linux"],
+        "upstream.posix.serve_survives_client_disconnect_and_readopts_on_reconnect": [
+          "darwin",
+          "linux"
+        ],
+        "upstream.posix.short_executor_reconnect_and_retirement": ["darwin", "linux"],
+        "upstream.posix.repeated_executor_reconnect_and_retirement": ["darwin", "linux"],
+        "upstream.posix.serve_pipe_start_round_trips_raw_stdio_and_retires_cleanly": [
+          "darwin",
+          "linux"
+        ],
+        "upstream.windows.busy_store_reports_a_distinct_pre_ready_error": ["windows"],
+        "upstream.windows.named_job_collision_reports_no_admission_without_touching_foreign_job": [
+          "windows"
+        ],
+        "upstream.windows.durable_refusal_replays_after_restart_and_rejects_partial_overlaps": [
+          "windows"
+        ],
+        "upstream.windows.durable_capacity_preserves_active_execution_and_remains_closed_after_restart": [
+          "windows"
+        ],
+        "upstream.windows.child_process_fixture_helper": ["windows"],
+        "upstream.windows.shutdown_retires_descendants_and_eof_preserves_them_until_reconnect": [
+          "windows"
+        ],
+        "upstream.windows.short_executor_reconnect_and_retirement": ["windows"],
+        "upstream.windows.repeated_executor_reconnect_and_retirement": ["windows"],
+        "upstream.windows.frame_deadline_applies_to_a_partial_frame": ["windows"],
+        "upstream.windows.natural_completion_in_writer_queue_survives_slow_reader": ["windows"],
+        "upstream.windows.close_remains_bounded_when_supervisor_stops_reading_stdout": ["windows"],
+        "upstream.windows.close_after_natural_retirement_remains_bounded_when_stdout_is_stalled": [
+          "windows"
+        ],
+        "upstream.windows.matching_close_after_retirement_allows_delivery_and_shutdown": [
+          "windows"
+        ],
+        "upstream.windows.epoch_forced_retirement_remains_bounded_when_stdout_is_stalled": [
+          "windows"
+        ],
+        "upstream.windows.epoch_after_natural_retirement_remains_bounded_when_stdout_is_stalled": [
+          "windows"
+        ],
+        "upstream.windows.failed_launch_remains_bounded_when_stdout_is_stalled": ["windows"],
+        "upstream.windows.shutdown_remains_bounded_when_supervisor_stops_reading_stdout": [
+          "windows"
+        ],
+        "upstream.windows.natural_exit_after_backpressure_delivers_output_before_retirement": [
+          "windows"
+        ],
+        "upstream.windows.deferred_start_close_is_durable_and_does_not_block_other_executions": [
+          "windows"
+        ],
+        "upstream.windows.multiplexed_terminals_keep_streams_and_inventory_separate": ["windows"],
+        "upstream.windows.late_controls_for_retired_execution_are_ignored_but_identity_mismatches_fail": [
+          "windows"
+        ],
+        "upstream.windows.wrong_live_lease_controls_are_scoped_and_do_not_retire_the_execution": [
+          "windows"
+        ],
+        "upstream.windows.readoption_rotates_the_lease_and_replays_only_retained_bytes": [
+          "windows"
+        ],
+        "upstream.windows.readoption_preserves_continuity_when_retention_covers_the_high_water": [
+          "windows"
+        ],
+        "upstream.windows.final_records_replay_through_collection_and_release_on_acknowledgement": [
+          "windows"
+        ],
+        "upstream.windows.stalled_handshakes_are_bounded_and_do_not_displace_the_active_connection": [
+          "windows"
+        ],
+        "upstream.windows.named_pipe_handshake_fences_incarnations_and_rejects_replayed_nonces": [
+          "windows"
+        ],
+        "upstream.windows.authenticated_v2_control_frame_is_rejected_before_effects": ["windows"],
+        "upstream.windows.executor_creation_time_matches_bootstrap_and_challenge": ["windows"],
+        "upstream.windows.disconnected_empty_executor_releases_its_store_after_the_reconnect_window": [
+          "windows"
+        ],
+        "upstream.windows.expired_orphan_is_retired_with_kernel_proof": ["windows"],
+        "upstream.windows.other_sessions_never_authorize_job_absence_or_termination": ["windows"],
+        "upstream.windows.input_pressure_is_budgeted_per_terminal": ["windows"],
+        "upstream.windows.input_budget_exhaustion_retires_only_the_affected_terminal": ["windows"],
+        "upstream.windows.invalid_input_sequence_is_scoped_to_the_frame": ["windows"],
+        "upstream.windows.shutdown_does_not_acknowledge_failed_instance_close": ["windows"],
+        "upstream.windows.epoch_barrier_preserves_an_admitted_orphan": ["windows"],
+        "upstream.windows.contradictory_live_root_membership_never_terminates_foreign_job": [
+          "windows"
+        ],
+        "upstream.windows.live_prior_service_identity_blocks_inventory_without_signalling_it": [
+          "windows"
+        ],
+        "upstream.windows.crash_with_absent_job_and_exited_root_frees_the_scope": ["windows"],
+        "upstream.windows.close_reports_retirement_only_after_root_process_is_signaled": [
+          "windows"
+        ],
+        "upstream.windows.earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends": [
+          "windows"
+        ],
+        "upstream.windows.absent_job_without_started_identity_remains_unresolved": ["windows"],
+        "upstream.windows.created_process_before_started_commit_is_terminated_via_named_job": [
+          "windows"
+        ],
+        "upstream.windows.existing_generation_named_job_is_not_terminated": ["windows"],
+        "upstream.windows.stale_epoch_and_lower_operation_sequence_fail_closed": ["windows"],
+        "upstream.windows.lower_epoch_offer_and_start_are_rejected_without_changing_custody": [
+          "windows"
+        ],
+        "upstream.windows.pty_child_accepts_ctrl_c_when_executor_inherits_ignore": ["windows"],
+        "upstream.windows.pty_bridge_reports_exit_when_the_shell_exits": ["windows"],
+        "upstream.windows.pty_bridge_reports_exit_while_a_descendant_holds_the_console": [
+          "windows"
+        ],
+        "upstream.windows.background_shell_child_stays_hidden_and_retires": ["windows"],
+        "upstream.windows.pipe_mode_preserves_binary_and_jsonl_without_stderr_and_retires": [
+          "windows"
+        ],
+        "upstream.windows.wsl_pipe_forwards_stdin_and_retires_the_job": ["windows"],
+        "upstream.windows.merged_pipe_start_returns_stderr_with_stdout": ["windows"],
+        "upstream.windows.pipe_tail_start_keeps_the_end_of_stderr_until_taken": ["windows"],
+        "upstream.windows.pipe_tail_retires_while_a_descendant_holds_stderr": ["windows"],
+        "windows.preopen-shutdown": ["windows"],
+        "windows.failed-launch": ["windows"],
+        "windows.orphan-gap": ["windows"]
+      },
+      "internalFlags": {
+        "--exact": "Rust child fixture selector, not an executor CLI mode",
+        "--nocapture": "Rust child fixture output option"
+      },
+      "rustTests": {
+        "src/main.rs::hello_contract_is_exact": ["hello"],
+        "src/main.rs::hello_v6_only_adds_inventory_pages_capability": ["cli"],
+        "src/main.rs::hello_advertises_pipe_custody_only_where_it_is_implemented": ["hello", "cli"],
+        "src/main.rs::binary_framing_is_an_opt_in_flag": ["cli", "auth.v5.flag"],
+        "src/posix_runtime.rs::hmac_matches_an_independent_sha256_vector": ["auth.v5.ndjson"],
+        "src/posix_runtime.rs::only_a_recorded_refusal_claims_non_admission": ["store.saturation"],
+        "src/posix_runtime.rs::spawn_echoes_on_a_pty_and_resizes": ["pty.natural"],
+        "src/posix_runtime.rs::live_pty_output_extracts_osc_title_cwd_and_program_status": [
+          "terminal.ndjson"
+        ],
+        "src/posix_runtime.rs::live_pty_output_triggers_status_and_auto_response_frames": [
+          "terminal.flag"
+        ],
+        "src/posix_runtime.rs::pty_output_binary_frames_deliver_raw_terminal_bytes": [
+          "terminal.flag"
+        ],
+        "src/posix_runtime.rs::retained_output_tracks_utf16_cursor_across_split_multibyte_chunks": [
+          "terminal.ndjson",
+          "terminal.split-scalars"
+        ],
+        "src/posix_runtime.rs::reconciliation_does_not_signal_an_unverified_persisted_group": [
+          "custody.reconciliation"
+        ],
+        "src/posix_runtime.rs::pty_close_retires_background_job_in_another_process_group": [
+          "posix.groups"
+        ],
+        "src/posix_runtime.rs::merged_pipe_mode_returns_stderr_with_stdout_in_order": [
+          "pipe.v5.pipe-merged"
+        ],
+        "src/posix_runtime.rs::a_stderr_flood_is_drained_and_only_its_end_is_kept": ["pipe.tail"],
+        "src/posix_runtime.rs::pipe_mode_round_trips_raw_stdin_and_retires_the_group_on_close": [
+          "pipe.v5.pipe"
+        ],
+        "src/posix_runtime.rs::separate_job_control_group_vetoes_retirement": ["posix.groups"],
+        "src/posix_runtime.rs::shared_output_budget_wakes_on_ack_resume_and_stop": [
+          "control.multiplex",
+          "budget.output"
+        ],
+        "src/posix_runtime.rs::closing_pipe_drains_eof_even_when_retained_reaches_max_retained_and_output_ack_unblocks": [
+          "budget.output"
+        ],
+        "src/posix_runtime.rs::handshake_reader_rejects_expired_deadline": [
+          "custody.handshake-limit"
+        ],
+        "src/posix_runtime.rs::bounded_writer_waits_for_capacity_and_rejects_a_stalled_peer": [
+          "budget.output",
+          "recovery.pages"
+        ],
+        "src/posix_runtime.rs::dropping_connection_unblocks_stale_reader": ["auth.v5.flag"],
+        "src/posix_runtime.rs::event_queue_wakes_timed_wait_when_control_arrives": [
+          "control.multiplex"
+        ],
+        "src/posix_runtime.rs::event_queue_prioritizes_control_ahead_of_queued_output_fifo": [
+          "budget.input"
+        ],
+        "src/protocol/v3.rs::provisioning_binds_the_exact_endpoint_and_rejects_v2_or_duplicates": [
+          "provision.invalid"
+        ],
+        "src/protocol/v3.rs::v6_provisioning_requires_a_canonical_migration_id": [
+          "provision.invalid"
+        ],
+        "src/protocol/v3.rs::v6_connect_binds_migration_and_transcript_to_provisioning": [
+          "auth.v6.env"
+        ],
+        "src/protocol/v3.rs::recovery_requests_are_closed_and_version_bound": ["recovery.invalid"],
+        "src/protocol/v3.rs::transcript_preserves_exact_challenge_bytes_and_delimits_every_scalar": [
+          "auth.v5.flag",
+          "auth.v6.env"
+        ],
+        "src/protocol/v3.rs::start_mode_defaults_to_pty_and_accepts_an_explicit_pipe": [
+          "pipe.v5.pipe",
+          "hostd.all-six"
+        ],
+        "src/protocol/v3.rs::a_stderr_take_names_one_execution_and_is_closed": ["pipe.tail"],
+        "src/protocol/v3.rs::closed_v3_frames_refuse_legacy_envelopes_and_stream_numbers": [
+          "control.invalid.wrong-version",
+          "control.invalid.unsafe-integer"
+        ],
+        "src/protocol.rs::control_frames_keep_ndjson_and_add_binary_framing": [
+          "auth.v5.ndjson",
+          "auth.v5.flag"
+        ],
+        "src/protocol.rs::output_frames_carry_raw_bytes_in_binary_and_base64_in_ndjson": [
+          "pipe.v5.pipe",
+          "pipe.v6.pipe"
+        ],
+        "src/protocol.rs::output_frames_are_bounded_in_either_framing": [
+          "budget.output",
+          "control.invalid.size"
+        ],
+        "src/protocol.rs::framing_is_opt_in": ["cli"],
+        "src/protocol.rs::terminal_osc_frames_are_structured": ["terminal.flag"],
+        "src/protocol.rs::start_rules_are_optional_compiled_and_closed": [
+          "control.invalid.rules",
+          "terminal.ndjson"
+        ],
+        "src/protocol.rs::terminal_status_and_auto_response_frames_are_additive": [
+          "terminal.ndjson"
+        ],
+        "src/protocol.rs::strict_v3_envelopes_and_nested_duplicates": [
+          "control.invalid.nested",
+          "control.invalid.duplicate"
+        ],
+        "src/protocol.rs::frame_limit_and_incomplete_eof": [
+          "control.partial",
+          "control.invalid.size"
+        ],
+        "src/recovery.rs::request_fields_and_numbers_are_strict": [
+          "control.invalid.dimensions",
+          "control.invalid.unsafe-integer"
+        ],
+        "src/recovery.rs::receipt_is_bound_to_snapshot_and_full_authority": ["recovery.invalid"],
+        "src/recovery.rs::new_incarnation_invalidates_abandoned_fence": ["recovery.pages"],
+        "src/recovery.rs::paged_snapshot_replays_only_last_request_and_fences_revision": [
+          "recovery.pages",
+          "recovery.stale"
+        ],
+        "src/stderr_tail.rs::keeps_only_the_newest_bytes_and_forgets_them_once_taken": [
+          "pipe.tail"
+        ],
+        "src/store/recovery.rs::disk_admission_requires_known_headroom": ["store.capacity"],
+        "src/store.rs::durable_epoch_and_admission_witness_are_monotonic": [
+          "store.swap-v5",
+          "store.reject-witness"
+        ],
+        "src/store.rs::existing_store_stays_exclusively_locked_after_validation": [
+          "store.lock-busy"
+        ],
+        "src/store.rs::existing_store_open_waits_for_exclusive_lock_release": ["store.lock-wait"],
+        "src/store.rs::corrupt_or_rolled_back_witness_fails_closed": [
+          "store.reject-witness",
+          "store.reject-missing"
+        ],
+        "src/store.rs::older_store_without_pre_admission_exclusivity_fails_closed": [
+          "store.reject-old"
+        ],
+        "src/store.rs::future_and_foreign_databases_are_rejected_without_writes_or_sidecars": [
+          "store.reject-future",
+          "store.reject-foreign",
+          "store.reject-other-root"
+        ],
+        "src/store.rs::hot_rollback_journal_recovers_after_identity_guards": ["store.hot-journal"],
+        "src/store.rs::missing_older_admission_fails_closed_even_when_max_sequence_matches": [
+          "store.reject-missing"
+        ],
+        "src/store.rs::only_proven_retirement_is_reported": [
+          "store.reject-bad-proof",
+          "custody.expiry"
+        ],
+        "src/store.rs::admission_bytes_match_wire_inventory_through_retirement_and_reopen": [
+          "store.swap-v5",
+          "store.saturation"
+        ],
+        "src/store.rs::indexed_lookups_and_failed_size_update_preserve_evidence": [
+          "store.abort-started",
+          "control.identity-mismatch"
+        ],
+        "src/store.rs::v6_migration_fences_receipts_and_recovers_volatile_output": [
+          "store.upgrade",
+          "store.swap-v6"
+        ],
+        "src/store.rs::v6_live_and_pending_generations_share_recoverable_capacity": [
+          "recovery.pending",
+          "store.capacity"
+        ],
+        "src/store.rs::record_capacity_refuses_without_admitting": ["store.saturation"],
+        "src/store.rs::refusal_is_durable_inventory_evidence_without_process_identity": [
+          "store.saturation"
+        ],
+        "src/store.rs::failed_refusal_commit_does_not_advance_the_witness": ["store.abort-insert"],
+        "src/store.rs::v4_migrates_without_losing_evidence_and_fences_incarnations": [
+          "store.upgrade"
+        ],
+        "src/windows_runtime/execution.rs::input_failure_after_exit_does_not_count_as_clean_natural_completion": [
+          "upstream.windows.failed_launch_remains_bounded_when_stdout_is_stalled"
+        ],
+        "src/windows_runtime/execution.rs::action_queue_exhaustion_stops_only_its_controller": [
+          "upstream.windows.input_budget_exhaustion_retires_only_the_affected_terminal"
+        ],
+        "src/windows_runtime/execution.rs::input_budget_exhaustion_releases_queued_permits_when_controller_stops": [
+          "upstream.windows.input_budget_exhaustion_retires_only_the_affected_terminal"
+        ],
+        "src/windows_runtime/execution.rs::cancellation_does_not_wait_for_an_inflight_creation": [
+          "upstream.windows.deferred_start_close_is_durable_and_does_not_block_other_executions"
+        ],
+        "src/windows_runtime/input.rs::full_writer_queue_preserves_order_and_budget_until_consumed": [
+          "upstream.windows.input_pressure_is_budgeted_per_terminal"
+        ],
+        "src/windows_runtime/input.rs::aggregate_limits_include_all_outstanding_chunks_and_release_on_drop": [
+          "upstream.windows.input_budget_exhaustion_retires_only_the_affected_terminal"
+        ],
+        "src/windows_runtime/input.rs::budgets_are_independent_for_multiplexed_executions": [
+          "upstream.windows.input_pressure_is_budgeted_per_terminal"
+        ],
+        "src/windows_runtime/input.rs::clearing_and_disconnection_release_pending_input": [
+          "upstream.windows.readoption_rotates_the_lease_and_replays_only_retained_bytes"
+        ],
+        "src/windows_runtime/pty.rs::windows_ordinal_aliases_choose_the_first_utf16_spelling": [
+          "windows.environment"
+        ],
+        "src/windows_runtime/pty.rs::session_evidence_requires_the_exact_generated_shape": [
+          "upstream.windows.other_sessions_never_authorize_job_absence_or_termination"
+        ],
+        "src/windows_runtime/pty.rs::reboot_retires_without_touching_reused_objects_but_session_changes_do_not": [
+          "upstream.windows.other_sessions_never_authorize_job_absence_or_termination",
+          "custody.reconciliation"
+        ],
+        "src/windows_runtime/pty.rs::last_job_handle_removes_name_even_while_a_member_is_running": [
+          "upstream.windows.crash_with_absent_job_and_exited_root_frees_the_scope"
+        ],
+        "src/windows_runtime/pty.rs::missing_same_boot_job_proves_retirement_only_after_the_recorded_root_ends": [
+          "upstream.windows.crash_with_absent_job_and_exited_root_frees_the_scope"
+        ],
+        "src/windows_runtime/pty.rs::closing_the_last_kill_on_close_handle_ends_the_whole_tree": [
+          "upstream.windows.shutdown_retires_descendants_and_eof_preserves_them_until_reconnect"
+        ],
+        "src/windows_runtime/pty.rs::empty_job_does_not_replace_a_process_handle_wait": [
+          "upstream.windows.close_reports_retirement_only_after_root_process_is_signaled"
+        ],
+        "src/windows_runtime/pty.rs::inconsistent_job_snapshot_requires_a_complete_requery": [
+          "upstream.windows.earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends"
+        ],
+        "src/windows_runtime/pty.rs::job_capture_child_fixture": [
+          "upstream.windows.child_process_fixture_helper"
+        ],
+        "src/windows_runtime/pty.rs::job_limit_child_fixture": [
+          "upstream.windows.child_process_fixture_helper"
+        ],
+        "src/windows_runtime/pty.rs::job_capture_retains_exited_member_for_retirement_proof": [
+          "upstream.windows.shutdown_retires_descendants_and_eof_preserves_them_until_reconnect"
+        ],
+        "src/windows_runtime/pty.rs::job_churn_child_fixture": [
+          "upstream.windows.child_process_fixture_helper"
+        ],
+        "src/windows_runtime/pty.rs::a_job_that_ran_many_short_commands_still_proves_retirement": [
+          "upstream.windows.short_executor_reconnect_and_retirement"
+        ],
+        "src/windows_runtime/pty.rs::lost_job_notifications_cannot_produce_retirement_proof": [
+          "upstream.windows.earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends"
+        ],
+        "src/windows_runtime/pty.rs::rejected_job_child_cannot_replace_a_missing_retirement_handle": [
+          "upstream.windows.earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends"
+        ],
+        "src/windows_runtime/pty.rs::missing_historic_member_cannot_produce_retirement_proof": [
+          "upstream.windows.earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends"
+        ],
+        "src/windows_runtime/pty.rs::prior_service_pid_reuse_is_only_ignored_after_a_proven_reboot": [
+          "upstream.windows.live_prior_service_identity_blocks_inventory_without_signalling_it"
+        ],
+        "src/windows_runtime/pty.rs::exited_process_identity_is_not_live_for_readoption": [
+          "upstream.windows.readoption_rotates_the_lease_and_replays_only_retained_bytes"
+        ],
+        "src/windows_runtime/pty.rs::mismatched_creation_time_neither_claims_nor_terminates_a_live_process": [
+          "upstream.windows.contradictory_live_root_membership_never_terminates_foreign_job"
+        ],
+        "src/windows_runtime/retention.rs::acknowledgement_drains_exactly_the_committed_prefix": [
+          "recovery.pending"
+        ],
+        "src/windows_runtime/retention.rs::replay_is_non_destructive_and_contiguous": [
+          "adopt.v6.preserved",
+          "recovery.pending"
+        ],
+        "src/windows_runtime/retention.rs::acknowledgement_is_monotone_and_idempotent": [
+          "adopt.v5.replaced"
+        ],
+        "src/windows_runtime/retention.rs::gaps_and_overlaps_are_rejected": [
+          "adopt.v5.preserved",
+          "budget.output"
+        ],
+        "src/windows_runtime/retention.rs::suspension_engages_at_the_execution_limit": [
+          "budget.output"
+        ],
+        "src/windows_runtime/retention.rs::acknowledgement_past_the_end_clamps_to_the_stream_end": [
+          "recovery.pending"
+        ],
+        "src/windows_runtime/retention.rs::final_compaction_releases_capacity_without_changing_replay": [
+          "recovery.pending"
+        ],
+        "src/windows_runtime/security.rs::hmac_matches_an_independent_sha256_vector": [
+          "auth.v5.flag"
+        ],
+        "src/windows_runtime/security.rs::proofs_fence_incarnations_and_refuse_nonce_reuse": [
+          "auth.v5.ndjson"
+        ],
+        "src/windows_runtime/workers.rs::paused_output_resumes_and_stops_without_polling": [
+          "control.multiplex"
+        ],
+        "src/windows_runtime/workers.rs::wake_preserves_a_signal_before_wait_and_wakes_an_idle_waiter": [
+          "budget.input"
+        ],
+        "src/windows_runtime/workers.rs::completion_is_acknowledged_only_after_flush": [
+          "upstream.windows.matching_close_after_retirement_allows_delivery_and_shutdown"
+        ],
+        "src/windows_runtime.rs::live_terminal_sends_status_before_output_and_resets_across_replay_gaps": [
+          "terminal.flag",
+          "windows.orphan-gap"
+        ],
+        "src/windows_runtime.rs::binary_output_frames_carry_raw_bytes": ["pipe.v6.pipe"],
+        "src/windows_runtime.rs::classify_retires_only_well_formed_prior_boot_records": [
+          "upstream.windows.other_sessions_never_authorize_job_absence_or_termination",
+          "custody.reconciliation"
+        ],
+        "src/windows_runtime.rs::abrupt_crash_without_started_identity_remains_unresolved": [
+          "upstream.windows.absent_job_without_started_identity_remains_unresolved"
+        ],
+        "src/windows_runtime.rs::unresolved_local_workers_cannot_be_reclassified_as_joined": [
+          "upstream.windows.earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends"
+        ],
+        "src/windows_runtime.rs::unconfirmed_completion_sends_a_scoped_error_after_persisting_unresolved": [
+          "upstream.windows.earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends"
+        ],
+        "tests/hello.rs::hello_is_the_versioned_native_helper_contract": [
+          "upstream.hello.hello_is_the_versioned_native_helper_contract"
+        ],
+        "tests/hello.rs::non_windows_serve_rejects_windows_pipe_endpoints": [
+          "upstream.hello.non_windows_serve_rejects_windows_pipe_endpoints"
+        ],
+        "tests/posix.rs::serve_handshake_start_io_resize_inventory_close_and_shutdown": [
+          "upstream.posix.serve_handshake_start_io_resize_inventory_close_and_shutdown"
+        ],
+        "tests/posix.rs::pty_bridge_reaps_term_ignoring_shell_on_close_and_owner_loss": [
+          "upstream.posix.pty_bridge_reaps_term_ignoring_shell_on_close_and_owner_loss"
+        ],
+        "tests/posix.rs::pty_bridge_spawns_streams_resizes_kills_and_reports_exit": [
+          "upstream.posix.pty_bridge_spawns_streams_resizes_kills_and_reports_exit"
+        ],
+        "tests/posix.rs::durable_store_failures_never_launch_or_confirm_retirement": [
+          "upstream.posix.durable_store_failures_never_launch_or_confirm_retirement"
+        ],
+        "tests/posix.rs::serve_survives_client_disconnect_and_readopts_on_reconnect": [
+          "upstream.posix.serve_survives_client_disconnect_and_readopts_on_reconnect"
+        ],
+        "tests/posix.rs::short_executor_reconnect_and_retirement": [
+          "upstream.posix.short_executor_reconnect_and_retirement"
+        ],
+        "tests/posix.rs::repeated_executor_reconnect_and_retirement": [
+          "upstream.posix.repeated_executor_reconnect_and_retirement"
+        ],
+        "tests/posix.rs::serve_pipe_start_round_trips_raw_stdio_and_retires_cleanly": [
+          "upstream.posix.serve_pipe_start_round_trips_raw_stdio_and_retires_cleanly"
+        ],
+        "tests/windows.rs::busy_store_reports_a_distinct_pre_ready_error": [
+          "upstream.windows.busy_store_reports_a_distinct_pre_ready_error"
+        ],
+        "tests/windows.rs::named_job_collision_reports_no_admission_without_touching_foreign_job": [
+          "upstream.windows.named_job_collision_reports_no_admission_without_touching_foreign_job"
+        ],
+        "tests/windows.rs::durable_refusal_replays_after_restart_and_rejects_partial_overlaps": [
+          "upstream.windows.durable_refusal_replays_after_restart_and_rejects_partial_overlaps"
+        ],
+        "tests/windows.rs::durable_capacity_preserves_active_execution_and_remains_closed_after_restart": [
+          "upstream.windows.durable_capacity_preserves_active_execution_and_remains_closed_after_restart"
+        ],
+        "tests/windows.rs::child_process_fixture_helper": [
+          "upstream.windows.child_process_fixture_helper"
+        ],
+        "tests/windows.rs::shutdown_retires_descendants_and_eof_preserves_them_until_reconnect": [
+          "upstream.windows.shutdown_retires_descendants_and_eof_preserves_them_until_reconnect"
+        ],
+        "tests/windows.rs::short_executor_reconnect_and_retirement": [
+          "upstream.windows.short_executor_reconnect_and_retirement"
+        ],
+        "tests/windows.rs::repeated_executor_reconnect_and_retirement": [
+          "upstream.windows.repeated_executor_reconnect_and_retirement"
+        ],
+        "tests/windows.rs::frame_deadline_applies_to_a_partial_frame": [
+          "upstream.windows.frame_deadline_applies_to_a_partial_frame"
+        ],
+        "tests/windows.rs::natural_completion_in_writer_queue_survives_slow_reader": [
+          "upstream.windows.natural_completion_in_writer_queue_survives_slow_reader"
+        ],
+        "tests/windows.rs::close_remains_bounded_when_supervisor_stops_reading_stdout": [
+          "upstream.windows.close_remains_bounded_when_supervisor_stops_reading_stdout"
+        ],
+        "tests/windows.rs::close_after_natural_retirement_remains_bounded_when_stdout_is_stalled": [
+          "upstream.windows.close_after_natural_retirement_remains_bounded_when_stdout_is_stalled"
+        ],
+        "tests/windows.rs::matching_close_after_retirement_allows_delivery_and_shutdown": [
+          "upstream.windows.matching_close_after_retirement_allows_delivery_and_shutdown"
+        ],
+        "tests/windows.rs::epoch_forced_retirement_remains_bounded_when_stdout_is_stalled": [
+          "upstream.windows.epoch_forced_retirement_remains_bounded_when_stdout_is_stalled"
+        ],
+        "tests/windows.rs::epoch_after_natural_retirement_remains_bounded_when_stdout_is_stalled": [
+          "upstream.windows.epoch_after_natural_retirement_remains_bounded_when_stdout_is_stalled"
+        ],
+        "tests/windows.rs::failed_launch_remains_bounded_when_stdout_is_stalled": [
+          "upstream.windows.failed_launch_remains_bounded_when_stdout_is_stalled"
+        ],
+        "tests/windows.rs::shutdown_remains_bounded_when_supervisor_stops_reading_stdout": [
+          "upstream.windows.shutdown_remains_bounded_when_supervisor_stops_reading_stdout"
+        ],
+        "tests/windows.rs::natural_exit_after_backpressure_delivers_output_before_retirement": [
+          "upstream.windows.natural_exit_after_backpressure_delivers_output_before_retirement"
+        ],
+        "tests/windows.rs::deferred_start_close_is_durable_and_does_not_block_other_executions": [
+          "upstream.windows.deferred_start_close_is_durable_and_does_not_block_other_executions"
+        ],
+        "tests/windows.rs::multiplexed_terminals_keep_streams_and_inventory_separate": [
+          "upstream.windows.multiplexed_terminals_keep_streams_and_inventory_separate"
+        ],
+        "tests/windows.rs::late_controls_for_retired_execution_are_ignored_but_identity_mismatches_fail": [
+          "upstream.windows.late_controls_for_retired_execution_are_ignored_but_identity_mismatches_fail"
+        ],
+        "tests/windows.rs::wrong_live_lease_controls_are_scoped_and_do_not_retire_the_execution": [
+          "upstream.windows.wrong_live_lease_controls_are_scoped_and_do_not_retire_the_execution"
+        ],
+        "tests/windows.rs::readoption_rotates_the_lease_and_replays_only_retained_bytes": [
+          "upstream.windows.readoption_rotates_the_lease_and_replays_only_retained_bytes"
+        ],
+        "tests/windows.rs::readoption_preserves_continuity_when_retention_covers_the_high_water": [
+          "upstream.windows.readoption_preserves_continuity_when_retention_covers_the_high_water"
+        ],
+        "tests/windows.rs::final_records_replay_through_collection_and_release_on_acknowledgement": [
+          "upstream.windows.final_records_replay_through_collection_and_release_on_acknowledgement"
+        ],
+        "tests/windows.rs::stalled_handshakes_are_bounded_and_do_not_displace_the_active_connection": [
+          "upstream.windows.stalled_handshakes_are_bounded_and_do_not_displace_the_active_connection"
+        ],
+        "tests/windows.rs::named_pipe_handshake_fences_incarnations_and_rejects_replayed_nonces": [
+          "upstream.windows.named_pipe_handshake_fences_incarnations_and_rejects_replayed_nonces"
+        ],
+        "tests/windows.rs::authenticated_v2_control_frame_is_rejected_before_effects": [
+          "upstream.windows.authenticated_v2_control_frame_is_rejected_before_effects"
+        ],
+        "tests/windows.rs::executor_creation_time_matches_bootstrap_and_challenge": [
+          "upstream.windows.executor_creation_time_matches_bootstrap_and_challenge"
+        ],
+        "tests/windows.rs::disconnected_empty_executor_releases_its_store_after_the_reconnect_window": [
+          "upstream.windows.disconnected_empty_executor_releases_its_store_after_the_reconnect_window"
+        ],
+        "tests/windows.rs::expired_orphan_is_retired_with_kernel_proof": [
+          "upstream.windows.expired_orphan_is_retired_with_kernel_proof"
+        ],
+        "tests/windows.rs::other_sessions_never_authorize_job_absence_or_termination": [
+          "upstream.windows.other_sessions_never_authorize_job_absence_or_termination"
+        ],
+        "tests/windows.rs::input_pressure_is_budgeted_per_terminal": [
+          "upstream.windows.input_pressure_is_budgeted_per_terminal"
+        ],
+        "tests/windows.rs::input_budget_exhaustion_retires_only_the_affected_terminal": [
+          "upstream.windows.input_budget_exhaustion_retires_only_the_affected_terminal"
+        ],
+        "tests/windows.rs::invalid_input_sequence_is_scoped_to_the_frame": [
+          "upstream.windows.invalid_input_sequence_is_scoped_to_the_frame"
+        ],
+        "tests/windows.rs::shutdown_does_not_acknowledge_failed_instance_close": [
+          "upstream.windows.shutdown_does_not_acknowledge_failed_instance_close"
+        ],
+        "tests/windows.rs::epoch_barrier_preserves_an_admitted_orphan": [
+          "upstream.windows.epoch_barrier_preserves_an_admitted_orphan"
+        ],
+        "tests/windows.rs::contradictory_live_root_membership_never_terminates_foreign_job": [
+          "upstream.windows.contradictory_live_root_membership_never_terminates_foreign_job"
+        ],
+        "tests/windows.rs::live_prior_service_identity_blocks_inventory_without_signalling_it": [
+          "upstream.windows.live_prior_service_identity_blocks_inventory_without_signalling_it"
+        ],
+        "tests/windows.rs::crash_with_absent_job_and_exited_root_frees_the_scope": [
+          "upstream.windows.crash_with_absent_job_and_exited_root_frees_the_scope"
+        ],
+        "tests/windows.rs::close_reports_retirement_only_after_root_process_is_signaled": [
+          "upstream.windows.close_reports_retirement_only_after_root_process_is_signaled"
+        ],
+        "tests/windows.rs::earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends": [
+          "upstream.windows.earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends"
+        ],
+        "tests/windows.rs::absent_job_without_started_identity_remains_unresolved": [
+          "upstream.windows.absent_job_without_started_identity_remains_unresolved"
+        ],
+        "tests/windows.rs::created_process_before_started_commit_is_terminated_via_named_job": [
+          "upstream.windows.created_process_before_started_commit_is_terminated_via_named_job"
+        ],
+        "tests/windows.rs::existing_generation_named_job_is_not_terminated": [
+          "upstream.windows.existing_generation_named_job_is_not_terminated"
+        ],
+        "tests/windows.rs::stale_epoch_and_lower_operation_sequence_fail_closed": [
+          "upstream.windows.stale_epoch_and_lower_operation_sequence_fail_closed"
+        ],
+        "tests/windows.rs::lower_epoch_offer_and_start_are_rejected_without_changing_custody": [
+          "upstream.windows.lower_epoch_offer_and_start_are_rejected_without_changing_custody"
+        ],
+        "tests/windows.rs::pty_child_accepts_ctrl_c_when_executor_inherits_ignore": [
+          "upstream.windows.pty_child_accepts_ctrl_c_when_executor_inherits_ignore"
+        ],
+        "tests/windows.rs::pty_bridge_reports_exit_when_the_shell_exits": [
+          "upstream.windows.pty_bridge_reports_exit_when_the_shell_exits"
+        ],
+        "tests/windows.rs::pty_bridge_reports_exit_while_a_descendant_holds_the_console": [
+          "upstream.windows.pty_bridge_reports_exit_while_a_descendant_holds_the_console"
+        ],
+        "tests/windows.rs::background_shell_child_stays_hidden_and_retires": [
+          "upstream.windows.background_shell_child_stays_hidden_and_retires"
+        ],
+        "tests/windows.rs::pipe_mode_preserves_binary_and_jsonl_without_stderr_and_retires": [
+          "upstream.windows.pipe_mode_preserves_binary_and_jsonl_without_stderr_and_retires"
+        ],
+        "tests/windows.rs::wsl_pipe_forwards_stdin_and_retires_the_job": [
+          "upstream.windows.wsl_pipe_forwards_stdin_and_retires_the_job",
+          "pipe.wsl"
+        ],
+        "tests/windows.rs::merged_pipe_start_returns_stderr_with_stdout": [
+          "upstream.windows.merged_pipe_start_returns_stderr_with_stdout"
+        ],
+        "tests/windows.rs::pipe_tail_start_keeps_the_end_of_stderr_until_taken": [
+          "upstream.windows.pipe_tail_start_keeps_the_end_of_stderr_until_taken"
+        ],
+        "tests/windows.rs::pipe_tail_retires_while_a_descendant_holds_stderr": [
+          "upstream.windows.pipe_tail_retires_while_a_descendant_holds_stderr"
+        ]
+      },
+      "minimumComparisons": {
+        "cli": 10,
+        "provision.invalid": 33,
+        "pty.invalid": 6
+      }
+    }
+  }
+}

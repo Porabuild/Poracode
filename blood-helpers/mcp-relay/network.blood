@@ -1,0 +1,118 @@
+namespace mcp_relay
+
+priv struct Session {
+    client: transport.Client,
+    url: str,
+    headers: Map<str, str>,
+    sid: str = "",
+    captured: bool = false,
+    version: str = ""
+}
+
+priv struct Transfer {
+    handle: i64,
+    key: str,
+    headers: Map<str, str> = Map.new(),
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    head: std.bytes.Bytes = std.bytes.Bytes.new(),
+    events: EventStream = EventStream {},
+    status: i32 = 0,
+    complete: bool = false,
+    sse: bool = false
+}
+
+priv fn open_session(client: transport.Client, server: Server) -> Session {
+    let headers: Map<str, str> = Map.new()
+    for name in server.entries.keys_view() {
+        let .Some(value) = server.entries.get_view(name) else { continue }
+        headers.insert(std.text.ascii_lower_str(name), value.to_owned())
+    }
+    Session { client: client.clone(), url: server.url.clone(), headers }
+}
+
+priv fn request(s: Session, method: u8, timeout: u64) -> transport.Request {
+    let fields = s.headers.clone()
+    if !s.sid.is_empty() { fields.insert("mcp-session-id", s.sid.clone()) }
+    if !s.version.is_empty() { fields.insert("mcp-protocol-version", s.version.clone()) }
+    if method == 1 {
+        fields.insert("content-type", "application/json")
+        fields.insert("accept", "application/json, text/event-stream")
+    } else if method == 0 { fields.insert("accept", "text/event-stream") }
+    transport.Request { method, url: s.url.clone(), headers: fields, timeout }
+}
+
+priv fn close_session(s: Session, timeout: u64) needs { transport.Native } {
+    if !s.sid.is_empty() { let _ = transport.exchange(s.client, request(s, 2, timeout), "") }
+}
+
+priv fn post(s: Session, line: str, key: str, timeout: u64) -> Transfer needs { transport.Native } {
+    let handle = transport.begin(s.client, request(s, 1, timeout), line)
+    Transfer { handle, key: key.clone() }
+}
+
+priv fn transport_reason(state: i32) -> str {
+    if state == -3 { return "MCP HTTP response exceeded the buffer limit" }
+    if state == -2 { return "timeout: global" }
+    if state == -107 {
+        if std.os.target() is .MacOs { return "io: Connection refused (os error 61)" }
+        if std.os.target() is .Windows { return "io: No connection could be made because the target machine actively refused it. (os error 10061)" }
+        return "io: Connection refused (os error 111)"
+    }
+    if state == -160 || state == -135 { return "TLS certificate or handshake error" }
+    "MCP HTTP transport failure"
+}
+
+priv fn read_head(mut t: Transfer) -> i32 needs { transport.Native } {
+    if t.handle == 0 { return -1 }
+    let state = transport.Native.state(t.handle)
+    if t.status != 0 { return state }
+    let _ = transport.drain(t.handle, true, mut t.head)
+    // A previous 1xx response may already have a complete header. Wait for
+    // the terminating empty line of the current status block.
+    if state != 0 || (t.head.len() >= 4 &&
+        std.bytes.load_u32_be(t.head, t.head.len() - 4) == 0x0d0a0d0a) {
+        let status = transport.Native.status(t.handle)
+        if status >= 200 {
+            t.status = status
+            t.headers = transport.parse_headers(t.head)
+            t.sse = (t.headers.get("content-type") ?? "").contains("text/event-stream")
+            t.head.clear()
+        }
+    }
+    state
+}
+
+priv fn capture(mut s: Session, t: Transfer, first: bool) {
+    if first && s.captured { return }
+    let .Some(id) = t.headers.get_view("mcp-session-id") else { return }
+    if !first && id.is_empty() { return }
+    if transport.valid_value(id) {
+        s.sid = id.to_owned()
+        s.captured = true
+    }
+}
+
+priv fn receive_http(mut t: Transfer, state: i32) -> Vec<Message> needs { transport.Native } fails { BadFrame } {
+    if state < 0 { fail BadFrame { reason: transport_reason(state) } }
+    let messages: Vec<Message> = []
+    if t.status == 0 { return messages }
+    if t.status >= 300 || t.status == 204 { t.complete = true; return messages }
+    if !t.sse {
+        if state == 0 { return messages }
+        let _ = transport.drain(t.handle, false, mut t.bytes)
+        t.complete = true
+        return body_messages(t.bytes)?
+    }
+    let _ = transport.drain(t.handle, false, mut t.bytes)
+    while take_event(mut t.events, mut t.bytes, state != 0)? is .Some(event) {
+        if event.data.trim().is_empty() { continue }
+        let data = wire.parse(event.data) catch { _ => fail BadFrame { reason: "MCP server returned invalid JSON" } }
+        let matched = !t.key.is_empty() && data.get_view("method").is_none() && message_key(data) == t.key
+        messages.push(Message { raw: event.data, data })
+        // A read may contain notifications after the matching response.
+        // Drain all complete events in this read before closing the stream.
+        if matched { t.complete = true }
+    }
+    if state != 0 { t.complete = true }
+    messages
+}

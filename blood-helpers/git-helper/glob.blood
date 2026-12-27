@@ -1,0 +1,128 @@
+namespace git_helper
+
+priv struct Glob { parts: Vec<Vec<u32>> }
+priv struct Filters { names: Set<str>, patterns: Vec<Glob> }
+
+priv fn scalars(text: str) -> Vec<u32> {
+    let v: Vec<u32> = []
+    for cp in text.chars() { v.push(cp.to_u64().to_u32()) }
+    v
+}
+
+priv fn simple_pattern(text: str) -> Option<str> {
+    if !text.starts_with("**/") { return .None }
+    let end = if text.ends_with("/**") { text.len() - 3 } else { text.len() }
+    if end <= 3 { return .None }
+    let segment = text[3..end].clone()
+    for ch in ["/", "*", "?", "[", "]"] { if segment.contains(ch) { return .None } }
+    .Some(segment)
+}
+
+priv fn glob(text: str) -> Glob {
+    let parts: Vec<Vec<u32>> = []
+    for part in text.split("/") {
+        if !part.is_empty() { parts.push(scalars(part)) }
+    }
+    Glob { parts }
+}
+
+priv fn filters(patterns: Vec<str>, tree: bool) -> Filters {
+    let f = Filters { names: Set.new(), patterns: [] }
+    if tree { let _ = f.names.insert(".git") }
+    for p in patterns {
+        if simple_pattern(p) is .Some(simple) { let _ = f.names.insert(simple.clone()) }
+        else {
+            f.patterns.push(glob(p))
+            if !p.ends_with("*") { f.patterns.push(glob("$p/**")) }
+        }
+    }
+    f
+}
+
+priv fn char_class(pattern: Vec<u32>, start: u64, cp: u32) -> Option<(bool, u64)> {
+    let i = start + 1
+    let negated = i < pattern.len() && (pattern[i] == 33 || pattern[i] == 94)
+    if negated { i += 1 }
+    let end = i
+    while end < pattern.len() && pattern[end] != 93 { end += 1 }
+    if end == pattern.len() { return .None }
+    let found = false
+    while i < end {
+        if i + 2 < end && pattern[i + 1] == 45 {
+            if cp >= pattern[i] && cp <= pattern[i + 2] { found = true }
+            i += 3
+        } else {
+            if cp == pattern[i] { found = true }
+            i += 1
+        }
+    }
+    .Some((found != negated, end + 1))
+}
+
+priv fn segment_matches(pattern: Vec<u32>, text: str) -> bool {
+    let i: u64 = 0
+    let pos: u64 = 0
+    let star: Option<u64> = .None
+    let retry: u64 = 0
+    while pos < text.len() {
+        let c = std.text.decode_char(text, pos)
+        if i < pattern.len() && pattern[i] == 42 {
+            i += 1
+            star = .Some(i)
+            retry = pos
+            continue
+        }
+        let next: u64 = 0
+        if i < pattern.len() {
+            if pattern[i] == 91 && char_class(pattern, i, c.c) is .Some(range) {
+                if range.0 { next = range.1 }
+            } else if pattern[i] == 63 || pattern[i] == c.c { next = i + 1 }
+        }
+        if next > 0 {
+            i = next
+            pos += c.len
+        } else {
+            let .Some(index) = star else { return false }
+            if retry == text.len() { return false }
+            i = index
+            retry += std.text.decode_char(text, retry).len
+            pos = retry
+        }
+    }
+    while i < pattern.len() && pattern[i] == 42 { i += 1 }
+    i == pattern.len()
+}
+
+priv fn glob_matches(g: Glob, path: Vec<str>) -> bool {
+    let i: u64 = 0
+    let pos: u64 = 0
+    let retry: u64 = 0
+    let star: Option<u64> = .None
+    while pos < path.len() {
+        if i < g.parts.len() && g.parts[i].len() == 2 && g.parts[i][0] == 42 && g.parts[i][1] == 42 {
+            i += 1
+            star = .Some(i)
+            retry = pos
+        } else if i < g.parts.len() && segment_matches(g.parts[i], path[pos]) {
+            i += 1
+            pos += 1
+        } else {
+            let .Some(index) = star else { return false }
+            i = index
+            retry += 1
+            pos = retry
+        }
+    }
+    while i < g.parts.len() && g.parts[i].len() == 2 && g.parts[i][0] == 42 && g.parts[i][1] == 42 { i += 1 }
+    i == g.parts.len()
+}
+
+priv fn excluded(f: Filters, path: str, simple_only: bool) -> bool {
+    if f.names.is_empty() && (f.patterns.is_empty() || simple_only) { return false }
+    let parts = path.split("/")
+    for segment in parts { if f.names.contains(segment) { return true } }
+    if !simple_only {
+        for pattern in f.patterns { if glob_matches(pattern, parts) { return true } }
+    }
+    false
+}

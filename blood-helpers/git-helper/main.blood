@@ -1,0 +1,32 @@
+namespace git_helper
+
+priv const PROTOCOL: u64 = 6
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--hello" {
+        return wire.emit("{\"helper\":\"poracode-git-helper\",\"helperVersion\":\"0.8.7\",\"protocolVersion\":$PROTOCOL,\"platform\":\"${wire.platform()}\",\"arch\":\"${wire.arch()}\"}")
+    }
+    if args.len() == 1 && args[0] == "--exec-v1" {
+        return provide { childio.Input } { exec_loop() }
+    }
+    if args.len() == 1 && args[0] == "--serve-v3" {
+        return provide { Git, childio.Input, std.tasks.PoolTasks } {
+            if Git.init() == 0 { return 1 }
+            defer Git.shutdown()
+            daemon()
+        }
+    }
+    if args.len() == 1 && args[0] == "--watch-v3" {
+        return provide { Git, Monitor, childio.Input } {
+            if Git.init() == 0 { return 1 }
+            defer Git.shutdown()
+            try { watch_service()?; 0 } catch { Failure { reason } => {
+                watch_reply(0, "error", "", reason, false)
+                2
+            } }
+        }
+    }
+    std.sys.Stdio.eprintln("Usage: poracode-git-helper (--hello | --serve-v3 | --watch-v3 | --exec-v1)")
+    2
+}

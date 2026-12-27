@@ -1,0 +1,52 @@
+namespace execd
+
+priv extern service Kernel {
+    fn service_time() -> u64 = "pc_ex_service_time"
+    fn identity(mut out: [u8]) -> i32 = "pc_ex_identity"
+    fn alive(pid: u32, ticks: u64, leader: u8) -> i32 = "pc_ex_alive"
+    fn room(dir: std.ffi.CStr) -> i32 = "pc_ex_room"
+}
+
+priv fn boot_id(session: str) -> str {
+    let parts = session.split(":")
+    if parts.len() != 3 { return "" }
+    if std.os.target() is .Windows {
+        let boot = parts[0].clone()
+        if boot.len() != 32 || !std.enc.is_lower_hex(boot) || boot == "00000000000000000000000000000000" { return "" }
+        let id = std.num.parse_u64(parts[1]) ?? std.u64.MAX
+        let logon = std.num.parse_i64(parts[2]) ?? -1
+        if id > 4294967295 || parts[1] != "$id" || parts[2] != "$logon" || logon < 0 || (id == 0) != (logon == 0) { return "" }
+        return boot
+    }
+    let uid = std.num.parse_u64(parts[2]) ?? std.u64.MAX
+    if parts[0] != "posix" || !is_uuid(parts[1]) || uid > 4294967295 || parts[1] == "00000000-0000-0000-0000-000000000000" { return "" }
+    std.text.ascii_lower_str(parts[1])
+}
+
+priv fn rebooted(previous: str, current: str) -> bool {
+    let old = boot_id(previous)
+    let fresh = boot_id(current)
+    !old.is_empty() && !fresh.is_empty() && old != fresh
+}
+
+priv fn kernel_session() -> str needs { Kernel } fails { StoreError } {
+    let buffer = Vec.filled<u8>(128, 0)
+    let n = Kernel.identity(mut buffer.slice_mut(0, 128))
+    if n <= 0 || n >= 128 { fail .Corrupt }
+    let session = std.text.from_utf8_lossy(buffer[0..n.to_u64()])
+    if boot_id(session).is_empty() { fail .Corrupt }
+    session
+}
+
+priv fn disk_ready(path: str) -> bool needs { Kernel } {
+    provide { std.mem.Arena } {
+        let dir = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return false }
+        Kernel.room(dir) == 1
+    }
+}
+
+priv fn service_ticks() -> str needs { Kernel, std.sys.Clock } fails { StoreError } {
+    let ticks = if std.os.target() is .Windows { Kernel.service_time() } else { unix_ms() }
+    if ticks == 0 { fail .Corrupt }
+    "$ticks"
+}

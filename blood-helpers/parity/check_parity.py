@@ -1,0 +1,272 @@
+"""Match every recorded obligation to fresh differential evidence, failing closed."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess as sp
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+from lab import BIN, HELPERS, NATIVE, RUST, SYSTEM, TMP, digest, executable, sandbox, sources
+from original_cases import executable_case
+
+TEST = re.compile(r"#\[test\]\s*(?:#\[[^\n]*\]\s*)*(?:pub )?(?:async )?fn (\w+)")
+FLAGS = re.compile(r'"(--[a-z][a-z0-9-]+)"')
+LEDGER = HERE / "ledger.json"
+PLATFORMS = ("darwin", "linux", "windows")
+# Do not let a removed wire command disappear just because another command
+# shares its black-box scenario. These names represent requests and replies.
+WIRE = {
+    "credstore": "seal unseal delete status write_generic_password",
+    "usage-scanner": "scan previousSignature cachePath fieldSpec",
+    "relay-server": ("register registered req res req-cancel req-error res-open res-chunk res-end "
+                     "ws-open ws-data ws-close /healthz /host /s/<id>"),
+    "git-helper": ("exec cancel ping statusBatch listTree browseHostDirectory searchTree searchFiles "
+                   "invalidateSearch checkpoint watch unwatch ready changed unwatched error"),
+    "mcp-relay": ("initialize notifications/initialized notifications/cancelled notifications/tools/list_changed "
+                  "tools/list tools/call ping server/discover"),
+    "execd": ("inventory inventory-stale collect-final orphan-retired provision service-ready server-challenge "
+              "connect connect-accept connect-reject inventory-begin inventory-next inventory-page inventory-end "
+              "start started readopt readopted renew renewed stderr-take stderr output output-ack input resize "
+              "pause resume clear close terminal-osc terminal-status terminal-auto-response exited retired shutdown "
+              "shutdown-complete error"),
+}
+QUALIFIED = {
+    "execd": {"v5 barrier", "v5 open", "v5 opened", "v6 inventory-commit", "v6 inventory-fenced", "v6 open", "v6 opened",
+              "bridge started", "bridge data", "bridge input", "bridge resize", "bridge kill", "bridge exit"},
+    "relay-server": {"v3 binary", "forwarded authority"},
+    "mcp-relay": {"stdio launcher", "httpRelay v1", "filter unversioned", "filter v1", "filter v2", "filter v3",
+                  "schema-only v2", "schema-only v3", "HTTP POST", "HTTP DELETE", "legacy SSE GET",
+                  "legacy SSE negotiated POST", "streamable SSE", "reverse requests"},
+}
+
+
+def read_json(path):
+    def unique(entries):
+        result = dict(entries)
+        if len(result) != len(entries):
+            raise ValueError(f"duplicate key in {path.name}")
+        return result
+
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+
+
+def inventory(helper):
+    folder = NATIVE / helper
+    tests, flags = {}, set()
+    for path in sorted(folder.rglob("*.rs")):
+        text = path.read_text(encoding="utf-8")
+        found = TEST.findall(text)
+        if len(found) != text.count("#[test]"):
+            raise ValueError(f"unrecognized Rust test attribute in {path}")
+        for test in found:
+            key = path.relative_to(folder).as_posix() + "::" + test
+            if key in tests:
+                raise ValueError("ambiguous test " + key)
+            tests[key] = []
+        if "test" not in path.relative_to(folder).as_posix():
+            flags.update(FLAGS.findall(text))
+    return tests, flags
+
+
+def update(ledger):
+    for helper in HELPERS:
+        tests, flags = inventory(helper)
+        spec = ledger["helpers"].setdefault(helper, {})
+        for key in ("modes", "commands", "errors", "edges", "platforms", "internalFlags"):
+            spec.setdefault(key, {})
+        for flag in sorted(flags - set(spec["internalFlags"])):
+            spec["modes"].setdefault(flag, [])
+        spec["rustTests"] = {name: spec.get("rustTests", {}).get(name, []) for name in tests}
+    LEDGER.write_text(json.dumps(ledger, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def matches_wire(helper, receipt):
+    # The fixture recovers a fresh, isolated HOME. Check the exact release
+    # bytes in addition to the structured capability checks in the ledger.
+    modes = [("--hello", "hello")]
+    if helper == "execd":
+        modes.append(("--hello-v6", "inventoryHello"))
+    with sandbox("wire") as (root, env):
+        for flag, key in modes:
+            frames = []
+            for folder in (RUST, BIN):
+                run = sp.run([executable(folder, helper), flag], env=env, cwd=root,
+                             capture_output=True, input=b"", timeout=10)
+                if run.returncode or run.stderr or not run.stdout.endswith(b"\n") or run.stdout.count(b"\n") != 1:
+                    return False
+                frames.append(run.stdout)
+            if frames[0] != frames[1] or json.loads(frames[0]) != receipt.get(key):
+                return False
+    return True
+
+
+def matches_stack(receipt, platform, evidence):
+    """A fresh executor result cannot certify a different set of sibling images."""
+    stack = receipt.get("stack")
+    if not isinstance(stack, dict) or set(stack) != {"rust", "blood"}:
+        return False
+    if any(not isinstance(arm, dict) or set(arm) != set(HELPERS) for arm in stack.values()):
+        return False
+    for name in HELPERS:
+        path = evidence / platform / (name + ".json")
+        if not path.is_file():
+            return False
+        sibling = read_json(path)
+        if any(sibling.get(k) != receipt.get(k) for k in ("arch", "kernel", "platform", "hostd")):
+            return False
+        if any(stack[arm][name] != sibling.get(arm) for arm in stack):
+            return False
+    return True
+
+
+def check(helper, spec, platforms, evidence, *, live=True):
+    missing = []
+    tests, flags = inventory(helper)
+    minimum = spec.get("minimumComparisons", {})
+    if not minimum or any(type(n) is not int or n < 2 for n in minimum.values()):
+        missing.append("missing or invalid repeated-case counts")
+    version = spec.get("protocol")
+    if version is not None and version != spec["contract"]["hello"].get("protocolVersion"):
+        missing.append("conflicting protocol versions")
+    required = set(WIRE[helper].split()) | QUALIFIED.get(helper, set())
+    if not required <= spec["commands"].keys():
+        missing.append(f"missing wire commands: {sorted(required - spec['commands'].keys())}")
+    if set(tests) != set(spec["rustTests"]):
+        missing.append("stale Rust test list")
+    for name in tests:
+        required = executable_case(helper, name)
+        if required and required not in spec["rustTests"].get(name, ()):
+            missing.append(f"{name} must exercise its original executable contract")
+    if set(spec["modes"]) | set(spec["internalFlags"]) != flags:
+        missing.append("stale CLI inventory")
+    if any(not reason for reason in spec["internalFlags"].values()):
+        missing.append("unclassified internal flag")
+    receipts = {}
+    source = sources(helper)
+    reference = sources(helper, True)
+    for platform in platforms:
+        path = evidence / platform / (helper + ".json")
+        if not path.is_file():
+            missing.append(f"{platform} lacks a differential run")
+            continue
+        receipt = read_json(path)
+        if (receipt.get("helper") != helper or receipt.get("platform") != platform or
+                receipt.get("rust") == receipt.get("blood") or
+                any(not re.fullmatch("[0-9a-f]{64}", receipt.get(key, "")) for key in ("rust", "blood", "hostd")) or
+                receipt.get("source") != source or receipt.get("reference") != reference or
+                not receipt.get("cases") or any(type(n) is not int or n <= 0 for n in receipt["cases"].values())):
+            missing.append(f"stale or invalid {platform} evidence")
+            continue
+        contract = spec.get("contract", {})
+        hello = {**contract.get("hello", {}), **contract.get("platformHello", {}).get(platform, {}),
+                 "platform": "win32" if platform == "windows" else platform, "arch": receipt.get("arch")}
+        if receipt.get("hello") != hello:
+            missing.append(f"{platform} identity or capabilities differ from the ledger")
+        if helper == "execd":
+            if not matches_stack(receipt, platform, evidence):
+                missing.append(f"{platform} lacks matching complete stack image evidence")
+            inventory_spec = contract["inventoryHello"]
+            expected = {**hello, "protocolVersion": inventory_spec["protocolVersion"],
+                        "capabilities": [*hello["capabilities"], inventory_spec["additionalCapability"]]}
+            if receipt.get("inventoryHello") != expected:
+                missing.append(f"{platform} inventory identity or capabilities differ from the ledger")
+        if platform == SYSTEM and live:
+            for name, folder in (("rust", RUST), ("blood", BIN), ("hostd", RUST)):
+                binary = executable(folder, "hostd" if name == "hostd" else helper)
+                if not binary.is_file() or binary.is_symlink() or digest(binary) != receipt[name]:
+                    missing.append(f"missing or stale {name} binary")
+            if not missing and not matches_wire(helper, receipt):
+                missing.append(f"{platform} live hello bytes or framing differ")
+        if platform == "windows" and receipt.get("arch") != "x64":
+            missing.append("Windows run did not use x86-64 artifacts")
+        if platform == "linux":
+            elf = receipt.get("elf")
+            if receipt.get("arch") not in {"arm64", "x64"} or not isinstance(elf, dict) or elf.get("arch") != receipt.get("arch"):
+                missing.append("Linux receipt has an unexpected target")
+            elif type(elf.get("static")) is not bool or (helper != "execd" and not elf["static"]):
+                missing.append("Linux portable release requires static linkage")
+            elif live and SYSTEM == "linux" and not missing:
+                from linux_release import linkage
+                if elf != linkage(executable(BIN, helper)):
+                    missing.append("Linux ELF linkage differs from the receipt")
+        if platform == "darwin" and receipt.get("arch") != "arm64":
+            missing.append("macOS run did not use arm64 artifacts")
+        if receipt.get("unavailable"):
+            missing.append(f"{platform} has unverified scenarios")
+        receipts[platform] = receipt["cases"]
+
+    total = wired = verified = 0
+    used = set()
+    for group in ("modes", "commands", "errors", "edges", "rustTests"):
+        if not spec[group]:
+            missing.append(f"empty {group}")
+        for label, cases in spec[group].items():
+            if not isinstance(cases, list) or not cases:
+                total += 1
+                missing.append(f"{group}.{label} is unwired")
+                continue
+            if len(set(cases)) != len(cases) or not all(isinstance(c, str) and c for c in cases):
+                missing.append(f"{group}.{label} has invalid scenario names")
+            used.update(cases)
+            targets = [(p, c) for c in cases for p in platforms
+                       if p in spec["platforms"].get(c, PLATFORMS)]
+            if not targets:
+                continue
+            total += 1
+            wired += 1
+            absent = [(p, c) for p, c in targets if receipts.get(p, {}).get(c, 0) < minimum.get(c, 1)]
+            if absent:
+                p, c = absent[0]
+                actual = receipts.get(p, {}).get(c, 0)
+                missing.append(f"{label} lacks {p}/{c} comparisons ({actual}/{minimum.get(c, 1)})")
+            else:
+                verified += 1
+    if set(minimum) - used:
+        missing.append("unmapped repeated cases")
+    for case, targets in spec["platforms"].items():
+        if not targets or len(set(targets)) != len(targets) or not set(targets) <= set(PLATFORMS) or case not in used:
+            missing.append(f"bad platform binding for {case}")
+    for p, cases in receipts.items():
+        unused = set(cases) - used
+        if unused:
+            missing.append(f"{p} has untracked cases {unused}")
+        wrong = [c for c in cases if p not in spec["platforms"].get(c, PLATFORMS)]
+        if wrong:
+            missing.append(f"{p} has cases excluded by the ledger {wrong}")
+    print(f"{helper}: {len(tests)} Rust tests, {wired}/{total} wired, "
+          f"{verified}/{total} differentially verified on applicable targets")
+    for problem in missing[:8]:
+        print("  " + problem)
+    return not missing and total == wired == verified
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inventory", action="store_true", help="refresh discovery without claiming parity")
+    parser.add_argument("--platform", choices=PLATFORMS, action="append")
+    parser.add_argument("--evidence", type=Path, help="directory with per-platform run receipts")
+    parser.add_argument("--recorded", action="store_true", help="check the archived source-bound receipts without local binaries")
+    parser.add_argument("helpers", nargs="*")
+    args = parser.parse_args()
+    ledger = read_json(LEDGER) if LEDGER.exists() else {"version": 1, "helpers": {}}
+    if args.inventory:
+        update(ledger)
+        return
+    if ledger["version"] != 1 or set(ledger["helpers"]) != set(HELPERS):
+        raise SystemExit("ledger schema or helper set mismatch")
+    recorded = args.recorded or (not args.evidence and not (TMP / "evidence").exists())
+    evidence = args.evidence or (HERE / "evidence" if recorded else TMP / "evidence")
+    print("Checking archived receipts against source" if recorded else "Checking run receipts and local binaries")
+    results = [check(h, ledger["helpers"][h], args.platform or PLATFORMS, evidence, live=not recorded)
+               for h in args.helpers or HELPERS]
+    if not all(results):
+        raise SystemExit("parity incomplete")
+    print("100% of mapped obligations wired, tested and differentially verified on " + ", ".join(args.platform or PLATFORMS))
+
+
+if __name__ == "__main__":
+    main()

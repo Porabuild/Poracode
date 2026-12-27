@@ -1,0 +1,180 @@
+namespace execd
+
+priv fn dimension(obj: std.json.Value, key: str, fallback: u16) -> u16 {
+    let n = wire.field(obj, key).as_u64() ?? 0
+    if n > 0 && n <= 32767 { n.to_u16() } else { fallback }
+}
+
+priv fn bridge_program(raw: [u8]) -> Option<Start> {
+    let line = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return .None }
+    let obj = wire.parse(line.trim()) catch { std.json.Bad { .. } => return .None }
+    let .Some(command) = wire.field(obj, "command").as_str() else { return .None }
+    let start = Start { command, cols: dimension(obj, "cols", 80), rows: dimension(obj, "rows", 24),
+        cwd: wire.field(obj, "cwd").as_str() ?? "." }
+    if obj.get_view("args") is .Some(args) && args.is_array() {
+        for i in 0..args.len() {
+            if args.at_view(i) is .Some(v) && v.as_str() is .Some(s) { start.args.push(s) }
+        }
+    }
+    if wire.field(obj, "env") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i].as_str() is .Some(value) { start.env.insert(keys[i].clone(), value) }
+        }
+    }
+    .Some(start)
+}
+
+priv fn signal_number(value: std.json.Value) -> i32 {
+    if value.as_i64() is .Some(n) { return n.to_i32() }
+    let name = std.text.ascii_upper_str(value.as_str() ?? "")
+    if name == "KILL" || name == "SIGKILL" { return 9 }
+    if std.os.target() is .Windows { return 15 }
+    let mac = std.os.target() is .MacOs
+    match name {
+        "SIGHUP" | "HUP" => 1,
+        "SIGINT" | "INT" => 2,
+        "SIGQUIT" | "QUIT" => 3,
+        "SIGABRT" | "ABRT" => 6,
+        "SIGUSR1" | "USR1" => if mac { 30 } else { 10 },
+        "SIGUSR2" | "USR2" => if mac { 31 } else { 12 },
+        "SIGSTOP" | "STOP" => if mac { 17 } else { 19 },
+        "SIGCONT" | "CONT" => if mac { 19 } else { 18 },
+        _ => 15
+    }
+}
+
+priv struct Bridge {
+    child: i64,
+    closing: bool = false,
+    deadline: u64 = 0,
+    input: std.VecDeque<Chunk> = std.VecDeque.new<Chunk>()
+}
+
+priv fn retire_bridge(mut b: Bridge) needs { Platform, std.sys.Clock } {
+    if b.closing { return }
+    b.closing = true
+    Platform.signal(b.child, 1)
+    b.deadline = wire.milliseconds() + 400
+}
+
+priv fn bridge_action(mut b: Bridge, bytes: [u8]) needs { Platform, std.sys.Clock } {
+    let line = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => { retire_bridge(mut b); return } }
+    let obj = wire.parse(line.trim()) catch { std.json.Bad { .. } => return }
+    match wire.string(obj, "type") {
+        "input" => {
+            let data = wire.string(obj, "data")
+            if data.is_empty() { return }
+            let payload = std.enc.base64_decode_vec(data, .Standard) catch { std.Malformed { .. } => return }
+            if !payload.is_empty() { b.input.push_back(Chunk { bytes: payload }) }
+        },
+        "resize" => { let _ = Platform.resize(b.child, dimension(obj, "cols", 80), dimension(obj, "rows", 24)) },
+        "kill" => {
+            if obj.get_view("signal") is .Some(sig) { Platform.signal(b.child, signal_number(sig)) }
+            else { retire_bridge(mut b) }
+        },
+        _ => {}
+    }
+}
+
+priv fn exit_line(status: i64) -> str {
+    let code = status.to_u64() & 0xffffffff
+    let sig = status.to_u64() >> 32
+    let extra = if sig == 0 { "" } else { ",\"signal\":$sig" }
+    "{\"type\":\"exit\",\"exitCode\":$code$extra}"
+}
+
+priv const DATA_PREFIX: str = "{\"type\":\"data\",\"data\":\""
+priv const DATA_END: str = "\"}\n"
+
+// The bridge keeps one frame buffer for its entire life. Only the bytes
+// returned by the PTY are encoded, even after a shorter final read.
+@budget(max_heap_allocs: 0)
+priv fn data_frame(data: [u8], mut frame: Vec<u8>) -> u64 {
+    let count = std.enc.base64_encoded_len(data.len(), .Standard)
+    let at = DATA_PREFIX.len()
+    let end = at + count
+    if end + DATA_END.len() > frame.len() { return 0 }
+    frame.copy_from_str(0, DATA_PREFIX, 0, at)
+    let n = std.enc.base64_encode_into(data, .Standard, mut frame.slice_mut(at, end))
+    if n != count { return 0 }
+    frame.copy_from_str(end, DATA_END, 0, DATA_END.len())
+    end + DATA_END.len()
+}
+
+priv fn open_bridge(mut input: childio.LineReader) -> i64 needs { Platform, childio.Input, std.sys.Process, oscrypto.Native } {
+    let .Line { bytes, .. } = input.read(std.u64.MAX, -1, .Reject) else { return 0 }
+    let .Some(start) = bridge_program(bytes) else { return 0 }
+    let .Some(nonce) = oscrypto.random(16) else { return 0 }
+    let job = "Local\\poracode-execd-bridge-${std.sys.Process.pid()}-${std.enc.hex_str(nonce)}"
+    spawn(start, job, false)
+}
+
+priv fn bridge_io(child: i64, mut input: childio.LineReader) -> u8
+    needs { Platform, OutputReader, childio.Input, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    if wire.emit("{\"type\":\"started\",\"pid\":${Platform.pid(child)}}") != 0 { return 1 }
+    let stop = std.sync.Atomic.new<bool>(false)
+    let status = scope {
+        let writer = fork {
+            if !bridge_output(child, stop) { stop.store(true, .Release) }
+        }
+        let status = bridge_control(child, mut input, stop)
+        if status < 0 { stop.store(true, .Release) }
+        std.tasks.Task.join_ok(move writer)
+        status
+    }
+    if std.sync.Atomic.into_inner(move stop) { return 1 }
+    wire.emit(exit_line(status))
+}
+
+// Only the reader can touch the output pipe. Its handles stay fixed until
+// the worker joins, and the control loop is responsible for closing them.
+priv shareable extern service OutputReader {
+    fn read(handle: i64, stderr: u8, mut out: [u8]) -> i64 = "pc_ex_read"
+    fn wait(handle: i64, stdin: i32, writing: i32, timeout: i32) = "pc_ex_wait"
+}
+
+priv fn bridge_output(child: i64, stop: std.sync.Atomic<bool>) -> bool needs { OutputReader, std.sys.Stdio } {
+    let data = Vec.filled<u8>(CHUNK, 0)
+    let room = DATA_PREFIX.len() + std.enc.base64_encoded_len(CHUNK, .Standard) + DATA_END.len()
+    let frame = Vec.filled<u8>(room, 0)
+    loop {
+        if stop.load(.Acquire) { return false }
+        let n = OutputReader.read(child, 0, mut data.slice_mut(0, CHUNK))
+        if n == -2 { OutputReader.wait(child, 0, 0, 5); continue }
+        if n <= 0 { return true }
+        let size = data_frame(data[0..n.to_u64()], mut frame)
+        if size == 0 { return false }
+        std.sys.Stdio.write_out_no_sigpipe(frame[0..size]) catch { std.sys.IoError { .. } => return false }
+    }
+}
+
+priv fn bridge_control(child: i64, mut input: childio.LineReader, stop: std.sync.Atomic<bool>) -> i64
+    needs { Platform, childio.Input, std.sys.Clock } {
+    let b = Bridge { child }
+    loop {
+        if stop.load(.Acquire) { return -1 }
+        let status = Platform.exited(child)
+        if status < -1 { return -1 }
+        if status >= 0 {
+            Platform.signal(child, 9)
+            if Platform.reap(child) == 0 { return -1 }
+            return status
+        }
+        if b.deadline != 0 && wire.milliseconds() >= b.deadline {
+            Platform.signal(child, 9)
+            b.deadline = 0
+        }
+        if !b.closing {
+            match input.read(std.u64.MAX, if b.input.is_empty() { 3 } else { 0 }, .Reject) {
+                .Line { bytes, .. } => bridge_action(mut b, bytes),
+                .Idle => {},
+                _ => retire_bridge(mut b)
+            }
+        } else { std.sys.Clock.sleep(std.time.millis(2)) }
+        if b.input.pop_front() is .Some(chunk) {
+            let wrote = write_chunk(child, mut chunk)
+            if wrote == 0 { Platform.wait(child, 0, 1, 1) }
+            if wrote >= 0 && chunk.at != chunk.bytes.len() { b.input.push_front(move chunk) }
+        }
+    }
+}

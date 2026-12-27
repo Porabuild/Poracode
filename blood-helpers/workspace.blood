@@ -1,0 +1,4 @@
+Workspace {
+    toolchain: "0.0.23"
+    members: ["common", "credstore", "usage-scanner", "crypto", "relay-server", "process", "git-helper", "tls", "mcp-relay", "execd"]
+}

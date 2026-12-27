@@ -1,0 +1,195 @@
+namespace execd
+
+@derive(Copy, Eq)
+priv enum Phase { Streaming, Ended, Fenced, Opened }
+
+priv struct Snapshot {
+    id: str = "",
+    binding: str = "",
+    revision: u64 = 0,
+    highest: u64 = 0,
+    epoch: u64 = 0,
+    count: u64 = 0,
+    emitted: u64 = 0,
+    ordinal: u64 = 0,
+    after: u64 = 0,
+    last_ordinal: u64 = std.u64.MAX,
+    last_after: u64 = std.u64.MAX,
+    last_reply: str = "",
+    receipt: str = "",
+    phase: Phase = .Streaming,
+    at: u64 = 0
+}
+
+priv fn can_retire(s: Store, item: Record) -> bool needs { Platform } {
+    if rebooted(item.session, s.session) { return true }
+    if !(std.os.target() is .Windows) || item.session != s.session
+        || item.job != windows_job(s.root, item.exec.generation) { return false }
+    provide { std.mem.Arena } {
+        let job = std.ffi.CStr.from_str(item.job) catch { std.Malformed { .. } => return false }
+        Platform.reconcile(job, item.pid, std.num.parse_u64(item.ticks) ?? 0) == 1
+    }
+}
+
+// Never signal an old PID merely because the store says it belonged to a
+// previous executor. Keep the scope unresolved until there is kernel evidence.
+priv fn classify(s: Store, streams: Streams) needs { Sqlite, Platform } fails { StoreError } {
+    let after: u64 = 0
+    loop {
+        let rows = page(s, after, 128, true)?
+        for item in rows {
+            after = item.exec.seq
+            if streams.active.contains(lower(item.exec.generation)) || streams.unresolved.contains(lower(item.exec.generation)) { continue }
+            if can_retire(s, item) { transition(s, item.exec.generation, "retired", -1, "")? }
+            else if item.state != "unresolved" { transition(s, item.exec.generation, "unresolved", -1, "kernel identity unresolved")? }
+        }
+        if rows.len() < 128 { break }
+    }
+}
+
+priv fn overlay(s: Store, streams: Streams, row: Record, now: u64) -> str needs { Sqlite } fails { StoreError } {
+    let item = row.clone()
+    let key = lower(row.exec.generation)
+    let lease = "null"
+    if streams.active.get_view(key) is .Some(live) {
+        lease = "${live.until.saturating_sub(now)}"
+        if live.orphan && item.state == "running" { item.state = "orphaned" }
+    }
+    let from_byte = "null"
+    let to_byte = "null"
+    if s.recovery {
+        let final = disposition(s, key)?
+        if final.state == "pending" {
+            let .Some(saved) = streams.archives.get_view(key) else { fail .Corrupt }
+            if final.start != saved.stream.start || final.end != saved.stream.end { fail .Corrupt }
+            from_byte = "${final.start}"
+            to_byte = "${final.end}"
+        }
+        let text = record_json(item, lease, from_byte, to_byte)
+        return "${text[0..text.len()-1]},\"outputDisposition\":\"${final.state}\"}"
+    }
+    if streams.archives.get_view(key) is .Some(saved) {
+        from_byte = "${saved.stream.start}"
+        to_byte = "${saved.stream.end}"
+    }
+    record_json(item, lease, from_byte, to_byte)
+}
+
+priv fn inventory(s: Store, streams: Streams, auth: Authority, now: u64) -> str needs { Sqlite } fails { StoreError } {
+    let list = ""
+    let after: u64 = 0
+    loop {
+        let records = page(s, after, 128, false)?
+        for item in records {
+            if !list.is_empty() { list.push(",") }
+            list.push(overlay(s, streams, item, now)?)
+            after = item.exec.seq
+        }
+        if records.len() < 128 { break }
+    }
+    "${authority_fields(auth)},${inventory_fields(s.evidence, list)}"
+}
+
+priv fn revision(s: Store) -> u64 needs { Sqlite } fails { StoreError } {
+    s.db.one("SELECT revision FROM recovery_meta WHERE id=1", [])?.num(0)?
+}
+
+priv fn snapshot_begin(s: Store, cfg: Provision, auth: Authority, incarnation: u64, now: u64) -> Snapshot
+    needs { Sqlite, oscrypto.Native } fails { StoreError } {
+    let .Some(id) = oscrypto.uuid() else { fail .Corrupt }
+    let rev = revision(s)?
+    let count = s.db.one("SELECT COUNT(*) FROM executions", [])?.num(0)?
+    let highest = s.evidence.highest
+    let epoch = s.evidence.accepted.epoch
+    if rev == 0 || rev > SAFE || count > SAFE || highest > SAFE || epoch > auth.epoch || revision(s)? != rev { fail .Corrupt }
+    let builder = std.json.Writer.new()
+    builder.begin_object()
+    builder.field_str("snapshotId", id)
+    builder.field_str("rootId", cfg.root)
+    builder.field_str("executorStoreId", s.evidence.store)
+    builder.field_str("migrationId", cfg.migration)
+    builder.field_u64("rootEpoch", auth.epoch)
+    builder.field_str("authorityInstanceId", auth.instance)
+    builder.field_str("executorInstanceId", cfg.instance)
+    builder.field_u64("incarnation", incarnation)
+    builder.field_u64("revision", rev)
+    builder.field_u64("recordCount", count)
+    builder.field_u64("highestAdmittedOperationSeq", highest)
+    builder.field_u64("highestAcceptedEpoch", epoch)
+    builder.end_object()
+    Snapshot { id, binding: std.json.Writer.finish(move builder), revision: rev, count, highest, epoch, at: now }
+}
+
+priv fn snapshot_current(s: Store, snap: Snapshot) -> bool needs { Sqlite } {
+    s.evidence.highest == snap.highest && s.evidence.accepted.epoch == snap.epoch && (revision(s) ?? 0) == snap.revision
+}
+
+priv fn inventory_next(cfg: Provision, s: Store, mut snap: Snapshot, streams: Streams, c: Command) -> str
+    needs { Sqlite } fails { StoreError } {
+    if c.snapshot != snap.id || !snapshot_current(s, snap) { fail .Corrupt }
+    if (snap.phase == .Streaming || snap.phase == .Ended) && c.cursor == snap.last_after && c.ordinal == snap.last_ordinal {
+        return snap.last_reply.clone()
+    }
+    if snap.phase != .Streaming || c.ordinal != snap.ordinal || c.cursor != snap.after { fail .Corrupt }
+    let records = page(s, snap.after, 128, false)?
+    let auth = authority_fields(c.auth)
+    let base = "\"snapshotId\":\"${snap.id}\",\"ordinal\":${snap.ordinal},\"afterSeq\":${snap.after}"
+    let overhead = envelope(cfg, "inventory-page", "$auth,$base,\"items\":[]").len() + 8
+    let items = ""
+    let count: u64 = 0
+    let last = snap.after
+    for row in records {
+        if row.exec.seq <= last || row.exec.seq > snap.highest || snap.emitted + count >= snap.count { fail .Corrupt }
+        let item = overlay(s, streams, row, snap.at)?
+        let comma: u64 = if count == 0 { 0 } else { 1 }
+        if overhead + items.len() + comma + item.len() > 262144 {
+            if count == 0 { fail .Corrupt }
+            break
+        }
+        if count > 0 { items.push(",") }
+        items.push(item)
+        count += 1
+        last = row.exec.seq
+    }
+    if !snapshot_current(s, snap) { fail .Corrupt }
+    let reply = ""
+    if count == 0 {
+        if snap.emitted != snap.count { fail .Corrupt }
+        snap.phase = .Ended
+        let fields = "\"snapshotId\":\"${snap.id}\",\"pageCount\":${snap.ordinal},\"lastSeq\":${snap.after},$auth"
+        reply = envelope(cfg, "inventory-end", fields)
+    } else {
+        snap.emitted += count
+        snap.after = last
+        snap.ordinal += 1
+        reply = envelope(cfg, "inventory-page", "$base,\"items\":[$items],$auth")
+    }
+    snap.last_after = c.cursor
+    snap.last_ordinal = c.ordinal
+    snap.last_reply = reply.clone()
+    reply
+}
+
+priv fn seal_snapshot(cfg: Provision, s: Store, mut snap: Snapshot, c: Command) -> str needs { Sqlite } fails { StoreError } {
+    if c.snapshot != snap.id || !snapshot_current(s, snap) { fail .Corrupt }
+    let key = "{\"binding\":${snap.binding},\"receiptId\":\"${c.receipt}\"}"
+    if key.len() > 8192 { fail .Corrupt }
+    let kind = "inventory-fenced"
+    if c.kind == "inventory-commit" {
+        if snap.phase == .Ended {
+            let sql = "UPDATE recovery_meta SET fence_key=?1,fence_revision=?2 WHERE id=1 AND revision=?2 AND (fence_key IS NULL OR (fence_key=?1 AND fence_revision=?2))"
+            s.db.exec(sql, [t(key), n(snap.revision)])?
+            snap.phase = .Fenced
+            snap.receipt = c.receipt.clone()
+        } else if snap.phase != .Fenced || c.receipt != snap.receipt { fail .Corrupt }
+    } else {
+        kind = "opened"
+        if c.receipt != snap.receipt { fail .Corrupt }
+        if snap.phase == .Fenced {
+            let sql = "UPDATE recovery_meta SET receipt_key=?1,receipt_revision=?2 WHERE id=1 AND revision=?2 AND fence_key=?1 AND fence_revision=?2"
+            s.db.exec(sql, [t(key), n(snap.revision)])?
+            snap.phase = .Opened
+        } else if snap.phase != .Opened { fail .Corrupt }
+    }
+    envelope(cfg, kind, "\"snapshotId\":\"${snap.id}\",\"receiptId\":\"${c.receipt}\",${authority_fields(c.auth)}")
+}

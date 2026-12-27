@@ -1,0 +1,50 @@
+{
+  "helper": "credstore",
+  "platform": "linux",
+  "kernel": "aarch64",
+  "arch": "arm64",
+  "hello": {
+    "helper": "poracode-credstore",
+    "helperVersion": "0.1.0",
+    "protocolVersion": 1,
+    "platform": "linux",
+    "arch": "arm64",
+    "backend": "linux-secret-service",
+    "capabilities": []
+  },
+  "cases": {
+    "hello": 1,
+    "usage": 1,
+    "precedence": 1,
+    "status": 1,
+    "relative": 2,
+    "keychain-isolation": 1,
+    "generic-target": 5,
+    "seal-unseal-delete": 1,
+    "stale-temporary": 1,
+    "cross-version-record": 2,
+    "malformed": 16,
+    "valid-framing": 5,
+    "request-cap": 3,
+    "identifier": 25,
+    "canonical-base64": 9,
+    "create-if-absent-type": 3,
+    "corrupt": 24,
+    "first-line": 1,
+    "secret-tool": 1,
+    "secret-service": 2,
+    "hostd.probe-restart": 1,
+    "upstream.cli.hello_and_status_report_the_vault_backed_helper": 1,
+    "upstream.cli.seal_rejects_keys_that_are_not_32_bytes": 1,
+    "upstream.cli.seal_unseal_delete_round_trip_with_collision_and_idempotence": 1
+  },
+  "source": "58931895a281544490c0c7843d100d6275a59868db7b35e21e880314e20c71a7",
+  "reference": "889c8122f15794a2f2708b9152d0f7160a7eb097c4b322b6f74a7fed42f7d6fc",
+  "rust": "40114179a9568d1a54f6b427a2fe71e7f46ab85c9dd0be24cbb796f344353c57",
+  "blood": "ba91bef6f6530fa3bc20027db93432312bbe8b020818f5357b6e1ab90703018a",
+  "hostd": "a6c92fdd49635e169fd824f993e48a280d2aec4d84a25b223b9c0777ac286c5b",
+  "elf": {
+    "arch": "arm64",
+    "static": true
+  }
+}

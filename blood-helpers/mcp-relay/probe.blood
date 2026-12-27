@@ -1,0 +1,242 @@
+namespace mcp_relay
+
+priv const PROBE_LIMIT: u64 = 2097152
+priv const FALLBACK_ENV: str = "{\"runtime\":\"wsl\",\"projectScoped\":true}"
+@derive(Copy, Eq)
+priv enum ProbeError { Invalid, Failed, Command, Protocol, Timeout, Auth, Unavailable }
+priv struct Outcome { names: Vec<str>, info: str }
+
+priv fn probe_environment(input: std.json.Value) -> Option<str> {
+    let env = wire.field(input, "environment")
+    let runtime = wire.string(env, "runtime")
+    if runtime != "host" && runtime != "wsl" { return .None }
+    let .Some(scoped) = wire.field(env, "projectScoped").as_bool() else { return .None }
+    .Some("{\"runtime\":\"$runtime\",\"projectScoped\":$scoped}")
+}
+
+priv fn server_name(name: str) -> bool {
+    if name.is_empty() || !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    let reserved: Vec<str> = ["browser", "crossagents", "chrome", "computer_use", "poracode"]
+    if reserved.contains(std.text.ascii_lower_str(name)) { return false }
+    for i in 1..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != 95 && c != 46 && c != 45 { return false }
+    }
+    true
+}
+
+priv fn probe_config(input: std.json.Value) -> Option<Config> {
+    let obj = wire.field(input, "server")
+    if wire.string(obj, "id").is_empty() || !server_name(wire.string(obj, "name")) { return .None }
+    if obj.get_view("enabled") is .Some(v) && !v.is_bool() { return .None }
+    if obj.get_view("description") is .Some(v) && !v.is_str() { return .None }
+    if obj.get_view("disabledTools") is .Some(v) {
+        let .Some(names) = strings(v, true) else { return .None }
+        for item in names { if item.is_empty() { return .None } }
+    }
+    let timeout: u64 = 30000
+    if obj.get_view("timeoutMs") is .Some(v) {
+        timeout = number(v)
+        if timeout == 0 { return .None }
+    }
+    let transport = wire.field(obj, "transport")
+    let kind = wire.string(transport, "type")
+    if kind == "stdio" {
+        if transport.get_view("cwd").is_some() && wire.string(transport, "cwd").is_empty() { return .None }
+        if transport.get_view("env") is .Some(v) && !v.is_object() { return .None }
+        if transport.get_view("args") is .Some(v) && !v.is_array() { return .None }
+    } else {
+        let url = wire.string(transport, "url").trim()
+        if url.is_empty() || url.contains("#") { return .None }
+        let .Some(uri) = parse_uri(url) else { return .None }
+        if uri.authority.contains("@") { return .None }
+        if transport.get_view("headers") is .Some(v) && !v.is_object() { return .None }
+        transport = set(transport, "url", string_value(url))
+    }
+    let .Some(server) = server_config(transport) else { return .None }
+    .Some(Config { mode: .Probe, server, timeout })
+}
+
+priv fn metadata(obj: std.json.Value, key: str) -> str {
+    let text = wire.string(obj, key)
+    let chars = std.bytes.Bytes.new()
+    for c in text.chars() {
+        if c < 32 || c == 127 { chars.push_byte(32) }
+        else { let _ = chars.push_scalar(c.to_u64().to_u32()) }
+    }
+    let clean = std.text.from_utf8_lossy(chars).trim()
+    let count: u64 = 0
+    chars.clear()
+    for c in clean.chars() {
+        if count == 200 { break }
+        let _ = chars.push_scalar(c.to_u64().to_u32())
+        count += 1
+    }
+    std.text.from_utf8_lossy(chars)
+}
+
+priv fn probe_failure(error: ProbeError, env: str, ms: u64, auth: str) -> str {
+    let (code, message) = match error {
+        .Invalid => ("invalid-config", "The MCP server configuration is invalid."),
+        .Failed => ("connection-failed", "Could not connect to the MCP server."),
+        .Command => ("command-not-found", "The server command could not be started."),
+        .Protocol => ("protocol-error", "The server returned an invalid MCP response."),
+        .Timeout => ("timeout", "Connection timed out."),
+        .Auth => ("auth-required", "Authentication is required."),
+        .Unavailable => ("probe-unavailable", "The MCP server probe is unavailable.")
+    }
+    let status = if error == .Auth { "auth-required" } else { "unavailable" }
+    let scheme = if auth.is_empty() { "unknown" } else { auth.clone() }
+    let extra = if error == .Auth { ",\"authScheme\":\"$scheme\"" } else { "" }
+    "{\"status\":\"$status\",\"toolCount\":0,\"latencyMs\":$ms,\"environment\":$env,\"error\":{\"code\":\"$code\",\"message\":\"$message\"$extra}}"
+}
+
+priv fn classify(reason: str) -> ProbeError {
+    if reason.contains("timeout") || reason.contains("timed out") { return .Timeout }
+    if reason.contains("invalid JSON") || reason.contains("Invalid JSON") || reason.contains("Invalid UTF-8")
+        || reason.contains("exceeded") { return .Protocol }
+    .Failed
+}
+
+priv fn probe_reply(value: std.json.Value) -> std.json.Value fails { ProbeError } {
+    if value.get_view("error") is .Some(error) {
+        let text = std.text.lower(wire.string(error, "message"))
+        if text.contains("unauthorized") || text.contains("unauthorised") || text.contains("authentication required") { fail .Auth }
+        fail .Protocol
+    }
+    let .Some(result) = value.get_view("result") else { fail .Protocol }
+    result.to_owned()
+}
+
+priv fn rpc(id: u64, method: str, params: str) -> std.json.Value {
+    json("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}")
+}
+
+priv fn initialize(id: u64, client: str) -> std.json.Value {
+    rpc(id, "initialize", "{\"protocolVersion\":\"$LATEST\",\"capabilities\":{},\"clientInfo\":{\"name\":\"$client\",\"version\":\"1.0.0\"}}")
+}
+
+priv fn initialized() -> std.json.Value {
+    json("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+}
+
+priv fn page_params(cursor: str) -> str {
+    if cursor.is_empty() { "{}" } else { "{\"cursor\":${quote(cursor)}}" }
+}
+
+priv fn probe_next(mut p: Peer, deadline: u64) -> Incoming needs { transport.Native, std.sys.Clock } fails { ProbeError } {
+    loop {
+        if !p.auth.is_empty() { fail .Auth }
+        if p.events.pop_front() is .Some(event) { return event }
+        if p.ended { fail .Failed }
+        let now = wire.milliseconds()
+        if now >= deadline { fail .Timeout }
+        pump_peer(mut p, std.num.min(100, deadline - now), false)
+    }
+}
+
+priv fn probe_send(mut p: Peer, id: u64, value: std.json.Value, deadline: u64) -> std.json.Value
+    needs { transport.Native, std.sys.Clock } fails { ProbeError } {
+    let now = wire.milliseconds()
+    if now >= deadline { fail .Timeout }
+    send_peer(mut p, id, value, false, deadline - now)
+    loop {
+        match probe_next(mut p, deadline)? {
+            .Ready => {},
+            .Lost(reason) => fail classify(reason),
+            .Done { token, reason } => {
+                if token != id { continue }
+                if !reason.is_empty() { fail classify(reason) }
+                if id == 0 { return .Null }
+                if p.kind == "http" { fail .Protocol }
+            },
+            .Message { value: data, .. } => {
+                if data.get_view("method").is_some() || id == 0 { continue }
+                if (wire.field(data, "id").as_u64() ?? 0) == id { return probe_reply(data)? }
+            }
+        }
+    }
+}
+
+priv fn probe_exchange(mut p: Peer, deadline: u64) -> Outcome needs { transport.Native, std.sys.Clock } fails { ProbeError } {
+    if p.ended && p.kind == "stdio" { fail .Command }
+    loop {
+        match probe_next(mut p, deadline)? {
+            .Ready => break,
+            .Lost(reason) => fail classify(reason),
+            _ => {}
+        }
+    }
+    let result = probe_send(mut p, 1, initialize(1, "poracode-mcp-probe"), deadline)?
+    let version = wire.string(result, "protocolVersion")
+    if !supported(version) { fail .Protocol }
+    p.session.version = version
+    let has_tools = !wire.field(wire.field(result, "capabilities"), "tools").is_null()
+    let info = wire.field(result, "serverInfo")
+    let builder = std.json.object()
+    let name = metadata(info, "name")
+    let release = metadata(info, "version")
+    if !name.is_empty() { builder.push("name", string_value(name)) }
+    if !release.is_empty() { builder.push("version", string_value(release)) }
+    let server = std.json.ObjectBuilder.finish(move builder)
+    let extra = if server.len() == 0 { "" } else { ",\"serverInfo\":${server.encode()}" }
+    let _ = probe_send(mut p, 0, initialized(), deadline) catch {
+        error => { if error == .Auth || p.kind == "stdio" { fail error }; std.json.Value.Null }
+    }
+    let names: Vec<str> = []
+    if !has_tools { return Outcome { names, info: extra } }
+    let cursors: Set<str> = Set.new()
+    let cursor = ""
+    for page in 0..100 {
+        let id = page + 2
+        let result = probe_send(mut p, id, rpc(id, "tools/list", page_params(cursor)), deadline)?
+        let .Some(tools) = result.get_view("tools") else { fail .Protocol }
+        if !tools.is_array() || tools.len() + names.len() > 10000 { fail .Protocol }
+        for i in 0..tools.len() {
+            let .Some(tool) = tools.at_view(i) else { fail .Protocol }
+            let title = metadata(tool, "name")
+            if title.is_empty() { fail .Protocol }
+            names.push(title)
+        }
+        let next = wire.field(result, "nextCursor")
+        if !next.is_null() && !next.is_str() { fail .Protocol }
+        cursor = next.as_str() ?? ""
+        if cursor.is_empty() { return Outcome { names, info: extra } }
+        if cursors.contains(cursor) { fail .Protocol }
+        cursors.insert(cursor.clone())
+    }
+    fail .Protocol
+}
+
+priv fn probe_input(bytes: [u8]) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Signals, transport.Native } {
+    let value = wire.parse(bytes) ?? std.json.Value.Null
+    let .Some(env) = probe_environment(value) else { return probe_failure(.Invalid, FALLBACK_ENV, 0, "") }
+    let .Some(cfg) = probe_config(value) else { return probe_failure(.Invalid, env, 0, "") }
+    let start = wire.milliseconds()
+    let .Some(client) = transport.client() else { return probe_failure(.Failed, env, 0, "") }
+    defer transport.Native.close(client.handle)
+    let peer = peer_open(cfg, client)
+    let outcome = probe_exchange(mut peer, start + cfg.timeout) catch { error => {
+        let auth = peer.auth.clone()
+        peer_close(move peer, error != .Timeout)
+        return probe_failure(error, env, wire.milliseconds() - start, auth)
+    } }
+    peer_close(move peer, true)
+    let ms = wire.milliseconds() - start
+    "{\"status\":\"available\",\"toolCount\":${outcome.names.len()},\"tools\":${std.json.encode(outcome.names)},\"latencyMs\":$ms,\"environment\":$env${outcome.info}}"
+}
+
+priv fn run_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, Signals, transport.Native } {
+    let bytes = std.bytes.Bytes.new()
+    let failed = false
+    while bytes.len() <= PROBE_LIMIT {
+        let count = std.sys.Stdio.read_in_max(mut bytes, PROBE_LIMIT + 1 - bytes.len()) catch { std.sys.IoError { .. } => { failed = true; break } }
+        if count == 0 { break }
+    }
+    let output = if failed { probe_failure(.Unavailable, FALLBACK_ENV, 0, "") }
+        else if bytes.len() > PROBE_LIMIT { probe_failure(.Invalid, FALLBACK_ENV, 0, "") }
+        else { probe_input(bytes) }
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(output) ?? false
+    0
+}

@@ -1,0 +1,26 @@
+namespace git_helper
+
+test "normalized path cannot contain a parent segment" (seed: u64, mut t: std.Tape) {
+    let options = ["a", "..", ".", "", "🎵", "a:b", "\\", "/", "a..b", "aux", "ȧ"]
+    let raw = "$seed"
+    let count = t.pick(40)
+    for i in 0..count {
+        raw.push(if t.pick(2) == 0 { "/" } else { "\\" })
+        raw.push(options[t.pick(options.len())])
+    }
+    let parts = try components(raw)
+    let contains = slash(raw).split("/").contains("..")
+    assert parts.is_err() == contains
+    if parts is .Ok(items) {
+        for item in items { assert item != ".." && item != "." && !item.is_empty() }
+    }
+}
+
+test "exec parser never accepts a truncated envelope" (seed: u64, mut t: std.Tape) {
+    let count = t.pick(400)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("{\"id\":$seed,\"kind\":\"exec\",\"command\":")
+    for i in 0..count { bytes.push_byte((t.pick(26) + 65).to_u8()) }
+    assert (try parse_exec(bytes)).is_err()
+    assert id_prefix(bytes) == seed
+}

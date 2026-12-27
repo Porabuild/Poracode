@@ -1,0 +1,21 @@
+namespace execd
+
+test "executor rejects truncated envelopes and unknown versions" (seed: u64, mut tape: std.Tape) {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("{\"v\":${seed % 1000 + 7},\"rootId\":\"")
+    let len = tape.pick(256)
+    for i in 0..len { raw.push_byte(tape.pick(256).to_u8()) }
+    assert (try request(raw, test_config(5))).is_err()
+    assert (try provision(raw)).is_err()
+}
+
+test "terminal bytes never grow an OSC past its cap or move the raw cursor backward" (seed: u64, mut tape: std.Tape) {
+    let term = Terminal {}
+    let input = std.bytes.Bytes.new()
+    input.push_str("\u{1b}]${seed % 10};")
+    let n = tape.pick(300)
+    for i in 0..n { input.push_byte(tape.pick(256).to_u8()) }
+    let _ = scan_terminal(mut term, input)
+    assert term.offset + term.pending.len() == input.len() && term.pending.len() <= 3
+    assert term.body.len() <= 65539
+}
