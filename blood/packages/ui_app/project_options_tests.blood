@@ -90,7 +90,18 @@ test "project-options deep link opens the section with compact back to the index
     assert h.model.project_options.section == .Search && h.model.project_options.compact_section
     assert h.find("surface/project-options/compact/body/title").is_some()
     assert h.speak("surface/project-options/compact/body/description").contains("Project-specific overrides on top of the global search settings.")
-    assert h.find("surface/project-options/compact/body/rows/ignore/toggle/control/toggle/action").is_some()
+    let rows = "surface/project-options/compact/body/rows"
+    let toggle = "$rows/ignore-group/group/ignore-files/control/toggle/action"
+    assert h.find(toggle).is_some()
+    assert h.speak(toggle).contains("Use ignore files")
+    assert h.speak("$rows/ignore-group/group/ignore-files/text/description").contains("Inheriting the global setting (currently on).")
+    let list = "$rows/exclude-section/items/list"
+    assert h.speak("$list/row/#0/name").contains("**/.git")
+    assert h.find("$list/row/#0/remove").is_none()
+    assert h.speak("$list/row/#1/inherited").contains("INHERITED")
+    assert h.click(toggle)
+    h.redraw()
+    assert h.model.project_options.search_pending()
     assert h.click("surface/project-options/compact/compact-header/back/action")
     h.redraw()
     assert !h.model.project_options.compact_section
@@ -318,5 +329,32 @@ test "one machine has no machine scope and the compact repository page follows t
                 assert h.speak("$root/body/rows/repositories/add/action").contains("Add repository")
             }
         }
+    }
+}
+
+test "narrow project fields stack a readable label above each control on desktop and compact web" {
+    for browser in [true,false] {
+        let surface:Surface=if browser {.Browser} else {.Desktop}
+        let m=provide { std.sys.Host } {po_model(surface)?}
+        m.open_project_options()
+        m.update_project_options(.Section(.General))
+        let h=hero.scene.Harness.open<Model,Msg>(move m,390.0,844.0,browser)
+        h.redraw()
+        h.redraw()
+        let panel=if browser {"surface/project-options/compact/body"}
+            else {"surface/project-options/shell/content/scroll/center/inner"}
+        let rows="$panel/rows"
+        for field in ["name","icon","folder"] {
+            let suffix=if field=="name" {"field/name/edit"} else {"$field/action"}
+            let .Some(box)=h.find("$rows/$field/$suffix") else {assert false;continue}
+            let .Some(hint)=h.find("$rows/$field/text/hint") else {assert false;continue}
+            assert hint.w > 220.0 && hint.y+hint.h <= box.y+0.5
+            assert box.x >= 0.0 && box.x+box.w <= 390.5
+        }
+        h.model.update_project_options(.Section(.Worktrees))
+        h.redraw()
+        h.redraw()
+        let .Some(field)=h.find("$panel/groups/shared/base-branch/value/action") else {assert false;continue}
+        assert field.x>=0.0 && field.x+field.w<=390.5
     }
 }

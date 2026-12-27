@@ -1,0 +1,395 @@
+namespace protocol
+
+/// Pure search-exclusion configuration helpers shared by settings and project
+/// callers. Pattern matching and file walking stay host-owned; these helpers
+/// only keep the ordered exclusion maps, defaults, locked entries and merged
+/// pattern lists identical to the renderer rules.
+pub const SEARCH_USE_IGNORE_FILES: str = "searchUseIgnoreFiles"
+pub const SEARCH_EXCLUDE: str = "searchExclude"
+
+@derive(Eq)
+pub struct ExcludeEntry {
+    pub pattern: str
+    pub enabled: bool
+}
+
+@derive(Eq)
+pub struct ExcludeRow {
+    pub pattern: str
+    pub inherited: bool
+    pub locked: bool
+}
+
+pub struct ExcludeUpdate {
+    pub changed: bool
+    pub value: Vec<ExcludeEntry>
+}
+
+pub struct SearchConfig {
+    pub use_ignore_files: bool
+    pub exclude_patterns: Vec<str>
+}
+
+pub struct SearchHostFields {
+    pub has_use_ignore_files: bool = false
+    pub use_ignore_files: bool = false
+    pub has_exclude: bool = false
+    pub exclude: Vec<ExcludeEntry> = []
+}
+
+pub struct SearchProjection {
+    pub available: bool = true
+    pub has_use_ignore_files: bool = false
+    pub use_ignore_files: bool = true
+    pub has_exclude: bool = false
+    pub exclude: Vec<ExcludeEntry> = []
+}
+
+/// Patterns excluded from @file search regardless of user settings.
+pub fn search_locked() -> Vec<str> {
+    let locked: Vec<str> = []
+    locked.push("**/.git")
+    move locked
+}
+
+/// Locked entry check for callers that render or mutate a single row.
+pub fn search_exclude_locked(pattern: str) -> bool {
+    pattern == "**/.git"
+}
+
+/// Default `searchExclude` entries in the renderer's order. Every default is
+/// user-overridable and shares the locked prefix with the renderer contract.
+pub fn search_defaults() -> Vec<ExcludeEntry> {
+    let defaults: Vec<ExcludeEntry> = []
+    for pattern in [
+        "**/node_modules", "**/dist", "**/build", "**/.next", "**/.turbo",
+        "**/.venv", "**/__pycache__", "**/coverage", "**/.DS_Store"
+    ] {
+        defaults.push(ExcludeEntry { pattern: pattern.clone(), enabled: true })
+    }
+    move defaults
+}
+
+priv fn search_exclude_parse(raw: str) -> Vec<ExcludeEntry> fails { std.json.Bad, Rejection } {
+    let checked = std.json.Cursor.new(raw)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let entries: Vec<ExcludeEntry> = []
+    while root.next_field()? is .Some(field) {
+        if entries.len() >= 4096 { fail .Limit }
+        if !(field.value.kind()? is .Bool) { fail .Invalid }
+        entries.push(ExcludeEntry {
+            pattern: field.key_str()?
+            enabled: field.value.as_bool()?
+        })
+    }
+    move entries
+}
+
+/// Parse one `Record<string, boolean>` map, preserving key order. Malformed
+/// values reject the whole map so a partial override never reaches the view.
+pub fn search_exclude_entries(raw: str) -> Option<Vec<ExcludeEntry>> {
+    if raw.is_empty() { return .None }
+    let parsed: Option<Vec<ExcludeEntry>> = try search_exclude_parse(raw)
+    parsed
+}
+
+/// Parse the two additive host settings as present/absent, matching the
+/// scoped host reader's omitted-field behavior on older hosts.
+pub fn search_host_fields(raw: str) -> Option<SearchHostFields> {
+    if raw.is_empty() { return .None }
+    let parsed: Option<SearchHostFields> = try search_host_fields_fallible(raw)
+    parsed
+}
+
+priv fn search_host_fields_fallible(raw: str) -> SearchHostFields fails { std.json.Bad, Rejection } {
+    let checked = std.json.Cursor.new(raw)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let root = std.json.Cursor.new(raw)
+    if !(root.kind()? is .Object) { fail .Invalid }
+    let result = SearchHostFields {}
+    while root.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if key == SEARCH_USE_IGNORE_FILES {
+            if !(field.value.kind()? is .Bool) { fail .Invalid }
+            result.has_use_ignore_files = true
+            result.use_ignore_files = field.value.as_bool()?
+        } else if key == SEARCH_EXCLUDE {
+            if !(field.value.kind()? is .Object) { fail .Invalid }
+            let entries: Vec<ExcludeEntry> = []
+            let child = field.value
+            while child.next_field()? is .Some(entry) {
+                if entries.len() >= 4096 { fail .Limit }
+                if !(entry.value.kind()? is .Bool) { fail .Invalid }
+                entries.push(ExcludeEntry {
+                    pattern: entry.key_str()?
+                    enabled: entry.value.as_bool()?
+                })
+            }
+            result.has_exclude = true
+            result.exclude = move entries
+        }
+    }
+    move result
+}
+
+/// Effective settings for one scope. Local desktop pages fall back to the
+/// normalized defaults when a settings document has not delivered the fields;
+/// a remote host is available only when it carries both additive fields.
+pub fn search_project(host_raw: str, remote: bool) -> SearchProjection {
+    let result = SearchProjection { available: !remote }
+    if host_raw.is_empty() { return move result }
+    let parsed = search_host_fields(host_raw)
+    if parsed is .Some(fields) {
+        result.has_use_ignore_files = fields.has_use_ignore_files
+        result.has_exclude = fields.has_exclude
+        if fields.has_use_ignore_files { result.use_ignore_files = fields.use_ignore_files }
+        result.exclude = fields.exclude.clone()
+        result.available = if remote {
+            fields.has_use_ignore_files && fields.has_exclude
+        } else { true }
+    } else {
+        result.available = !remote
+    }
+    move result
+}
+
+/// Renderer `buildRows`: locked entries first, then enabled baseline entries
+/// that this scope has not disabled, then newly enabled entries in map order.
+pub fn search_exclude_rows(baseline: Vec<ExcludeEntry>, value: Vec<ExcludeEntry>) -> Vec<ExcludeRow> {
+    let rows: Vec<ExcludeRow> = []
+    let seen = Set.new<str>()
+    for pattern in search_locked() {
+        if !seen.insert(pattern.clone()) { continue }
+        rows.push(ExcludeRow { pattern: pattern.clone(), inherited: true, locked: true })
+    }
+    for baseline_entry in baseline {
+        let pattern = baseline_entry.pattern.clone()
+        if seen.contains(pattern.clone()) { continue }
+        if !baseline_entry.enabled { continue }
+        let _ = seen.insert(pattern.clone())
+        let own = search_exclude_lookup(value, pattern)
+        if own is .Some(false) { continue }
+        rows.push(ExcludeRow {
+            pattern: pattern.clone()
+            inherited: own is .None
+            locked: false
+        })
+    }
+    for entry in value {
+        let pattern = entry.pattern.clone()
+        if seen.contains(pattern.clone()) { continue }
+        if !entry.enabled { continue }
+        let _ = seen.insert(pattern.clone())
+        rows.push(ExcludeRow { pattern: pattern.clone(), inherited: false, locked: false })
+    }
+    move rows
+}
+
+pub fn search_exclude_lookup(entries: Vec<ExcludeEntry>, pattern: str) -> Option<bool> {
+    for entry in entries {
+        if entry.pattern == pattern { return .Some(entry.enabled) }
+    }
+    .None
+}
+
+/// Trim and add one pattern, preserving existing override positions and
+/// appending new patterns at the end, exactly like replacing a JS object key.
+pub fn search_exclude_add(value: Vec<ExcludeEntry>, raw: str) -> ExcludeUpdate {
+    let pattern = trim_js(raw)
+    if pattern.is_empty() {
+        return ExcludeUpdate { changed: false, value: value.clone() }
+    }
+    if search_exclude_lookup(value, pattern) is .Some(true) {
+        return ExcludeUpdate { changed: false, value: value.clone() }
+    }
+    let next: Vec<ExcludeEntry> = []
+    let replaced = false
+    for entry in value {
+        if entry.pattern == pattern {
+            next.push(ExcludeEntry { pattern: entry.pattern.clone(), enabled: true })
+            replaced = true
+        } else {
+            next.push(entry.clone())
+        }
+    }
+    if !replaced {
+        next.push(ExcludeEntry { pattern: pattern.clone(), enabled: true })
+    }
+    ExcludeUpdate { changed: true, value: move next }
+}
+
+/// Remove one displayed pattern. Inherited enabled defaults become an explicit
+/// `false` override; own entries are deleted. Locked patterns never change.
+pub fn search_exclude_remove(value: Vec<ExcludeEntry>, baseline: Vec<ExcludeEntry>, pattern: str) -> ExcludeUpdate {
+    if pattern.is_empty() || search_exclude_locked(pattern) {
+        return ExcludeUpdate { changed: false, value: value.clone() }
+    }
+    let baseline_enabled = search_exclude_lookup(baseline, pattern) is .Some(true)
+    let own = search_exclude_lookup(value, pattern)
+    let next: Vec<ExcludeEntry> = []
+    let changed = false
+    if baseline_enabled && own is .None {
+        for entry in value { next.push(entry.clone()) }
+        next.push(ExcludeEntry { pattern: pattern.clone(), enabled: false })
+        changed = true
+    } else {
+        for entry in value {
+            if entry.pattern == pattern { changed = true; continue }
+            next.push(entry.clone())
+        }
+    }
+    ExcludeUpdate { changed: changed, value: move next }
+}
+
+/// Remove a scope's own override entirely (project reset semantics).
+pub fn search_exclude_reset_override(value: Vec<ExcludeEntry>, pattern: str) -> ExcludeUpdate {
+    let next: Vec<ExcludeEntry> = []
+    let changed = false
+    for entry in value {
+        if entry.pattern == pattern { changed = true; continue }
+        next.push(entry.clone())
+    }
+    ExcludeUpdate { changed: changed, value: move next }
+}
+
+/// Encode one ordered map with exact boolean values and JSON-escaped keys.
+pub fn search_exclude_encode(entries: Vec<ExcludeEntry>) -> str {
+    let out = "{"
+    let first = true
+    for entry in entries {
+        if !first { out.push(",") }
+        first = false
+        out.push(std.json.encode(entry.pattern))
+        out.push(":")
+        out.push(if entry.enabled { "true" } else { "false" })
+    }
+    out.push("}")
+    move out
+}
+
+/// Semantic map equality: key order does not matter, keys and booleans do.
+pub fn search_exclude_equal(left: Vec<ExcludeEntry>, right: Vec<ExcludeEntry>) -> bool {
+    if left.len() != right.len() { return false }
+    for entry in left {
+        let some_right = search_exclude_lookup(right, entry.pattern)
+        let .Some(enabled) = some_right else { return false }
+        if enabled != entry.enabled { return false }
+    }
+    true
+}
+
+priv fn search_merge_layer(mut merged: Vec<ExcludeEntry>, layer: Vec<ExcludeEntry>) {
+    for entry in layer {
+        if (merged.find_index {item=>item.pattern==entry.pattern}) is .Some(i) {
+            merged[i].enabled=entry.enabled
+        } else {
+            merged.push(ExcludeEntry { pattern: entry.pattern.clone(), enabled: entry.enabled })
+        }
+    }
+}
+
+/// The inherited map keeps false entries so a host can explicitly turn
+/// off a default and a project can enable it again.
+pub fn search_baseline(global: Vec<ExcludeEntry>) -> Vec<ExcludeEntry> {
+    let baseline = search_defaults()
+    search_merge_layer(mut baseline, global)
+    move baseline
+}
+
+/// Convert the project's sparse overrides without flattening inherited
+/// values into the project document.
+pub fn project_search_entries(fields: Vec<ProjectOptionsBoolField>) -> Vec<ExcludeEntry> {
+    let entries: Vec<ExcludeEntry> = []
+    for field in fields { entries.push(ExcludeEntry { pattern: field.id.clone(), enabled: field.value }) }
+    move entries
+}
+
+pub fn project_search_fields(entries: Vec<ExcludeEntry>) -> Vec<ProjectOptionsBoolField> {
+    let fields: Vec<ProjectOptionsBoolField> = []
+    for entry in entries { fields.push(ProjectOptionsBoolField { id: entry.pattern.clone(), value: entry.enabled }) }
+    move fields
+}
+
+/// Port of `mergeExcludePatterns`: defaults, then global, then project maps;
+/// later layers override earlier values while preserving first-seen order.
+/// Locked entries are always present first and never duplicated.
+pub fn search_merge_patterns(defaults: Vec<ExcludeEntry>, global: Vec<ExcludeEntry>, project: Vec<ExcludeEntry>) -> Vec<str> {
+    let merged: Vec<ExcludeEntry> = []
+    search_merge_layer(mut merged, defaults)
+    search_merge_layer(mut merged, global)
+    search_merge_layer(mut merged, project)
+    let out: Vec<str> = []
+    let seen = Set.new<str>()
+    for pattern in search_locked() {
+        if seen.insert(pattern.clone()) { out.push(pattern.clone()) }
+    }
+    for entry in merged {
+        if !entry.enabled { continue }
+        if seen.insert(entry.pattern.clone()) { out.push(entry.pattern.clone()) }
+    }
+    move out
+}
+
+/// Resolve one project's effective search config from host defaults/global
+/// values and optional project overrides, mirroring `resolveSearchConfig`.
+pub fn search_resolve_config(global_use_ignore_files: bool, global: Vec<ExcludeEntry>, project_use: Option<bool>, project: Vec<ExcludeEntry>) -> SearchConfig {
+    let use_ignore_files = project_use ?? global_use_ignore_files
+    SearchConfig {
+        use_ignore_files: use_ignore_files
+        exclude_patterns: search_merge_patterns(search_defaults(), global, project)
+    }
+}
+
+pub struct ExcludeNotePart {
+    pub text: str = ""
+    pub code: bool = false
+}
+
+/// Split Lingui rich-text description markers into styled runs. Numbered tags
+/// wrap inline code (for example `<0>.gitignore</0>`); malformed or bare angle
+/// brackets stay literal text.
+pub fn search_note_parts(text: str) -> Vec<ExcludeNotePart> {
+    let out: Vec<ExcludeNotePart> = []
+    let chunk = 0u64
+    let in_code = false
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) == 60u8 {
+            let end = text.find_from(">", i) ?? text.len()
+            if end < text.len() && end > i + 1u64 {
+                let next = text.byte(i + 1u64)
+                let numeric = next >= 48u8 && next <= 57u8
+                let closing = next == 47u8 && end > i + 2u64 && text.byte(i + 2u64) >= 48u8 && text.byte(i + 2u64) <= 57u8
+                if numeric || closing {
+                    if i > chunk {
+                        out.push(ExcludeNotePart { text: text[chunk..i].clone(), code: in_code })
+                    }
+                    in_code = numeric
+                    i = end + 1u64
+                    chunk = i
+                    continue
+                }
+            }
+        }
+        let next = std.text.next_grapheme(text, i)
+        i = next
+    }
+    if chunk < text.len() {
+        out.push(ExcludeNotePart { text: text[chunk..text.len()].clone(), code: in_code })
+    }
+    move out
+}
+
+/// Strip Lingui rich-text tag markers from a plain description string while
+/// preserving translated wording and surrounding text.
+pub fn search_note_plain(text: str) -> str {
+    let out = ""
+    for part in search_note_parts(text) {
+        out.push(part.text)
+    }
+    move out
+}

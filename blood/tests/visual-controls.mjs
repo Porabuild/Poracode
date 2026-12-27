@@ -232,3 +232,15 @@ export function settingsDestination(page, label, compact) {
     .filter({ visible: true })
     .first();
 }
+
+// A long comparison can cross the host quota window and reconnect. Wait
+// for the reference's transient connection and dev-only updater messages
+// again at shutter time. Other notifications remain part of the evidence.
+export async function settleReference(page) {
+  const ambient = page.locator(".lc-toast").filter({
+    has: page.getByText(
+      /^(?:Connected|Update error: Update checks are not available in development mode\.)$/u,
+    ),
+  });
+  await ambient.first().waitFor({ state: "hidden", timeout: 7000 });
+}

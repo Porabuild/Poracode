@@ -54,14 +54,21 @@ pub fn po_pill_button(mut v: ui.View<Msg>, key: str, name: str, t: hero.theme.Th
     }
 }
 
-priv fn po_field(mut v: ui.View<Msg>, key: str, title: str, desc: str, t: hero.theme.Theme, body: (mut ui.View<Msg>) -> ()) {
-    v.row(key, ui.Box { gap: 16.0, align: .Center }) { mut v =>
-        v.col("text", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
-            hero.text(mut v, "title", title, t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
-            if !desc.is_empty() { hero.text(mut v, "hint", desc, t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill }) }
-        }
-        body(mut v)
+// Keep the desktop sidebar and project navigation independent of field
+// wrapping. A fixed control must never squeeze a label down to one character.
+priv fn po_field(s: Model, mut v: ui.View<Msg>, key:str, title:str, desc:str, preferred:f32,
+    body: (mut ui.View<Msg>, f32) -> ()) {
+    let phone = compact(s.surface, v.width())
+    let width = project_section_width(s, v.width())
+    let stacked = settings_stack(s, width, preferred, phone)
+    let group = if stacked {v.open_col(key,ui.Box {gap:8.0,align:.Start})}
+        else {v.open_row(key,ui.Box {gap:16.0,align:.Center})}
+    v.col("text",ui.Box {w:.Fill}) {mut v=>
+        row_title(s,mut v,"title",title,phone)
+        if !desc.is_empty() {row_desc(s,mut v,"hint",desc,phone)}
     }
+    body(mut v,if stacked {width} else {preferred})
+    v.end(group)
 }
 
 pub fn po_scope_heading(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, scope: str) {

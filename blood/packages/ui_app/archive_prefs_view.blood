@@ -1,0 +1,286 @@
+namespace ui_app
+
+priv fn archive_error_banner(s: Model, mut v: ui.View<Msg>) {
+    if !s.archive_actions.failed { return }
+    let t = s.theme
+    v.col("action-error", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+        hero.field_error(mut v, "message",
+            s.catalog.text("Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again."), t)
+        if s.archive_actions.retry_available {
+            v.row("actions", ui.Box {}) { mut v =>
+                hero.button(mut v, "retry", s.catalog.text("Retry"), t,
+                    hero.Button { variant: .Tertiary, size: .Sm }, .ArchivePrefs(.Retry))
+            }
+        }
+    }
+}
+
+priv fn archive_unavailable_alert(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.col("unavailable", ui.Box {
+        pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0, bottom: 10.0 }
+        style: v.style(ui.Style {
+            bg: .Some(hero.ink(hero.core.with_alpha(t.warning, 0.08)))
+            border: .Some(hero.ink(hero.core.with_alpha(t.warning, 0.28)))
+            border_w: 1.0, radius: 8.0
+        })
+    }) { mut v =>
+        hero.text(mut v, "message",
+            s.catalog.text("The selected machine is unavailable. Reconnect it to manage archived threads."),
+            t, hero.Text {
+                size: 12.0, line_height: 20.0, width: .Fill,
+                color: .Some(hero.core.mix_oklab(t.warning, t.foreground, 0.30))
+            })
+    }
+    v.spacer("unavailable-gap", .Hug, .Fixed(20.0))
+}
+
+priv fn archive_rgb8(c: hero.core.RgbaColor) -> protocol.Rgb {
+    let packed = c.packed()
+    protocol.Rgb {
+        r: ((packed >> 24u32) & 255u32).to_u8(),
+        g: ((packed >> 16u32) & 255u32).to_u8(),
+        b: ((packed >> 8u32) & 255u32).to_u8()
+    }
+}
+
+priv fn archive_srgb_mix(a: hero.core.RgbaColor, b: hero.core.RgbaColor, fraction: f64) -> hero.core.RgbaColor {
+    let mixed = protocol.mix_rgb(archive_rgb8(a), archive_rgb8(b), 1.0 - fraction)
+    hero.core.rgba32(mixed.rgba())
+}
+
+priv fn archive_dashed_border(mut ctx: ui.canvas.Ctx, w: f32, h: f32, tint: hero.core.RgbaColor) {
+    let pen = ui.canvas.StrokeStyle {
+        width: 1.0, ink: hero.ink(tint), dash_period: 5.0, dash_duty: 0.66, caps: ui.CAP_DASH
+    }
+    let x0 = 0.5
+    let y0 = 0.5
+    let x1 = std.f32.max(x0 + 16.0, w - 0.5)
+    let y1 = std.f32.max(y0 + 16.0, h - 0.5)
+    let r = 8.0
+    let k = r * 0.4477
+    ctx.line(ui.canvas.Pt.new(x0 + r, y0), ui.canvas.Pt.new(x1 - r, y0), pen)
+    ctx.cubic_bezier(ui.canvas.Pt.new(x1 - r, y0), ui.canvas.Pt.new(x1 - k, y0),
+        ui.canvas.Pt.new(x1, y0 + k), ui.canvas.Pt.new(x1, y0 + r), pen)
+    ctx.line(ui.canvas.Pt.new(x1, y0 + r), ui.canvas.Pt.new(x1, y1 - r), pen)
+    ctx.cubic_bezier(ui.canvas.Pt.new(x1, y1 - r), ui.canvas.Pt.new(x1, y1 - k),
+        ui.canvas.Pt.new(x1 - k, y1), ui.canvas.Pt.new(x1 - r, y1), pen)
+    ctx.line(ui.canvas.Pt.new(x1 - r, y1), ui.canvas.Pt.new(x0 + r, y1), pen)
+    ctx.cubic_bezier(ui.canvas.Pt.new(x0 + r, y1), ui.canvas.Pt.new(x0 + k, y1),
+        ui.canvas.Pt.new(x0, y1 - k), ui.canvas.Pt.new(x0, y1 - r), pen)
+    ctx.line(ui.canvas.Pt.new(x0, y1 - r), ui.canvas.Pt.new(x0, y0 + r), pen)
+    ctx.cubic_bezier(ui.canvas.Pt.new(x0, y0 + r), ui.canvas.Pt.new(x0, y0 + k),
+        ui.canvas.Pt.new(x0 + k, y0), ui.canvas.Pt.new(x0 + r, y0), pen)
+}
+
+priv fn archive_empty_state(s: Model, mut v: ui.View<Msg>, width: f32, phone: bool) {
+    let t = if phone { mobile_theme(s.theme) } else { s.theme }
+    let height = 116.0f32
+    let border = archive_srgb_mix(t.background, t.foreground, 0.09)
+    v.stack("empty", ui.Box { w: .Fill, h: .Fixed(height) }) { mut v =>
+        v.canvas_static("frame", ui.Size { w: width, h: height }) { mut ctx =>
+            archive_dashed_border(mut ctx, width, height, border)
+        }
+        v.col("content", ui.Box {
+            h: .Fill, pad: ui.Insets { left: 16.0, right: 16.0, top: 32.0, bottom: 32.0 }
+            gap: 6.0, align: .Center, justify: .Center
+        }) { mut v =>
+            v.row("icon", ui.Box { h: .Fixed(24.0), w: .Fixed(20.0), align: .Start, justify: .Center }) { mut v =>
+                v.decorative()
+                hero.hero_icon(mut v, "glyph", .Archive, 20.0, t.muted, "")
+            }
+            hero.text(mut v, "title", s.catalog.text("No archived threads."), t,
+                hero.Text { size: 14.0, line_height: 20.0, muted: true, width: .Fill, align: .Center })
+        }
+    }
+}
+
+priv fn archive_clear_all_button(s: Model, mut v: ui.View<Msg>, view: state.ArchiveView) {
+    let disabled = view.total == 0u64 || !view.can_operate
+    hero.button(mut v, "clear-all", s.catalog.text("Clear all"), settings_controls(s),
+        hero.Button { size: .Sm, variant: .Tertiary, icon: .Some(.Trash2), disabled },
+        .ArchivePrefs(.ClearAll))
+}
+
+priv fn archive_machine_picker(s: Model, mut v: ui.View<Msg>, view: state.ArchiveView, phone: bool) {
+    let t = s.theme
+    let label = archive_selected_label(s, view)
+    let accessible = "${s.catalog.text("Machine")}: $label"
+    let height: f32 = if phone { 44.0 } else { 36.0 }
+    let fill = settings_field_fill(t)
+    let style = ui.Style {
+        color: .Some(ui.Color.clear())
+        bg: .Some(hero.ink(fill))
+        hover_bg: .Some(hero.ink(control_tint(fill, t.foreground, 0.06)))
+        pressed_bg: .Some(hero.ink(t.default))
+        radius: 18.0
+        transition: .Curve(ui.motion.SNAP.enter)
+    }
+    v.stack("machine", ui.Box { w: .Fixed(224.0), h: .Fixed(height) }) { mut v =>
+        v.button_box("action", accessible, .Fill, .Fill, v.style(style), .ArchivePrefs(.OpenMachine))
+        v.row("content", ui.Box {
+            h: .Fill, gap: 8.0, pad: ui.Insets { left: 12.0, right: 10.0 }, align: .Center
+        }) { mut v =>
+            if view.selected_local {
+                hero.hero_icon(mut v, "icon", .Monitor, 16.0, t.foreground, "")
+            } else {
+                let tint = if view.selected_status == "error" { t.danger } else { t.muted }
+                hero.hero_icon(mut v, "icon", .Server, 16.0, tint, "")
+            }
+            hero.text(mut v, "value", label, t, hero.Text {
+                size: if phone { 14.0 } else { 13.0 }, line_height: 20.0,
+                face: ui.FACE_MEDIUM, width: .Fill
+            })
+            hero.hero_icon(mut v, "trailing", .ChevronDown, 16.0, t.muted, "")
+        }
+    }
+}
+
+priv fn archive_group_clear_day(s: Model, mut v: ui.View<Msg>, group: state.ArchiveDayGroup,
+    view: state.ArchiveView) {
+    let t = s.theme
+    let label = s.catalog.text("Clear day")
+    let accessible = s.catalog.text("Clear archived threads from {dateLabel}")
+        .to_owned().replace("{dateLabel}", group.day_label)
+    let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    let w = v.measure_text(label, font) + 14.0 + 6.0 + 24.0
+    action(mut v, "clear-day", accessible, label, t, ActionStyle {
+        icon: .Some(.Trash2), glyph: 14.0, gap: 6.0, inset: 12.0, height: small_action_size(s.surface,v.width()), size: 12.0,
+        width: w, radius: 16.0, face: ui.FACE_MEDIUM, disabled: !view.can_operate
+    }, .ArchivePrefs(.ClearDay { key: group.key.clone() }))
+}
+
+priv fn archive_row_provider(s: Model, mut v: ui.View<Msg>, row: state.ArchiveThread) {
+    let t = s.theme
+    agent_mark(s, mut v, "provider", row.provider, 16.0, t.muted)
+}
+
+priv fn archive_row_actions(s: Model, mut v: ui.View<Msg>, row: state.ArchiveThread,
+    view: state.ArchiveView) {
+    let t = s.theme
+    let disabled = !view.can_operate
+    let side = small_action_size(s.surface, v.width())
+    v.row("actions", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        action_with_leading(mut v, "restore", s.catalog.text("Restore thread"), "", t, ActionStyle {
+            width: side, height: side, inset: 0.0, center: true, label: false,
+            disabled, radius: 16.0
+        }, .ArchivePrefs(.Restore { id: row.id.clone() })) { mut v =>
+            v.decorative()
+            glyph(mut v, "icon", .ArchiveRestore, 16.0, if disabled { t.muted } else { t.foreground })
+        }
+        action_with_leading(mut v, "delete", s.catalog.text("Delete thread"), "", t, ActionStyle {
+            width: side, height: side, inset: 0.0, center: true, label: false,
+            disabled, radius: 16.0
+        }, .ArchivePrefs(.DeleteThread { id: row.id.clone() })) { mut v =>
+            v.decorative()
+            hero.hero_icon(mut v, "icon", .Trash2, 16.0, if disabled { t.muted } else { t.danger }, "")
+        }
+    }
+}
+
+// One line per field keeps the action targets aligned as a desktop
+// window narrows. Preserve the full text for assistive technology.
+priv fn archive_line(mut v: ui.View<Msg>, key:str, text:str, t:hero.theme.Theme, title:bool, phone:bool) {
+    let font = settings_row_font(phone, title)
+    v.text_box(key, text, .Fill, .Fixed(font.line_height), v.style(ui.Style {
+        font,color:.Some(hero.ink(if title {t.foreground} else {t.muted})),text_trim:.Cap
+    }))
+}
+
+pub fn archive_prefs_page(s:Model,mut v:ui.View<Msg>,width:f32,side:f32,top:f32) {
+    let phone = compact(s.surface, v.width())
+    let view = archive_view_for(s, archive_pref_machines(s))
+    let body = width - 2.0 * side
+    v.stack("scoped",ui.Box {w:.Fixed(width),h:.Fill}) {mut v=>
+        v.scroll("page",ui.Box {w:.Fill,h:.Fill,pad:ui.Insets {
+            left:side,right:side,top,bottom:if view.show_picker || phone {80.0} else {32.0}
+        }}) {mut v=>
+            archive_prefs_content(s,mut v,body,view,phone)
+        }
+        if view.show_picker {
+            settings_scope_bar(mut v,phone) {mut v=> archive_machine_picker(s,mut v,view,phone)}
+        }
+    }
+}
+
+priv fn archive_prefs_content(s: Model, mut v: ui.View<Msg>, width:f32,view:state.ArchiveView,phone:bool) {
+    let t = s.theme
+    let viewport_width=v.width()
+    v.col("archived", ui.Box { gap: 0.0 }) { mut v =>
+        if phone {
+            if view.show_bulk_actions {
+                v.row("header", ui.Box { w: .Fill, justify: .End, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
+                    v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                        archive_clear_all_button(s, mut v, view)
+                    }
+                }
+            }
+        } else {
+            v.row("header", ui.Box {
+                w: .Fill, h: .Fixed(if viewport_width < 768.0 { 60.0 } else if s.surface == .Desktop { 56.0 } else { 52.0 }),
+                align: .Center, gap: 16.0, pad: ui.Insets { bottom: 24.0 }
+            }) { mut v =>
+                hero.text(mut v, "title", s.catalog.text("Archived Threads"), t, hero.Text {
+                    size: 18.0, line_height: 28.0, face: ui.FACE_SEMIBOLD, width: .Fill
+                })
+                if view.show_bulk_actions {
+                    v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                        archive_clear_all_button(s, mut v, view)
+                    }
+                }
+            }
+        }
+        archive_error_banner(s, mut v)
+        if view.unavailable { archive_unavailable_alert(s, mut v) }
+        if view.total == 0 {
+            archive_empty_state(s, mut v, width, phone)
+            return
+        }
+        v.col("groups", ui.Box { gap: 20.0 }) { mut v =>
+            for g in 0..view.groups.len() {
+                let group = view.groups[g]
+                v.col_ix(g, ui.Box { gap: 8.0 }) { mut v =>
+                    v.row("header", ui.Box {
+                        w: .Fill, gap: 8.0, align: .Center,
+                        pad: ui.Insets { left: 2.0, right: 2.0 }
+                    }) { mut v =>
+                        hero.text(mut v, "title", std.text.upper(group.day_label), t, hero.Text {
+                            size: 11.0, line_height: 16.5, face: ui.FACE_SEMIBOLD, muted: true, width: .Fill
+                        })
+                        if view.show_bulk_actions {
+                            archive_group_clear_day(s, mut v, group, view)
+                        }
+                    }
+                    v.col("group", ui.Box { gap: 1.0, pad: ui.Insets.all(1.0), style: v.style(scoped_surface(s, t)) }) { mut v =>
+                        for r in 0..group.threads.len() {
+                            let row = group.threads[r]
+                            v.row_ix(r, ui.Box {
+                                gap: 12.0, align: .Center,
+                                pad: ui.Insets { left: 16.0, right: 16.0, top: 12.0, bottom: 12.0 }
+                            }) { mut v =>
+                                archive_row_provider(s, mut v, row)
+                                v.col("text", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+                                    archive_line(mut v, "title", row.title, t, true, phone)
+                                    let archived_text = s.catalog.text("Archived at {archivedTime}")
+                                        .to_owned().replace("{archivedTime}", row.time_label.clone())
+                                    let meta = if row.project_name.is_empty() { archived_text }
+                                        else { "${row.project_name} · $archived_text" }
+                                    archive_line(mut v, "meta", meta, t, false, phone)
+                                    if !row.worktree_label.is_empty() {
+                                        v.row("worktree", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                                            glyph(mut v, "icon", .GitFork, 12.0, t.muted)
+                                            let wt = s.catalog.text("Worktree: {worktreeLabel}")
+                                                .to_owned().replace("{worktreeLabel}", row.worktree_label.clone())
+                                            archive_line(mut v, "label", wt, t, false, phone)
+                                        }
+                                    }
+                                }
+                                archive_row_actions(s, mut v, row, view)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

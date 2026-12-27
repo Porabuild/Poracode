@@ -37,6 +37,16 @@ pub fn TimeFormat.display(f: TimeFormat, actual: std.time.DateTime, now: std.tim
     let day = std.time.days_from_civil(date)
     let template = if day >= today { f.today }
         else if day >= today - day_index(now).to_i64() { f.week } else { f.older }
+    render_clock(f,actual,template)
+}
+
+/// Format just the clock using the same ICU pattern as today's messages.
+pub fn TimeFormat.clock(f:TimeFormat,actual:std.time.DateTime)->str {
+    render_clock(f,actual,f.today)
+}
+
+priv fn render_clock(f:TimeFormat,actual:std.time.DateTime,template:str)->str {
+    let date=actual.date
     let h = actual.time.hour.to_u64()
     let twelve = (h + 11) % 12 + 1
     let y = date.year.to_u64()

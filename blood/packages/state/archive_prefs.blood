@@ -1,0 +1,416 @@
+namespace state
+
+// Pure projection and receipt-bound mutation state for Archived Threads.
+// Rows come from the authoritative workspace catalog; machine records are
+// projected by the client from its paired-host records. Every mutation is a
+// real `thread-command` request whose receipt is fenced by the selected
+// machine, connection authority, pairing generation and epoch.
+
+pub const ARCHIVE_LOCAL_MACHINE_ID: str = "local"
+
+@derive(Eq)
+pub struct ArchiveMachine {
+    pub id: str = ""
+    pub label: str = ""
+    pub remote: bool = true
+    pub status: str = ""
+    pub scopes: u64 = 0
+    pub host_id: str = ""
+    pub endpoint: str = ""
+    pub generation: u64 = 0
+    pub derived: bool = false
+}
+
+@derive(Eq)
+pub struct ArchiveMachineOption {
+    pub id: str = ""
+    pub label: str = ""
+    pub local: bool = false
+    pub remote: bool = false
+    pub status: str = ""
+    pub scopes: u64 = 0
+    pub host_id: str = ""
+    pub endpoint: str = ""
+    pub generation: u64 = 0
+    pub derived: bool = false
+}
+
+pub struct ArchiveThread {
+    pub id: str = ""
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub title: str = ""
+    pub provider: str = ""
+    pub status: str = ""
+    pub archived_at: str = ""
+    pub archived_ms: i64 = 0
+    pub time_label: str = ""
+    pub day_key: str = ""
+    pub day_label: str = ""
+    pub worktree_path: str = ""
+    pub worktree_branch: str = ""
+    pub worktree_label: str = ""
+    pub remote_server: str = ""
+    pub remote_id: str = ""
+    pub order: u64 = 0
+}
+
+pub struct ArchiveDayGroup {
+    pub key: str = ""
+    pub day_label: str = ""
+    pub threads: Vec<ArchiveThread> = []
+}
+
+pub struct ArchiveView {
+    pub options: Vec<ArchiveMachineOption> = []
+    pub selected_id: str = ""
+    pub selected_label: str = ""
+    pub selected_local: bool = false
+    pub selected_remote: bool = false
+    pub selected_status: str = ""
+    pub selected_scopes: u64 = 0
+    pub selected_host_id: str = ""
+    pub selected_endpoint: str = ""
+    pub selected_generation: u64 = 0
+    pub selected_derived: bool = false
+    pub unavailable: bool = false
+    pub can_operate: bool = false
+    pub show_picker: bool = false
+    pub show_bulk_actions: bool = false
+    pub groups: Vec<ArchiveDayGroup> = []
+    pub total: u64 = 0
+    pub revision: u64 = 0
+}
+
+/// One immutable owner handle captured when a confirmation opens or a command
+/// is dispatched. A replacement pairing changes `generation`; recovery changes
+/// `epoch`; both invalidate old authority without touching a different host.
+pub struct ArchiveOwner {
+    pub machine_id: str = ""
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+}
+
+pub struct ArchiveCommand {
+    pub kind: str = ""
+    pub thread_id: str = ""
+    pub path: str = ""
+    pub body: str = ""
+    pub affected: Vec<str> = []
+}
+
+pub struct ArchiveJob {
+    pub owner: ArchiveOwner = ArchiveOwner {}
+    pub command: ArchiveCommand = ArchiveCommand {}
+    pub token: u64 = 0
+}
+
+pub struct ArchiveActions {
+    pub targets: ArchiveTargets = ArchiveTargets {}
+    pub owner: ArchiveOwner = ArchiveOwner {}
+    pub pending: Option<ArchiveJob> = .None
+    pub queue: Vec<ArchiveCommand> = []
+    pub retry: Vec<ArchiveCommand> = []
+    pub retry_owner: ArchiveOwner = ArchiveOwner {}
+    pub failed: bool = false
+    pub error: str = ""
+    pub error_code: str = ""
+    pub retry_available: bool = false
+    pub uncertain: bool = false
+    pub applied: u64 = 0
+    pub revision: u64 = 0
+}
+
+pub fn archive_actions_idle(a: ArchiveActions) -> bool {
+    a.pending.is_none() && a.queue.is_empty()
+}
+
+pub fn archive_actions_pending(a: ArchiveActions) -> bool {
+    a.pending.is_some() || !a.queue.is_empty() || !a.retry.is_empty() || a.failed
+}
+
+priv fn ap_pad2(n: u64) -> str {
+    if n < 10 { return "0$n" }
+    "$n"
+}
+
+priv fn ap_pad4(year: i32) -> str {
+    let value = if year < 0 { 0u64 } else { year.to_u64() }
+    let text = "$value"
+    let out = ""
+    for _ in 0..(4u64 - std.num.min(4u64, text.len())) { out.push("0") }
+    out.push(text)
+    move out
+}
+
+priv fn ap_local_date(iso: str, zone: str) -> Option<std.time.DateTime> {
+    let .Some(ms) = protocol.parse_ms(iso) else { return .None }
+    let shifted = protocol.wall_time(zone, ms)
+    .Some(std.time.utc(std.time.Timestamp { ns: shifted.saturating_mul(1000000) }))
+}
+
+pub fn archive_day_key(iso: str, zone: str) -> str {
+    let .Some(dt) = ap_local_date(iso, zone) else { return "unknown" }
+    archive_date_key(dt.date)
+}
+
+priv fn archive_date_key(date:std.time.Date)->str {
+    "${ap_pad4(date.year)}-${ap_pad2(date.month.to_u64())}-${ap_pad2(date.day.to_u64())}"
+}
+
+priv fn ap_basename(path: str) -> str {
+    if path.is_empty() { return "" }
+    let end = path.len()
+    let start = 0u64
+    let i = end
+    while i > 0 {
+        let b = path.byte(i - 1)
+        if b == 47u8 || b == 92u8 {
+            start = i
+            break
+        }
+        i -= 1
+    }
+    if start >= end { return "" }
+    path[start..end].clone()
+}
+
+priv fn ap_text(cursor: std.json.Cursor, key: str) -> Option<str> {
+    cursor.opt_str(key) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn ap_project_name(projects: [Project], id: str) -> str {
+    for project in projects {
+        if project.id == id { return project.name.clone() }
+    }
+    ""
+}
+
+priv fn ap_project_windows(projects: [Project], id: str) -> bool {
+    for project in projects {
+        if project.id == id {
+            let location = std.json.Cursor.new(project.location)
+            let kind = location.opt_str("kind") catch { std.json.Bad { .. } => .None }
+            return kind is .Some(value) && value == "windows"
+        }
+    }
+    false
+}
+
+priv fn ap_normalize_path(path: str, windows: bool) -> str {
+    if !windows { return path.clone() }
+    let lower = std.text.ascii_lower_str(path)
+    lower.replace("/", "\\")
+}
+
+pub fn archive_thread(row: Thread, projects: [Project], zone:str,format:ArchiveFormat,order:u64) -> ArchiveThread {
+    let cursor = std.json.Cursor.new(row.raw)
+    let archived_field = ap_text(cursor, "archivedAt")
+    let archived_at = match archived_field {
+        .Some(value) => if value.is_empty() { row.updated.clone() } else { value }
+        .None => row.updated.clone()
+    }
+    let remote_server = ap_text(cursor, "remoteServerId") ?? ""
+    let remote_id = ap_text(cursor, "remoteId") ?? ""
+    let branch_value = ap_text(cursor, "worktreeBranch")
+    let branch = if row.worktree.is_empty() {
+        ""
+    } else {
+        match branch_value {
+            .Some(value) => value
+            .None => ap_basename(row.worktree)
+        }
+    }
+    let worktree_label = if row.worktree.is_empty() || branch.is_empty() { "" } else { branch.clone() }
+    let archived_ms = protocol.parse_ms(archived_at) ?? 0i64
+    let actual=ap_local_date(archived_at,zone)
+    let day_key=if actual is .Some(time) {archive_date_key(time.date)} else {"unknown"}
+    let day_label=if actual is .Some(time) {format.dates.long(time.date)} else {archived_at.clone()}
+    let time_label=if actual is .Some(time) {format.times.clock(time)} else {""}
+    ArchiveThread {
+        id: row.id.clone(), project_id: row.project.clone(), project_name: ap_project_name(projects, row.project),
+        title: row.title.clone(), provider: row.provider.clone(), status: row.status.clone(),
+        archived_at: archived_at.clone(), archived_ms,
+        time_label, day_key, day_label,
+        worktree_path: row.worktree.clone(), worktree_branch: branch, worktree_label,
+        remote_server, remote_id, order
+    }
+}
+
+pub fn archive_threads(threads: [Thread], projects: [Project], zone: str, locale: str) -> Vec<ArchiveThread> {
+    let format=archive_format(locale)
+    let rows: Vec<ArchiveThread> = []
+    for i in 0..threads.len() {
+        rows.push(archive_thread(threads[i], projects,zone,format,i))
+    }
+    move rows
+}
+
+priv fn ap_option_from_machine(m: ArchiveMachine) -> ArchiveMachineOption {
+    ArchiveMachineOption {
+        id: m.id.clone(), label: protocol.workspace_picker_desktop_title(m.label), local: false,
+        remote: m.remote, status: m.status.clone(), scopes: m.scopes, host_id: m.host_id.clone(),
+        endpoint: m.endpoint.clone(), generation: m.generation, derived: m.derived
+    }
+}
+
+/// The active machine and regional preferences are one view context.
+pub struct ArchiveContext {
+    pub remote:bool
+    pub selected_id:str
+    pub zone:str
+    pub locale:str
+    pub unscoped:str=""
+}
+
+pub fn archive_prefs_view(machines:[ArchiveMachine],threads:[Thread],projects:[Project],
+    context:ArchiveContext) -> ArchiveView {
+    let remote_session=context.remote
+    let selected_machine_id=context.selected_id
+    let zone=context.zone
+    let locale=context.locale
+    let unscoped_machine=context.unscoped
+    let options: Vec<ArchiveMachineOption> = []
+    if !remote_session {
+        options.push(ArchiveMachineOption {
+            id: ARCHIVE_LOCAL_MACHINE_ID, label: "", local: true, remote: false
+        })
+    }
+    for machine in machines {
+        if machine.id.is_empty() || machine.id == ARCHIVE_LOCAL_MACHINE_ID || !machine.remote { continue }
+        options.push(ap_option_from_machine(machine))
+    }
+    let selected_opt: Option<ArchiveMachineOption> = .None
+    for option in options {
+        if option.id == selected_machine_id {
+            selected_opt = .Some(option.clone())
+            break
+        }
+    }
+    if selected_opt is .None && !options.is_empty() { selected_opt = .Some(options[0].clone()) }
+    let view = ArchiveView { options, show_bulk_actions: !remote_session }
+    let .Some(selected) = selected_opt else {
+        view.unavailable = true
+        view.can_operate = false
+        view.show_picker = false
+        return view
+    }
+    view.selected_id = selected.id.clone()
+    view.selected_label = selected.label.clone()
+    view.selected_local = selected.local
+    view.selected_remote = selected.remote
+    view.selected_status = selected.status.clone()
+    view.selected_scopes = selected.scopes
+    view.selected_host_id = selected.host_id.clone()
+    view.selected_endpoint = selected.endpoint.clone()
+    view.selected_generation = selected.generation
+    view.selected_derived = selected.derived
+    let unavailable = selected.remote && selected.status != "online" && selected.status != "error"
+    view.unavailable = unavailable
+    let operate = protocol.scope_bit("session:operate")
+    view.can_operate = !unavailable &&
+        (!remote_session || (selected.remote && (selected.scopes & operate) == operate))
+    view.show_picker = view.options.len() > 1 && !selected.id.is_empty()
+
+    let format=archive_format(locale)
+    let rows: Vec<ArchiveThread> = []
+    if selected.id == ARCHIVE_LOCAL_MACHINE_ID {
+        for i in 0..threads.len() {
+            let row = threads[i]
+            if !row.archived { continue }
+            let parsed = archive_thread(row, projects,zone,format,i)
+            if parsed.remote_server.is_empty() { rows.push(move parsed) }
+        }
+    } else {
+        for i in 0..threads.len() {
+            let row = threads[i]
+            if !row.archived { continue }
+            let parsed = archive_thread(row, projects,zone,format,i)
+            let matches = parsed.remote_server == selected.id ||
+                (!unscoped_machine.is_empty() && parsed.remote_server.is_empty() && unscoped_machine == selected.id)
+            if matches { rows.push(move parsed) }
+        }
+    }
+    rows.sort_by { a, b =>
+        match std.text.cmp(b.archived_at, a.archived_at) {
+            .Equal => a.order.cmp(b.order)
+            other => other
+        }
+    }
+    let days:Map<str,u64>=Map.new()
+    for item in rows {
+        if days.get_view(item.day_key) is .Some(index) {
+            view.groups[index].threads.push(item.clone())
+        } else {
+            days.insert(item.day_key.clone(),view.groups.len())
+            view.groups.push(ArchiveDayGroup {
+                key: item.day_key.clone(), day_label: item.day_label.clone(),
+                threads: [item.clone()]
+            })
+        }
+        view.total += 1
+    }
+    view
+}
+
+pub fn archive_machine_by_id(machines: [ArchiveMachine], id: str) -> Option<ArchiveMachine> {
+    for machine in machines {
+        if machine.id == id { return .Some(machine.clone()) }
+    }
+    .None
+}
+
+pub fn archive_owner_is_local(owner: ArchiveOwner) -> bool {
+    owner.machine_id == ARCHIVE_LOCAL_MACHINE_ID
+}
+
+pub fn archive_owner_capture(machine: ArchiveMachine, local: bool, c: Connection) -> Option<ArchiveOwner> {
+    if c.host_id.is_empty() || c.endpoint.is_empty() || c.nonce.is_empty() { return .None }
+    let machine_id = if local { ARCHIVE_LOCAL_MACHINE_ID.clone() } else { machine.id.clone() }
+    if machine_id.is_empty() { return .None }
+    if !local {
+        if !machine.remote || machine.host_id.is_empty() || machine.host_id != c.host_id { return .None }
+        if !machine.endpoint.is_empty() && machine.endpoint != c.endpoint { return .None }
+    }
+    .Some(ArchiveOwner {
+        machine_id: machine_id.clone(), host: c.host_id.clone(), client: c.nonce.clone(),
+        endpoint: c.endpoint.clone(), epoch: c.epoch, generation: if local { 0u64 } else { machine.generation }
+    })
+}
+
+pub fn archive_owner_is_current(owner: ArchiveOwner, machines: [ArchiveMachine], c: Connection) -> bool {
+    if owner.machine_id.is_empty() || owner.host != c.host_id || owner.client != c.nonce ||
+        owner.endpoint != c.endpoint || owner.epoch != c.epoch { return false }
+    if owner.machine_id == ARCHIVE_LOCAL_MACHINE_ID { return owner.generation == 0u64 }
+    for machine in machines {
+        if machine.id == owner.machine_id {
+            if owner.generation != machine.generation || !machine.remote { return false }
+            if machine.host_id.is_empty() || machine.host_id != c.host_id { return false }
+            if !machine.endpoint.is_empty() && machine.endpoint != c.endpoint { return false }
+            return true
+        }
+    }
+    false
+}
+
+pub fn archive_owner_capture_view(view: ArchiveView, machines: [ArchiveMachine], c: Connection) -> Option<ArchiveOwner> {
+    if view.selected_id.is_empty() { return .None }
+    if view.selected_local {
+        return archive_owner_capture(ArchiveMachine {}, true, c)
+    }
+    let .Some(machine) = archive_machine_by_id(machines, view.selected_id) else { return .None }
+    archive_owner_capture(machine, false, c)
+}
+
+/// Decode each locale just once per machine projection.
+pub struct ArchiveFormat {
+    dates:CalendarDate
+    times:TimeFormat
+}
+
+priv fn archive_format(locale:str)->ArchiveFormat {
+    ArchiveFormat {dates:calendar_date(locale),times:time_format(locale)}
+}

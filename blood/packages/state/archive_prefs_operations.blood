@@ -1,0 +1,240 @@
+namespace state
+
+priv fn ap_apply_effect(mut c: Connection, command: ArchiveCommand) {
+    if command.kind == "unarchive" {
+        for row in mut c.workspace.threads {
+            if command.affected.contains(row.id) {
+                row.archived = false
+                row.raw = protocol.archive_restored(row.raw)
+            }
+        }
+        c.workspace.index_threads()
+        c.revision += 1
+        return
+    }
+    if command.kind == "delete" || command.kind == "delete-worktree-group" {
+        c.workspace.threads.retain { row => !command.affected.contains(row.id) }
+        c.workspace.index_threads()
+        c.revision += 1
+    }
+}
+
+pub fn ArchiveActions.start(mut a: ArchiveActions, mut c: Connection, machine: ArchiveMachine,
+    local: bool, commands: Vec<ArchiveCommand>) -> bool {
+    if !archive_actions_idle(a) { return false }
+    if commands.is_empty() { return true }
+    let ids: Vec<str> = []
+    for command in commands {
+        for id in command.affected { ids.push(id.clone()) }
+    }
+    let .Some(targets) = archive_targets(c, ids) else { return false }
+    a.targets = move targets
+    a.retry.clear()
+    a.retry_owner = ArchiveOwner {}
+    let .Some(owner) = archive_owner_capture(machine, local, c) else {
+        a.failed = true
+        a.error = "host-unavailable"
+        a.error_code = "host-unavailable"
+        a.retry_available = false
+        a.revision += 1
+        return false
+    }
+    a.owner = owner.clone()
+    a.queue = commands.clone()
+    a.failed = false
+    a.error = ""
+    a.error_code = ""
+    a.retry_available = false
+    a.uncertain = false
+    a.revision += 1
+    if c.phase != .Live {
+        a.failed = true
+        a.error = "not-live"
+        a.error_code = "not-live"
+        a.retry_owner = owner
+        a.retry = std.mem.replace(mut a.queue, [])
+        a.retry_available = true
+        return false
+    }
+    if !c.permits("thread-command") {
+        a.failed = true
+        a.error = "permission-denied"
+        a.error_code = "permission-denied"
+        a.retry_owner = owner
+        a.retry = std.mem.replace(mut a.queue, [])
+        a.retry_available = true
+        return false
+    }
+    a.pump(mut c)
+    !a.failed
+}
+
+priv fn ArchiveActions.pump(mut a: ArchiveActions, mut c: Connection) {
+    while a.pending is .None && !a.queue.is_empty() && !a.failed {
+        let owner = a.owner.clone()
+        if owner.host != c.host_id || owner.client != c.nonce ||
+            owner.endpoint != c.endpoint || owner.epoch != c.epoch {
+            a.queue.clear()
+            a.failed = true
+            a.error = "connection-changed"
+            a.error_code = "connection-changed"
+            a.retry_available = false
+            a.revision += 1
+            return
+        }
+        if c.phase != .Live || !c.permits("thread-command") {
+            let rest = std.mem.replace(mut a.queue, [])
+            a.failed = true
+            a.error = if c.phase != .Live { "not-live" } else { "permission-denied" }
+            a.error_code = a.error.clone()
+            a.retry = move rest
+            a.retry_owner = owner
+            a.retry_available = true
+            a.revision += 1
+            return
+        }
+        // A signal can start another catalog walk while the previous
+        // response is in flight. Resume only from its complete result.
+        if !c.archive_catalog_ready() { return }
+        let command = a.queue.try_remove(0) ?? ArchiveCommand {}
+        if !a.targets.permits_command(c, command) {
+            a.queue.clear()
+            a.failed = true
+            a.error = "selection-changed"
+            a.error_code = a.error.clone()
+            a.retry_available = false
+            a.revision += 1
+            return
+        }
+        let send = Command { path: command.path.clone(), body: command.body.clone() }
+        let .Ok(token) = try c.request_json("thread-command", send) else {
+            let rest = std.mem.replace(mut a.queue, [])
+            a.retry.clear()
+            a.retry.push(command.clone())
+            for item in rest { a.retry.push(item.clone()) }
+            a.retry_owner = owner
+            a.retry_available = true
+            a.failed = true
+            a.error = "request-rejected"
+            a.error_code = "request-rejected"
+            a.revision += 1
+            return
+        }
+        a.pending = .Some(ArchiveJob { owner: owner.clone(), command: command.clone(), token })
+        a.revision += 1
+    }
+}
+
+pub fn ArchiveActions.retry(mut a: ArchiveActions, mut c: Connection, machines: [ArchiveMachine]) -> bool {
+    if !a.retry_available || a.retry.is_empty() || a.pending.is_some() || !a.queue.is_empty() {
+        return false
+    }
+    let owner = a.retry_owner.clone()
+    if !archive_owner_is_current(owner, machines, c) {
+        a.retry.clear()
+        a.failed = true
+        a.error = "connection-changed"
+        a.error_code = "connection-changed"
+        a.retry_available = false
+        a.revision += 1
+        return false
+    }
+    a.owner = owner
+    a.queue = std.mem.replace(mut a.retry, [])
+    a.failed = false
+    a.error = ""
+    a.error_code = ""
+    a.retry_available = false
+    a.uncertain = false
+    a.revision += 1
+    a.pump(mut c)
+    !a.failed
+}
+
+pub fn ArchiveActions.reconcile(mut a: ArchiveActions, mut c: Connection, machines: [ArchiveMachine]) {
+    if a.pending.is_some() {
+        let current = a.pending.clone() ?? ArchiveJob {}
+        if !archive_owner_is_current(current.owner, machines, c) {
+            if current.token != 0 && current.owner.host == c.host_id &&
+                current.owner.client == c.nonce && current.owner.endpoint == c.endpoint {
+                if current.owner.epoch == c.epoch { let _ = c.retract(current.token) }
+                else { c.retire_epoch(current.token, current.owner.epoch) }
+            }
+            a.pending = .None
+            a.queue.clear()
+            a.retry.clear()
+            a.owner = ArchiveOwner {}
+            a.retry_owner = ArchiveOwner {}
+            a.failed = true
+            a.error = "connection-changed"
+            a.error_code = "connection-changed"
+            a.retry_available = false
+            a.uncertain = false
+            a.revision += 1
+            return
+        }
+        if current.token != 0 {
+            if c.receipt(current.token) is .Some(reply) {
+                a.pending = .None
+                if reply.ok() {
+                    // A newer catalog can arrive before its older HTTP
+                    // acknowledgement. Keep the newly published row intact.
+                    if a.targets.current(c, current.command.affected) {
+                        ap_apply_effect(mut c, current.command)
+                    }
+                    a.applied += 1
+                    a.revision += 1
+                    a.failed = false
+                    a.error = ""
+                    a.error_code = ""
+                    a.uncertain = false
+                    a.pump(mut c)
+                } else {
+                    let rest = std.mem.replace(mut a.queue, [])
+                    a.retry.clear()
+                    a.uncertain = reply.possibly_applied()
+                    if !a.uncertain {
+                        a.retry.push(current.command.clone())
+                        for item in rest { a.retry.push(item.clone()) }
+                        a.retry_owner = current.owner.clone()
+                        a.retry_available = true
+                    } else {
+                        a.retry_available = false
+                    }
+                    a.failed = true
+                    a.error = if reply.error.is_empty() { "host-error" } else { reply.error.clone() }
+                    a.error_code = a.error.clone()
+                    a.revision += 1
+                }
+            }
+        }
+        return
+    }
+    if !a.queue.is_empty() && !a.failed && a.retry.is_empty() {
+        a.pump(mut c)
+    }
+}
+
+pub fn ArchiveActions.dispose(mut a: ArchiveActions, mut c: Connection) {
+    let pending = a.pending.clone()
+    if pending is .Some(job) && job.token != 0 {
+        if job.owner.host == c.host_id && job.owner.client == c.nonce &&
+            job.owner.endpoint == c.endpoint {
+            if job.owner.epoch == c.epoch { let _ = c.retract(job.token) }
+            else { c.retire_epoch(job.token, job.owner.epoch) }
+        }
+    }
+    let revision = a.revision + 1
+    let applied = a.applied
+    a = ArchiveActions { revision, applied }
+}
+
+/// Confirmation targets stay immutable once opened. The UI freezes the target
+/// ids, label and disclosure, while the live workspace resolves the rows again
+/// before dispatch and the owner handle fences the chosen machine.
+pub fn archive_confirmation_has_worktrees(rows: [ArchiveThread]) -> bool {
+    for row in rows {
+        if !row.worktree_path.is_empty() { return true }
+    }
+    false
+}

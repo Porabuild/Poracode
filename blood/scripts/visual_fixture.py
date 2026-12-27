@@ -1,6 +1,7 @@
 """Seed a disposable mock profile before launching the sole managed writer."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -43,7 +44,7 @@ def discovery_environment(env: dict[str, str]):
     return {k: v for k, v in env.items() if k not in keys}
 
 
-def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=False):
+def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=False, archived=False):
     # This function only operates on a fresh directory made by this run.
     root.mkdir(exist_ok=False)
     for name in ("project", "home", "local-app-data", "roaming-app-data", "artifacts"):
@@ -89,12 +90,33 @@ def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=Fa
                                    (json.dumps(bindings),)).rowcount
                 if changed!=1:
                     raise ValueError("Missing server fixture project")
+            if archived:
+                seed_archive(db)
             if rich:
                 seed_tools(db, date)
             if payload is not None:
                 seed_workflow(db, payload, date)
     finally:
         db.close()
+
+
+def seed_archive(db: sqlite3.Connection):
+    """Two independent, inert fixture rows on different local days."""
+    # The real startup sweep purges threads after 30 days. Anchor both
+    # rows to this run's UTC day and keep the clock and interval fixed.
+    today = datetime.now(timezone.utc).date()
+    for position, (key, title, stamp) in enumerate((
+        ("archive-latest", "Organize project notes", f"{today - timedelta(days=2)}T13:42:00.000Z"),
+        ("archive-old", "Review the garden plan", f"{today - timedelta(days=5)}T09:18:00.000Z"),
+    ), 10):
+        count = db.execute("""INSERT INTO threads (id, project_id, title, agent_kind, config, status,
+            attention, can_resume_with_config, presentation_mode, created_at, updated_at, sort_order,
+            archived, archived_at)
+            SELECT ?, project_id, ?, agent_kind, config, 'inactive', 'none', 1, 'gui', ?, ?, ?, 1, ?
+            FROM threads WHERE id='smoke-fork-source'""",
+            (key, title, stamp, stamp, position, stamp)).rowcount
+        if count != 1:
+            raise RuntimeError("The archived thread source row must exist")
 
 
 def seed_tools(db: sqlite3.Connection, date: str):

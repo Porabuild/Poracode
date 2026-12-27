@@ -53,10 +53,6 @@ pub fn po_border(t: hero.theme.Theme) -> hero.core.RgbaColor {
     po_ink(t, 0x2D2D31FF, 0xCACACEB3)
 }
 
-priv fn po_sidebar_surface(t: hero.theme.Theme) -> hero.core.RgbaColor {
-    po_ink(t, 0x0B0B11FF, 0xF6F6F9FF)
-}
-
 priv fn po_sidebar_row_bg(t: hero.theme.Theme) -> hero.core.RgbaColor {
     po_ink(t,0x1D1D23FF,0xE7E7EBFF)
 }
@@ -245,10 +241,19 @@ fn project_full_column(section:state.ProjectOptionsSection) -> bool {
     }
 }
 
+// Project settings' scroll area adds px-6 pt-4 inside the compact
+// settings body. Actions supplies its own mobile layout.
+fn project_compact_scroll_padding(section:state.ProjectOptionsSection) -> ui.Insets {
+    let custom = section == .Actions
+    let inset: f32 = if custom { 11.2 } else { 35.2 }
+    ui.Insets { left: inset, right: inset, top: if custom { 8.0 } else { 24.0 }, bottom: 40.0 }
+}
+
 fn project_section_width(s:Model,viewport:f32) -> f32 {
     let full=project_full_column(s.project_options.section)
     if compact(s.surface,viewport) {
-        return std.f32.max(1.0,viewport-(if full {70.4} else {22.4}))
+        let pad=project_compact_scroll_padding(s.project_options.section)
+        return std.f32.max(1.0,viewport-pad.left-pad.right)
     }
     let narrow=!s.project_options.sidebar || (s.surface==.Desktop && viewport<890.0)
     let available=std.f32.max(1.0,viewport-(if narrow {48.0} else {350.0})-48.0)
@@ -260,9 +265,7 @@ priv fn po_compact_section(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let title = project_options_section_label(s, section)
     v.col("compact", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_compact_bg(t))) }) }) { mut v =>
         po_compact_header(s, mut v, t, title, s.catalog.text("Back"), .ProjectOptions(.Back))
-        let full=project_full_column(section)
-        let side:f32=if full {35.2} else {11.2}
-        v.scroll("body", ui.Box { h: .Fill, pad: ui.Insets { left:side,right:side,top:if full {24.0} else {8.0},bottom:40.0 } }) { mut v =>
+        v.scroll("body", ui.Box { h: .Fill, pad: project_compact_scroll_padding(section) }) { mut v =>
             project_options_sections(s, mut v, t, true)
         }
     }
@@ -293,7 +296,7 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
     let sidebar_w: f32 = if collapsed { 48.0 } else { 350.0 }
     v.col("project-options", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_page_bg(t))) }) }) { mut v =>
         v.row("shell", ui.Box { h: .Fill }) { mut v =>
-            v.col("sidebar", ui.Box { w: .Fixed(sidebar_w), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_sidebar_surface(t))) }) }) { mut v =>
+            v.col("sidebar", ui.Box { w: .Fixed(sidebar_w), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(sidebar_color(s))) }) }) { mut v =>
                 po_sidebar(s, mut v, t, collapsed)
             }
             v.col("content", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(po_page_bg(t))) }) }) { mut v =>
@@ -301,7 +304,7 @@ pub fn project_options_view(s: Model, mut v: ui.View<Msg>) {
                     let inner=project_section_width(s,v.width())
                     v.row("center", ui.Box { h: .Hug, justify: .Center }) { mut v =>
                         v.col("inner", ui.Box { w: .Fixed(inner), h: .Hug }) { mut v =>
-                            project_options_sections(s, mut v, t, false)
+                            project_options_sections(s, mut v, settings_controls(s), false)
                         }
                     }
                 }

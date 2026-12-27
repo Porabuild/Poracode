@@ -505,3 +505,25 @@ test "project options cannot submit to a different owner before reconciliation" 
     p.open_section(mut c,.Mcp)
     assert c.take().is_none() && c.jobs.is_empty()
 }
+
+test "project overrides respect host false entries, locked rows and pending project patches" {
+    let c = provide { std.sys.Host } { po_connection()? }
+    c.workspace.projects[0].raw = po_project_raw("Fixture Project")
+    c.settings = "{\"searchUseIgnoreFiles\":true,\"searchExclude\":{\"**/node_modules\":false,\"**/generated\":true}}"
+    let p = ProjectOptions {}
+    p.open(mut c, "project-fixture-001")
+    po_dismiss_list(mut c, mut p, po_repos_single())
+    assert !p.remove_search_pattern(mut c, "**/.git")
+    assert !p.remove_search_pattern(mut c, "**/node_modules")
+    assert c.take().is_none()
+    assert p.remove_search_pattern(mut c, "**/generated")
+    assert p.search_pending()
+    assert !p.set_use_ignore(mut c, false)
+    let .Some(edit) = c.take() else { assert false; return }
+    assert edit.operation == "project-command"
+    let exclude = std.json.Cursor.new(edit.body).field("patch")?.field("searchSettings")?.field("exclude")?
+    assert !exclude.field("**/generated")?.as_bool()?
+    assert !exclude.field("**/dist")?.as_bool()?
+    assert exclude.get_field("**/node_modules")?.is_none()
+    assert c.take().is_none()
+}

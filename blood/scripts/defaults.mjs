@@ -76,6 +76,30 @@ const MESSAGE_TIMES = Object.fromEntries(
   [...locales, "en-GB"].map((locale) => [locale, patterns(locale)]),
 );
 
+// Month names depend on their grammatical context. Extract them from
+// the full localized date, including its locale-specific day and year.
+function longCalendarDate(locale) {
+  const format = new Intl.DateTimeFormat(locale, {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  const parts = (month, day) => format.formatToParts(new Date(Date.UTC(2024, month, day)));
+  const part = (type, month, day) => parts(month, day).find((p) => p.type === type).value;
+  return {
+    pattern: parts(0, 1)
+      .map(({ type, value }) => (type === "literal" ? value : "{" + type + "}"))
+      .join(""),
+    weekdays: Array.from({ length: 7 }, (_, i) => part("weekday", 0, i + 1)),
+    months: Array.from({ length: 12 }, (_, i) => part("month", i, 1)),
+  };
+}
+const CALENDAR_DATES = Object.fromEntries(
+  [...locales, "en-GB"].map((locale) => [locale, longCalendarDate(locale)]),
+);
+
 // Bundle only pure renderer/shared data in memory. Keep the entrypoints
 // separate from any renderer startup, browser storage or desktop bridge.
 async function dataModule(path) {
@@ -119,6 +143,7 @@ const declarations = {
   LOCALE_ENGLISH_NAMES,
   LOCALE_SETTING_VALUES,
   MESSAGE_TIMES,
+  CALENDAR_DATES,
   DEFAULT_KEYBINDINGS,
   BACKFILL_COMMAND_IDS,
   TOGGLE_FAST_DEFAULT,

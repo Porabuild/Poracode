@@ -2,12 +2,8 @@ import { strict as assert } from "node:assert";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { session } from "./settings-session.mjs";
+import { session, settings, freshSettings, visit, checked } from "./settings-session.mjs";
 
-const settings = (page, method) =>
-  page.waitForResponse(
-    (r) => new URL(r.url()).pathname === "/api/settings" && r.request().method() === method,
-  );
 const browse = (page) =>
   page.waitForResponse(
     (r) =>
@@ -15,35 +11,6 @@ const browse = (page) =>
       r.request().postDataJSON().procedure === "browseHostDirectory",
   );
 
-// A pairing URL differs by fragment only. Navigating the active page
-// would never create the fresh client whose persisted settings we assert.
-async function freshSettings(page, pair) {
-  const other = await page.context().newPage();
-  try {
-    other.setDefaultTimeout(7500);
-    const [read] = await Promise.all([settings(other, "GET"), other.goto(pair())]);
-    assert.equal(read.status(), 200);
-    return (await read.json()).settings;
-  } finally {
-    await other.close();
-  }
-}
-async function visit(client, width, section, hint) {
-  const { page, link, press, target } = client;
-  await page.setViewportSize({ width, height: 844 });
-  const [bootstrap] = await Promise.all([settings(page, "GET"), page.goto(link)]);
-  assert.equal(bootstrap.status(), 200);
-  if (width < 768) await press("More");
-  await press("Settings");
-  if (width < 768) await press("Desktop Settings Agents, skills, MCP, plugins, usage, and more");
-  const name = width < 768 ? section + " " + hint : section;
-  if (!(await target(name).isVisible())) {
-    await page.mouse.move(width / 2, 640);
-    await page.mouse.wheel(0, 1000);
-  }
-  await press(name);
-  return (await bootstrap.json()).settings;
-}
 async function set(client, action, key, value) {
   const [response] = await Promise.all([settings(client.page, "POST"), action()]);
   assert.equal(response.status(), 200);
@@ -52,15 +19,6 @@ async function set(client, action, key, value) {
   assert.equal((await response.json()).settings[key], value);
   return fields;
 }
-async function checked(control, active) {
-  await control
-    .page()
-    .waitForFunction(
-      ({ id, expected }) => document.getElementById(id)?.getAttribute("aria-checked") === expected,
-      { id: await control.getAttribute("id"), expected: String(active) },
-    );
-}
-
 for (const width of [1280, 390]) {
   await test(
     "AI Helpers at " + width + " handles delayed saves, keyboard selection and a fresh pairing",

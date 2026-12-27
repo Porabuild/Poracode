@@ -236,6 +236,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.close_profile()
         s.terminal_prefs_leave()
         s.tree_prefs_leave()
+        s.archive_prefs_leave()
         s.directory=state.Directory {}
         s.pin_selector.open=false
         s.workflow = state.Workflow.new()
@@ -275,8 +276,10 @@ pub fn Model.reconcile(mut s: Model) {
     s.update_skill_page()
     if s.composer.menu==.Project {s.composer.projects.refresh(s.connection)}
     s.update_thread_prefs()
+    s.update_exclude_prefs()
     s.update_tree_prefs()
     s.update_helper_models()
+    s.update_archive_prefs()
     if s.profile.open && (s.page!=.Settings || s.directory.active!="profile") {s.close_profile()}
     if s.profile.open || s.profile.data.saving || s.profile.data.host!=s.connection.host_id {s.update_profile()}
     if s.connection.phase != .Live {

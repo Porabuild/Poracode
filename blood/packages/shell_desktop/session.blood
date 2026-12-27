@@ -25,7 +25,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
             let open_pullreq=panel=="pull-requests" || review
             let open_automations=panel=="automations"
             let open_actions = panel == "gh-actions"
-            let open_project_options=panel=="project-settings" || panel=="project-mcp" || panel=="project-memory" || panel=="project-skills"
+            let open_project_options=panel=="project-settings" || panel=="project-search" || panel=="project-mcp" || panel=="project-memory" || panel=="project-skills"
             let open_discovery=panel=="settings-mcp-import"
             let section=capture_settings_section(panel)
             let open_settings=!section.is_empty()
@@ -59,6 +59,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         open_project_options=false
                         model.open_project_options()
                         if !model.project_options.open {fail .Bootstrap}
+                        if panel=="project-search" {model.update_project_options(.Section(.Search))}
                         if panel=="project-skills" {model.update_project_options(.Section(.Skills))}
                         if panel=="project-memory" {model.update_project_options(.Section(.Memory))}
                         if panel=="project-mcp" {

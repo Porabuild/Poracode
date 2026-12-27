@@ -27,17 +27,17 @@ priv fn po_general(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compact_
     po_heading(s, mut v, t, "General", 24.0)
     v.col("rows", ui.Box { gap: 16.0 }) { mut v =>
         po_scope_heading(s, mut v, t, "shared")
-        po_field(mut v, "name", s.catalog.text("Project name"), s.catalog.text("Display name in the sidebar."), t) { mut v =>
-            v.col("field", ui.Box { w: .Fixed(240.0) }) { mut v =>
+        po_field(s, mut v, "name", s.catalog.text("Project name"), s.catalog.text("Display name in the sidebar."), 240.0) { mut v,field_width =>
+            v.col("field", ui.Box { w: .Fixed(field_width) }) { mut v =>
                 let label = s.catalog.text("Project name")
                 project_text(mut v, "name", label, p.name_draft, t, hero.Input { width: .Fill },Msg.ProjectOptions(.CommitName)) { move value =>
                     .ProjectOptions(.EditName { value })
                 }
             }
         }
-        po_field(mut v, "icon", s.catalog.text("Project icon"), s.catalog.text("Shown next to the project name."), t) { mut v =>
+        po_field(s, mut v, "icon", s.catalog.text("Project icon"), s.catalog.text("Shown next to the project name."), 240.0) { mut v,field_width =>
             let label = s.catalog.text("Change project icon")
-            po_pill_button(mut v, "icon", label, t, 240.0, 36.0, .ProjectOptions(.ToggleIcon)) { mut v =>
+            po_pill_button(mut v, "icon", label, t, field_width, 36.0, .ProjectOptions(.ToggleIcon)) { mut v =>
                 let initial = state.monogram(data.name)
                 let badge=badge_style(p.project_id,t,16.0,s.appearance.colorful_badges)
                 v.col("avatar", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: v.style(badge) }) { mut v =>
@@ -53,8 +53,8 @@ priv fn po_general(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compact_
         }
         po_scope_heading(s, mut v, t, "environment")
         let folder_label = s.catalog.text("Change project folder")
-        po_field(mut v, "folder", s.catalog.text("Project folder"), s.catalog.text("The repository location on disk. Update it if you moved the folder."), t) { mut v =>
-            po_pill_button(mut v, "folder", folder_label, t, 240.0, 36.0, .ProjectOptions(.OpenRelocate)) { mut v =>
+        po_field(s, mut v, "folder", s.catalog.text("Project folder"), s.catalog.text("The repository location on disk. Update it if you moved the folder."), 240.0) { mut v,field_width =>
+            po_pill_button(mut v, "folder", folder_label, t, field_width, 36.0, .ProjectOptions(.OpenRelocate)) { mut v =>
                 hero.hero_icon(mut v, "icon", .FolderOpen, 16.0, t.muted, "")
                 let path = data.location.display()
                 let pos = path.rfind("/") ?? path.rfind("\\") ?? 0u64

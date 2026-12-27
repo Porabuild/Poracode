@@ -30568,9 +30568,11 @@
         "shows hostLabel on desktop mixed pages only when paired hosts exist",
         "supports Worktrees in compact Desktop Settings, tracks Connections -> Desktop -> detail depth, and hides duplicate picker on Memory"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "18": ["archive-machine-scope"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/AISettings.oneShotPresentation.test.tsx",
@@ -30860,9 +30862,20 @@
         "keeps the paired archive read-only with a read grant",
         "drops a paired archive confirmation when the owner pairing is replaced"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["archive-actions"],
+        "2": ["archive-actions"],
+        "3": ["archive-actions"],
+        "4": ["archive-actions"],
+        "5": ["archive-actions"],
+        "6": ["archive-actions"],
+        "7": ["archive-actions"],
+        "8": ["archive-actions"],
+        "9": ["archive-actions"],
+        "10": ["archive-actions"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/parts/CrewsSettings.remote.test.tsx",

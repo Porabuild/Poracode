@@ -75,7 +75,9 @@ pub enum Msg {
     Settings
     Appearance {action:AppearanceAction}
     ThreadPrefs { action:ThreadPrefsAction }
+    ExcludePrefs {action:ExcludePrefsAction}
     TreePrefs { action:TreePrefsAction }
+    ArchivePrefs { action:ArchivePrefsAction }
     TerminalPrefs {action:TerminalPrefsAction}
     Profile { event:ProfileAction }
     SkillPage {event:SkillPageAction}
@@ -111,8 +113,12 @@ pub struct Model {
     pub prefs:state.Preferences = state.Preferences {}
     pub appearance:state.Appearance=state.Appearance {}
     pub thread_prefs:state.ThreadPrefs=state.ThreadPrefs {}
+    pub exclude_prefs:state.ExcludePrefs=state.ExcludePrefs {}
     pub tree_prefs:state.TreePrefs=state.TreePrefs.new()
     pub tree_ui:TreeUi=TreeUi.new()
+    pub archive_machines:Vec<state.ArchiveMachine> = []
+    pub archive_ui:ArchiveUi = ArchiveUi {}
+    pub archive_actions:state.ArchiveActions = state.ArchiveActions {}
     pub appearance_ui:AppearanceUi
     pub terminal_prefs:state.TerminalPrefs=state.TerminalPrefs {}
     pub terminal_ui:TerminalUi=TerminalUi.new()
@@ -324,7 +330,9 @@ impl ui.App<Msg> for Model {
             .Options(action) => s.options_action(action)
             .Appearance(action)=>s.appearance_action(action,mut cmds)
             .ThreadPrefs(action)=>s.thread_prefs_action(action)
+            .ExcludePrefs(action)=>s.exclude_prefs_action(action)
             .TreePrefs(action)=>s.tree_prefs_action(action,mut cmds)
+            .ArchivePrefs(action)=>s.archive_prefs_action(action)
             .TerminalPrefs(action)=>s.terminal_prefs_action(action,mut cmds)
             .ProfileBreakdown(event)=>if s.profile.open && s.profile.tab==1 {
                 if picker_key(mut s.profile.dimension,event,mut cmds) is .Some(key) {

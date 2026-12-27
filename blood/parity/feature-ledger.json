@@ -55,7 +55,7 @@
     {
       "id": "catalog:settings:archived",
       "status": "partial",
-      "proofs": ["preference-pages"]
+      "proofs": ["archive-manage", "preference-pages"]
     },
     {
       "id": "catalog:settings:changelog",
@@ -94,8 +94,8 @@
     },
     {
       "id": "catalog:settings:search",
-      "status": "partial",
-      "proofs": ["preference-pages"]
+      "status": "verified",
+      "proofs": ["host-search-preferences", "preference-pages"]
     },
     {
       "id": "catalog:settings:shortcuts",
@@ -1591,7 +1591,7 @@
       "method": "POST",
       "path": "/api/projects/command",
       "status": "partial",
-      "proofs": ["concurrent-projects", "project-options"]
+      "proofs": ["concurrent-projects", "project-options", "project-search-overrides"]
     },
     {
       "id": "http:project-list",
@@ -1703,14 +1703,24 @@
       "method": "GET",
       "path": "/api/settings",
       "status": "partial",
-      "proofs": ["helper-settings", "preference-transport", "worktree-folders"]
+      "proofs": [
+        "helper-settings",
+        "preference-transport",
+        "project-search-overrides",
+        "worktree-folders"
+      ]
     },
     {
       "id": "http:settings-write",
       "method": "POST",
       "path": "/api/settings",
       "status": "partial",
-      "proofs": ["helper-settings", "preference-transport", "worktree-folders"]
+      "proofs": [
+        "helper-settings",
+        "preference-transport",
+        "project-search-overrides",
+        "worktree-folders"
+      ]
     },
     {
       "id": "http:shell-snapshot",
@@ -1773,7 +1783,13 @@
       "method": "POST",
       "path": "/api/threads/{threadId}/command",
       "status": "partial",
-      "proofs": ["chat", "fork-conversation", "review-annotation-surface", "runtime-choice"]
+      "proofs": [
+        "archive-manage",
+        "chat",
+        "fork-conversation",
+        "review-annotation-surface",
+        "runtime-choice"
+      ]
     },
     {
       "id": "http:thread-goal",
@@ -5461,7 +5477,7 @@
       "id": "view:ProjectSettingsOverlay",
       "source": "src/renderer/views/ProjectSettingsOverlay",
       "status": "partial",
-      "proofs": ["project-options"]
+      "proofs": ["project-options", "project-search-overrides"]
     },
     {
       "id": "view:PullRequestsOverlay",
@@ -5486,9 +5502,11 @@
       "source": "src/renderer/views/SettingsOverlay",
       "status": "partial",
       "proofs": [
+        "archive-manage",
         "device-themes",
         "helper-settings",
         "preference-pages",
+        "project-search-overrides",
         "scoped-settings",
         "terminal-window-effects",
         "worktree-folders"

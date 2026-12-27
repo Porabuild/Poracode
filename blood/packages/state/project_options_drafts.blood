@@ -32,7 +32,7 @@ priv fn po_owns(s:ProjectOptions,c:Connection) -> bool {
 
 priv fn po_edit_revision(s:ProjectOptions,field:ProjectField) -> u64 {
     match field {
-        .Other=>0
+        .Other | .Search=>0
         .Name=>s.name_edit
         .Setup=>s.setup_edit
         .Cleanup=>s.cleanup_edit
@@ -48,7 +48,7 @@ priv fn po_finish_edit(mut s:ProjectOptions,c:Connection,op:ProjectOptionsPendin
     if op.creating {s.pending_add_action=false}
     if po_edit_revision(s, op.field)==op.edit {
         match op.field {
-            .Other=>()
+            .Other | .Search=>()
             .Name=>s.name_dirty=false
             .Setup=>s.setup_dirty=false
             .Cleanup=>s.cleanup_dirty=false

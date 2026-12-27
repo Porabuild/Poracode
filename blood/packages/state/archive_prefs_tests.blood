@@ -1,0 +1,419 @@
+namespace state
+
+priv fn apt_fixture(name: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn apt_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = Connection.new()
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = c.take() else { fail .Invalid }
+        c.answer(req.epoch, req.serial, 200, apt_fixture(name)?, "")?
+    }
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.nonce = "archive-test"
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token-a"
+    c.wall_ms = 2000000000000i64
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    move c
+}
+
+priv fn apt_project(id: str, name: str, remote: str, kind: str) -> Project {
+    let location = if remote.is_empty() {
+        "{\"kind\":${std.json.encode(kind)},\"path\":\"C:\\\\work\\\\local\"}"
+    } else {
+        "{\"kind\":${std.json.encode(kind)},\"path\":\"/work/remote\",\"remoteServerId\":${std.json.encode(remote)}}"
+    }
+    let remote_field = if remote.is_empty() { "" } else {
+        ",\"remoteServerId\":${std.json.encode(remote)},\"remoteId\":\"remote-project\""
+    }
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location$remote_field,\"createdAt\":\"2026-08-01T00:00:00.000Z\"}"
+    Project {
+        id: id.clone(), name: name.clone(), initial: "L", path: "", location, raw
+    }
+}
+
+priv fn apt_raw_thread(id: str, project: str, title: str, updated_at: str,
+    archived_at: Option<str>, remote: str, worktree: str, branch: Option<str>,
+    archived: bool) -> str {
+    let worktree_field = if worktree.is_empty() { "" } else { ",\"worktreePath\":${std.json.encode(worktree)}" }
+    let branch_field = match branch {
+        .Some(value) => ",\"worktreeBranch\":${std.json.encode(value)}"
+        .None => ""
+    }
+    let archived_field = match archived_at {
+        .Some(value) => ",\"archivedAt\":${std.json.encode(value)}"
+        .None => ""
+    }
+    let remote_field = if remote.is_empty() { "" } else {
+        ",\"remoteServerId\":${std.json.encode(remote)},\"remoteId\":${std.json.encode("remote-$id")}"
+    }
+    "{\"id\":${std.json.encode(id)},\"projectId\":${std.json.encode(project)},\"title\":${std.json.encode(title)},\"agentKind\":\"sample\",\"config\":{\"model\":\"default\"},\"status\":\"inactive\",\"attention\":\"none\",\"archived\":$archived$archived_field,\"done\":false,\"starred\":false,\"createdAt\":\"2026-08-01T00:00:00.000Z\",\"updatedAt\":${std.json.encode(updated_at)}$worktree_field$branch_field$remote_field}"
+}
+
+priv fn apt_thread(id: str, project: str, title: str, updated_at: str,
+    archived_at: Option<str>, remote: str, worktree: str, branch: Option<str>) -> Thread
+    fails { std.json.Bad, protocol.Rejection } {
+    state.thread(std.json.Cursor.new(apt_raw_thread(id, project, title, updated_at, archived_at,
+        remote, worktree, branch, true)))?
+}
+
+priv fn apt_sample_projects() -> Vec<Project> {
+    [apt_project("local-project", "Local project", "", "windows"),
+     apt_project("remote:d1:project:remote-project", "Remote project", "d1", "posix")]
+}
+
+priv fn apt_sample_threads() -> Vec<Thread> fails { std.json.Bad, protocol.Rejection } {
+    [apt_thread("local-new", "local-project", "Local newer", "2026-01-01T00:00:00.000Z",
+        .Some("2026-08-22T18:30:00.000Z"), "", "", .None)?,
+     apt_thread("local-old", "local-project", "Local older", "2026-08-21T12:00:00.000Z",
+        .Some("2026-08-21T12:00:00.000Z"), "", "C:\\worktrees\\feature-archive",
+        .Some("feature/archive"))?,
+     apt_thread("remote-row", "remote:d1:project:remote-project", "Remote archive",
+        "2026-08-22T19:00:00.000Z", .Some("2026-08-22T19:00:00.000Z"), "d1", "", .None)?]
+}
+
+priv fn apt_machine(id: str, label: str, status: str, scopes: u64) -> ArchiveMachine {
+    ArchiveMachine {
+        id: id.clone(), label: label.clone(), remote: true, status: status.clone(), scopes,
+        host_id: "host-fixture-001", endpoint: "https://example.test", generation: 1u64
+    }
+}
+
+test "archive prefs group archived rows by day and separate machines with scope limits" {
+    let projects = apt_sample_projects()
+    let threads = apt_sample_threads()?
+    let machine = apt_machine("d1", "Poracode on Studio Mac", "online", 0u64)
+    let view = archive_prefs_view([machine.clone()], threads, projects, ArchiveContext {remote:false,selected_id:"local",zone:"UTC",locale:"en",unscoped:""})
+    assert view.options.len() == 2 && view.options[0].local && view.options[0].id == "local"
+    assert !view.options[1].local && view.options[1].label == "Studio Mac"
+    assert view.selected_id == "local" && view.selected_local && !view.selected_remote
+    assert !view.unavailable && view.can_operate && view.show_picker && view.show_bulk_actions
+    assert view.total == 2 && view.groups.len() == 2
+    assert view.groups[0].key == "2026-08-22" && view.groups[0].day_label == "Saturday, August 22, 2026"
+    assert view.groups[0].threads[0].id == "local-new"
+    assert view.groups[0].threads[0].time_label == "6:30 PM"
+    assert view.groups[0].threads[0].project_name == "Local project"
+    assert view.groups[1].key == "2026-08-21" && view.groups[1].threads[0].id == "local-old"
+    assert view.groups[1].threads[0].worktree_label == "feature/archive"
+
+    let remote = archive_prefs_view([machine.clone()], threads, projects, ArchiveContext {remote:false,selected_id:"d1",zone:"UTC",locale:"en",unscoped:""})
+    assert remote.selected_id == "d1" && remote.selected_remote && remote.selected_label == "Studio Mac"
+    assert remote.total == 1 && remote.groups[0].threads[0].id == "remote-row"
+    assert remote.groups[0].threads[0].project_name == "Remote project"
+
+    let paired = archive_prefs_view([machine.clone()], threads, projects, ArchiveContext {remote:true,selected_id:"local",zone:"UTC",locale:"en",unscoped:""})
+    assert paired.options.len() == 1 && !paired.options[0].local
+    assert paired.selected_id == "d1" && paired.total == 1 && !paired.show_bulk_actions
+    assert !paired.can_operate && !paired.show_picker
+
+    let offline = archive_prefs_view([apt_machine("d1", "Studio Mac", "offline", 2u64)],
+        threads, projects, ArchiveContext {remote:false,selected_id:"d1",zone:"UTC",locale:"en",unscoped:""})
+    assert offline.unavailable && !offline.can_operate && offline.total == 1
+    let error = archive_prefs_view([apt_machine("d1", "Studio Mac", "error", 0u64)],
+        threads, projects, ArchiveContext {remote:false,selected_id:"d1",zone:"UTC",locale:"en",unscoped:""})
+    assert !error.unavailable && error.can_operate && error.total == 1
+
+    let operate = protocol.scope_bit("session:read") | protocol.scope_bit("session:operate")
+    let writable = archive_prefs_view([apt_machine("d1", "Studio Mac", "online", operate)],
+        threads, projects, ArchiveContext {remote:true,selected_id:"d1",zone:"UTC",locale:"en",unscoped:""})
+    assert writable.can_operate && writable.total == 1 && !writable.show_picker
+
+    let empty = archive_prefs_view([], threads, projects, ArchiveContext {remote:true,selected_id:"d1",zone:"UTC",locale:"en",unscoped:""})
+    assert empty.selected_id == "" && empty.unavailable && !empty.can_operate && empty.total == 0
+
+    let unscoped = archive_prefs_view([machine], threads, projects, ArchiveContext {remote:true,selected_id:"d1",zone:"UTC",locale:"en",unscoped:"d1"})
+    assert unscoped.total == 3
+}
+
+test "archive prefs parse archive dates in the device zone and fall back to branch basename" {
+    let projects = apt_sample_projects()
+    let rows = [apt_thread("late", "local-project", "Late", "2026-08-22T23:30:00.000Z",
+        .Some("2026-08-22T23:30:00.000Z"), "", "C:\\wt\\mixed\\dir",
+        .None)?]
+    let utc = archive_prefs_view([], rows, projects, ArchiveContext {remote:false,selected_id:"local",zone:"UTC",locale:"en",unscoped:""})
+    assert utc.total == 1 && utc.groups[0].key == "2026-08-22"
+    assert utc.groups[0].threads[0].time_label == "11:30 PM"
+    assert utc.groups[0].threads[0].worktree_label == "dir"
+    let shifted = archive_prefs_view([], rows, projects, ArchiveContext {remote:false,selected_id:"local",zone:"+02:00",locale:"en",unscoped:""})
+    assert shifted.groups[0].key == "2026-08-23"
+    assert shifted.groups[0].day_label == "Sunday, August 23, 2026"
+    assert shifted.groups[0].threads[0].time_label == "1:30 AM"
+    let german = archive_prefs_view([], rows, projects, ArchiveContext {remote:false,selected_id:"local",zone:"+02:00",locale:"de",unscoped:""})
+    assert german.groups[0].threads[0].time_label == "1:30"
+    assert german.groups[0].day_label=="Sonntag, 23. August 2026" && german.groups[0].key=="2026-08-23"
+    let fallback = apt_thread("fallback", "local-project", "Fallback",
+        "2026-08-20T08:05:00.000Z", .None, "", "", .Some(""))?
+    let missing = archive_prefs_view([], [fallback], projects, ArchiveContext {remote:false,selected_id:"local",zone:"UTC",locale:"en",unscoped:""})
+    assert missing.total == 1 && missing.groups[0].key == "2026-08-20"
+    assert missing.groups[0].threads[0].time_label == "8:05 AM"
+    assert missing.groups[0].threads[0].worktree_label == ""
+
+    for offset in 0..4u64 {
+        let sample = apt_sample_threads()?
+        let v = archive_prefs_view([], sample, projects, ArchiveContext {remote:false,selected_id:"local",zone:"UTC",locale:"en",unscoped:""})
+        assert v.total == 2 && v.groups.len() == 2
+        assert v.groups[0].threads.len() + v.groups[1].threads.len() == v.total
+        assert offset < 4
+    }
+}
+
+test "archive prefs delete plan groups only fully owned worktrees and keeps exact wire bodies" {
+    let projects = apt_sample_projects()
+    let rows = apt_sample_threads()?
+    let all = archive_threads(rows, projects, "UTC", "en")
+    let targets = [all[0].clone(), all[1].clone()]
+    let plan = archive_delete_plan(targets, all, projects)
+    assert plan.len() == 2
+    assert plan[0].kind == "delete" && plan[0].path == "/api/threads/local-new/command"
+    assert plan[0].body == "{\"kind\":\"delete\"}"
+    assert plan[1].kind == "delete-worktree-group" && plan[1].path == "/api/threads/local-old/command"
+    let body = std.json.Cursor.new(plan[1].body)
+    assert body.field("kind")?.as_str()? == "delete-worktree-group"
+    assert body.field("projectId")?.as_str()? == "local-project"
+    assert body.field("worktreePath")?.as_str()? == "C:\\worktrees\\feature-archive"
+    assert body.field("threadIds")?.decode<Vec<str>>()? == ["local-old"]
+
+    let sibling = apt_thread("local-sibling", "local-project", "Sibling",
+        "2026-08-20T10:00:00.000Z", .None, "", "C:\\worktrees\\feature-archive",
+        .Some("feature/other"))?
+    let shared_rows = [rows[0].clone(), rows[1].clone(), sibling]
+    let shared_all = archive_threads(shared_rows, projects, "UTC", "en")
+    let single = archive_delete_plan([shared_all[1].clone()], shared_all, projects)
+    assert single.len() == 1 && single[0].kind == "delete"
+    assert single[0].path == "/api/threads/local-old/command"
+
+    let pair = archive_delete_plan([shared_all[0].clone(), shared_all[1].clone(), shared_all[2].clone()],
+        shared_all, projects)
+    assert pair.len() == 2 && pair[0].kind == "delete"
+    assert pair[1].kind == "delete-worktree-group"
+    let grouped = std.json.Cursor.new(pair[1].body)
+    assert grouped.field("threadIds")?.decode<Vec<str>>()? == ["local-old", "local-sibling"]
+
+    let unarchive = archive_unarchive_command("local-new") ?? ArchiveCommand {}
+    assert unarchive.kind == "unarchive" && unarchive.path == "/api/threads/local-new/command"
+    assert unarchive.body == "{\"kind\":\"unarchive\"}"
+}
+
+priv fn apt_workspace_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = apt_connection()?
+    let projects = apt_sample_projects()
+    let threads = apt_sample_threads()?
+    c.workspace.projects = projects
+    c.workspace.threads = threads
+    c.workspace.index_threads()
+    c.revision += 1
+    move c
+}
+
+test "archive commands wait for receipts, apply confirmed effects and retry failures" {
+    let c = provide { std.sys.Host } { apt_workspace_connection()? }
+    let actions = ArchiveActions {}
+    let restore = archive_unarchive_command("local-new") ?? ArchiveCommand {}
+    assert actions.start(mut c, ArchiveMachine {}, true, [restore.clone()])
+    let .Some(first) = c.take() else { assert false; return }
+    assert first.operation == "thread-command" && first.method == "POST"
+    assert first.path == "/api/threads/local-new/command" && first.body == "{\"kind\":\"unarchive\"}"
+    assert actions.pending is .Some(_)
+    assert !actions.start(mut c, ArchiveMachine {}, true, [restore.clone()])
+    assert c.accept(first, 200, "{\"ok\":true}", "")
+    actions.reconcile(mut c, [])
+    assert actions.applied == 1 && archive_actions_idle(actions) && c.receipts_idle()
+    assert !c.workspace.threads[0].archived
+    let revision = c.revision
+    assert revision > 1
+
+    let delete_one = archive_delete_command("local-old") ?? ArchiveCommand {}
+    assert actions.start(mut c, ArchiveMachine {}, true, [delete_one])
+    let .Some(del) = c.take() else { assert false; return }
+    assert del.path == "/api/threads/local-old/command" && del.body == "{\"kind\":\"delete\"}"
+    assert c.accept(del, 400, "{\"code\":\"bad_request\",\"message\":\"host rejected\"}", "")
+    actions.reconcile(mut c, [])
+    assert actions.failed && actions.retry_available && !actions.uncertain
+    assert actions.error_code == "bad_request"
+    assert c.workspace.threads.len() == 3
+    assert actions.retry(mut c, [])
+    let .Some(retried) = c.take() else { assert false; return }
+    assert retried.path == del.path && retried.body == del.body
+    assert c.accept(retried, 200, "{\"ok\":true}", "")
+    actions.reconcile(mut c, [])
+    assert !actions.failed && actions.applied == 2 && c.workspace.threads.len() == 2
+    assert c.receipts_idle()
+    let uncertain_actions = ArchiveActions {}
+    let restored = archive_delete_command("local-new") ?? ArchiveCommand {}
+    assert !uncertain_actions.start(mut c, ArchiveMachine {}, true, [restored])
+    assert c.take().is_none()
+    // Re-archive establishes a fresh valid target for the uncertain failure.
+    c.workspace.threads[0] = apt_sample_threads()?[0].clone()
+    let late = archive_delete_command("local-new") ?? ArchiveCommand {}
+    assert uncertain_actions.start(mut c, ArchiveMachine {}, true, [late])
+    let .Some(ambiguous) = c.take() else { assert false; return }
+    assert c.accept(ambiguous, 500, "{\"code\":\"host_failure\",\"message\":\"host failed\"}", "")
+    uncertain_actions.reconcile(mut c, [])
+    assert uncertain_actions.failed && uncertain_actions.uncertain && !uncertain_actions.retry_available
+    assert c.workspace.threads.len() == 2
+}
+
+test "archive commands enforce scope, phase, epoch and pairing authority and release stale receipts" {
+    let c = provide { std.sys.Host } { apt_workspace_connection()? }
+    let actions = ArchiveActions {}
+    let cmd = archive_unarchive_command("local-new") ?? ArchiveCommand {}
+    c.scopes = protocol.scope_bit("session:read")
+    assert !actions.start(mut c, ArchiveMachine {}, true, [cmd.clone()])
+    assert c.take().is_none()
+    assert actions.failed && actions.error_code == "permission-denied" && actions.retry_available
+    c.scopes = protocol.ALL_SCOPES
+    assert actions.retry(mut c, [])
+    let .Some(request) = c.take() else { assert false; return }
+    assert request.path == "/api/threads/local-new/command"
+    assert c.accept(request, 200, "{\"ok\":true}", "")
+    actions.reconcile(mut c, [])
+    assert !actions.failed && !c.workspace.threads[0].archived && c.receipts_idle()
+
+    let epoch_actions = ArchiveActions {}
+    let delete_one = archive_delete_command("local-old") ?? ArchiveCommand {}
+    assert epoch_actions.start(mut c, ArchiveMachine {}, true, [delete_one])
+    c.epoch += 1u64
+    epoch_actions.reconcile(mut c, [])
+    assert epoch_actions.failed && epoch_actions.error_code == "connection-changed" && !epoch_actions.retry_available
+    assert epoch_actions.pending is .None && c.take().is_none() && c.receipts_idle()
+    assert c.workspace.threads.len() == 3 && c.workspace.threads[1].archived
+
+    let fresh = provide { std.sys.Host } { apt_workspace_connection()? }
+    let actions2 = ArchiveActions {}
+    let machine = ArchiveMachine {
+        id: "d1", label: "Studio Mac", remote: true, status: "online",
+        scopes: protocol.scope_bit("session:read") | protocol.scope_bit("session:operate"),
+        host_id: fresh.host_id.clone(), endpoint: fresh.endpoint.clone(), generation: 1u64
+    }
+    assert actions2.start(mut fresh, machine, false, [cmd.clone()])
+    let .Some(request2) = fresh.take() else { assert false; return }
+    let replaced = ArchiveMachine {
+        id: machine.id.clone(), label: machine.label.clone(), remote: true, status: machine.status.clone(),
+        scopes: machine.scopes, host_id: machine.host_id.clone(), endpoint: machine.endpoint.clone(),
+        generation: 2u64
+    }
+    actions2.reconcile(mut fresh, [replaced])
+    assert actions2.failed && actions2.error_code == "connection-changed" && !actions2.retry_available
+    assert actions2.pending is .None
+    assert fresh.accept(request2, 200, "{\"ok\":true}", "")
+    assert fresh.receipts_idle() && fresh.workspace.threads[0].archived
+
+    let other = provide { std.sys.Host } { apt_workspace_connection()? }
+    other.host_id = "other-host"
+    other.endpoint = "https://other.example.test"
+    other.nonce = "other-client"
+    let actions3 = ArchiveActions {}
+    let machine3 = ArchiveMachine {
+        id: "d1", label: "Studio Mac", remote: true, status: "online",
+        scopes: protocol.scope_bit("session:read") | protocol.scope_bit("session:operate"),
+        host_id: fresh.host_id.clone(), endpoint: fresh.endpoint.clone(), generation: 1u64
+    }
+    assert actions3.start(mut fresh, machine3, false, [cmd.clone()])
+    let .Some(pending_req) = fresh.take() else { assert false; return }
+    actions3.reconcile(mut other, [machine3])
+    assert actions3.failed && actions3.error_code == "connection-changed"
+    assert actions3.pending is .None
+    assert fresh.accept(pending_req, 200, "{\"ok\":true}", "")
+    assert fresh.receipt(pending_req.serial) is .Some(_)
+    assert fresh.receipts_idle()
+}
+
+test "archive action disposal drops late replies without changing the workspace" {
+    let c = provide { std.sys.Host } { apt_workspace_connection()? }
+    let actions = ArchiveActions {}
+    let commands: Vec<ArchiveCommand> = [
+        archive_delete_command("local-new") ?? ArchiveCommand {},
+        archive_delete_command("local-old") ?? ArchiveCommand {}
+    ]
+    assert actions.start(mut c, ArchiveMachine {}, true, commands)
+    let .Some(req) = c.take() else { assert false; return }
+    assert actions.pending is .Some(_)
+    actions.dispose(mut c)
+    assert actions.pending is .None && archive_actions_idle(actions)
+    assert !actions.failed && actions.retry.is_empty() && !actions.retry_available
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    assert c.receipts_idle()
+    actions.reconcile(mut c, [])
+    assert c.workspace.threads.len() == 3 && c.workspace.threads[0].archived
+
+    let retry = archive_unarchive_command("local-new") ?? ArchiveCommand {}
+    assert actions.start(mut c, ArchiveMachine {}, true, [retry])
+    let .Some(req2) = c.take() else { assert false; return }
+    assert c.accept(req2, 200, "{\"ok\":true}", "")
+    actions.reconcile(mut c, [])
+    assert actions.applied == 1 && !c.workspace.threads[0].archived && c.receipts_idle()
+}
+
+test "archive confirmation guards identity, complete catalog pages and unarchive projection" {
+    let c = provide { std.sys.Host } { apt_workspace_connection()? }
+    let ids = ["local-new"]
+    let .Some(choice) = archive_targets(c, ids) else { assert false; return }
+    assert choice.current(c, ids)
+    assert archive_targets(c, ["local-new","local-new"]).is_none()
+    c.thread_pages.next = "next"
+    assert !choice.current(c, ids)
+    assert archive_targets(c, ids).is_none()
+    c.thread_pages = Pages {}
+    c.workspace.threads[0].worktree = "/new/worktree"
+    assert !choice.current(c, ids)
+    c.workspace.threads[0].worktree = ""
+    let actions = ArchiveActions {}
+    let restore = archive_unarchive_command("local-new") ?? ArchiveCommand {}
+    assert actions.start(mut c, ArchiveMachine {}, true, [restore])
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    actions.reconcile(mut c, [])
+    let row = std.json.Cursor.new(c.workspace.threads[0].raw)
+    assert !row.field("archived")?.as_bool()? && row.get_field("archivedAt")?.is_none()
+    assert row.field("config")?.field("model")?.as_str()? == "default"
+    assert !choice.current(c, ids) && c.receipts_idle()
+}
+
+test "archive responses cannot overwrite a newer re-archive or dispatch a queued deletion after restoration" {
+    let c = provide { std.sys.Host } { apt_workspace_connection()? }
+    let actions = ArchiveActions {}
+    let restore = archive_unarchive_command("local-new") ?? ArchiveCommand {}
+    let remove = archive_delete_command("local-old") ?? ArchiveCommand {}
+    assert actions.start(mut c, ArchiveMachine {}, true, [restore, remove])
+    let .Some(req) = c.take() else { assert false; return }
+    c.workspace.threads[0] = apt_thread("local-new", "local-project", "Newer archive",
+        "2026-09-22T18:30:00.000Z", .Some("2026-09-22T18:30:00.000Z"), "", "", .None)?
+    c.workspace.threads[1].archived = false
+    assert c.accept(req, 200, "{\"ok\":true}", "")
+    actions.reconcile(mut c, [])
+    assert c.workspace.threads[0].archived && c.workspace.threads[0].title == "Newer archive"
+    assert !c.workspace.threads[1].archived && c.workspace.threads.len() == 3
+    assert actions.failed && actions.error_code == "selection-changed" && !actions.retry_available
+    assert c.take().is_none() && c.receipts_idle()
+}
+
+test "archive retry cannot delete a worktree with a newly arrived live sibling or replay a discarded request" {
+    let c = provide { std.sys.Host } { apt_workspace_connection()? }
+    let actions = ArchiveActions {}
+    let remove = archive_worktree_command("local-project", "C:\\worktrees\\feature-archive", ["local-old"]) ?? ArchiveCommand {}
+    assert actions.start(mut c, ArchiveMachine {}, true, [remove])
+    let .Some(req) = c.take() else { assert false; return }
+    assert c.accept(req, 400, "{\"code\":\"bad_request\",\"message\":\"host rejected\"}", "")
+    actions.reconcile(mut c, [])
+    assert actions.retry_available
+    let sibling = apt_thread("sibling", "local-project", "New arrival", "2026-09-22T18:30:00.000Z",
+        .None, "", "c:/Worktrees/Feature-Archive", .None)?
+    sibling.archived = false
+    c.workspace.threads.push(move sibling)
+    assert !actions.retry(mut c, [])
+    assert !actions.retry_available && c.take().is_none()
+    let fresh = archive_unarchive_command("local-new") ?? ArchiveCommand {}
+    assert actions.start(mut c, ArchiveMachine {}, true, [fresh])
+    actions.dispose(mut c)
+    assert c.take().is_none() && c.receipts_idle()
+}

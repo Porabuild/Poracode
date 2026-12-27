@@ -1,0 +1,426 @@
+namespace state
+
+priv fn xp_fixture(name: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn xp_connection() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, protocol.Rejection, protocol.InvalidLink } {
+    let c = Connection.new()
+    c.start(protocol.parse_pairing("https://example.test/tunnels/a#token=one-time")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = c.take() else { fail .Invalid }
+        c.answer(req.epoch, req.serial, 200, xp_fixture(name)?, "")?
+    }
+    let .Some(ticket) = c.take() else { fail .Invalid }
+    c.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let _ = c.take()
+    c.nonce = "exclude-test"
+    c.phase = .Live
+    c.scopes = protocol.ALL_SCOPES
+    c.grant.access = "token"
+    c.wall_ms = 2000000000000i64
+    let source = std.sys.Fs.read_text("contracts/v3.schema")?
+    c.contract = .Some(protocol.Schema.load(source)?)
+    move c
+}
+
+priv fn xp_response(use_ignore: bool, exclude: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = xp_fixture("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    let flag = if use_ignore { "true" } else { "false" }
+    let first = response.replace("\"searchUseIgnoreFiles\": false", "\"searchUseIgnoreFiles\": $flag")
+    let old = "\"searchExclude\": {\n        \"**/node_modules\": true,\n        \"**/generated\": true\n      }"
+    let next = first.replace(old, "\"searchExclude\": $exclude")
+    assert next.contains("\"searchExclude\": $exclude")
+    move next
+}
+
+priv fn xp_response_without_search() -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = xp_fixture("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    let old = "\"searchUseIgnoreFiles\": false,\n      \"searchExclude\": {\n        \"**/node_modules\": true,\n        \"**/generated\": true\n      },\n      "
+    let next = response.replace(old, "")
+    assert !next.contains("searchUseIgnoreFiles") && !next.contains("searchExclude")
+    move next
+}
+
+priv fn xp_activate(mut s: ExcludePrefs, mut c: Connection, remote: bool, response: str) {
+    s.update(mut c, ExcludePageContext { remote: remote, active: true })
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "settings-read" && req.method == "GET"
+    assert c.accept(req, 200, response, "")
+    s.update(mut c, ExcludePageContext { remote: remote, active: true })
+    assert s.owns(c) && !s.read_active && !s.read_wanted && !s.read_failed
+}
+
+priv fn xp_default_map() -> str {
+    "{\"**/node_modules\":true,\"**/generated\":true}"
+}
+
+test "exclude prefs projection keeps local defaults, remote host fields and unavailable omissions separate" {
+    let response = provide { std.sys.Host } { xp_response(false, xp_default_map())? }
+    let c = provide { std.sys.Host } { xp_connection()? }
+    let s = ExcludePrefs {}
+    xp_activate(mut s, mut c, true, response)
+    let view = s.view()
+    assert view.available && view.remote && !view.use_ignore_files && view.exclude.len() == 2
+    assert view.exclude[0].pattern == "**/node_modules" && view.exclude[0].enabled
+    assert view.exclude[1].pattern == "**/generated" && view.exclude[1].enabled
+    assert !view.failed && !view.pending && !view.retry && view.draft == ""
+    let rows = s.rows()
+    assert rows.len() == 11 && rows[0].pattern == "**/.git" && rows[0].locked && rows[0].inherited
+    assert rows[1].pattern == "**/node_modules" && !rows[1].inherited && !rows[1].locked
+    assert rows[10].pattern == "**/generated" && !rows[10].inherited
+    assert !s.host_read_only(c)
+
+    // Local desktop without a delivered document still exposes defaults.
+    let empty_c = provide { std.sys.Host } { xp_connection()? }
+    let local = ExcludePrefs {}
+    local.update(mut empty_c, ExcludePageContext { remote: false, active: false })
+    let local_view = local.view()
+    assert local_view.available && !local_view.remote && local_view.use_ignore_files
+    assert local_view.exclude.is_empty() && local.rows().len() == 10
+    assert local.rows()[1].pattern == "**/node_modules" && local.rows()[1].inherited
+
+    // Remote host omitting either additive field is unavailable; local stays usable.
+    let bare = "{\"hiddenModels\":{}}"
+    empty_c.settings = bare
+    let remote = ExcludePrefs {}
+    remote.update(mut empty_c, ExcludePageContext { remote: true, active: false })
+    assert !remote.view().available && remote.host_read_only(empty_c)
+    assert remote.exclude.is_empty()
+    let local_missing = ExcludePrefs {}
+    local_missing.update(mut empty_c, ExcludePageContext { remote: false, active: false })
+    assert local_missing.view().available && local_missing.view().use_ignore_files &&
+        local_missing.rows().len() == 10
+
+    // A remote legacy document missing both fields through a completed read is unavailable.
+    let c2 = provide { std.sys.Host } { xp_connection()? }
+    let missing_response = provide { std.sys.Host } { xp_response_without_search()? }
+    let legacy = ExcludePrefs {}
+    legacy.update(mut c2, ExcludePageContext { remote: true, active: true })
+    let .Some(read) = c2.take() else { assert false; return }
+    assert c2.accept(read, 200, missing_response, "")
+    legacy.update(mut c2, ExcludePageContext { remote: true, active: true })
+    assert !legacy.view().available && !legacy.read_failed
+}
+
+test "exclude prefs writes exact search settings, confirms matching echoes and retries failures" {
+    let response = provide { std.sys.Host } { xp_response(false, xp_default_map())? }
+    let c = provide { std.sys.Host } { xp_connection()? }
+    let s = ExcludePrefs {}
+    xp_activate(mut s, mut c, true, response)
+
+    assert s.set_use_ignore_files(mut c, true)
+    assert s.write_active && s.host_read_only(c) && s.view().pending
+    assert s.write_field == "searchUseIgnoreFiles" && s.write_value == "true"
+    assert !s.set_use_ignore_files(mut c, false) && s.write_active
+    let .Some(write) = c.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.method == "POST" && write.path == "/api/settings"
+    assert write.body == "{\"searchUseIgnoreFiles\":true}"
+    let updated = provide { std.sys.Host } { xp_response(true, xp_default_map())? }
+    assert c.accept(write, 200, updated, "")
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert !s.write_active && !s.failed && !s.retry && s.confirmed_revision > 0
+    assert s.saved_field == "searchUseIgnoreFiles" && s.saved_value == "true"
+    assert s.view().use_ignore_files && !s.host_read_only(c) && c.receipts_idle()
+
+    // A host echo with the old value is not confirmation; retry reuses the exact request.
+    assert s.set_use_ignore_files(mut c, false)
+    let .Some(toggle) = c.take() else { assert false; return }
+    assert toggle.body == "{\"searchUseIgnoreFiles\":false}"
+    assert c.accept(toggle, 200, updated, "")
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert s.failed && s.error == "mismatch" && s.retry && !s.write_active
+    assert s.view().failed && s.view().retry
+    assert s.view().use_ignore_files
+    let confirmed_before = s.confirmed_revision
+    assert s.retry(mut c)
+    let .Some(retry_toggle) = c.take() else { assert false; return }
+    assert retry_toggle.body == "{\"searchUseIgnoreFiles\":false}"
+    let off = provide { std.sys.Host } { xp_response(false, xp_default_map())? }
+    assert c.accept(retry_toggle, 200, off, "")
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert !s.failed && !s.retry && !s.view().use_ignore_files && s.confirmed_revision > confirmed_before
+    assert c.receipts_idle()
+
+    // Explicit host refusal keeps previous truth and allows retry after permissions return.
+    assert s.set_use_ignore_files(mut c, true)
+    let .Some(denied) = c.take() else { assert false; return }
+    assert c.accept(denied, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Permission denied\"}}", "")
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert s.failed && s.error == "permission_denied" && s.retry && !s.write_active
+    assert !s.view().use_ignore_files
+    c.scopes = protocol.scope_bit("session:read")
+    assert s.host_read_only(c) && !s.retry(mut c) && c.take().is_none()
+    assert !s.set_use_ignore_files(mut c, false) && !s.add_pattern(mut c) && !s.remove_pattern(mut c, "**/dist")
+    assert c.take().is_none()
+    c.scopes = protocol.ALL_SCOPES
+    assert s.retry(mut c)
+    let .Some(retry_denied) = c.take() else { assert false; return }
+    assert retry_denied.body == "{\"searchUseIgnoreFiles\":true}"
+    assert c.accept(retry_denied, 200, updated, "")
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert !s.failed && s.view().use_ignore_files && c.receipts_idle()
+
+    // A request permission failure keeps the failed state retryable without enqueueing.
+    c.scopes = protocol.scope_bit("session:read")
+    let read_only = ExcludePrefs {}
+    read_only.update(mut c, ExcludePageContext { remote: true, active: true })
+    // Read request is permitted with the read scope; consume it before clearing permissions.
+    let .Some(r) = c.take() else { assert false; return }
+    assert c.accept(r, 200, updated, "")
+    read_only.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert read_only.host_read_only(c) && !read_only.set_use_ignore_files(mut c, false) && c.take().is_none()
+}
+
+test "exclude prefs add and remove trim drafts, preserve map order, confirm reordered maps and guard locked rows" {
+    let response = provide { std.sys.Host } { xp_response(false, xp_default_map())? }
+    let c = provide { std.sys.Host } { xp_connection()? }
+    let s = ExcludePrefs {}
+    xp_activate(mut s, mut c, true, response)
+
+    s.edit_draft("  **/vendor \n")
+    assert s.view().draft == "  **/vendor \n"
+    assert s.add_pattern(mut c)
+    assert s.write_active && s.view().draft == ""
+    let .Some(add_write) = c.take() else { assert false; return }
+    assert add_write.body == "{\"searchExclude\":{\"**/node_modules\":true,\"**/generated\":true,\"**/vendor\":true}}"
+    let reordered = provide { std.sys.Host } {
+        xp_response(false, "{\"**/vendor\":true,\"**/node_modules\":true,\"**/generated\":true}")?
+    }
+    assert c.accept(add_write, 200, reordered, "")
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert !s.failed && s.saved_field == "searchExclude" && s.rows().len() == 12
+    assert s.rows()[10].pattern == "**/vendor" && !s.rows()[10].inherited
+    assert s.rows()[11].pattern == "**/generated" && !s.rows()[11].inherited
+    assert c.receipts_idle()
+
+    // Whitespace-only and duplicate commits follow the renderer's draft rules.
+    s.edit_draft("   ")
+    assert !s.add_pattern(mut c) && s.view().draft == "   " && c.take().is_none()
+    s.edit_draft("**/node_modules")
+    assert s.add_pattern(mut c) && s.view().draft == "" && !s.write_active && c.take().is_none()
+
+    // Inherited default removal writes an explicit false override; re-adding restores it.
+    assert s.remove_pattern(mut c, "**/dist")
+    let .Some(remove_default) = c.take() else { assert false; return }
+    assert remove_default.body == "{\"searchExclude\":{\"**/vendor\":true,\"**/node_modules\":true,\"**/generated\":true,\"**/dist\":false}}"
+    let with_false = provide { std.sys.Host } {
+        xp_response(false, "{\"**/node_modules\":true,\"**/generated\":true,\"**/vendor\":true,\"**/dist\":false}")?
+    }
+    assert c.accept(remove_default, 200, with_false, "")
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert !s.failed && s.rows().len() == 11
+    for row in s.rows() { assert row.pattern != "**/dist" }
+    s.edit_draft("**/dist")
+    assert s.add_pattern(mut c)
+    let .Some(readd) = c.take() else { assert false; return }
+    assert readd.body == "{\"searchExclude\":{\"**/node_modules\":true,\"**/generated\":true,\"**/vendor\":true,\"**/dist\":true}}"
+    let with_true = provide { std.sys.Host } {
+        xp_response(false, "{\"**/node_modules\":true,\"**/generated\":true,\"**/vendor\":true,\"**/dist\":true}")?
+    }
+    assert c.accept(readd, 200, with_true, "")
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert !s.failed && s.rows().len() == 12
+    assert protocol.search_exclude_lookup(s.exclude.clone(), "**/dist") == .Some(true)
+
+    // Own entry removal deletes the key; locked entries never mutate or enqueue.
+    assert s.remove_pattern(mut c, "**/generated")
+    let .Some(remove_own) = c.take() else { assert false; return }
+    assert remove_own.body == "{\"searchExclude\":{\"**/node_modules\":true,\"**/vendor\":true,\"**/dist\":true}}"
+    let own_gone = provide { std.sys.Host } {
+        xp_response(false, "{\"**/node_modules\":true,\"**/vendor\":true,\"**/dist\":true}")?
+    }
+    assert c.accept(remove_own, 200, own_gone, "")
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert !s.failed && protocol.search_exclude_lookup(s.exclude.clone(), "**/generated") is .None
+    assert !s.remove_pattern(mut c, "**/.git") && c.take().is_none()
+    assert !s.remove_pattern(mut c, "") && c.take().is_none()
+    assert c.receipts_idle()
+}
+
+test "exclude prefs keep reads, epoch changes, rebinds and late replies scoped" {
+    // Read failure surfaces unavailable; leaving retracts a queued read and re-entry refreshes.
+    let response = provide { std.sys.Host } { xp_response(false, xp_default_map())? }
+    let c = provide { std.sys.Host } { xp_connection()? }
+    let s = ExcludePrefs {}
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    let .Some(failed_read) = c.take() else { assert false; return }
+    assert failed_read.operation == "settings-read"
+    assert c.accept(failed_read, 500, "{\"error\":{\"code\":\"host_failure\",\"message\":\"Host failed\"}}", "")
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert s.read_failed && !s.view().available && s.host_read_only(c)
+    assert !s.set_use_ignore_files(mut c, true) && c.take().is_none()
+    s.leave(mut c)
+    assert !s.active && !s.read_failed && s.draft == ""
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    let .Some(retry_read) = c.take() else { assert false; return }
+    assert c.accept(retry_read, 200, response, "")
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    assert !s.read_failed && s.view().available && c.receipts_idle()
+
+    // A queued read is retracted on leave; an in-flight read's late reply is discarded.
+    s.leave(mut c)
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    s.leave(mut c)
+    assert c.take().is_none() && c.receipts_idle()
+    s.update(mut c, ExcludePageContext { remote: true, active: true })
+    let .Some(dispatched) = c.take() else { assert false; return }
+    s.leave(mut c)
+    assert !s.read_active && s.read_token == 0
+    assert c.accept(dispatched, 200, response, "")
+    s.update(mut c, ExcludePageContext { remote: true, active: false })
+    assert !s.active && c.receipts_idle() && s.settings_raw == c.settings
+
+    // Epoch changes retire old tokens, surface a retryable connection change and refresh.
+    let epoch_c = provide { std.sys.Host } { xp_connection()? }
+    let epoch_state = ExcludePrefs {}
+    epoch_state.update(mut epoch_c, ExcludePageContext { remote: true, active: true })
+    let .Some(initial_read) = epoch_c.take() else { assert false; return }
+    assert epoch_c.accept(initial_read, 200, response, "")
+    epoch_state.update(mut epoch_c, ExcludePageContext { remote: true, active: true })
+    assert epoch_state.set_use_ignore_files(mut epoch_c, true)
+    let old_write_token = epoch_state.write_token
+    let old_epoch = epoch_c.epoch
+    epoch_c.epoch += 1
+    epoch_state.update(mut epoch_c, ExcludePageContext { remote: true, active: true })
+    assert !epoch_state.write_active && epoch_state.failed && epoch_state.error == "connection-changed"
+    assert epoch_state.retry && epoch_state.view().retry && epoch_state.generation > 1
+    assert epoch_c.receipt(old_write_token) is .None
+    assert old_epoch < epoch_c.epoch
+    let .Some(epoch_read) = epoch_c.take() else { assert false; return }
+    assert epoch_read.operation == "settings-read" && epoch_read.epoch == epoch_c.epoch
+    assert epoch_c.accept(epoch_read, 200, response, "")
+    epoch_state.update(mut epoch_c, ExcludePageContext { remote: true, active: true })
+    assert epoch_state.retry(mut epoch_c)
+    let .Some(epoch_write) = epoch_c.take() else { assert false; return }
+    assert epoch_write.operation == "settings-write" && epoch_write.epoch == epoch_c.epoch
+    let updated = provide { std.sys.Host } { xp_response(true, xp_default_map())? }
+    assert epoch_c.accept(epoch_write, 200, updated, "")
+    epoch_state.update(mut epoch_c, ExcludePageContext { remote: true, active: true })
+    assert !epoch_state.failed && epoch_state.view().use_ignore_files && epoch_c.receipts_idle()
+
+    // Host rebind drops the prior host's cached document and draft until the new read lands.
+    epoch_state.edit_draft("**/draft")
+    epoch_c.host_id = "other-host"
+    epoch_c.nonce = "other-client"
+    epoch_c.epoch += 1
+    let generation = epoch_state.generation
+    epoch_state.update(mut epoch_c, ExcludePageContext { remote: true, active: true })
+    assert epoch_state.generation > generation && epoch_state.host == "other-host"
+    assert epoch_state.exclude.is_empty() && epoch_state.draft == "" && !epoch_state.view().available
+    epoch_state.update(mut epoch_c, ExcludePageContext { remote: false, active: true })
+    assert epoch_state.view().available && epoch_state.view().use_ignore_files
+    let .Some(other_read) = epoch_c.take() else { assert false; return }
+    assert other_read.operation == "settings-read"
+    let fresh = provide { std.sys.Host } { xp_response(true, "{\"**/fresh\":true}")? }
+    assert epoch_c.accept(other_read, 200, fresh, "")
+    epoch_state.update(mut epoch_c, ExcludePageContext { remote: false, active: true })
+    assert epoch_state.view().exclude.len() == 1 && epoch_state.rows().len() == 11
+    assert epoch_state.rows()[10].pattern == "**/fresh"
+    assert epoch_c.receipts_idle()
+}
+
+test "exclude prefs never retract a new owner's coincident ticket on owner or endpoint change" {
+    for different in ["epoch", "endpoint", "client"] {
+        let c = provide { std.sys.Host } { xp_connection()? }
+        let replacement = provide { std.sys.Host } { xp_connection()? }
+        if different == "epoch" { replacement.epoch += 1 }
+        if different == "endpoint" { replacement.endpoint = "https://another.example.test" }
+        if different == "client" { replacement.nonce = "new-reader" }
+        let previous = ExcludePrefs {}
+        let current = ExcludePrefs {}
+        previous.update(mut c, ExcludePageContext { remote: true, active: true })
+        current.update(mut replacement, ExcludePageContext { remote: true, active: true })
+        assert current.read_active && previous.read_token == current.read_token
+        previous.update(mut replacement, ExcludePageContext { remote: true, active: false })
+        let .Some(read) = replacement.take() else { assert false; return }
+        let data = provide { std.sys.Host } { xp_response(true, "{\"**/fresh\":true}")? }
+        assert replacement.accept(read, 200, data, "")
+        current.update(mut replacement, ExcludePageContext { remote: true, active: true })
+        assert !current.read_active && current.view().use_ignore_files
+        assert current.view().exclude.len() == 1 && current.view().exclude[0].pattern == "**/fresh"
+        assert replacement.receipts_idle()
+    }
+}
+
+test "exclude prefs deterministic document projection keeps exact boolean maps and row invariants" {
+    let seed = 9876u64
+    for _i in 0..48u64 {
+        seed = (seed * 1103515245u64 + 12345u64) & 0x7fffffffu64
+        let value: Vec<protocol.ExcludeEntry> = []
+        let map = "{"
+        let first = true
+        for pattern in ["**/node_modules", "**/dist", "**/generated"] {
+            let choice = seed % 3u64
+            seed = seed / 3u64 + 17u64
+            if choice == 0 { continue }
+            if !first { map.push(",") }
+            first = false
+            let enabled = choice == 1
+            map.push(std.json.encode(pattern.clone()))
+            map.push(if enabled { ":true" } else { ":false" })
+            value.push(protocol.ExcludeEntry { pattern: pattern.clone(), enabled: enabled })
+        }
+        map.push("}")
+        let use_ignore = (seed & 1u64) == 0
+        let response = provide { std.sys.Host } { xp_response(use_ignore, map)? }
+        let c = provide { std.sys.Host } { xp_connection()? }
+        let s = ExcludePrefs {}
+        xp_activate(mut s, mut c, true, response)
+        assert s.view().use_ignore_files == use_ignore
+        assert protocol.search_exclude_equal(s.exclude.clone(), value)
+        let rows = s.rows()
+        assert rows[0].pattern == "**/.git" && rows[0].locked
+        let seen = Set.new<str>()
+        for row in rows {
+            assert seen.insert(row.pattern.clone())
+            if !row.locked && row.pattern != "**/.git" {
+                let own = protocol.search_exclude_lookup(value, row.pattern)
+                assert own != .Some(false)
+                assert row.inherited == (own is .None)
+            }
+        }
+        assert c.receipts_idle()
+    }
+}
+
+test "search retry rereads the owner, retains a peer's exclusions and never replays over a changed row" {
+    for changed in [false,true] {
+        let c = provide {std.sys.Host} {xp_connection()?}
+        let prefs = ExcludePrefs {}
+        let initial = provide {std.sys.Host} {xp_response(false, xp_default_map())?}
+        xp_activate(mut prefs, mut c, true, initial)
+        let active = ExcludePageContext {remote:true,active:true}
+        prefs.edit_draft("**/vendor")
+        assert prefs.add_pattern(mut c)
+        let .Some(first) = c.take() else {assert false;return}
+        assert c.accept(first, 403, "{\"code\":\"permission_denied\"}", "")
+        prefs.update(mut c, active)
+        assert prefs.retry(mut c)
+        assert prefs.view().pending && !prefs.retry(mut c)
+        let .Some(read) = c.take() else {assert false;return}
+        assert read.operation == "settings-read"
+        let peer = if changed {"{\"**/peer\":true,\"**/vendor\":false}"} else {"{\"**/peer\":true}"}
+        let fresh = provide {std.sys.Host} {xp_response(true, peer)?}
+        assert c.accept(read, 200, fresh, "")
+        prefs.update(mut c,active)
+        if changed {
+            assert prefs.failed && !prefs.retry && prefs.error == "selection-changed"
+        } else {
+            let .Some(write)=c.take() else {assert false;return}
+            assert write.operation=="settings-write"
+            assert write.body == "{\"searchExclude\":{\"**/peer\":true,\"**/vendor\":true}}"
+            let merged=provide {std.sys.Host} {xp_response(true, "{\"**/peer\":true,\"**/vendor\":true}")?}
+            assert c.accept(write,200,merged,"")
+            prefs.update(mut c,active)
+            assert prefs.exclude.len()==2 && !prefs.failed && !prefs.retry && prefs.use_ignore_files
+        }
+        assert c.receipts_idle() && c.take().is_none()
+    }
+}

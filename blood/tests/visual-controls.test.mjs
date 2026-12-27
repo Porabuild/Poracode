@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright";
-import { captureControls, settingsDestination } from "./visual-controls.mjs";
+import { captureControls, settingsDestination, settleReference } from "./visual-controls.mjs";
 
 await test("the control tree follows the browser's real fixed, transformed and scrolling clips", async (t) => {
   const root = new URL("../../tmp/blood/", import.meta.url);
@@ -151,4 +151,21 @@ await test("reference settings navigation ignores identically named controls in 
   } finally {
     await browser.close();
   }
+});
+
+await test("reference capture waits for reconnect and development toasts without masking unrelated errors or controls", async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(
+    '<button>Connected</button><div class="lc-toast"><p>Disconnected</p></div><div class="lc-toast"><p>Connected</p></div><div class="lc-toast"><p>Update error: Update checks are not available in development mode.</p></div>',
+  );
+  await page.evaluate(() => {
+    const [, connection, updater] = document.querySelectorAll(".lc-toast");
+    requestAnimationFrame(() => connection.remove());
+    setTimeout(() => updater.remove(), 180);
+  });
+  await settleReference(page);
+  assert.deepEqual(await page.locator(".lc-toast").allTextContents(), ["Disconnected"]);
+  assert.ok(await page.getByRole("button", { name: "Connected", exact: true }).isVisible());
 });

@@ -1,0 +1,94 @@
+namespace state
+
+pub fn archive_unarchive_command(thread_id: str) -> Option<ArchiveCommand> {
+    if thread_id.is_empty() { return .None }
+    let path = protocol.archive_thread_command_path(thread_id) catch { protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => return .None }
+    .Some(ArchiveCommand {
+        kind: "unarchive", thread_id: thread_id.clone(), path,
+        body: protocol.archive_unarchive_body(), affected: [thread_id.clone()]
+    })
+}
+
+pub fn archive_delete_command(thread_id: str) -> Option<ArchiveCommand> {
+    if thread_id.is_empty() { return .None }
+    let path = protocol.archive_thread_command_path(thread_id) catch { protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => return .None }
+    .Some(ArchiveCommand {
+        kind: "delete", thread_id: thread_id.clone(), path,
+        body: protocol.archive_delete_body(), affected: [thread_id.clone()]
+    })
+}
+
+pub fn archive_worktree_command(project_id: str, worktree_path: str, thread_ids: Vec<str>) -> Option<ArchiveCommand> {
+    if thread_ids.is_empty() { return .None }
+    let target = thread_ids[0].clone()
+    let path = protocol.archive_thread_command_path(target) catch { protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => return .None }
+    let body = protocol.archive_worktree_delete_body(project_id, worktree_path, thread_ids) catch { protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => return .None }
+    .Some(ArchiveCommand { kind: "delete-worktree-group", thread_id: target, path, body, affected: thread_ids.clone() })
+}
+
+priv struct ArchiveWorktreeGroup {
+    key: str
+    project_id: str
+    worktree_path: str
+    thread_ids: Vec<str> = []
+}
+
+/// Delete plan for the selected archived rows. Rows sharing one worktree and
+/// project are deleted together as an owned group only when every sibling
+/// using that worktree is part of the target set; otherwise each row is
+/// deleted by itself and the shared directory stays on disk.
+pub fn archive_delete_plan(targets: [ArchiveThread], all: [ArchiveThread], projects: [Project]) -> Vec<ArchiveCommand> {
+    let groups: Vec<ArchiveWorktreeGroup> = []
+    for row in all {
+        if row.worktree_path.is_empty() { continue }
+        let windows = ap_project_windows(projects, row.project_id)
+        let normalized = ap_normalize_path(row.worktree_path, windows)
+        let key = "${row.remote_server}\x00${row.project_id}\x00$normalized"
+        let found: Option<u64> = .None
+        for g in 0..groups.len() {
+            if groups[g].key == key { found = .Some(g); break }
+        }
+        if found is .Some(index) {
+            groups[index].thread_ids.push(row.id.clone())
+        } else {
+            groups.push(ArchiveWorktreeGroup {
+                key: key.clone(), project_id: row.project_id.clone(),
+                worktree_path: row.worktree_path.clone(), thread_ids: [row.id.clone()]
+            })
+        }
+    }
+    let target_ids: Vec<str> = []
+    for row in targets { target_ids.push(row.id.clone()) }
+    let commands: Vec<ArchiveCommand> = []
+    let handled: Vec<str> = []
+    for row in targets {
+        if !row.worktree_path.is_empty() {
+            let windows = ap_project_windows(projects, row.project_id)
+            let normalized = ap_normalize_path(row.worktree_path, windows)
+            let key = "${row.remote_server}\x00${row.project_id}\x00$normalized"
+            let owned: Option<u64> = .None
+            for g in 0..groups.len() {
+                if groups[g].key == key {
+                    let every_target = groups[g].thread_ids.len() > 0
+                    for id in groups[g].thread_ids {
+                        if !target_ids.contains(id) { every_target = false }
+                    }
+                    if every_target { owned = .Some(g) }
+                    break
+                }
+            }
+            if owned is .Some(index) {
+                if !handled.contains(key.clone()) {
+                    handled.push(key)
+                    if archive_worktree_command(groups[index].project_id.clone(),
+                        groups[index].worktree_path.clone(), groups[index].thread_ids.clone()) is .Some(cmd) {
+                        commands.push(move cmd)
+                    }
+                }
+                continue
+            }
+        }
+        if archive_delete_command(row.id) is .Some(cmd) { commands.push(move cmd) }
+    }
+    move commands
+}

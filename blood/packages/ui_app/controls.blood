@@ -48,6 +48,12 @@ pub struct ActionStyle {
     pub center: bool = false
 }
 
+/// Match a small renderer button at each density. Only compact web uses
+/// the larger touch target. Narrow native windows keep desktop controls.
+fn small_action_size(surface: Surface, viewport: f32) -> f32 {
+    if compact(surface, viewport) { 44.0 } else if viewport < 768.0 { 36.0 } else { 32.0 }
+}
+
 /// A single accessible hit target with a leading icon, start-aligned text
 /// and optional trailing affordance, shared by menus and navigation rows.
 pub fn action(mut v: ui.View<Msg>, key: str, name: str, value: str, t: hero.theme.Theme, spec: ActionStyle, move message: Msg) {

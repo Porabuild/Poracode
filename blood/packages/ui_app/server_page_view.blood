@@ -62,7 +62,7 @@ priv fn server_page_manager(s: Model, mut v: ui.View<Msg>, width: f32, small: bo
     let busy = p.write.active || p.import.busy
     v.col("manager", ui.Box { gap: 20.0 }) { mut v =>
         let scheme=settings_controls(s)
-        let h:f32=if small {44.0} else if v.width()<768.0 {36.0} else {32.0}
+        let h=small_action_size(s.surface,v.width())
         let field=hero.theme.Theme {field:t.surface,field_radius:5.0,field_border_width:0.0,..t}
         let style=ActionStyle {height:h,width:h,inset:0.0,active:true,radius:5.0,center:true,label:false,glyph:16.0,disabled:busy}
         let add=s.catalog.text("Add MCP server")

@@ -1,0 +1,334 @@
+namespace ui_app
+
+priv fn xpu_fixture(name: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+}
+
+priv fn xpu_response(use_ignore: bool, exclude: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = xpu_fixture("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    let flag = if use_ignore { "true" } else { "false" }
+    let first = response.replace("\"searchUseIgnoreFiles\": false", "\"searchUseIgnoreFiles\": $flag")
+    let old = "\"searchExclude\": {\n        \"**/node_modules\": true,\n        \"**/generated\": true\n      }"
+    let next = first.replace(old, "\"searchExclude\": $exclude")
+    assert next.contains("\"searchExclude\": $exclude")
+    move next
+}
+
+priv fn xpu_response_without_search() -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = xpu_fixture("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(raw), "settingsResponse")?
+    let old = "\"searchUseIgnoreFiles\": false,\n      \"searchExclude\": {\n        \"**/node_modules\": true,\n        \"**/generated\": true\n      },\n      "
+    let next = response.replace(old, "")
+    assert !next.contains("searchUseIgnoreFiles") && !next.contains("searchExclude")
+    move next
+}
+
+priv fn xpu_default_map() -> str {
+    "{\"**/node_modules\":true,\"**/generated\":true}"
+}
+
+priv fn xpu_model(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = new(surface, true)
+    assert m.connection.install_contract(std.sys.Fs.read_text("contracts/v3.schema")?)
+    m.connection.nonce = "exclude-ui"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        let data = xpu_fixture(name)?
+        m.connection.answer(req.epoch, req.serial, 200, data, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents) = m.connection.take() else { fail .Invalid }
+    let visibility = xpu_fixture("client-model-visibility")?
+    let rows = protocol.field_json(std.json.Cursor.new(visibility), "agents")?
+    m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":$rows,\"wsl\":[]}", "")?
+    let .Some(settings) = m.connection.take() else { fail .Invalid }
+    let fixture = xpu_fixture("native-settings")?
+    let response = protocol.field_json(std.json.Cursor.new(fixture), "settingsResponse")?
+    m.connection.answer(settings.epoch, settings.serial, 200, response, "")?
+    m.connection.scopes = protocol.ALL_SCOPES
+    m.composer.host = m.connection.host_id.clone()
+    move m
+}
+
+priv fn xpu_open(surface: Surface, width: f32, height: f32, remote_session: bool,
+    response: str) -> hero.scene.Harness<Model, Msg>
+    needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let model = xpu_model(surface)?
+    model.connection.label = "Fixture Mac"
+    model.remote_session = remote_session
+    model.open_options("search", true)
+    let .Some(read) = model.connection.take() else { fail .Invalid }
+    assert read.operation == "settings-read" && read.method == "GET"
+    assert model.connection.accept(read, 200, response, "")
+    model.update_exclude_prefs()
+    assert !model.exclude_prefs.read_active && !model.exclude_prefs.read_failed
+    let h = hero.scene.Harness.open<Model, Msg>(move model, width, height, true)
+    h.redraw()
+    move h
+}
+
+priv fn xpu_settle(mut h: hero.scene.Harness<Model, Msg>) {
+    h.redraw()
+    let _ = h.settle(60)
+}
+
+test "search settings desktop renders localized copy, locked and inherited rows, and edits patterns" {
+    let response = provide { std.sys.Host } { xpu_response(false, xpu_default_map())? }
+    let h = provide { std.sys.Host } { xpu_open(.Desktop, 1280.0, 800.0, false, response)? }
+    let root = "surface/settings/detail/page/search"
+    assert h.speak("$root/header/title").contains("Search")
+    assert h.speak("$root/description").contains("Control which files appear in @file search. Projects can override these.")
+    let toggle = "$root/body/ignore-group/group/ignore-files/control/toggle/action"
+    assert h.speak("$root/body/ignore-group/group/ignore-files/text/title").contains("Use ignore files")
+    let note = h.speak("$root/body/ignore-group/group/ignore-files/text/description")
+    assert note.contains("When enabled, search respects .gitignore entries.")
+    assert !note.contains("<0>") && !note.contains("</0>")
+    assert h.speak(toggle).contains("Use ignore files")
+    let .Some(toggle_flags) = h.flags(toggle) else { assert false; return }
+    assert (toggle_flags & ui.CHECKED) == 0u8 && (toggle_flags & ui.DISABLED) == 0u8
+    let .Some(group) = h.find("$root/body/ignore-group/group") else { assert false; return }
+    let .Some(header_title) = h.find("$root/header/title") else { assert false; return }
+    let .Some(description) = h.find("$root/description") else { assert false; return }
+    assert header_title.y < description.y && description.y + description.h < group.y
+
+    assert h.speak("$root/body/exclude-section/head/title").contains("EXCLUDE PATTERNS")
+    assert h.speak("$root/body/exclude-section/head/description").contains("Globs hidden from @file search.")
+    let list = "$root/body/exclude-section/items/list"
+    let .Some(list_box) = h.find(list) else { assert false; return }
+    assert list_box.h <= 280.5 && list_box.w <= 920.0
+    assert h.speak("$list/row/#0/name").contains("**/.git")
+    assert h.speak("$list/row/#0/locked/icon").contains("Always excluded")
+    assert h.find("$list/row/#0/remove").is_none()
+    assert h.speak("$list/row/#1/name").contains("**/node_modules")
+    assert h.find("$list/row/#1/inherited").is_none()
+    assert h.speak("$list/row/#1/remove/action").contains("Remove **/node_modules")
+    assert h.speak("$list/row/#2/name").contains("**/dist")
+    assert h.speak("$list/row/#2/inherited").contains("INHERITED")
+    assert h.speak("$list/row/#2/remove/action").contains("Remove **/dist")
+    assert h.speak("$list/row/#10/name").contains("**/generated")
+    assert h.find("$list/row/#10/inherited").is_none()
+    let .Some(row_box) = h.find("$list/row/#1") else { assert false; return }
+    let .Some(remove_box) = h.find("$list/row/#1/remove/action") else { assert false; return }
+    assert std.f32.abs(row_box.h - 32.0) < 0.5
+    assert std.f32.abs(remove_box.w - 24.0) < 0.5 && std.f32.abs(remove_box.h - 24.0) < 0.5
+
+    let edit = "$root/body/exclude-section/items/add/pattern/edit"
+    let add_button = "$root/body/exclude-section/items/add/add/action"
+    assert h.speak(edit).contains("Add pattern")
+    assert h.speak(add_button).contains("Add")
+    let .Some(input_box) = h.find(edit) else { assert false; return }
+    let .Some(button_box) = h.find(add_button) else { assert false; return }
+    assert std.f32.abs(input_box.h - 36.0) < 0.5 && std.f32.abs(button_box.h - 36.0) < 0.5
+    assert input_box.x < button_box.x && button_box.x + button_box.w <= group.x + group.w + 0.5
+
+    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Commit { text: "  **/vendor  " })
+    h.redraw()
+    assert h.model.exclude_prefs.draft == "  **/vendor  "
+    h.key(.Enter)
+    h.redraw()
+    assert h.model.exclude_prefs.write_active && h.model.exclude_prefs.draft == ""
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.path == "/api/settings"
+    assert write.body == "{\"searchExclude\":{\"**/node_modules\":true,\"**/generated\":true,\"**/vendor\":true}}"
+    let added = provide { std.sys.Host } {
+        xpu_response(false, "{\"**/node_modules\":true,\"**/generated\":true,\"**/vendor\":true}")?
+    }
+    assert h.model.connection.accept(write, 200, added, "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.exclude_prefs.failed && !h.model.exclude_prefs.write_active
+    assert h.speak("$list/row/#11/name").contains("**/vendor")
+    assert h.find("$list/row/#11/inherited").is_none()
+    h.input(.Wheel { x: list_box.x + list_box.w * 0.5, y: list_box.y + list_box.h * 0.5, dy: 400.0 })
+    h.redraw()
+    let .Some(scrolled_row) = h.find("$list/row/#11/remove/action") else { assert false; return }
+    assert scrolled_row.y >= list_box.y && scrolled_row.y + scrolled_row.h <= list_box.y + list_box.h + 0.5
+    assert h.click("$list/row/#11/remove/action")
+    h.redraw()
+    let .Some(remove) = h.model.connection.take() else { assert false; return }
+    assert remove.body == "{\"searchExclude\":{\"**/node_modules\":true,\"**/generated\":true}}"
+    let removed = provide { std.sys.Host } { xpu_response(false, xpu_default_map())? }
+    assert h.model.connection.accept(remove, 200, removed, "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$list/row/#11").is_none() && h.model.connection.receipts_idle()
+
+    // Duplicate commits clear the draft without a write; whitespace-only stays untouched.
+    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Commit { text: "**/node_modules" })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    assert !h.model.exclude_prefs.write_active && h.model.exclude_prefs.draft == "" && h.model.connection.take().is_none()
+    h.input(.Focus(hero.scene.id(edit)))
+    h.input(.Commit { text: "   " })
+    h.redraw()
+    h.key(.Enter)
+    h.redraw()
+    assert !h.model.exclude_prefs.write_active && h.model.exclude_prefs.draft == "   "
+    assert h.model.connection.take().is_none()
+}
+
+test "search settings confirms host writes, disables while pending and recovers from failures" {
+    let response = provide { std.sys.Host } { xpu_response(false, xpu_default_map())? }
+    let h = provide { std.sys.Host } { xpu_open(.Desktop, 1280.0, 800.0, false, response)? }
+    let root = "surface/settings/detail/page/search"
+    let toggle = "$root/body/ignore-group/group/ignore-files/control/toggle/action"
+    let add_button = "$root/body/exclude-section/items/add/add/action"
+    let remove_button = "$root/body/exclude-section/items/list/row/#1/remove/action"
+    assert h.click(toggle)
+    h.redraw()
+    assert h.model.exclude_prefs.write_active && h.model.exclude_prefs.view().pending
+    let .Some(flags) = h.flags(toggle) else { assert false; return }
+    assert (flags & ui.DISABLED) != 0u8 && (flags & ui.CHECKED) == 0u8
+    let .Some(add_flags) = h.flags(add_button) else { assert false; return }
+    assert (add_flags & ui.DISABLED) != 0u8
+    let .Some(remove_flags) = h.flags(remove_button) else { assert false; return }
+    assert (remove_flags & ui.DISABLED) != 0u8
+    let .Some(write) = h.model.connection.take() else { assert false; return }
+    assert write.operation == "settings-write" && write.body == "{\"searchUseIgnoreFiles\":true}"
+    let updated = provide { std.sys.Host } { xpu_response(true, xpu_default_map())? }
+    assert h.model.connection.accept(write, 200, updated, "")
+    h.model.reconcile()
+    h.redraw()
+    let .Some(on_flags) = h.flags(toggle) else { assert false; return }
+    assert (on_flags & ui.CHECKED) != 0u8 && (on_flags & ui.DISABLED) == 0u8
+    assert !h.model.exclude_prefs.failed && !h.model.exclude_prefs.write_active
+
+    // Refusal rolls back to host truth, shows shared copy and retries the exact write.
+    assert h.click(toggle)
+    h.redraw()
+    let .Some(refused) = h.model.connection.take() else { assert false; return }
+    assert refused.body == "{\"searchUseIgnoreFiles\":false}"
+    assert h.model.connection.accept(refused, 403, "{\"error\":{\"code\":\"permission_denied\",\"message\":\"Permission denied\"}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.exclude_prefs.failed && h.model.exclude_prefs.error == "permission_denied"
+    assert h.model.exclude_prefs.retry
+    assert h.speak("$root/save-error/message").contains("Couldn't save this change on the host.")
+    assert h.find("$root/save-error/actions/retry/action").is_some()
+    assert h.speak("$root/save-error/actions/retry/action").contains("Retry")
+    let .Some(rolled_back) = h.flags(toggle) else { assert false; return }
+    assert (rolled_back & ui.CHECKED) != 0u8
+    assert h.click("$root/save-error/actions/retry/action")
+    h.redraw()
+    let .Some(retry) = h.model.connection.take() else { assert false; return }
+    assert retry.body == "{\"searchUseIgnoreFiles\":false}"
+    let off = provide { std.sys.Host } { xpu_response(false, xpu_default_map())? }
+    assert h.model.connection.accept(retry, 200, off, "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.exclude_prefs.failed && h.find("$root/save-error").is_none()
+    let .Some(off_flags) = h.flags(toggle) else { assert false; return }
+    assert (off_flags & ui.CHECKED) == 0u8 && (off_flags & ui.DISABLED) == 0u8
+
+    // Losing settings-write scope disables every mutating control without enqueueing.
+    h.model.connection.scopes = protocol.scope_bit("session:read")
+    h.model.reconcile()
+    h.redraw()
+    let .Some(readonly_toggle) = h.flags(toggle) else { assert false; return }
+    assert (readonly_toggle & ui.DISABLED) != 0u8
+    let .Some(readonly_add) = h.flags(add_button) else { assert false; return }
+    assert (readonly_add & ui.DISABLED) != 0u8
+    assert h.click(toggle)
+    h.redraw()
+    assert h.model.connection.take().is_none()
+    h.model.connection.scopes = protocol.ALL_SCOPES
+    h.model.reconcile()
+    h.redraw()
+    let .Some(enabled_toggle) = h.flags(toggle) else { assert false; return }
+    assert (enabled_toggle & ui.DISABLED) == 0u8
+    assert h.model.connection.receipts_idle()
+}
+
+test "search settings shows unavailable for remote legacy hosts while local pages keep defaults" {
+    let missing = provide { std.sys.Host } { xpu_response_without_search()? }
+    let remote = provide { std.sys.Host } { xpu_open(.Desktop, 1280.0, 800.0, true, missing)? }
+    let root = "surface/settings/detail/page/search"
+    assert remote.speak("$root/header/title").contains("Search")
+    assert remote.speak("$root/description").contains("Control which files appear in @file search.")
+    assert remote.speak("$root/unavailable").contains("Settings unavailable")
+    assert remote.find("$root/body").is_none()
+    assert remote.find("$root/body/ignore-group").is_none()
+    assert remote.find("$root/body/exclude-section").is_none()
+
+    let missing_local = provide { std.sys.Host } { xpu_response_without_search()? }
+    let local = provide { std.sys.Host } { xpu_open(.Desktop, 1280.0, 800.0, false, missing_local)? }
+    assert local.find("$root/unavailable").is_none()
+    let toggle = "$root/body/ignore-group/group/ignore-files/control/toggle/action"
+    let .Some(local_flags) = local.flags(toggle) else { assert false; return }
+    assert (local_flags & ui.CHECKED) != 0u8 && (local_flags & ui.DISABLED) == 0u8
+    let list = "$root/body/exclude-section/items/list"
+    assert local.speak("$list/row/#0/name").contains("**/.git")
+    assert local.speak("$list/row/#9/name").contains("**/.DS_Store")
+    assert local.find("$list/row/#10").is_none()
+    assert local.speak("$list/row/#9/inherited").contains("INHERITED")
+    assert local.find("$list/row/#0/remove").is_none()
+}
+
+test "search settings stays inside the viewport across phone PWA, desktop web and narrow Electron rail" {
+    for surface in [Surface.Desktop, Surface.Browser] {
+        for width in [390.0f32, 767.0f32, 768.0f32, 1280.0f32] {
+            let height: f32 = if width < 768.0 { 844.0 } else { 800.0 }
+            let response = provide { std.sys.Host } { xpu_response(false, xpu_default_map())? }
+            let h = provide { std.sys.Host } { xpu_open(surface, width, height, false, response)? }
+            xpu_settle(mut h)
+            let root = "surface/settings/detail/page/search"
+            let phone = surface == .Browser && width < 768.0
+            let .Some(content) = h.find(root) else { assert false; continue }
+            assert content.x >= 0.0 && content.x + content.w <= width + 0.5
+            let toggle = "$root/body/ignore-group/group/ignore-files/control/toggle/action"
+            let edit = "$root/body/exclude-section/items/add/pattern/edit"
+            let add_button = "$root/body/exclude-section/items/add/add/action"
+            for path in [toggle.clone(), edit.clone(), add_button.clone(),
+                "$root/body/exclude-section/items/list/row/#1/remove/action".clone(),
+                "$root/body/exclude-section/head/title".clone()] {
+                let .Some(box) = h.find(path) else { assert false; continue }
+                assert box.x >= 0.0 && box.x + box.w <= width + 0.5
+            }
+            let .Some(list_box) = h.find("$root/body/exclude-section/items/list") else { assert false; continue }
+            assert list_box.h <= 280.5 && list_box.x >= 0.0 && list_box.x + list_box.w <= width + 0.5
+            let expected_control_h: f32 = if phone { 44.0 } else if width < 768.0 { 40.0 } else { 36.0 }
+            let .Some(input_box) = h.find(edit) else { assert false; continue }
+            let .Some(button_box) = h.find(add_button) else { assert false; continue }
+            assert std.f32.abs(input_box.h - expected_control_h) < 0.5
+            assert std.f32.abs(button_box.h - expected_control_h) < 0.5
+            assert input_box.x + input_box.w <= button_box.x + 0.5
+            if phone {
+                assert h.find("$root/header/title").is_none()
+                assert h.find("surface/settings/detail/header/back/nav/action").is_some()
+            } else {
+                assert h.speak("$root/header/title").contains("Search")
+                let .Some(sidebar) = h.find("surface/settings/sidebar") else { assert false; continue }
+                if surface == .Desktop && width < 890.0 { assert sidebar.w == 48.0 }
+            }
+            if surface == .Browser && width == 767.0 {
+                h.input(.Resize { width: 768.0, height: 844.0 })
+                xpu_settle(mut h)
+                assert h.speak("$root/header/title").contains("Search")
+                h.input(.Resize { width: 767.0, height: 844.0 })
+                xpu_settle(mut h)
+                assert h.find("$root/header/title").is_none()
+                assert h.find("surface/settings/detail/header/back/nav/action").is_some()
+            }
+            if surface == .Desktop && width == 390.0 {
+                let .Some(title) = h.find("$root/body/ignore-group/group/ignore-files/text/title") else { assert false; continue }
+                let .Some(control) = h.find(toggle) else { assert false; continue }
+                assert control.x > title.x + title.w
+                assert control.y < title.y + 40.0
+                assert control.x + control.w <= width + 0.5
+            }
+        }
+    }
+}

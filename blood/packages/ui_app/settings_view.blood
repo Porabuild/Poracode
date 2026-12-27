@@ -22,9 +22,11 @@ priv fn Model.leave_section(mut s:Model) {
     if s.directory.active=="memory" {s.memory_page_leave()}
     if s.directory.active=="mcpServers" {s.server_page_leave()}
     if s.directory.active=="threads" {s.thread_prefs_leave()}
+    if s.directory.active=="search" {s.exclude_prefs_leave()}
     if s.directory.active=="worktrees" {s.tree_prefs_leave()}
     if s.directory.active=="git" {s.git_prefs_leave()}
     if s.directory.active=="ai" {s.helper_models_leave()}
+    if s.directory.active=="archived" {s.archive_prefs_leave()}
 }
 
 priv fn Model.enter_section(mut s:Model) {
@@ -37,9 +39,11 @@ priv fn Model.enter_section(mut s:Model) {
         "memory"=>s.memory_page_enter()
         "mcpServers"=>{s.server_page_open();s.update_server_page()}
         "threads"=>s.thread_prefs_enter()
+        "search"=>s.exclude_prefs_activate()
         "worktrees"=>s.tree_prefs_enter()
         "git"=>s.git_prefs_reconcile()
         "ai"=>s.helper_models_enter()
+        "archived"=>s.archive_prefs_enter()
         "changelog"=>s.releases.acknowledge(false)
         _=>()
     }
@@ -227,7 +231,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     if glass {sidebar_backdrop(mut v,sidebar,t)}
     v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:if glass {.None} else {.Some(hero.ink(t.background))}}) }) { mut v =>
         let terminal_picker_open=s.directory.active=="terminal" && s.terminal_prefs.picker.open
-        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        if !s.pin_selector.open && s.form.pick.is_none() && !profile_overlay(s) && !server_overlay(s) && !thread_prefs_dialog_open(s) && !terminal_picker_open && !helper_models_overlay(s) && !archive_prefs_dialog_open(s) && !s.tree_prefs.browser.open && !s.tree_ui.mode_picker.overlay.open {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 style:if small {ui.StyleId.none()} else {v.style(ui.Style {bg:.Some(hero.ink(sidebar_color(s)))})},
@@ -255,18 +259,23 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
                 let appearance_page=s.directory.active=="appearance"
                 let terminal_page=s.directory.active=="terminal"
                 let mcp=s.directory.active=="mcpServers"
-                let scoped_page=s.directory.active=="threads" || s.directory.active=="git" || s.directory.active=="worktrees"
+                let search_page=s.directory.active=="search"
+                let scoped_page=search_page || s.directory.active=="threads" || s.directory.active=="git" || s.directory.active=="worktrees" || s.directory.active=="archived"
                 let page_layout=appearance_page || s.directory.active=="profile" || mcp || scoped_page || terminal_page || s.directory.active=="ai"
                 let side_pad:f32=if small && page_layout {11.2} else if small {14.0} else {24.0}
-                let top_pad:f32=if small {if mcp || scoped_page {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
+                let top_pad:f32=if small {if search_page || s.directory.active=="archived" {8.0} else if mcp || scoped_page {10.0} else if page_layout {8.0} else {4.0}} else {16.0}
                 let bottom_pad:f32=if page_layout {if small {if scoped_page {80.0} else {72.0}} else {32.0}} else {side_pad}
                 let width=std.f32.min(view_width,if page_layout {968.0} else {1008.0})
                 let gap:f32=if mcp {6.0} else if appearance_page || terminal_page {
                     if s.appearance.density=="compact" {14.0} else if s.appearance.density=="spacious" {28.0} else {20.0}
                 } else if s.appearance.density=="compact" {12.0} else if s.appearance.density=="spacious" {18.0} else {14.0}
-                v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap,pad:ui.Insets {left:side_pad,right:side_pad,top:top_pad,bottom:bottom_pad}}) { mut v =>
-                    if !small && (!page_layout || mcp) {hero.text(mut v,"title",option_title(s),t,hero.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:if mcp {28.0} else {0.0}})}
-                    settings_content(s,mut v,width-2.0*side_pad)
+                if s.directory.active=="archived" {
+                    archive_prefs_page(s,mut v,width,side_pad,top_pad)
+                } else {
+                    v.scroll("page",ui.Box {h:.Fill,w:.Fixed(width),gap,pad:ui.Insets {left:side_pad,right:side_pad,top:top_pad,bottom:bottom_pad}}) { mut v =>
+                        if !small && (!page_layout || mcp) {hero.text(mut v,"title",option_title(s),t,hero.Text {size:18.0,face:ui.FACE_SEMIBOLD,width:.Fill,line_height:if mcp {28.0} else {0.0}})}
+                        settings_content(s,mut v,width-2.0*side_pad)
+                    }
                 }
             }
         }
@@ -282,4 +291,5 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     if s.directory.active=="mcpServers" {server_page_modals(s,mut v)}
     if s.directory.active=="threads" {thread_prefs_dialogs(s,mut v)}
     if s.directory.active=="worktrees" {tree_prefs_modals(s,mut v)}
+    if s.directory.active=="archived" && !s.directory.suspended {archive_prefs_dialogs(s,mut v)}
 }

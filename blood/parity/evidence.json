@@ -12692,5 +12692,197 @@
         "cases": [1, 2, 3]
       }
     }
+  },
+  "archive-manage": {
+    "complete": false,
+    "features": ["catalog:settings:archived", "view:SettingsOverlay", "http:thread-command"],
+    "implementation": [
+      "packages/protocol/archive_prefs.blood",
+      "packages/state/archive_prefs.blood",
+      "packages/state/archive_prefs_commands.blood",
+      "packages/state/archive_prefs_operations.blood",
+      "packages/ui_app/archive_prefs.blood",
+      "packages/ui_app/archive_prefs_dialogs.blood",
+      "packages/ui_app/archive_prefs_view.blood",
+      "packages/state/archive_targets.blood",
+      "packages/state/long_dates.blood",
+      "packages/state/time.blood",
+      "packages/ui_app/settings_scopes.blood",
+      "packages/ui_app/settings_view.blood"
+    ],
+    "checks": [
+      "packages/state/archive_prefs_tests.blood#archive prefs group archived rows by day and separate machines with scope limits",
+      "packages/state/archive_prefs_tests.blood#archive prefs parse archive dates in the device zone and fall back to branch basename",
+      "packages/state/archive_prefs_tests.blood#archive prefs delete plan groups only fully owned worktrees and keeps exact wire bodies",
+      "packages/state/archive_prefs_tests.blood#archive commands wait for receipts, apply confirmed effects and retry failures",
+      "packages/state/archive_prefs_tests.blood#archive commands enforce scope, phase, epoch and pairing authority and release stale receipts",
+      "packages/state/archive_prefs_tests.blood#archive action disposal drops late replies without changing the workspace",
+      "packages/state/archive_prefs_tests.blood#archive confirmation guards identity, complete catalog pages and unarchive projection",
+      "packages/state/archive_prefs_tests.blood#archive responses cannot overwrite a newer re-archive or dispatch a queued deletion after restoration",
+      "packages/state/archive_prefs_tests.blood#archive retry cannot delete a worktree with a newly arrived live sibling or replay a discarded request",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads separate local and remote archives by machine with picker icons and labels",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads group by day and clear only the selected day",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads show archive time and clear every archive on the selected machine",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads confirm a single thread and disclose worktree removal",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads disable archive mutations for an unavailable remote machine",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads keep archive mutations available after a reachable remote error",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads offer paired archive actions on the selected desktop with owned worktree cleanup",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads omit worktree removal disclosure for a paired row without a worktree",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads keep paired archives read only with a read grant",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads drop a paired confirmation when the owner pairing is replaced",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads recover from host failures with retry and real receipts",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads stay inside the viewport across phone PWA, desktop web and narrow Electron",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads dispose pending commands and ignore late replies after leaving",
+      "packages/ui_app/archive_prefs_tests.blood#archived thread confirmation cannot gain a worktree or silently change its selection",
+      "tests/archive-browser.test.mjs#Archived Threads at "
+    ]
+  },
+  "archive-actions": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/archive_prefs.blood",
+      "packages/state/archive_prefs.blood",
+      "packages/state/archive_prefs_commands.blood",
+      "packages/state/archive_prefs_operations.blood",
+      "packages/ui_app/archive_prefs.blood",
+      "packages/ui_app/archive_prefs_dialogs.blood",
+      "packages/ui_app/archive_prefs_view.blood",
+      "packages/state/archive_targets.blood",
+      "packages/state/long_dates.blood",
+      "packages/state/time.blood",
+      "packages/ui_app/settings_scopes.blood",
+      "packages/ui_app/settings_view.blood"
+    ],
+    "checks": [
+      "packages/state/archive_prefs_tests.blood#archive prefs group archived rows by day and separate machines with scope limits",
+      "packages/state/archive_prefs_tests.blood#archive prefs parse archive dates in the device zone and fall back to branch basename",
+      "packages/state/archive_prefs_tests.blood#archive prefs delete plan groups only fully owned worktrees and keeps exact wire bodies",
+      "packages/state/archive_prefs_tests.blood#archive commands wait for receipts, apply confirmed effects and retry failures",
+      "packages/state/archive_prefs_tests.blood#archive commands enforce scope, phase, epoch and pairing authority and release stale receipts",
+      "packages/state/archive_prefs_tests.blood#archive action disposal drops late replies without changing the workspace",
+      "packages/state/archive_prefs_tests.blood#archive confirmation guards identity, complete catalog pages and unarchive projection",
+      "packages/state/archive_prefs_tests.blood#archive responses cannot overwrite a newer re-archive or dispatch a queued deletion after restoration",
+      "packages/state/archive_prefs_tests.blood#archive retry cannot delete a worktree with a newly arrived live sibling or replay a discarded request",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads separate local and remote archives by machine with picker icons and labels",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads group by day and clear only the selected day",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads show archive time and clear every archive on the selected machine",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads confirm a single thread and disclose worktree removal",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads disable archive mutations for an unavailable remote machine",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads keep archive mutations available after a reachable remote error",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads offer paired archive actions on the selected desktop with owned worktree cleanup",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads omit worktree removal disclosure for a paired row without a worktree",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads keep paired archives read only with a read grant",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads drop a paired confirmation when the owner pairing is replaced",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads recover from host failures with retry and real receipts",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads stay inside the viewport across phone PWA, desktop web and narrow Electron",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads dispose pending commands and ignore late replies after leaving",
+      "packages/ui_app/archive_prefs_tests.blood#archived thread confirmation cannot gain a worktree or silently change its selection",
+      "tests/archive-browser.test.mjs#Archived Threads at "
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/parts/ArchivedThreadsSettings.test.tsx": {
+        "digest": "cc9d03d729a72bfff5206e7ed6ba352976abb7699f0ece9dd7959f110543685e",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      }
+    }
+  },
+  "archive-machine-scope": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/archive_prefs.blood",
+      "packages/state/archive_prefs.blood",
+      "packages/state/archive_prefs_commands.blood",
+      "packages/state/archive_prefs_operations.blood",
+      "packages/ui_app/archive_prefs.blood",
+      "packages/ui_app/archive_prefs_dialogs.blood",
+      "packages/ui_app/archive_prefs_view.blood",
+      "packages/state/archive_targets.blood",
+      "packages/state/long_dates.blood",
+      "packages/state/time.blood",
+      "packages/ui_app/settings_scopes.blood",
+      "packages/ui_app/settings_view.blood"
+    ],
+    "checks": [
+      "packages/ui_app/archive_prefs_tests.blood#archived threads separate local and remote archives by machine with picker icons and labels",
+      "packages/ui_app/archive_prefs_tests.blood#archived threads stay inside the viewport across phone PWA, desktop web and narrow Electron"
+    ],
+    "suites": {
+      "src/renderer/views/SettingsOverlay/SettingsOverlay.test.tsx": {
+        "digest": "bca3961c5c3aac6aa21113301c48e36ee593b49e258da20af81c46714683f611",
+        "cases": [18]
+      }
+    }
+  },
+  "host-search-preferences": {
+    "complete": true,
+    "features": ["catalog:settings:search"],
+    "implementation": [
+      "packages/protocol/exclude_prefs.blood",
+      "packages/state/exclude_prefs.blood",
+      "packages/ui_app/exclude_prefs.blood",
+      "packages/state/project_options_overrides.blood",
+      "packages/protocol/project_options_patches.blood",
+      "packages/ui_app/project_options_search.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/protocol/exclude_prefs_tests.blood#exclude prefs match locked defaults, ordered maps, add/remove/reset and merge rules",
+      "packages/protocol/exclude_prefs_tests.blood#exclude prefs project host fields, rich copy and deterministic map sweeps",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs projection keeps local defaults, remote host fields and unavailable omissions separate",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs writes exact search settings, confirms matching echoes and retries failures",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs add and remove trim drafts, preserve map order, confirm reordered maps and guard locked rows",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs keep reads, epoch changes, rebinds and late replies scoped",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs never retract a new owner's coincident ticket on owner or endpoint change",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs deterministic document projection keeps exact boolean maps and row invariants",
+      "packages/state/exclude_prefs_tests.blood#search retry rereads the owner, retains a peer's exclusions and never replays over a changed row",
+      "packages/ui_app/exclude_prefs_tests.blood#search settings desktop renders localized copy, locked and inherited rows, and edits patterns",
+      "packages/ui_app/exclude_prefs_tests.blood#search settings confirms host writes, disables while pending and recovers from failures",
+      "packages/ui_app/exclude_prefs_tests.blood#search settings shows unavailable for remote legacy hosts while local pages keep defaults",
+      "packages/ui_app/exclude_prefs_tests.blood#search settings stays inside the viewport across phone PWA, desktop web and narrow Electron rail",
+      "tests/exclude-browser.test.mjs#Search exclusions at ",
+      "tests/exclude-browser.test.mjs#Project Search inherits the host",
+      "packages/state/project_options_tests.blood#project overrides respect host false entries, locked rows and pending project patches",
+      "packages/ui_app/project_options_tests.blood#project-options deep link opens the section with compact back to the index"
+    ]
+  },
+  "project-search-overrides": {
+    "complete": false,
+    "features": [
+      "view:SettingsOverlay",
+      "view:ProjectSettingsOverlay",
+      "http:project-command",
+      "http:settings-read",
+      "http:settings-write"
+    ],
+    "implementation": [
+      "packages/protocol/exclude_prefs.blood",
+      "packages/state/exclude_prefs.blood",
+      "packages/ui_app/exclude_prefs.blood",
+      "packages/state/project_options_overrides.blood",
+      "packages/protocol/project_options_patches.blood",
+      "packages/ui_app/project_options_search.blood",
+      "packages/ui_app/settings_content.blood"
+    ],
+    "checks": [
+      "packages/protocol/exclude_prefs_tests.blood#exclude prefs match locked defaults, ordered maps, add/remove/reset and merge rules",
+      "packages/protocol/exclude_prefs_tests.blood#exclude prefs project host fields, rich copy and deterministic map sweeps",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs projection keeps local defaults, remote host fields and unavailable omissions separate",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs writes exact search settings, confirms matching echoes and retries failures",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs add and remove trim drafts, preserve map order, confirm reordered maps and guard locked rows",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs keep reads, epoch changes, rebinds and late replies scoped",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs never retract a new owner's coincident ticket on owner or endpoint change",
+      "packages/state/exclude_prefs_tests.blood#exclude prefs deterministic document projection keeps exact boolean maps and row invariants",
+      "packages/state/exclude_prefs_tests.blood#search retry rereads the owner, retains a peer's exclusions and never replays over a changed row",
+      "packages/ui_app/exclude_prefs_tests.blood#search settings desktop renders localized copy, locked and inherited rows, and edits patterns",
+      "packages/ui_app/exclude_prefs_tests.blood#search settings confirms host writes, disables while pending and recovers from failures",
+      "packages/ui_app/exclude_prefs_tests.blood#search settings shows unavailable for remote legacy hosts while local pages keep defaults",
+      "packages/ui_app/exclude_prefs_tests.blood#search settings stays inside the viewport across phone PWA, desktop web and narrow Electron rail",
+      "tests/exclude-browser.test.mjs#Search exclusions at ",
+      "tests/exclude-browser.test.mjs#Project Search inherits the host",
+      "packages/state/project_options_tests.blood#project overrides respect host false entries, locked rows and pending project patches",
+      "packages/ui_app/project_options_tests.blood#project-options deep link opens the section with compact back to the index"
+    ]
   }
 }

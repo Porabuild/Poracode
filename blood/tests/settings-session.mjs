@@ -56,3 +56,40 @@ export async function session(run) {
     { seedAgent: true, seedTools: true },
   );
 }
+
+export const settings = (page, method) =>
+  page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/api/settings" && r.request().method() === method,
+  );
+// A pairing URL differs by fragment only. Navigating the active page
+// would never create the fresh client whose persisted settings we assert.
+export async function freshSettings(page, pair) {
+  const other = await page.context().newPage();
+  try {
+    other.setDefaultTimeout(7500);
+    const [read] = await Promise.all([settings(other, "GET"), other.goto(pair())]);
+    assert.equal(read.status(), 200);
+    return (await read.json()).settings;
+  } finally {
+    await other.close();
+  }
+}
+export async function visit(client, width, section, hint) {
+  const { page, link, press, target } = client;
+  await page.setViewportSize({ width, height: 844 });
+  const [bootstrap] = await Promise.all([settings(page, "GET"), page.goto(link)]);
+  assert.equal(bootstrap.status(), 200);
+  if (width < 768) await press("More");
+  await press("Settings");
+  if (width < 768) await press("Desktop Settings Agents, skills, MCP, plugins, usage, and more");
+  const name = width < 768 ? section + " " + hint : section;
+  if (!(await target(name).isVisible())) {
+    await page.mouse.move(width / 2, 640);
+    await page.mouse.wheel(0, 1000);
+  }
+  await press(name);
+  return (await bootstrap.json()).settings;
+}
+export async function checked(control, active) {
+  await control.and(control.page().locator('[aria-checked="' + String(active) + '"]')).waitFor();
+}

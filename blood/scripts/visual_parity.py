@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 CDP = REPO / ".agents/skills/interactive-testing/scripts/poracode-cdp.mjs"
 OUT = REPO / "tmp/pr-shots/blood"
 TMP = REPO / "tmp/blood"
-SCENES = ("draft", "model-picker", "effort", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "diff-comment", "editor", "editor-inline", "editor-git", "settings", "settings-appearance", "settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "project-memory", "settings-skills", "project-skills", "settings-ai", "settings-worktrees", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import", "tools-add", "tools-servers", "draft-servers", "gh-actions", "project-settings", "project-mcp", "automations", "pull-requests", "pr-summary", "pr-timeline", "pr-changes")
+SCENES = ("draft", "model-picker", "effort", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "diff-comment", "editor", "editor-inline", "editor-git", "settings", "settings-appearance", "settings-profile", "settings-profile-costs", "settings-profile-share", "settings-memory", "project-memory", "settings-skills", "project-skills", "settings-ai", "settings-worktrees", "settings-archived", "settings-search", "settings-terminal", "settings-git", "settings-threads", "settings-mcp", "settings-mcp-import", "tools-add", "tools-servers", "draft-servers", "gh-actions", "project-settings", "project-search", "project-mcp", "automations", "pull-requests", "pr-summary", "pr-timeline", "pr-changes")
 SIZES = ("1440x900", "1280x800", "390x844")
 BREAKPOINTS = ("767x844", "768x844", "889x844", "890x844")
 
@@ -92,7 +92,7 @@ def main():
                PORACODE_BASE_DIR=str(base / "tmp/data"))
     owner = None
     try:
-        visual_fixture.seed(profile,env,any(scene in args.scene for scene in ("tools","tools-add","tools-servers")),"workflow" in args.scene,any(scene in args.scene for scene in ("draft-servers","settings-mcp","settings-mcp-import","project-mcp")))
+        visual_fixture.seed(profile,env,any(scene in args.scene for scene in ("tools","tools-add","tools-servers")),"workflow" in args.scene,any(scene in args.scene for scene in ("draft-servers","settings-mcp","settings-mcp-import","project-mcp")),archived="settings-archived" in args.scene)
         if any(scene.startswith("pr-") for scene in args.scene):
             env.update(visual_fixture.seed_review(profile / "home", profile / "project", env))
         owner = visual_fixture.launch(profile, env, TMP / "visual-launch.log")

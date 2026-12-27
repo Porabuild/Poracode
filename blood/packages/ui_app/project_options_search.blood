@@ -1,98 +1,38 @@
 namespace ui_app
 
-priv fn po_search(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, _compact_mode: bool) {
+priv fn po_search(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, compact_mode: bool) {
     let p = s.project_options
-    let data = if p.data is .Some(data) { data.clone() } else { return }
+    let .Some(data) = p.data else { return }
     po_heading(s, mut v, t, "Search", 8.0)
-    hero.text(mut v, "description", s.catalog.text("Project-specific overrides on top of the global search settings."), t,
-        hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
-    v.spacer("gap", .Hug, .Fixed(20.0))
+    row_desc(s, mut v, "description", s.catalog.text("Project-specific overrides on top of the global search settings."), compact_mode)
+    v.spacer("gap", .Hug, .Fixed(24.0))
     po_scope_heading(s, mut v, t, "shared")
-    let global_use = p.global_use_ignore(s.connection)
-    let effective = if data.has_use_ignore { data.use_ignore_files } else { global_use }
+    let global = protocol.search_project(s.connection.settings, false)
+    let note = if data.has_use_ignore {
+        s.catalog.text("Overriding the global setting for this project.").to_owned()
+    } else {
+        s.catalog.text("Inheriting the global setting (currently {0}).").to_owned()
+            .replace("{0}", s.catalog.text(if global.use_ignore_files { "on" } else { "off" }).to_owned())
+    }
+    let props = ExcludeBodyProps {
+        use_ignore_files: if data.has_use_ignore { data.use_ignore_files } else { global.use_ignore_files }
+        note: move note
+        reset_ignore_files: data.has_use_ignore
+        value: protocol.project_search_entries(data.search_exclude)
+        baseline: protocol.search_baseline(global.exclude)
+        draft: p.search_pattern_draft.clone()
+        disabled: p.search_pending() || !s.connection.permits("project-command") || s.connection.phase != .Live
+    }
+    let width = project_section_width(s, v.width())
     v.col("rows", ui.Box { gap: 20.0 }) { mut v =>
-        v.col("ignore", ui.Box { gap: 2.0 }) { mut v =>
-            v.row("toggle", ui.Box { gap: 16.0, align: .Center }) { mut v =>
-                v.col("text", ui.Box { w: .Fill }) { mut v =>
-                    hero.text(mut v, "title", s.catalog.text("Use ignore files"), t, hero.Text { size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Fill })
-                    if data.has_use_ignore {
-                        hero.text(mut v, "hint", s.catalog.text("Overriding the global setting for this project."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
-                    } else {
-                        let hint = "Inheriting the global setting (currently ${s.catalog.text(if global_use { "on" } else { "off" })})."
-                        hero.text(mut v, "hint", hint, t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
-                    }
-                }
-                v.row("control", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    if data.has_use_ignore {
-                        let reset = s.catalog.text("reset")
-                        v.stack("reset", ui.Box { w: .Hug, h: .Fixed(24.0) }) { mut v =>
-                            v.button_box("action", reset, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()), pad: ui.Insets.zero() }), .ProjectOptions(.ResetUseIgnore))
-                            v.row("content", ui.Box { h: .Fill, align: .Center }) { mut v =>
-                                v.decorative()
-                                hero.text(mut v, "text", reset, t, hero.Text { size: 12.0, muted: true })
-                            }
-                        }
-                    }
-                    let label = s.catalog.text("Use ignore files")
-                    app_switch(s, mut v, "toggle", label, effective, t, hero.Choice { compact: true }, .ProjectOptions(.SetUseIgnore { value: !effective }))
-                }
-            }
-        }
-        v.col("exclude", ui.Box { gap: 10.0 }) { mut v =>
-            v.col("head", ui.Box { gap: 0.0 }) { mut v =>
-                hero.text(mut v, "title", s.catalog.text("Exclude patterns"), t, hero.Text { size: 11.0, line_height: 16.0, face: ui.FACE_SEMIBOLD, muted: true, width: .Fill })
-                hero.text(mut v, "hint", s.catalog.text("Globs hidden from @file search."), t, hero.Text { size: 12.0, line_height: 16.0, muted: true, width: .Fill })
-            }
-            // Rows: defaults + global overridden by project map.
-            let baseline = state.default_search_exclude()
-            for item in p.global_search_exclude(s.connection) {
-                for previous in mut baseline {
-                    if previous.id==item.id {previous.value=item.value;break}
-                } else {baseline.push(item.clone())}
-            }
-            let rows: Vec<protocol.ProjectOptionsBoolField> = []
-            for item in baseline.clone() {
-                let value = item.value
-                for own in data.search_exclude.clone() {
-                    if own.id == item.id { value = own.value; break }
-                }
-                if value { rows.push(protocol.ProjectOptionsBoolField { id: item.id.clone(), value: true }) }
-            }
-            for own in data.search_exclude.clone() {
-                if !own.value { continue }
-                let exists = rows.any { r => r.id == own.id }
-                if !exists { rows.push(own.clone()) }
-            }
-            if rows.is_empty() {
-                v.row("empty", ui.Box { pad: ui.Insets.xy(10.0, 6.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 }) }) { mut v =>
-                    hero.text(mut v, "text", s.catalog.text("No patterns."), t, hero.Text { size: 12.0, muted: true })
-                }
-            }
-            for pid in 0..rows.len() {
-                let item = rows[pid]
-                v.row_at("pattern", pid, ui.Box { h: .Fixed(32.0), align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, right: 4.0 }, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 8.0 }) }) { mut v =>
-                    v.text_box("name", item.id, .Fill, .Fixed(16.0), v.style(ui.Style {
-                        font: ui.Font { size_pt: 12.0, face: ui.FACE_MONO, explicit_face: true }
-                        color: .Some(hero.ink(t.foreground)), text_trim: .Cap
-                    }))
-                    let remove = s.catalog.text("Remove pattern")
-                    v.stack("remove", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
-                        v.button_box("action", remove, .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.default)), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), radius: 12.0 }), .ProjectOptions(.RemoveSearchPattern { pattern: item.id.clone() }))
-                        v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                            v.decorative()
-                            hero.hero_icon(mut v, "icon", .Trash2, 12.0, t.muted, "")
-                        }
-                    }
-                }
-            }
-            v.row("add", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                let label = s.catalog.text("Add pattern")
-                hero.input(mut v, "pattern", label, p.search_pattern_draft, t, hero.Input {}) { move value =>
-                    .ProjectOptions(.EditSearchPattern { value })
-                }
-                v.on_key(.Enter, ui.Mods {}, .ProjectOptions(.AddSearchPattern))
-                po_text_button(mut v, "add", s.catalog.text("Add"), t, 56.0, 36.0, .ProjectOptions(.AddSearchPattern))
-            }
+        exclude_body(s, mut v, width, props) { move action =>
+            .ProjectOptions(match action {
+                .SetIgnoreFiles { value } => .SetUseIgnore { value }
+                .ResetIgnoreFiles => .ResetUseIgnore
+                .EditPattern { value } => .EditSearchPattern { value }
+                .AddPattern => .AddSearchPattern
+                .RemovePattern { pattern } => .RemoveSearchPattern { pattern }
+            })
         }
     }
 }

@@ -23,6 +23,8 @@ fn capture_settings_section(scene:str) -> str {
         "settings-skills"=>"skills"
         "settings-ai"=>"ai"
         "settings-worktrees"=>"worktrees"
+        "settings-archived"=>"archived"
+        "settings-search"=>"search"
         "settings-terminal"=>"terminal"
         "settings-git"=>"git"
         "settings-threads"=>"threads"
@@ -75,6 +77,8 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
             match shot.scene {
                 "settings-ai"=>if copy.directory.active!="ai" {fail .Bootstrap}
                 "settings-worktrees"=>if copy.directory.active!="worktrees" {fail .Bootstrap}
+                "settings-archived"=>if copy.directory.active!="archived" {fail .Bootstrap}
+                "settings-search"=>if copy.directory.active!="search" || !copy.exclude_prefs.available {fail .Bootstrap}
                 "settings-terminal"=>if copy.directory.active!="terminal" {fail .Bootstrap}
                 "settings-git"=>if copy.directory.active!="git" {fail .Bootstrap}
                 "settings-threads"=>if copy.directory.active!="threads" || !copy.thread_prefs.active {fail .Bootstrap}
@@ -87,6 +91,7 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
                     copy.server_page.import.groups.is_empty() {fail .Bootstrap}
                 "gh-actions"=>if !copy.gh_actions.open {fail .Bootstrap}
                 "project-mcp"=>if !copy.server_page.project_scope || !copy.server_page.loaded {fail .Bootstrap}
+                "project-search"=>if !copy.project_options.open || copy.project_options.section!=.Search {fail .Bootstrap}
                 "project-settings"=>if !copy.project_options.open {fail .Bootstrap}
                 "pull-requests"=>if !copy.pullreq.open {fail .Bootstrap}
                 "pr-summary" | "pr-timeline" | "pr-changes"=>{

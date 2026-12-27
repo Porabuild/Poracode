@@ -1,0 +1,478 @@
+namespace state
+
+/// Host-scoped Search settings state. The active host's settings document is
+/// the only authority; writes use receipt-bound `settings-write` requests and
+/// are confirmed only when the published document echoes the exact requested
+/// value. Reader and writer tokens are bound to host, client, endpoint, epoch
+/// and generation so late replies can never contribute after a switch.
+pub const EXCLUDE_PREFS_SAVE_ERROR: str = "Couldn't save this change on the host. Check your connection and permissions, then try again."
+
+@derive(Copy)
+pub struct ExcludePageContext {
+    pub remote: bool
+    pub active: bool
+}
+
+pub struct ExcludePrefsView {
+    pub available: bool = true
+    pub use_ignore_files: bool = true
+    pub exclude: Vec<protocol.ExcludeEntry> = []
+    pub draft: str = ""
+    pub pending: bool = false
+    pub failed: bool = false
+    pub retry: bool = false
+    pub read_failed: bool = false
+    pub remote: bool = false
+}
+
+pub struct ExcludePrefs {
+    pub host: str = ""
+    pub client: str = ""
+    pub endpoint: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub revision: u64 = 0
+    pub active: bool = false
+    pub remote: bool = false
+    pub settings_raw: str = ""
+    pub available: bool = true
+    pub use_ignore_files: bool = true
+    pub exclude: Vec<protocol.ExcludeEntry> = []
+    pub read_wanted: bool = false
+    pub read_active: bool = false
+    pub read_token: u64 = 0
+    pub read_host: str = ""
+    pub read_client: str = ""
+    pub read_endpoint: str = ""
+    pub read_epoch: u64 = 0
+    pub read_failed: bool = false
+    pub write_active: bool = false
+    pub write_token: u64 = 0
+    pub write_host: str = ""
+    pub write_client: str = ""
+    pub write_endpoint: str = ""
+    pub write_epoch: u64 = 0
+    pub write_field: str = ""
+    pub write_value: str = ""
+    pub write_body: str = ""
+    pub failed: bool = false
+    pub error: str = ""
+    pub retry: bool = false
+    pub retry_field: str = ""
+    pub retry_value: str = ""
+    pub retry_body: str = ""
+    // A settings write replaces the whole map. Retain the single user
+    // edit so retry can rebase it on a fresh document from the owner.
+    pub pattern_key: str = ""
+    pub pattern_before: Option<bool> = .None
+    pub refresh_retry: bool = false
+    pub draft: str = ""
+    pub confirmed_revision: u64 = 0
+    pub saved_field: str = ""
+    pub saved_value: str = ""
+}
+
+pub fn ExcludePrefs.owns(s: ExcludePrefs, c: Connection) -> bool {
+    s.host == c.host_id && s.client == c.nonce && s.endpoint == c.endpoint && s.epoch == c.epoch
+}
+
+pub fn ExcludePrefs.host_read_only(s: ExcludePrefs, c: Connection) -> bool {
+    !s.owns(c) || c.phase != .Live || !c.permits("settings-write") || s.write_active || s.refresh_retry || !s.available
+}
+
+pub fn ExcludePrefs.view(s: ExcludePrefs) -> ExcludePrefsView {
+    ExcludePrefsView {
+        available: s.available
+        use_ignore_files: s.use_ignore_files
+        exclude: s.exclude.clone()
+        draft: s.draft.clone()
+        pending: s.write_active || s.refresh_retry
+        failed: s.failed
+        retry: s.retry
+        read_failed: s.read_failed
+        remote: s.remote
+    }
+}
+
+pub fn ExcludePrefs.rows(s: ExcludePrefs) -> Vec<protocol.ExcludeRow> {
+    protocol.search_exclude_rows(protocol.search_defaults(), s.exclude)
+}
+
+priv fn exclude_prefs_sync(mut s: ExcludePrefs, c: Connection) {
+    let previous_exclude = s.exclude.clone()
+    let previous_use = s.use_ignore_files
+    let previous_available = s.available
+    let raw_changed = s.settings_raw != c.settings
+    let projection = protocol.search_project(c.settings, s.remote)
+    s.settings_raw = c.settings.clone()
+    s.available = projection.available && !(s.remote && s.read_failed)
+    s.use_ignore_files = projection.use_ignore_files
+    s.exclude = projection.exclude.clone()
+    if raw_changed || previous_use != s.use_ignore_files || previous_available != s.available ||
+        !protocol.search_exclude_equal(previous_exclude, s.exclude) {
+        s.revision += 1
+    }
+}
+
+pub fn ExcludePrefs.update(mut s: ExcludePrefs, mut c: Connection, context: ExcludePageContext) {
+    let remote = context.remote
+    let active = context.active
+    let rebound = s.host != c.host_id || s.client != c.nonce || s.endpoint != c.endpoint
+    if rebound {
+        let generation = s.generation + 1
+        s = ExcludePrefs {
+            host: c.host_id.clone()
+            client: c.nonce.clone()
+            endpoint: c.endpoint.clone()
+            epoch: c.epoch
+            generation: generation
+            active: active
+            remote: remote
+            available: !remote
+            read_wanted: active
+        }
+    } else if s.epoch != c.epoch {
+        s.refresh_retry = false
+        if s.read_active && s.read_token != 0 {
+            let _ = c.retire_epoch(s.read_token, s.read_epoch)
+        }
+        if s.write_active && s.write_token != 0 {
+            let _ = c.retire_epoch(s.write_token, s.write_epoch)
+            s.retry = true
+            s.retry_field = s.write_field.clone()
+            s.retry_value = s.write_value.clone()
+            s.retry_body = s.write_body.clone()
+            s.failed = true
+            s.error = "connection-changed"
+        }
+        s.read_active = false
+        s.read_token = 0
+        s.read_host = ""
+        s.read_client = ""
+        s.read_endpoint = ""
+        s.read_epoch = 0
+        s.read_failed = false
+        s.write_active = false
+        s.write_token = 0
+        s.write_host = ""
+        s.write_client = ""
+        s.write_endpoint = ""
+        s.write_epoch = 0
+        s.epoch = c.epoch
+        s.generation += 1
+        s.draft = ""
+        if active { s.read_wanted = true }
+        s.revision += 1
+    }
+    let flags_changed = s.remote != remote
+    s.remote = remote
+    if flags_changed { s.revision += 1 }
+    if s.active != active {
+        if active {
+            s.read_wanted = true
+            s.read_failed = false
+            s.failed = false
+            s.error = ""
+            if !s.write_active {
+                s.retry = false
+                s.retry_field = ""
+                s.retry_value = ""
+                s.retry_body = ""
+            }
+            s.draft = ""
+        } else {
+            if s.read_token != 0 && s.read_active && s.read_host == c.host_id &&
+                s.read_client == c.nonce && s.read_endpoint == c.endpoint && s.read_epoch == c.epoch {
+                let _ = c.retract(s.read_token)
+                c.release_read(s.read_token)
+            }
+            s.read_active = false
+            s.read_token = 0
+            s.read_host = ""
+            s.read_client = ""
+            s.read_endpoint = ""
+            s.read_epoch = 0
+            s.read_wanted = false
+            s.refresh_retry = false
+            s.read_failed = false
+            s.draft = ""
+        }
+        s.active = active
+        s.revision += 1
+    }
+    if s.read_active {
+        if s.read_host == c.host_id && s.read_client == c.nonce && s.read_endpoint == c.endpoint &&
+            s.read_epoch == c.epoch && s.read_token != 0 {
+            let token = s.read_token
+            if c.receipt(token) is .Some(reply) {
+                s.read_active = false
+                s.read_token = 0
+                s.read_host = ""
+                s.read_client = ""
+                s.read_endpoint = ""
+                s.read_epoch = 0
+                if reply.ok() {
+                    let accepted: Option<()> = try c.publish_settings("settings-read", reply.data)
+                    s.read_failed = accepted.is_none()
+                } else {
+                    s.read_failed = true
+                }
+            }
+        } else {
+            s.read_active = false
+            s.read_token = 0
+            s.read_host = ""
+            s.read_client = ""
+            s.read_endpoint = ""
+            s.read_epoch = 0
+        }
+    }
+    if s.write_active {
+        if s.write_host == c.host_id && s.write_client == c.nonce && s.write_endpoint == c.endpoint &&
+            s.write_epoch == c.epoch && s.write_token != 0 {
+            let token = s.write_token
+            if c.receipt(token) is .Some(reply) {
+                let field = s.write_field.clone()
+                let value = s.write_value.clone()
+                let body = s.write_body.clone()
+                s.write_active = false
+                s.write_token = 0
+                s.write_host = ""
+                s.write_client = ""
+                s.write_endpoint = ""
+                s.write_epoch = 0
+                let ok = reply.ok()
+                let published = false
+                if ok {
+                    let accepted: Option<()> = try c.publish_settings("settings-write", reply.data)
+                    published = accepted.is_some()
+                }
+                let matched = published && exclude_prefs_write_matches(c.settings, field, value)
+                if matched {
+                    s.failed = false
+                    s.error = ""
+                    s.retry = false
+                    s.retry_field = ""
+                    s.retry_value = ""
+                    s.retry_body = ""
+                    s.saved_field = field
+                    s.saved_value = value
+                    s.confirmed_revision = s.revision + 1
+                } else {
+                    s.failed = true
+                    s.error = if !ok {
+                        if reply.error.is_empty() { "save-failed" } else { reply.error.clone() }
+                    } else if !published { "invalid-response" } else { "mismatch" }
+                    s.retry = true
+                    s.retry_field = field
+                    s.retry_value = value
+                    s.retry_body = body
+                }
+                s.revision += 1
+            }
+        } else {
+            s.write_active = false
+            s.write_token = 0
+            s.write_host = ""
+            s.write_client = ""
+            s.write_endpoint = ""
+            s.write_epoch = 0
+        }
+    }
+    if !rebound {
+        exclude_prefs_sync(mut s, c)
+    }
+    if s.refresh_retry && !s.read_active {
+        s.refresh_retry = false
+        if !s.read_failed && s.active && !s.host_read_only(c) && s.retry {
+            s.resume_pattern(mut c)
+        }
+    }
+    if s.active && s.read_wanted && !s.read_active && !s.read_failed && s.owns(c) &&
+        c.phase == .Live && c.permits("settings-read") {
+        let token: Option<u64> = try c.request_json("settings-read", Command {})
+        if token is .Some(t) {
+            s.read_active = true
+            s.read_token = t
+            s.read_host = c.host_id.clone()
+            s.read_client = c.nonce.clone()
+            s.read_endpoint = c.endpoint.clone()
+            s.read_epoch = c.epoch
+            s.read_wanted = false
+        } else {
+            s.read_wanted = false
+        }
+    }
+}
+
+pub fn ExcludePrefs.leave(mut s: ExcludePrefs, mut c: Connection) {
+    if s.read_token != 0 && s.read_active && s.read_host == c.host_id && s.read_client == c.nonce &&
+        s.read_endpoint == c.endpoint && s.read_epoch == c.epoch {
+        let _ = c.retract(s.read_token)
+        c.release_read(s.read_token)
+    }
+    s.read_active = false
+    s.read_token = 0
+    s.read_host = ""
+    s.read_client = ""
+    s.read_endpoint = ""
+    s.read_epoch = 0
+    s.read_wanted = false
+    s.refresh_retry = false
+    s.read_failed = false
+    s.draft = ""
+    s.active = false
+    s.revision += 1
+}
+
+pub fn ExcludePrefs.edit_draft(mut s: ExcludePrefs, value: str) {
+    if !s.active || s.write_active { return }
+    s.draft = value.clone()
+    s.revision += 1
+}
+
+pub fn ExcludePrefs.set_use_ignore_files(mut s: ExcludePrefs, mut c: Connection, value: bool) -> bool {
+    if !s.active || s.host_read_only(c) { return false }
+    if s.use_ignore_files == value { return true }
+    let encoded = if value { "true" } else { "false" }
+    let body = if value { "{\"searchUseIgnoreFiles\":true}" } else { "{\"searchUseIgnoreFiles\":false}" }
+    s.start_write(mut c, body, "searchUseIgnoreFiles", encoded)
+}
+
+pub fn ExcludePrefs.add_pattern(mut s: ExcludePrefs, mut c: Connection) -> bool {
+    if !s.active || s.host_read_only(c) { return false }
+    let pattern = protocol.trim_js(s.draft)
+    if pattern.is_empty() { return false }
+    let update = protocol.search_exclude_add(s.exclude, pattern)
+    if !update.changed {
+        s.draft = ""
+        s.revision += 1
+        return true
+    }
+    s.pattern_key = pattern.clone()
+    s.pattern_before = protocol.search_exclude_lookup(s.exclude, pattern)
+    let encoded = protocol.search_exclude_encode(update.value)
+    let body = "{\"searchExclude\":$encoded}"
+    if s.start_write(mut c, body, "searchExclude", encoded) {
+        s.draft = ""
+        s.revision += 1
+        true
+    } else {
+        false
+    }
+}
+
+pub fn ExcludePrefs.remove_pattern(mut s: ExcludePrefs, mut c: Connection, pattern: str) -> bool {
+    if !s.active || s.host_read_only(c) || pattern.is_empty() || protocol.search_exclude_locked(pattern) {
+        return false
+    }
+    let update = protocol.search_exclude_remove(s.exclude, protocol.search_defaults(), pattern)
+    if !update.changed { return true }
+    s.pattern_key = pattern.clone()
+    s.pattern_before = protocol.search_exclude_lookup(s.exclude, pattern)
+    let encoded = protocol.search_exclude_encode(update.value)
+    let body = "{\"searchExclude\":$encoded}"
+    s.start_write(mut c, body, "searchExclude", encoded)
+}
+
+pub fn ExcludePrefs.retry(mut s: ExcludePrefs, mut c: Connection) -> bool {
+    if !s.retry || s.write_active || s.retry_body.is_empty() { return false }
+    if !s.active || s.read_active || s.host_read_only(c) { return false }
+    if s.retry_field == "searchExclude" {
+        if s.pattern_key.is_empty() || !c.permits("settings-read") {return false}
+        let .Ok(token) = try c.request_json("settings-read", Command {}) else {return false}
+        s.refresh_retry = true
+        s.read_active = true
+        s.read_token = token
+        s.read_host = c.host_id.clone()
+        s.read_client = c.nonce.clone()
+        s.read_endpoint = c.endpoint.clone()
+        s.read_epoch = c.epoch
+        s.revision += 1
+        return true
+    }
+    let body = s.retry_body.clone()
+    let field = s.retry_field.clone()
+    let value = s.retry_value.clone()
+    if !s.start_write(mut c, body.clone(), field.clone(), value.clone()) {
+        s.retry = true
+        s.retry_field = field
+        s.retry_value = value
+        s.retry_body = body
+        return false
+    }
+    true
+}
+
+priv fn ExcludePrefs.resume_pattern(mut s: ExcludePrefs, mut c: Connection) {
+    let .Some(desired) = protocol.search_exclude_entries(s.retry_value) else {return}
+    let expected = protocol.search_exclude_lookup(desired, s.pattern_key)
+    let current = protocol.search_exclude_lookup(s.exclude, s.pattern_key)
+    if current == expected || current != s.pattern_before {
+        // The owner either accepted the earlier write or changed this
+        // exact key elsewhere. Never force the old value over it.
+        s.failed = current != expected
+        s.error = if s.failed { "selection-changed" } else { "" }
+        s.retry = false
+        s.retry_body = ""
+        s.retry_field = ""
+        s.retry_value = ""
+        s.revision += 1
+        return
+    }
+    let next = if expected is .Some(true) {
+        protocol.search_exclude_add(s.exclude, s.pattern_key)
+    } else {
+        protocol.search_exclude_remove(s.exclude, protocol.search_defaults(), s.pattern_key)
+    }
+    if !next.changed || protocol.search_exclude_lookup(next.value, s.pattern_key) != expected {return}
+    let encoded = protocol.search_exclude_encode(next.value)
+    let _ = s.start_write(mut c, "{\"searchExclude\":$encoded}", "searchExclude", encoded)
+}
+
+priv fn ExcludePrefs.start_write(mut s: ExcludePrefs, mut c: Connection, body: str, field: str, value: str) -> bool {
+    let .Ok(token) = try c.request_json("settings-write", Command { body: body.clone() }) else {
+        s.failed = true
+        s.error = "save-failed"
+        s.retry = true
+        s.retry_field = field.clone()
+        s.retry_value = value.clone()
+        s.retry_body = body.clone()
+        s.revision += 1
+        return false
+    }
+    s.write_active = true
+    s.write_token = token
+    s.write_host = c.host_id.clone()
+    s.write_client = c.nonce.clone()
+    s.write_endpoint = c.endpoint.clone()
+    s.write_epoch = c.epoch
+    s.write_field = field.clone()
+    s.write_value = value.clone()
+    s.write_body = body.clone()
+    s.failed = false
+    s.error = ""
+    s.retry = false
+    s.retry_field = ""
+    s.retry_value = ""
+    s.retry_body = ""
+    s.revision += 1
+    true
+}
+
+priv fn exclude_prefs_write_matches(raw: str, field: str, value: str) -> bool {
+    let parsed = protocol.search_host_fields(raw)
+    let .Some(fields) = parsed else { return false }
+    if field == "searchUseIgnoreFiles" {
+        if !fields.has_use_ignore_files { return false }
+        let actual = if fields.use_ignore_files { "true" } else { "false" }
+        return actual == value
+    }
+    if field == "searchExclude" {
+        if !fields.has_exclude { return false }
+        let desired = protocol.search_exclude_entries(value)
+        let .Some(entries) = desired else { return false }
+        return protocol.search_exclude_equal(fields.exclude, entries)
+    }
+    false
+}

@@ -1,0 +1,491 @@
+namespace ui_app
+
+/// Reusable events emitted by the shared SearchExcludeBody. Project callers
+/// map the same events onto their override transaction while host Settings
+/// maps them onto host `searchUseIgnoreFiles` / `searchExclude` writes.
+pub enum ExcludeBodyAction {
+    SetIgnoreFiles { value: bool }
+    ResetIgnoreFiles
+    EditPattern { value: str }
+    AddPattern
+    RemovePattern { pattern: str }
+}
+
+pub enum ExcludePrefsAction {
+    Body { action: ExcludeBodyAction }
+    Retry
+}
+
+pub struct ExcludeBodyProps {
+    pub use_ignore_files: bool = true
+    pub note: str = ""
+    pub note_parts: Vec<protocol.ExcludeNotePart> = []
+    pub reset_ignore_files: bool = false
+    pub value: Vec<protocol.ExcludeEntry> = []
+    pub baseline: Vec<protocol.ExcludeEntry> = []
+    pub draft: str = ""
+    pub disabled: bool = false
+}
+
+/// A browser client is a remote view of its paired host, just like an
+/// attached Electron client. Desktop sessions follow the explicit remote flag.
+pub fn exclude_prefs_remote(s: Model) -> bool {
+    s.surface != .Desktop || s.remote_session
+}
+
+pub fn Model.update_exclude_prefs(mut s: Model) {
+    let active = s.page == .Settings && s.directory.active == "search" && !s.directory.suspended
+    if !active && !s.exclude_prefs.active && !s.exclude_prefs.read_active && !s.exclude_prefs.write_active {
+        return
+    }
+    let remote = exclude_prefs_remote(s)
+    s.exclude_prefs.update(mut s.connection, state.ExcludePageContext { remote: remote, active: active })
+}
+
+pub fn Model.exclude_prefs_activate(mut s: Model) {
+    s.update_exclude_prefs()
+}
+
+pub fn Model.exclude_prefs_leave(mut s: Model) {
+    s.exclude_prefs.leave(mut s.connection)
+}
+
+pub fn Model.exclude_prefs_action(mut s: Model, action: ExcludePrefsAction) {
+    if s.page != .Settings || s.directory.active != "search" || !s.exclude_prefs.owns(s.connection) ||
+        s.directory.suspended {
+        return
+    }
+    match action {
+        .Body { action: body_action } => match body_action {
+            .SetIgnoreFiles { value } => {
+                let _ = s.exclude_prefs.set_use_ignore_files(mut s.connection, value)
+            }
+            .ResetIgnoreFiles => ()
+            .EditPattern { value } => s.exclude_prefs.edit_draft(value)
+            .AddPattern => {
+                let _ = s.exclude_prefs.add_pattern(mut s.connection)
+            }
+            .RemovePattern { pattern } => {
+                let _ = s.exclude_prefs.remove_pattern(mut s.connection, pattern)
+            }
+        }
+        .Retry => {
+            let _ = s.exclude_prefs.retry(mut s.connection)
+        }
+    }
+}
+
+priv fn exclude_row_padding(s: Model, phone: bool) -> ui.Insets {
+    if phone { return ui.Insets.xy(14.0, 11.0) }
+    let x: f32 = if s.appearance.density == "compact" { 14.0 } else if s.appearance.density == "spacious" { 18.0 } else { 16.0 }
+    let y: f32 = if s.appearance.density == "compact" { 9.0 } else if s.appearance.density == "spacious" { 15.0 } else { 12.0 }
+    ui.Insets.xy(x, y)
+}
+
+priv struct ExcludeNoteToken {
+    pub text: str = ""
+    pub space: bool = false
+    pub code: bool = false
+    pub width: f32 = 0.0
+}
+
+/// Inline rich description for the ignore-files note. Inline code keeps the
+/// localized wording and wraps at word boundaries like the reference note.
+priv fn exclude_note_desc(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, plain: str,
+    parts: Vec<protocol.ExcludeNotePart>, phone: bool, available_width: f32) {
+    let size: f32 = if phone { 11.0 } else { 12.0 }
+    let line_h: f32 = if phone { 14.85 } else { 16.0 }
+    let regular_face = ui.Font { size_pt: size, face: ui.FACE_REGULAR, explicit_face: true, line_height: line_h }
+    let mono_face = ui.Font { size_pt: size, face: ui.FACE_MONO, explicit_face: true, line_height: line_h }
+    let tokens: Vec<ExcludeNoteToken> = []
+    for part in parts {
+        let face = if part.code { mono_face } else { regular_face }
+        let at = 0u64
+        while at < part.text.len() {
+            let space = part.text.byte(at) == 32u8
+            let end = if space { at + 1u64 } else {
+                let stop = at
+                while stop < part.text.len() && part.text.byte(stop) != 32u8 {
+                    stop = std.text.next_grapheme(part.text, stop)
+                }
+                stop
+            }
+            let piece = part.text[at..end]
+            tokens.push(ExcludeNoteToken {
+                text: piece.clone(), space: space, code: part.code
+                width: advance(s, mut v, piece, face)
+            })
+            at = end
+        }
+    }
+    let available = std.f32.max(1.0, available_width)
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let index = 0u64
+    while index < tokens.len() {
+        let space = tokens[index].space
+        if space {
+            index += 1u64
+            continue
+        }
+        let start = index
+        let used = 0.0f32
+        while index < tokens.len() {
+            let token_space = tokens[index].space
+            let token_width = tokens[index].width
+            if token_space {
+                used += token_width
+                index += 1u64
+                continue
+            }
+            if used > 0.0 && used + token_width > available { break }
+            used += token_width
+            index += 1u64
+        }
+        let end = index
+        while end > start && tokens[end - 1u64].space { end -= 1u64 }
+        starts.push(start)
+        ends.push(end)
+    }
+    v.col("description", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+        v.describe(0u8, plain)
+        for li in 0..starts.len() {
+            v.row_at("line", li, ui.Box { h: .Fixed(line_h), gap: 0.0, w: .Fill, align: .Center }) { mut v =>
+                let first = starts[li]
+                let last = ends[li]
+                for ti in first..last {
+                    let space = tokens[ti].space
+                    let code = tokens[ti].code
+                    let width = tokens[ti].width
+                    let text = tokens[ti].text.clone()
+                    v.row_at("token", ti, ui.Box { w: .Fixed(width), h: .Fixed(line_h) }) { mut v =>
+                        if !space {
+                            let face = if code { ui.FACE_MONO } else { ui.FACE_REGULAR }
+                            v.text_box("text", text, .Fill, .Fixed(line_h), v.style(ui.Style {
+                                font: ui.Font {
+                                    size_pt: size, face: face, explicit_face: true
+                                    line_height: line_h, trim_line_height: false
+                                }
+                                color: .Some(hero.ink(t.muted))
+                            }))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn exclude_setting_row(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, title: str,
+    description: str, parts: Vec<protocol.ExcludeNotePart>, phone: bool, stacked: bool, desc_width: f32,
+    control: (mut ui.View<Msg>) -> ()) {
+    let pad = exclude_row_padding(s, phone)
+    let body = if stacked { v.open_col(key, ui.Box { gap: 4.0, align: .Start, pad }) }
+        else { v.open_row(key, ui.Box { gap: if phone { 12.0 } else { 16.0 }, align: .Center, pad }) }
+    v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+        let size: f32 = if phone { 13.0 } else { 14.0 }
+        let line: f32 = if phone { 16.25 } else { 20.0 }
+        hero.text(mut v, "title", title, t, hero.Text {
+            size, face: ui.FACE_MEDIUM, width: .Fill, line_height: line
+        })
+        exclude_note_desc(s, mut v, t, description, parts, phone, desc_width)
+    }
+    control(mut v)
+    v.end(body)
+}
+
+/// Shared body for Search settings and project search overrides. All row
+/// semantics come from `protocol.search_exclude_*`; the caller owns persistence
+/// through `ExcludeBodyAction` (including reset for project overrides).
+pub fn exclude_body(s: Model, mut v: ui.View<Msg>, width: f32, props: ExcludeBodyProps, send: (move ExcludeBodyAction) -> Msg) {
+    let phone = compact(s.surface, v.width())
+    let t = if phone { mobile_theme(s.theme) } else { s.theme }
+    let rows = protocol.search_exclude_rows(props.baseline, props.value)
+    let control_width = 40.0 + (if props.reset_ignore_files { 36.0 } else { 0.0 })
+    let stacked = phone && settings_stack(s, width, control_width, phone)
+    v.col("ignore-group", ui.Box { gap: 0.0 }) { mut v =>
+        v.col("group", ui.Box {
+            gap: 0.0, pad: ui.Insets.all(1.0)
+            style: v.style(scoped_surface(s, t))
+        }) { mut v =>
+            let note_parts = if props.note_parts.is_empty() {
+                let plain_parts: Vec<protocol.ExcludeNotePart> = []
+                if !props.note.is_empty() {
+                    plain_parts.push(protocol.ExcludeNotePart { text: props.note.clone(), code: false })
+                }
+                move plain_parts
+            } else { props.note_parts.clone() }
+            let pad = exclude_row_padding(s, phone)
+            let inner_width = width - 2.0 - pad.left - pad.right
+            let desc_width = if stacked { inner_width } else {
+                inner_width - control_width - (if phone { 12.0 } else { 16.0 })
+            }
+            exclude_setting_row(s, mut v, t, "ignore-files", s.catalog.text("Use ignore files"),
+                props.note.clone(), note_parts, phone, stacked, desc_width) { mut v =>
+                v.row("control", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    app_switch(s, mut v, "toggle", s.catalog.text("Use ignore files"), props.use_ignore_files, t,
+                        hero.Choice { compact: true, disabled: props.disabled },
+                        send(.SetIgnoreFiles { value: !props.use_ignore_files }))
+                    if props.reset_ignore_files {
+                        let label = s.catalog.text("reset")
+                        let face = ui.Font { size_pt: t.font_xs, face: ui.FACE_MEDIUM, explicit_face: true }
+                        let reset_w = std.f32.ceil(v.measure_text(label, face)) + 8.0
+                        v.stack("reset", ui.Box { w: .Fixed(reset_w), h: .Fixed(24.0) }) { mut v =>
+                            let clear = ui.Color.clear()
+                            let style = ui.Style {
+                                bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear)
+                                color: .Some(clear), pad: ui.Insets.zero(), radius: 4.0
+                                opacity: if props.disabled { t.disabled_opacity } else { 1.0 }
+                            }
+                            v.button_box("action", label, .Fill, .Fill, v.style(style), send(.ResetIgnoreFiles))
+                            if props.disabled { v.describe(ui.DISABLED, "") }
+                            v.row("label-row", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.decorative()
+                                v.text_box("label", label, .Hug, .Fixed(16.0), v.style(ui.Style {
+                                    font: face, color: .Some(hero.ink(t.muted))
+                                }))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v.col("exclude-section", ui.Box { gap: 8.0 }) { mut v =>
+        v.col("head", ui.Box { gap: 2.0, pad: ui.Insets { left: 2.0, right: 2.0 } }) { mut v =>
+            v.text_box("title", std.text.upper(s.catalog.text("Exclude patterns").to_owned()), .Fill, .Fixed(16.5),
+                v.style(ui.Style {
+                    color: .Some(hero.ink(t.muted))
+                    font: ui.Font {
+                        size_pt: 11.0, face: ui.FACE_SEMIBOLD, explicit_face: true
+                        line_height: 16.5, trim_line_height: false, letter_spacing: 0.275
+                    }
+                }))
+            hero.text(mut v, "description", s.catalog.text("Globs hidden from @file search."), t,
+                hero.Text {
+                    size: if phone { 11.0 } else { 12.0 }
+                    line_height: if phone { 14.85 } else { 16.0 }
+                    muted: true, width: .Fill
+                })
+        }
+        v.col("items", ui.Box { gap: 10.0 }) { mut v =>
+            if rows.is_empty() {
+                v.row("list", ui.Box {
+                    pad: ui.Insets.xy(10.0, 4.0), style: v.style(scoped_surface(s, t))
+                }) { mut v =>
+                    hero.text(mut v, "empty", s.catalog.text("No patterns."), t, hero.Text {
+                        size: if phone { 11.0 } else { 12.0 }
+                        line_height: if phone { 14.85 } else { 16.0 }
+                        muted: true, width: .Hug
+                    })
+                }
+            } else {
+                v.scroll("list", ui.Box {
+                    max_h: 280.0, gap: 0.0, style: v.style(scoped_surface(s, t))
+                }) { mut v =>
+                    for i in 0..rows.len() {
+                        let row = rows[i].clone()
+                        v.row_at("row", i, ui.Box {
+                            h: .Fixed(32.0), align: .Center, gap: 8.0
+                            pad: ui.Insets { left: 11.0, right: 11.0 }
+                        }) { mut v =>
+                            let code_h: f32 = if phone { 14.85 } else { 16.0 }
+                            let code_size: f32 = if phone { 11.0 } else { 12.0 }
+                            v.row("name", ui.Box {
+                                w: .Fill, h: .Fill, align: .Center
+                                pad: ui.Insets { bottom: if phone { 3.3 } else { 1.0 } }
+                            }) { mut v =>
+                                v.describe(0u8, row.pattern.clone())
+                                v.text_box("text", row.pattern.clone(), .Fill, .Fixed(code_h), v.style(ui.Style {
+                                    font: ui.Font {
+                                        size_pt: code_size, face: ui.FACE_MONO, explicit_face: true
+                                        line_height: code_h, trim_line_height: false
+                                    }
+                                    color: .Some(hero.ink(t.foreground)), text_trim: .Cap
+                                }))
+                            }
+                            if row.inherited && !row.locked {
+                                let badge = std.text.upper(s.catalog.text("inherited").to_owned())
+                                let badge_face = ui.Font {
+                                    size_pt: 10.0, face: ui.FACE_REGULAR, explicit_face: true
+                                    line_height: 15.0, trim_line_height: false, letter_spacing: 0.25
+                                }
+                                v.text_box("inherited", badge, .Hug, .Hug, v.style(ui.Style {
+                                    color: .Some(hero.ink(t.muted)), font: badge_face
+                                }))
+                            }
+                            if row.locked {
+                                v.row("locked", ui.Box {
+                                    w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center
+                                }) { mut v =>
+                                    hero.hero_icon(mut v, "icon", .Lock, 12.0, t.muted,
+                                        s.catalog.text("Always excluded"))
+                                }
+                            } else {
+                                let remove_label = s.catalog.text("Remove {pattern}").to_owned()
+                                    .replace("{pattern}", row.pattern.clone())
+                                v.stack("remove", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+                                    let clear = ui.Color.clear()
+                                    let style = ui.Style {
+                                        bg: .Some(clear)
+                                        hover_bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.08)))
+                                        pressed_bg: .Some(hero.ink(hero.core.with_alpha(t.foreground, 0.14)))
+                                        color: .Some(clear), pad: ui.Insets.zero(), radius: 12.0
+                                        opacity: if props.disabled { t.disabled_opacity } else { 1.0 }
+                                        transition: .Curve(ui.motion.SNAP.enter)
+                                    }
+                                    v.button_box("action", remove_label, .Fill, .Fill, v.style(style),
+                                        send(.RemovePattern { pattern: row.pattern.clone() }))
+                                    if props.disabled { v.describe(ui.DISABLED, "") }
+                                    v.row("glyph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                        v.decorative()
+                                        hero.hero_icon(mut v, "icon", .Trash2, 12.0, t.muted, "")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            v.row("add", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let field_label = s.catalog.text("Add pattern")
+                let narrow = v.width() < 768.0
+                let input_height: f32 = if phone { 44.0 } else if narrow { 40.0 } else { 36.0 }
+                let input_size: f32 = if phone || narrow { 16.0 } else { 14.0 }
+                let input_line: f32 = if phone || narrow { 24.0 } else { 20.0 }
+                let input_fill = if phone && t.is_dark() { t.field } else { t.surface }
+                v.stack("pattern", ui.Box {
+                    w: .Fill, h: .Fixed(input_height), style: v.style(ui.Style {
+                        bg: .Some(hero.ink(input_fill)), radius: 4.0
+                        opacity: if props.disabled { t.disabled_opacity } else { 1.0 }
+                    })
+                }) { mut v =>
+                    if props.draft.is_empty() {
+                        v.row("placeholder", ui.Box {
+                            w: .Fill, h: .Fill, align: .Center,
+                            pad: ui.Insets { left: 12.0, right: 12.0 }
+                        }) { mut v =>
+                            v.decorative()
+                            v.text_box("text", "**/your-glob", .Fill, .Hug, v.style(ui.Style {
+                                font: ui.Font {
+                                    size_pt: input_size, face: ui.FACE_REGULAR, explicit_face: true,
+                                    line_height: input_line, trim_line_height: false
+                                }
+                                color: .Some(hero.ink(t.field_placeholder)), text_trim: .Cap
+                            }))
+                        }
+                    }
+                    let field_style = ui.Style {
+                        color: .Some(if props.draft.is_empty() { ui.Color.clear() } else { hero.ink(t.field_foreground) })
+                        caret_ink: .Some(hero.ink(t.accent)), bg: .Some(ui.Color.clear()), text_trim: .Cap
+                        font: ui.Font {
+                            size_pt: input_size, face: ui.FACE_REGULAR, explicit_face: true,
+                            line_height: input_line, trim_line_height: false
+                        }
+                        pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 0.0 }
+                    }
+                    v.field("edit", field_label, props.draft.clone(),
+                        ui.FieldSpec { w: .Fill, h: .Fill, style: v.style(field_style) }) { move value =>
+                        send(.EditPattern { value: move value })
+                    }
+                    if props.disabled {
+                        v.describe(ui.DISABLED, "")
+                    } else {
+                        v.on_key(.Enter, ui.Mods {}, send(.AddPattern))
+                    }
+                }
+                let add_label = s.catalog.text("Add")
+                let add_face = ui.Font { size_pt: 14.0, face: ui.FACE_MEDIUM, explicit_face: true }
+                let measured = v.measure_text(add_label, add_face)
+                let add_w = (if s.surface == .Desktop { measured } else { std.f32.ceil(measured) }) + 32.0
+                let add_h = input_height
+                let button_bg = control_tint(t.background, t.foreground, 0.12)
+                let button_hover = control_tint(t.background, t.foreground, 0.17)
+                let button_down = control_tint(t.background, t.foreground, 0.20)
+                v.stack("add", ui.Box { w: .Fixed(add_w), h: .Fixed(add_h) }) { mut v =>
+                    let clear = ui.Color.clear()
+                    let style = ui.Style {
+                        bg: .Some(hero.ink(button_bg))
+                        hover_bg: .Some(hero.ink(button_hover))
+                        pressed_bg: .Some(hero.ink(button_down))
+                        color: .Some(clear), pad: ui.Insets.zero(), radius: 6.0
+                        opacity: if props.disabled { t.disabled_opacity } else { 1.0 }
+                        transition: .Curve(ui.motion.SNAP.enter)
+                    }
+                    v.button_box("action", add_label, .Fill, .Fill, v.style(style), send(.AddPattern))
+                    if props.disabled { v.describe(ui.DISABLED, "") }
+                    v.row("content", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        hero.text(mut v, "label", add_label, t, hero.Text {
+                            size: 14.0, line_height: 20.0, face: ui.FACE_MEDIUM, width: .Hug
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Host-scoped Search settings page. Reuses the shared body with the host
+/// baseline and dedicated host write lifecycle.
+pub fn exclude_prefs_content(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let phone = compact(s.surface, v.width())
+    let t = if phone { mobile_theme(s.theme) } else { s.theme }
+    let view = s.exclude_prefs.view()
+    v.col("search", ui.Box { gap: 0.0 }) { mut v =>
+        if !phone {
+            v.col("header", ui.Box { pad: ui.Insets { bottom: 6.0 } }) { mut v =>
+                hero.text(mut v, "title", s.catalog.text("Search"), t, hero.Text {
+                    size: 18.0, line_height: 28.0, face: ui.FACE_SEMIBOLD, width: .Fill
+                })
+            }
+        }
+        hero.text(mut v, "description",
+            s.catalog.text("Control which files appear in @file search. Projects can override these."), t,
+            hero.Text {
+                size: if phone { 11.0 } else { 12.0 }
+                line_height: if phone { 15.4 } else { 16.0 }
+                muted: true, width: .Fill
+            })
+        v.spacer("description-gap", .Hug, .Fixed(if phone { 12.0 } else { 20.0 }))
+        if view.failed {
+            v.col("save-error", ui.Box { gap: 6.0 }) { mut v =>
+                hero.field_error(mut v, "message", s.catalog.text(state.EXCLUDE_PREFS_SAVE_ERROR), t)
+                if view.retry && !view.pending {
+                    v.row("actions", ui.Box {}) { mut v =>
+                        hero.button(mut v, "retry", s.catalog.text("Retry"), t,
+                            hero.Button { variant: .Tertiary, size: .Sm }, .ExcludePrefs(.Retry))
+                    }
+                }
+            }
+            v.spacer("error-gap", .Hug, .Fixed(if phone { 12.0 } else { 16.0 }))
+        }
+        if !view.available {
+            hero.text(mut v, "unavailable", s.catalog.text("Settings unavailable"), t, hero.Text {
+                size: if phone { 11.0 } else { 12.0 }
+                line_height: if phone { 14.85 } else { 16.0 }
+                muted: true, width: .Fill
+            })
+        } else {
+            let note_raw = s.catalog.text("When enabled, search respects <0>.gitignore</0> entries.").to_owned()
+            let note = protocol.search_note_plain(note_raw.clone())
+            let note_parts = protocol.search_note_parts(note_raw.clone())
+            let disabled = s.exclude_prefs.host_read_only(s.connection)
+            let props = ExcludeBodyProps {
+                use_ignore_files: view.use_ignore_files
+                note: move note
+                note_parts: move note_parts
+                reset_ignore_files: false
+                value: view.exclude.clone()
+                baseline: protocol.search_defaults()
+                draft: view.draft.clone()
+                disabled: disabled
+            }
+            v.col("body", ui.Box { gap: 20.0 }) { mut v =>
+                exclude_body(s, mut v, width, props) { move action =>
+                    .ExcludePrefs(.Body { action: move action })
+                }
+            }
+        }
+    }
+}

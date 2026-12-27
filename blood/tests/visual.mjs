@@ -9,7 +9,7 @@ import { sheet, webScale } from "./compare.mjs";
 import { verifyFork } from "./fork.mjs";
 import { exchangeBudget } from "./capture-budget.mjs";
 import { encodeMetalCapture } from "./metal-capture.mjs";
-import { captureControls, settingsDestination } from "./visual-controls.mjs";
+import { captureControls, settingsDestination, settleReference } from "./visual-controls.mjs";
 
 const [manifest, scenes, dimensions, themes] = process.argv.slice(2);
 const session = JSON.parse(await readFile(manifest, "utf8"));
@@ -25,6 +25,19 @@ const profileScene = (scene) =>
   scene === "settings-profile-share";
 const desktopOnly = new Set(["settings-profile-share", "settings-mcp-import"]);
 const hostSections = {
+  "settings-archived": {
+    id: "archived",
+    label: "Archived Threads",
+    hint: "Restore or delete",
+    control: "Restore thread",
+  },
+  "settings-search": {
+    id: "search",
+    label: "Search",
+    hint: "File search exclusions",
+    role: "switch",
+    control: "Use ignore files",
+  },
   "settings-ai": {
     id: "ai",
     label: "AI Helpers",
@@ -119,6 +132,7 @@ const onThread = (scene) =>
   ["thread", "thread-open", "workflow", "git", "diff", "diff-comment"].includes(scene);
 const projectScene = (scene) =>
   scene === "project-settings" ||
+  scene === "project-search" ||
   scene === "project-mcp" ||
   scene === "project-memory" ||
   scene === "project-skills";
@@ -130,6 +144,7 @@ const utilityScenes = [
   "editor-git",
   "gh-actions",
   "project-settings",
+  "project-search",
   "project-mcp",
   "project-memory",
   "project-skills",
@@ -614,6 +629,20 @@ async function browserCapture(client, dir, scene, resized = false) {
       if (reference) await referenceThread(page, "Memory").click({ timeout: 7000 });
       else await select("Memory");
       await button(page, "Manage memories").waitFor({ timeout: 7000 });
+    } else if (scene === "project-search") {
+      if (reference) {
+        const panel = compact
+          ? page
+          : page
+              .locator("[data-overlay-surface]")
+              .filter({ has: page.getByText("Worktrees", { exact: true }) })
+              .last();
+        await referenceThread(panel, "Search").click({ timeout: 7000 });
+      } else await select("Search");
+      await page
+        .getByRole("switch", { name: "Use ignore files", exact: true })
+        .first()
+        .waitFor({ timeout: 7000 });
     } else if (scene === "project-mcp") {
       if (reference) await referenceThread(page, "MCP Servers").click({ timeout: 7000 });
       else await select("MCP Servers");
@@ -814,6 +843,7 @@ async function photograph(client, dir, scene) {
       client.colorScheme,
     ),
   );
+  if (reference) await settleReference(page);
   await page.screenshot({ path: file });
   await captureControls(page, file, reference);
   if (!reference && scene === "tools") {
@@ -993,18 +1023,25 @@ async function referenceCapture(dir, viewport, mode, scene) {
           window.__poracodeDev.stores.panel
             .getState()
             .openProjectSettings("smoke-project", section),
-        scene === "project-mcp"
-          ? "mcp"
-          : scene === "project-memory"
-            ? "memory"
-            : scene === "project-skills"
-              ? "skills"
-              : "general",
+        scene === "project-search"
+          ? "search"
+          : scene === "project-mcp"
+            ? "mcp"
+            : scene === "project-memory"
+              ? "memory"
+              : scene === "project-skills"
+                ? "skills"
+                : "general",
       );
       if (scene === "project-skills")
         await button(electron, "Skills location").waitFor({ timeout: 7000 });
       else if (scene === "project-memory")
         await button(electron, "Manage memories").waitFor({ timeout: 7000 });
+      else if (scene === "project-search")
+        await electron
+          .getByRole("switch", { name: "Use ignore files", exact: true })
+          .first()
+          .waitFor({ timeout: 7000 });
       else if (scene === "project-mcp")
         await button(electron, "Edit Documents").waitFor({ timeout: 7000 });
       else await referenceThread(electron, "Project icon").waitFor({ timeout: 7000 });
@@ -1105,6 +1142,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
     await electron.evaluate(() => document.fonts.ready.then(() => true));
     await electron.waitForTimeout(360);
     const file = join(dir, "electron.png");
+    await settleReference(electron);
     await electron.screenshot({ path: file });
     await captureControls(electron, file, true);
     return { file, label: "Electron" };

@@ -1,0 +1,42 @@
+namespace protocol
+
+// Preserve original value types and unknown siblings when updating a
+// top-level field of a validated document.
+priv fn json_field_source(row: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+    let bytes = row.raw()?
+    std.text.from_utf8_slice(bytes)?
+}
+
+fn raw_json_value(row: std.json.Cursor) -> str {
+    let kind: Option<std.json.Kind> = try row.kind()
+    if kind is .Some(.Null) { return "null" }
+    let value: Option<str> = try json_field_source(row)
+    value ?? ""
+}
+
+fn json_fields(raw: str) -> std.OrderedMap<str, str> {
+    let fields = std.OrderedMap.new<str, str>()
+    if trim_js(raw).is_empty() { return move fields }
+    let row = std.json.Cursor.new(raw)
+    let kind = row.kind() catch { std.json.Bad { .. } => return move fields }
+    if !(kind is .Object) { return move fields }
+    loop {
+        let next = row.next_field() catch { std.json.Bad { .. } => return move fields }
+        let .Some(field) = next else { break }
+        let key = field.key_str() catch { std.json.Bad { .. } => return move fields }
+        fields.insert(move key, raw_json_value(field.value))
+    }
+    move fields
+}
+
+fn encode_json_fields(fields: std.OrderedMap<str, str>) -> str {
+    let out = "{"
+    fields.for_each { key, value =>
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(key))
+        out.push(":")
+        out.push(value.clone())
+    }
+    out.push("}")
+    move out
+}

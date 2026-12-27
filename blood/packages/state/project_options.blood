@@ -28,7 +28,7 @@ pub const PROJECT_OPTIONS_MCP_ERROR: str = "Couldn't load this project's MCP ser
 pub enum ProjectOptionsPendingKind { Update, Repositories, Repository, Branches, Settings }
 
 @derive(Copy,Eq)
-pub enum ProjectField { Other, Name, Setup, Cleanup, CopyFiles, Location, Actions }
+pub enum ProjectField { Other, Name, Setup, Cleanup, CopyFiles, Location, Actions, Search }
 
 pub struct ProjectOptionsPending {
     pub seq:u64=0
@@ -170,39 +170,9 @@ priv fn host_setting_str(c: Connection, key: str, fallback: str) -> str {
     value ?? fallback.clone()
 }
 
-priv fn host_setting_bool(c: Connection, key: str, fallback: bool) -> bool {
-    if c.settings.is_empty() { return fallback }
-    let row = std.json.Cursor.new(c.settings)
-    let value = row.opt_bool(key) catch { std.json.Bad { .. } => return fallback }
-    value ?? fallback
-}
-
 pub fn ProjectOptions.global_worktree_mode(s: ProjectOptions, c: Connection) -> str {
     let value = host_setting_str(c, "worktreeStorageMode", "global")
     if value == "project-relative" { value } else { "global" }
-}
-
-pub fn ProjectOptions.global_use_ignore(s: ProjectOptions, c: Connection) -> bool {
-    host_setting_bool(c, "searchUseIgnoreFiles", true)
-}
-
-pub fn ProjectOptions.global_search_exclude(s: ProjectOptions, c: Connection) -> Vec<protocol.ProjectOptionsBoolField> {
-    let result: Vec<protocol.ProjectOptionsBoolField> = []
-    if c.settings.is_empty() { return result }
-    let row = std.json.Cursor.new(c.settings)
-    let child = row.get_field("searchExclude") catch { std.json.Bad { .. } => return result }
-    let .Some(exclude) = child else { return result }
-    let kind = exclude.kind() catch { std.json.Bad { .. } => return result }
-    if !(kind is .Object) { return result }
-    let running = true
-    while running {
-        let next = exclude.next_field() catch { std.json.Bad { .. } => break }
-        let .Some(entry) = next else { break }
-        let key = entry.key_str() catch { std.json.Bad { .. } => break }
-        let value = entry.value.as_bool() catch { std.json.Bad { .. } => continue }
-        result.push(protocol.ProjectOptionsBoolField { id: key, value })
-    }
-    move result
 }
 
 pub fn ProjectOptions.name(s: ProjectOptions) -> str {

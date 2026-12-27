@@ -1,0 +1,34 @@
+namespace protocol
+
+/// Exact thread-command bodies for archived-thread restoration and deletion.
+/// The target thread id is carried by the route path; command bodies never
+/// repeat it. `delete-worktree-group` removes the threads and the worktree
+/// together on the owning host.
+pub fn archive_unarchive_body() -> str { "{\"kind\":\"unarchive\"}" }
+
+pub fn archive_delete_body() -> str { "{\"kind\":\"delete\"}" }
+
+pub fn archive_worktree_delete_body(project_id: str, worktree_path: str, thread_ids: Vec<str>) -> str fails { Rejection } {
+    if project_id.is_empty() || worktree_path.is_empty() || thread_ids.is_empty() || thread_ids.len() > 50000 {
+        fail .Invalid
+    }
+    let ids = ""
+    for i in 0..thread_ids.len() {
+        if i > 0 { ids.push(",") }
+        ids.push(std.json.encode(thread_ids[i]))
+    }
+    "{\"kind\":\"delete-worktree-group\",\"projectId\":${std.json.encode(project_id)},\"worktreePath\":${std.json.encode(worktree_path)},\"threadIds\":[$ids]}"
+}
+
+pub fn archive_thread_command_path(thread_id: str) -> str fails { Rejection } {
+    if thread_id.is_empty() { fail .Invalid }
+    catalog_walk_thread_command_path(thread_id)
+}
+
+/// Keep the serialized projection in step with the acknowledged restore.
+pub fn archive_restored(raw: str) -> str {
+    let fields = json_fields(raw)
+    fields.insert("archived", "false")
+    let _ = fields.remove("archivedAt")
+    encode_json_fields(fields)
+}

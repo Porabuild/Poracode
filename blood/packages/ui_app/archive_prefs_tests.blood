@@ -1,0 +1,495 @@
+namespace ui_app
+
+priv fn apu_project(id: str, name: str, remote: str, kind: str, path: str) -> state.Project {
+    let location = if remote.is_empty() {
+        "{\"kind\":${std.json.encode(kind)},\"path\":${std.json.encode(path)}}"
+    } else {
+        "{\"kind\":${std.json.encode(kind)},\"path\":${std.json.encode(path)},\"remoteServerId\":${std.json.encode(remote)}}"
+    }
+    let remote_field = if remote.is_empty() { "" } else {
+        ",\"remoteServerId\":${std.json.encode(remote)},\"remoteId\":\"remote-project\""
+    }
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location$remote_field,\"createdAt\":\"2026-08-01T00:00:00.000Z\"}"
+    state.Project { id: id.clone(), name: name.clone(), initial: "L", path: path.clone(), location, raw }
+}
+
+priv fn apu_raw_thread(id: str, project: str, title: str, updated_at: str,
+    archived_at: str, remote: str, worktree: str, branch: Option<str>) -> str {
+    let worktree_field = if worktree.is_empty() { "" } else { ",\"worktreePath\":${std.json.encode(worktree)}" }
+    let branch_field = match branch {
+        .Some(value) => ",\"worktreeBranch\":${std.json.encode(value)}"
+        .None => ""
+    }
+    let remote_field = if remote.is_empty() { "" } else {
+        ",\"remoteServerId\":${std.json.encode(remote)},\"remoteId\":${std.json.encode("remote-$id")}"
+    }
+    "{\"id\":${std.json.encode(id)},\"projectId\":${std.json.encode(project)},\"title\":${std.json.encode(title)},\"agentKind\":\"sample\",\"config\":{\"model\":\"default\"},\"status\":\"inactive\",\"attention\":\"none\",\"archived\":true,\"archivedAt\":${std.json.encode(archived_at)},\"done\":false,\"starred\":false,\"createdAt\":\"2026-08-01T00:00:00.000Z\",\"updatedAt\":${std.json.encode(updated_at)}$worktree_field$branch_field$remote_field}"
+}
+
+priv fn apu_thread(id: str, project: str, title: str, updated_at: str,
+    archived_at: str, remote: str, worktree: str, branch: Option<str>) -> state.Thread
+    fails { std.json.Bad, protocol.Rejection } {
+    state.thread(std.json.Cursor.new(apu_raw_thread(id, project, title, updated_at, archived_at,
+        remote, worktree, branch)))?
+}
+
+priv fn apu_projects() -> Vec<state.Project> {
+    [apu_project("local-project", "Local project", "", "windows", "C:\\work\\local"),
+     apu_project("remote:d1:project:remote-project", "Remote project", "d1", "posix", "/work/remote")]
+}
+
+priv fn apu_threads() -> Vec<state.Thread> fails { std.json.Bad, protocol.Rejection } {
+    [apu_thread("local-new", "local-project", "Local newer", "2026-01-01T00:00:00.000Z",
+        "2026-08-22T18:30:00.000Z", "", "", .None)?,
+     apu_thread("local-old", "local-project", "Local older", "2026-08-21T12:00:00.000Z",
+        "2026-08-21T12:00:00.000Z", "", "C:\\worktrees\\feature-archive",
+        .Some("feature/archive"))?,
+     apu_thread("remote-row", "remote:d1:project:remote-project", "Remote archive",
+        "2026-08-22T19:00:00.000Z", "2026-08-22T19:00:00.000Z", "d1", "", .None)?]
+}
+
+priv fn apu_base(surface: Surface, remote_session: bool, projects: Vec<state.Project>, threads: Vec<state.Thread>) -> Model
+    needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = prepared_composer_model(surface, true)?
+    m.remote_session = remote_session
+    m.connection.workspace.projects = projects.clone()
+    m.connection.workspace.threads = threads.clone()
+    m.connection.workspace.index_threads()
+    m.connection.revision += 1
+    move m
+}
+
+priv fn apu_machine(s: Model, id: str, label: str, status: str, scopes: u64, generation: u64) -> state.ArchiveMachine {
+    state.ArchiveMachine {
+        id: id.clone(), label: label.clone(), remote: true, status: status.clone(), scopes,
+        host_id: s.connection.host_id.clone(), endpoint: s.connection.endpoint.clone(),
+        generation, derived: false
+    }
+}
+
+priv fn apu_open(move m: Model, machines: Vec<state.ArchiveMachine>, width: f32, height: f32) -> hero.scene.Harness<Model, Msg> {
+    m.archive_machines = machines.clone()
+    m.open_options("archived", true)
+    let h = hero.scene.Harness.open<Model, Msg>(move m, width, height, true)
+    h.redraw()
+    h.model.track_controls(h.scene)
+    h.redraw()
+    move h
+}
+
+priv fn apu_press(mut h: hero.scene.Harness<Model, Msg>, path: str) {
+    assert h.click(path)
+    h.redraw()
+    let _ = h.settle(90)
+    h.redraw()
+}
+
+priv fn apu_redraw(mut h: hero.scene.Harness<Model, Msg>) {
+    h.redraw()
+    let _ = h.settle(60)
+    h.redraw()
+}
+
+priv fn apu_flags(h: hero.scene.Harness<Model, Msg>, path: str) -> u8 {
+    let .Some(flags) = h.flags(path) else { return 0u8 }
+    flags
+}
+
+test "archived threads separate local and remote archives by machine with picker icons and labels" {
+    let h = provide { std.sys.Host } {
+        let m = apu_base(.Desktop, false, apu_projects(), apu_threads()?)?
+        let machine = apu_machine(m, "d1", "Studio Mac", "online", 0u64, 1u64)
+        apu_open(move m, [machine], 1280.0, 800.0)
+    }
+    let root = "surface/settings/detail/scoped/page/archived"
+    assert h.speak("$root/header/title").contains("Archived Threads")
+    assert h.speak("$root/groups/#0/group/#0/text/title").contains("Local newer")
+    assert h.speak("$root/groups/#1/group/#0/text/title").contains("Local older")
+    assert h.find("$root/groups/#2").is_none()
+    let trigger = "surface/settings/detail/scoped/machine-picker/row/machine/action"
+    assert h.find("$root/machine-picker").is_none()
+    let .Some(choice)=h.find(trigger) else {assert false;return}
+    let .Some(page)=h.find("surface/settings/detail/scoped/page") else {assert false;return}
+    assert choice.y+choice.h == page.y+page.h-16.0
+    assert std.f32.abs(choice.x+choice.w*0.5-(page.x+page.w*0.5))<1.0
+    assert h.speak(trigger).contains("Machine: This machine")
+    assert h.find("surface/settings/detail/scoped/machine-picker/row/machine/content/icon").is_some()
+    apu_press(mut h, trigger)
+    let modal = "surface/archive-machine/place/panel"
+    assert h.find(modal).is_some()
+    assert h.speak("$modal/body/options/#0/pick/action").contains("This machine")
+    assert h.speak("$modal/body/options/#1/pick/action").contains("Studio Mac")
+    apu_press(mut h, "$modal/body/options/#1/pick/action")
+    assert h.find(modal).is_none()
+    assert h.model.archive_ui.machine_id == "d1"
+    assert h.speak(trigger).contains("Machine: Studio Mac")
+    assert h.find("surface/settings/detail/scoped/machine-picker/row/machine/content/icon").is_some()
+    assert h.speak("$root/groups/#0/group/#0/text/title").contains("Remote archive")
+    assert h.speak("$root/groups/#0/group/#0/text/meta").contains("Remote project")
+    assert h.find("$root/groups/#1").is_none()
+}
+
+test "archived threads group by day and clear only the selected day" {
+    let m = provide { std.sys.Host } { apu_base(.Desktop, false, apu_projects(), apu_threads()?)? }
+    let h = apu_open(move m, [], 1280.0, 800.0)
+    let root = "surface/settings/detail/scoped/page/archived"
+    assert h.find("$root/groups/#0/header/clear-day/action").is_some()
+    assert h.find("$root/groups/#1/header/clear-day/action").is_some()
+    assert h.speak("$root/groups/#0/header/clear-day/action").contains("Clear archived threads from Saturday, August 22, 2026")
+    apu_press(mut h, "$root/groups/#0/header/clear-day/action")
+    let dialog = "surface/archive-confirm/place/panel"
+    assert h.find(dialog).is_some()
+    assert h.speak("$dialog/body/message").contains("Permanently delete the selected archive entries from Saturday, August 22, 2026.")
+    assert h.model.connection.take().is_none()
+    assert h.speak("$dialog/body/actions/delete/action").contains("Delete")
+    apu_press(mut h, "$dialog/body/actions/delete/action")
+    assert h.find(dialog).is_none()
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.operation == "thread-command" && req.path == "/api/threads/local-new/command"
+    assert req.body == "{\"kind\":\"delete\"}"
+    assert h.model.connection.accept(req, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    apu_redraw(mut h)
+    assert h.speak("$root/groups/#0/group/#0/text/title").contains("Local older")
+    assert h.find("$root/groups/#1").is_none()
+    assert h.model.connection.take().is_none()
+}
+
+test "archived threads show archive time and clear every archive on the selected machine" {
+    let m = provide { std.sys.Host } { apu_base(.Desktop, false, apu_projects(), apu_threads()?)? }
+    let h = apu_open(move m, [], 1280.0, 800.0)
+    let root = "surface/settings/detail/scoped/page/archived"
+    assert h.speak("$root/groups/#0/group/#0/text/meta").contains("Archived at 6:30 PM")
+    assert h.speak("$root/groups/#1/group/#0/text/meta").contains("Archived at 12:00 PM")
+    assert h.speak("$root/groups/#1/group/#0/text/worktree/label").contains("Worktree: feature/archive")
+    apu_press(mut h, "$root/header/actions/clear-all/action")
+    let dialog = "surface/archive-confirm/place/panel"
+    assert h.find(dialog).is_some()
+    assert h.speak("$dialog/body/message").contains("Permanently delete the selected archive entries from This machine.")
+    assert h.speak("$dialog/body/worktrees").contains("Associated worktrees with no remaining threads will also be removed.")
+    assert h.model.connection.take().is_none()
+    apu_press(mut h, "$dialog/body/actions/delete/action")
+    let .Some(first) = h.model.connection.take() else { assert false; return }
+    assert first.path == "/api/threads/local-new/command" && first.body == "{\"kind\":\"delete\"}"
+    assert h.model.connection.accept(first, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    apu_redraw(mut h)
+    let .Some(second) = h.model.connection.take() else { assert false; return }
+    assert second.path == "/api/threads/local-old/command"
+    let body = std.json.Cursor.new(second.body)
+    assert body.field("kind")?.as_str()? == "delete-worktree-group"
+    assert body.field("projectId")?.as_str()? == "local-project"
+    assert body.field("worktreePath")?.as_str()? == "C:\\worktrees\\feature-archive"
+    assert body.field("threadIds")?.decode<Vec<str>>()? == ["local-old"]
+    assert h.model.connection.accept(second, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    apu_redraw(mut h)
+    assert h.find("$root/groups").is_none()
+    assert h.speak("$root/empty/content/title").contains("No archived threads.")
+    assert (apu_flags(h, "$root/header/actions/clear-all/action") & ui.DISABLED) != 0u8
+}
+
+test "archived threads confirm a single thread and disclose worktree removal" {
+    let m = provide { std.sys.Host } { apu_base(.Desktop, false, apu_projects(), apu_threads()?)? }
+    let h = apu_open(move m, [], 1280.0, 800.0)
+    let root = "surface/settings/detail/scoped/page/archived"
+    apu_press(mut h, "$root/groups/#1/group/#0/actions/delete/action")
+    let dialog = "surface/archive-confirm/place/panel"
+    assert h.find(dialog).is_some()
+    assert h.model.connection.take().is_none()
+    assert h.speak("$dialog/body/message").contains("Permanently delete the selected archive entries from This machine.")
+    assert h.speak("$dialog/body/worktrees").contains("Associated worktrees with no remaining threads will also be removed.")
+    assert h.speak("$dialog/title/text").contains("Delete archived thread?")
+    apu_press(mut h, "$dialog/body/actions/cancel/action")
+    assert h.find(dialog).is_none() && h.model.connection.take().is_none()
+    apu_press(mut h, "$root/groups/#1/group/#0/actions/delete/action")
+    apu_press(mut h, "$dialog/body/actions/delete/action")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.path == "/api/threads/local-old/command"
+    let body = std.json.Cursor.new(req.body)
+    assert body.field("kind")?.as_str()? == "delete-worktree-group"
+    assert body.field("threadIds")?.decode<Vec<str>>()? == ["local-old"]
+    assert h.model.connection.accept(req, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    apu_redraw(mut h)
+    assert h.speak("$root/groups/#0/group/#0/text/title").contains("Local newer")
+    assert h.find("$root/groups/#1").is_none()
+}
+
+test "archived threads disable archive mutations for an unavailable remote machine" {
+    let h = provide { std.sys.Host } {
+        let m = apu_base(.Desktop, false, apu_projects(), apu_threads()?)?
+        let machine = apu_machine(m, "d1", "Studio Mac", "offline", 0u64, 1u64)
+        apu_open(move m, [machine], 1280.0, 800.0)
+    }
+    let root = "surface/settings/detail/scoped/page/archived"
+    apu_press(mut h, "surface/settings/detail/scoped/machine-picker/row/machine/action")
+    apu_press(mut h, "surface/archive-machine/place/panel/body/options/#1/pick/action")
+    assert h.speak("$root/unavailable/message").contains("The selected machine is unavailable. Reconnect it to manage archived threads.")
+    assert (apu_flags(h, "$root/header/actions/clear-all/action") & ui.DISABLED) != 0u8
+    let restore = "$root/groups/#0/group/#0/actions/restore/action"
+    let delete = "$root/groups/#0/group/#0/actions/delete/action"
+    assert (apu_flags(h, restore) & ui.DISABLED) != 0u8
+    assert (apu_flags(h, delete) & ui.DISABLED) != 0u8
+    apu_press(mut h, restore)
+    assert h.model.connection.take().is_none()
+}
+
+test "archived threads keep archive mutations available after a reachable remote error" {
+    let h = provide { std.sys.Host } {
+        let m = apu_base(.Desktop, false, apu_projects(), apu_threads()?)?
+        let machine = apu_machine(m, "d1", "Studio Mac", "error", 0u64, 1u64)
+        apu_open(move m, [machine], 1280.0, 800.0)
+    }
+    let root = "surface/settings/detail/scoped/page/archived"
+    apu_press(mut h, "surface/settings/detail/scoped/machine-picker/row/machine/action")
+    apu_press(mut h, "surface/archive-machine/place/panel/body/options/#1/pick/action")
+    assert h.find("$root/unavailable").is_none()
+    assert (apu_flags(h, "$root/header/actions/clear-all/action") & ui.DISABLED) == 0u8
+    let restore = "$root/groups/#0/group/#0/actions/restore/action"
+    let delete = "$root/groups/#0/group/#0/actions/delete/action"
+    assert (apu_flags(h, restore) & ui.DISABLED) == 0u8
+    assert (apu_flags(h, delete) & ui.DISABLED) == 0u8
+}
+
+test "archived threads offer paired archive actions on the selected desktop with owned worktree cleanup" {
+    let h = provide { std.sys.Host } {
+        let threads: Vec<state.Thread> = [
+            apu_thread("local-new", "local-project", "Local newer", "2026-01-01T00:00:00.000Z",
+                "2026-08-22T18:30:00.000Z", "", "", .None)?,
+            apu_thread("remote-row", "remote:d1:project:remote-project", "Remote archive",
+                "2026-08-22T19:00:00.000Z", "2026-08-22T19:00:00.000Z", "d1", "/work/feature", .None)?
+        ]
+        let m = apu_base(.Desktop, true, apu_projects(), threads)?
+        let scopes = protocol.scope_bit("session:read") | protocol.scope_bit("session:operate")
+        let machine = apu_machine(m, "d1", "Studio Mac", "online", scopes, 1u64)
+        apu_open(move m, [machine], 1280.0, 800.0)
+    }
+    let root = "surface/settings/detail/scoped/page/archived"
+    assert h.speak("$root/groups/#0/group/#0/text/title").contains("Remote archive")
+    assert h.find("$root/groups/#1").is_none()
+    assert h.find("surface/settings/detail/scoped/machine-picker").is_none()
+    assert h.find("$root/header/actions/clear-all").is_none()
+    assert h.find("$root/groups/#0/header/clear-day").is_none()
+    let restore = "$root/groups/#0/group/#0/actions/restore/action"
+    assert (apu_flags(h, restore) & ui.DISABLED) == 0u8
+    apu_press(mut h, restore)
+    let .Some(unarchive) = h.model.connection.take() else { assert false; return }
+    assert unarchive.path == "/api/threads/remote-row/command" && unarchive.body == "{\"kind\":\"unarchive\"}"
+    assert h.model.connection.accept(unarchive, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    apu_redraw(mut h)
+    assert h.model.connection.workspace.threads.len() == 2
+    for row in mut h.model.connection.workspace.threads {
+        if row.id == "remote-row" { row.archived = true }
+    }
+    h.model.update_archive_prefs()
+    apu_redraw(mut h)
+    let delete = "$root/groups/#0/group/#0/actions/delete/action"
+    apu_press(mut h, delete)
+    let dialog = "surface/archive-confirm/place/panel"
+    assert h.speak("$dialog/body/message").contains("Permanently delete the selected archive entries from Studio Mac.")
+    assert h.speak("$dialog/body/worktrees").contains("Associated worktrees with no remaining threads will also be removed.")
+    assert h.model.connection.take().is_none()
+    apu_press(mut h, "$dialog/body/actions/delete/action")
+    let .Some(remove) = h.model.connection.take() else { assert false; return }
+    assert remove.path == "/api/threads/remote-row/command"
+    let body = std.json.Cursor.new(remove.body)
+    assert body.field("kind")?.as_str()? == "delete-worktree-group"
+    assert body.field("projectId")?.as_str()? == "remote:d1:project:remote-project"
+    assert body.field("worktreePath")?.as_str()? == "/work/feature"
+    assert body.field("threadIds")?.decode<Vec<str>>()? == ["remote-row"]
+    assert h.model.connection.accept(remove, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    apu_redraw(mut h)
+    assert h.model.connection.workspace.threads.len() == 1
+}
+
+test "archived threads omit worktree removal disclosure for a paired row without a worktree" {
+    let h = provide { std.sys.Host } {
+        let threads: Vec<state.Thread> = [
+            apu_thread("local-new", "local-project", "Local newer", "2026-08-22T18:30:00.000Z",
+                "2026-08-22T18:30:00.000Z", "", "", .None)?,
+            apu_thread("remote-row", "remote:d1:project:remote-project", "Remote archive",
+                "2026-08-22T19:00:00.000Z", "2026-08-22T19:00:00.000Z", "d1", "", .None)?
+        ]
+        let m = apu_base(.Desktop, true, apu_projects(), threads)?
+        let scopes = protocol.scope_bit("session:read") | protocol.scope_bit("session:operate")
+        let machine = apu_machine(m, "d1", "Studio Mac", "online", scopes, 1u64)
+        apu_open(move m, [machine], 1280.0, 800.0)
+    }
+    let root = "surface/settings/detail/scoped/page/archived"
+    apu_press(mut h, "$root/groups/#0/group/#0/actions/delete/action")
+    let dialog = "surface/archive-confirm/place/panel"
+    assert h.find("$dialog/body/worktrees").is_none()
+    assert h.speak("$dialog/body/message").contains("Permanently delete the selected archive entries from Studio Mac.")
+    apu_press(mut h, "$dialog/body/actions/cancel/action")
+    assert h.model.connection.take().is_none()
+}
+
+test "archived threads keep paired archives read only with a read grant" {
+    let h = provide { std.sys.Host } {
+        let m = apu_base(.Desktop, true, apu_projects(), apu_threads()?)?
+        let machine = apu_machine(m, "d1", "Studio Mac", "online", protocol.scope_bit("session:read"), 1u64)
+        apu_open(move m, [machine], 1280.0, 800.0)
+    }
+    let root = "surface/settings/detail/scoped/page/archived"
+    assert h.speak("$root/groups/#0/group/#0/text/title").contains("Remote archive")
+    let restore = "$root/groups/#0/group/#0/actions/restore/action"
+    let delete = "$root/groups/#0/group/#0/actions/delete/action"
+    assert (apu_flags(h, restore) & ui.DISABLED) != 0u8
+    assert (apu_flags(h, delete) & ui.DISABLED) != 0u8
+    apu_press(mut h, restore)
+    assert h.model.connection.take().is_none()
+}
+
+test "archived threads drop a paired confirmation when the owner pairing is replaced" {
+    let h = provide { std.sys.Host } {
+        let m = apu_base(.Desktop, true, apu_projects(), apu_threads()?)?
+        let scopes = protocol.scope_bit("session:read") | protocol.scope_bit("session:operate")
+        let machine = apu_machine(m, "d1", "Studio Mac", "online", scopes, 1u64)
+        apu_open(move m, [machine], 1280.0, 800.0)
+    }
+    let root = "surface/settings/detail/scoped/page/archived"
+    apu_press(mut h, "$root/groups/#0/group/#0/actions/delete/action")
+    let dialog = "surface/archive-confirm/place/panel"
+    assert h.find(dialog).is_some()
+    h.model.archive_machines[0].generation += 1u64
+    h.model.update_archive_prefs()
+    apu_redraw(mut h)
+    apu_press(mut h, "$dialog/body/actions/delete/action")
+    assert h.find(dialog).is_none()
+    assert h.model.connection.take().is_none()
+    assert h.model.archive_actions.pending is .None
+    let .Some(row) = h.model.connection.workspace.threads.find_index { row => row.id == "remote-row" } else { assert false; return }
+    assert h.model.connection.workspace.threads[row].archived
+}
+
+test "archived threads recover from host failures with retry and real receipts" {
+    let m = provide { std.sys.Host } { apu_base(.Desktop, false, apu_projects(), apu_threads()?)? }
+    let h = apu_open(move m, [], 1280.0, 800.0)
+    let root = "surface/settings/detail/scoped/page/archived"
+    apu_press(mut h, "$root/groups/#0/header/clear-day/action")
+    let dialog = "surface/archive-confirm/place/panel"
+    apu_press(mut h, "$dialog/body/actions/delete/action")
+    let .Some(failed) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(failed, 400, "{\"code\":\"bad_request\",\"message\":\"host rejected\"}", "")
+    h.model.reconcile()
+    apu_redraw(mut h)
+    assert h.speak("$root/action-error/message").contains("Couldn't confirm this command with the host.")
+    assert h.find("$root/action-error/actions/retry/action").is_some()
+    assert h.speak("$root/groups/#0/group/#0/text/title").contains("Local newer")
+    apu_press(mut h, "$root/action-error/actions/retry/action")
+    let .Some(retried) = h.model.connection.take() else { assert false; return }
+    assert retried.path == failed.path && retried.body == failed.body
+    assert h.model.connection.accept(retried, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    apu_redraw(mut h)
+    assert h.find("$root/action-error").is_none()
+    assert h.speak("$root/groups/#0/group/#0/text/title").contains("Local older")
+    assert h.find("$root/groups/#1").is_none()
+}
+
+test "archived threads stay inside the viewport across phone PWA, desktop web and narrow Electron" {
+    for surface in [Surface.Desktop, Surface.Browser] {
+        for width in [390.0f32, 767.0f32, 768.0f32, 1280.0f32] {
+            let height: f32 = if width < 768.0 { 844.0 } else { 800.0 }
+            let browser = surface == .Browser
+            let h = provide { std.sys.Host } {
+                let m = apu_base(surface, false, apu_projects(), apu_threads()?)?
+                if browser {
+                    let scopes = protocol.scope_bit("session:read") | protocol.scope_bit("session:operate")
+                    let first = apu_machine(m, "d1", "Studio Mac", "online", scopes, 1u64)
+                    let second = apu_machine(m, "d2", "Office Mac", "online", scopes, 1u64)
+                    apu_open(move m, [first, second], width, height)
+                } else {
+                    let machine = apu_machine(m, "d1", "Studio Mac", "online", 0u64, 1u64)
+                    apu_open(move m, [machine], width, height)
+                }
+            }
+            let root = "surface/settings/detail/scoped/page/archived"
+            let phone = browser && width < 768.0
+            assert h.speak("$root/groups/#0/group/#0/text/title").contains(
+                if browser { "Remote archive" } else { "Local newer" })
+            if browser {
+                assert h.find("$root/header/actions/clear-all/action").is_none()
+                assert h.find("$root/groups/#0/header/clear-day/action").is_none()
+            } else {
+                assert h.find("$root/header/actions/clear-all/action").is_some()
+                assert h.find("$root/groups/#0/header/clear-day/action").is_some()
+            }
+            let .Some(content) = h.find(root) else { assert false; continue }
+            assert content.x >= 0.0 && content.x + content.w <= width + 0.5
+            if browser {
+                for path in ["surface/settings/detail/scoped/machine-picker/row/machine/action",
+                    "$root/groups/#0/group/#0/actions/restore/action",
+                    "$root/groups/#0/group/#0/actions/delete/action"] {
+                    let .Some(box) = h.find(path) else { assert false; continue }
+                    assert box.x >= 0.0 && box.x + box.w <= width + 0.5
+                }
+            } else {
+                for path in ["surface/settings/detail/scoped/machine-picker/row/machine/action",
+                    "$root/groups/#0/header/clear-day/action",
+                    "$root/groups/#0/group/#0/actions/restore/action",
+                    "$root/groups/#0/group/#0/actions/delete/action"] {
+                    let .Some(box) = h.find(path) else { assert false; continue }
+                    assert box.x >= 0.0 && box.x + box.w <= width + 0.5
+                }
+            }
+            if phone {
+                assert h.find("$root/header/title").is_none()
+                assert h.find("surface/settings/detail/header/back/nav/action").is_some()
+            } else {
+                assert h.speak("$root/header/title").contains("Archived Threads")
+            }
+            if browser && width == 390.0 {
+                apu_press(mut h, "surface/settings/detail/scoped/machine-picker/row/machine/action")
+                let modal = "surface/archive-machine/place/panel"
+                assert h.find(modal).is_some()
+                let .Some(panel) = h.find(modal) else { assert false; continue }
+                assert panel.x >= 0.0 && panel.x + panel.w <= width + 0.5
+                h.key(.Escape)
+                apu_redraw(mut h)
+                assert h.find(modal).is_none()
+                h.input(.Resize { width: 1280.0, height: 844.0 })
+                apu_redraw(mut h)
+                assert h.speak("$root/header/title").contains("Archived Threads")
+            }
+        }
+    }
+}
+
+test "archived threads dispose pending commands and ignore late replies after leaving" {
+    let m = provide { std.sys.Host } { apu_base(.Desktop, false, apu_projects(), apu_threads()?)? }
+    let h = apu_open(move m, [], 1280.0, 800.0)
+    let root = "surface/settings/detail/scoped/page/archived"
+    apu_press(mut h, "$root/groups/#0/group/#0/actions/restore/action")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert req.path == "/api/threads/local-new/command"
+    h.model.open_options("general", true)
+    h.model.reconcile()
+    apu_redraw(mut h)
+    assert h.model.archive_actions.pending is .None
+    assert h.model.connection.accept(req, 200, "{\"ok\":true}", "")
+    h.model.reconcile()
+    assert h.model.connection.receipts_idle()
+    h.model.open_options("archived", true)
+    apu_redraw(mut h)
+    assert h.model.connection.workspace.threads[0].archived
+    assert h.speak("$root/groups/#0/group/#0/text/title").contains("Local newer")
+}
+
+test "archived thread confirmation cannot gain a worktree or silently change its selection" {
+    let m = provide { std.sys.Host } { apu_base(.Desktop, false, apu_projects(), apu_threads()?)? }
+    let h = apu_open(move m, [], 1280.0, 800.0)
+    let root = "surface/settings/detail/scoped/page/archived"
+    let dialog = "surface/archive-confirm/place/panel"
+    apu_press(mut h, "$root/groups/#0/group/#0/actions/delete/action")
+    assert h.find("$dialog/body/worktrees").is_none()
+    let .Some(index) = h.model.connection.workspace.threads.find_index { row => row.title == "Local newer" } else { assert false; return }
+    h.model.connection.workspace.threads[index].worktree = "/new/checkout"
+    apu_press(mut h, "$dialog/body/actions/delete/action")
+    assert h.model.connection.take().is_none() && h.model.archive_actions.pending.is_none()
+    assert h.find(dialog).is_none()
+}

@@ -101,7 +101,13 @@ export async function standalone(exercise, options = {}) {
         }),
       );
     }
-    if (options.seedTools || options.seedWorkflow || options.seedCatalog || options.seedReview) {
+    if (
+      options.seedTools ||
+      options.seedWorkflow ||
+      options.seedCatalog ||
+      options.seedReview ||
+      options.seedArchive
+    ) {
       execFileSync(
         "python3",
         [
@@ -115,6 +121,8 @@ export async function standalone(exercise, options = {}) {
               (options.seedTools ? "True" : "False") +
               "," +
               (options.seedWorkflow ? "True" : "False") +
+              ",archived=" +
+              (options.seedArchive ? "True" : "False") +
               ")",
             ...(options.seedCatalog ? ["seed_catalog(fixture)"] : []),
             "(fixture/'data').rename(sys.argv[2])",
