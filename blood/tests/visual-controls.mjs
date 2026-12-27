@@ -161,9 +161,9 @@ export async function captureControls(page, image, reference) {
       const heading = ids.map((id) => document.getElementById(id)?.textContent).join(" ");
       // Never capture field values, link targets, or hidden attributes.
       const label =
+        (role === "slider" ? read(el.closest('[data-slot="slider"]')?.ariaLabel) : "") ||
         read(heading) ||
         read(el.ariaLabel) ||
-        (role === "slider" ? read(el.closest('[data-slot="slider"]')?.ariaLabel) : "") ||
         text ||
         read(el.placeholder) ||
         read(el.title);

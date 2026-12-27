@@ -7,6 +7,8 @@ import { chromium } from "playwright";
 import { repo, isolated } from "./host.mjs";
 import { sheet, webScale } from "./compare.mjs";
 import { verifyFork } from "./fork.mjs";
+import { exchangeBudget } from "./capture-budget.mjs";
+import { encodeMetalCapture } from "./metal-capture.mjs";
 import { captureControls } from "./visual-controls.mjs";
 
 const [manifest, scenes, dimensions, themes] = process.argv.slice(2);
@@ -15,6 +17,7 @@ assert.equal(session.mode, "mock");
 assert.equal(session.state, "ready");
 assert.equal(await realpath(session.root), await realpath(dirname(manifest)));
 assert.equal(await realpath(session.repoRoot), await realpath(repo));
+const pair = exchangeBudget(session.root);
 const root = join(repo, "tmp/pr-shots/blood");
 const settingsScene = (scene) => scene === "settings" || scene === "settings-appearance";
 const serverMenu = (scene) => scene === "tools-servers" || scene === "draft-servers";
@@ -71,7 +74,7 @@ async function nativeCapture(thread, selected) {
       for (const scene of selected) {
         const dir = join(root, scene, theme, size);
         await mkdir(dir, { recursive: true });
-        const file = join(dir, "desktop.png");
+        const file = join(dir, process.platform === "darwin" ? "desktop.metal.png" : "desktop.png");
         const plan = { width, height, scene, theme, file, tree: join(dir, "desktop.json") };
         if (buttons[scene] || addMenu(scene)) {
           plan.script = join(profile, scene + ".json");
@@ -106,14 +109,20 @@ async function nativeCapture(thread, selected) {
   }
   env.PORACODE_CAPTURE_SET = join(profile, "captures.json");
   await writeFile(env.PORACODE_CAPTURE_SET, JSON.stringify(plans));
-  const task = spawnSync(executable, ["--scene", "remote", "--snap", plans[0].file], {
-    input: (await link()).href,
-    cwd: profile,
-    env,
-    timeout: 30000 + plans.length * 2000,
-  });
+  const task = await pair(async () =>
+    spawnSync(executable, ["--scene", "remote", "--snap", plans[0].file], {
+      input: (await link()).href,
+      cwd: profile,
+      env,
+      timeout: 30000 + plans.length * 2000,
+    }),
+  );
   assert.equal(task.status, 0, "Desktop capture failed " + task.stderr.toString().slice(0, 320));
   assert.ok(task.stdout.toString().includes("Managed session connected."));
+  if (process.platform === "darwin") {
+    for (const { file } of plans)
+      await encodeMetalCapture(file, join(dirname(file), "desktop.png"));
+  }
 }
 
 async function press(page, target) {
@@ -192,22 +201,33 @@ async function browserClient(browser, viewport, colorScheme, reference, settings
     const requests = [];
     page.on("response", (response) => {
       const pathname = new URL(response.url()).pathname;
-      if (pathname.startsWith("/api/") || pathname.startsWith("/.well-known/")) {
+      if (
+        pathname === "/oauth/token" ||
+        pathname.startsWith("/api/") ||
+        pathname.startsWith("/.well-known/")
+      ) {
         requests.push([response.status(), pathname.split("/").slice(1, 3).join("/")]);
       }
     });
     const ready = page.waitForResponse(
-      (resp) => new URL(resp.url()).pathname === "/api/agent-statuses" && resp.ok(),
+      (resp) => {
+        const pathName = new URL(resp.url()).pathname;
+        return pathName === "/api/agent-statuses" || (pathName === "/oauth/token" && !resp.ok());
+      },
       { timeout: 15000 },
     );
     const navigation = page.goto(url.href, { waitUntil: "domcontentloaded" });
-    await Promise.all([navigation, ready]).catch((error) => {
-      console.error(
-        reference ? "React bootstrap" : "Wasm bootstrap",
-        JSON.stringify({ requests: requests.slice(-12), failures }),
-      );
-      throw error;
-    });
+    await Promise.all([navigation, ready])
+      .then(([, response]) => {
+        assert.ok(response.ok(), "Client bootstrap rejected with HTTP " + response.status());
+      })
+      .catch((error) => {
+        console.error(
+          reference ? "React bootstrap" : "Wasm bootstrap",
+          JSON.stringify({ requests: requests.slice(-12), failures }),
+        );
+        throw error;
+      });
     await page.evaluate(() => document.fonts.ready.then(() => true));
     await page.waitForFunction(
       (small) => document.documentElement.hasAttribute("data-compact-layout") === small,
@@ -234,10 +254,20 @@ async function browserClient(browser, viewport, colorScheme, reference, settings
   }
 }
 
-async function browserCapture(client, dir, scene) {
-  const { page, viewport, failures, reference } = client;
+async function browserCapture(client, dir, scene, resized = false) {
+  const { page, viewport, reference } = client;
   const compact = viewport.width < 768;
-  const file = join(dir, reference ? "react.png" : "wasm.png");
+  if (resized) {
+    assert.equal(client.current, scene);
+    await page.waitForFunction(
+      ({ width, height }) =>
+        innerWidth === width &&
+        innerHeight === height &&
+        document.documentElement.hasAttribute("data-compact-layout") === width < 768,
+      viewport,
+    );
+    return photograph(client, dir, scene);
+  }
   const select = async (name) => {
     const target = button(page, name);
     if (reference) await target.click({ timeout: 7000 });
@@ -457,6 +487,12 @@ async function browserCapture(client, dir, scene) {
     if (serverMenu(scene)) await openServers(page, reference, scene);
   }
   client.current = scene;
+  return photograph(client, dir, scene);
+}
+
+async function photograph(client, dir, scene) {
+  const { page, viewport, failures, reference } = client;
+  const file = join(dir, reference ? "react.png" : "wasm.png");
   await page.mouse.move(viewport.width - 2, 2);
   await page.waitForTimeout(330);
   assert.deepEqual(failures, []);
@@ -737,38 +773,53 @@ async function main() {
       assert.ok(sample, "Run the seeded visual harness to capture the tools scene");
       await nativeCapture(sample, selected.filter(rich));
     }
+    const groups = [
+      { items: selected.filter((scene) => !utilityScenes.includes(scene)), settings: {} },
+      ...selected
+        .filter((scene) => utilityScenes.includes(scene))
+        .map((scene) => ({
+          items: [scene],
+          settings:
+            scene === "gh-actions"
+              ? {
+                  sidebarShortcutOrder: ["pullRequests", "githubActions", "schedules"],
+                  sidebarHiddenShortcuts: [],
+                }
+              : {},
+        })),
+    ];
     for (const mode of themes.split(",")) {
-      for (const size of dimensions.split(",")) {
-        const [width, height] = size.split("x").map(Number);
-        const viewport = { width, height };
-        // Open a separate browser context when a scene requires specific
-        // device preferences so other comparisons keep the product defaults.
-        const groups = [
-          { items: selected.filter((scene) => !utilityScenes.includes(scene)), settings: {} },
-          ...selected
-            .filter((scene) => utilityScenes.includes(scene))
-            .map((scene) => ({
-              items: [scene],
-              settings:
-                scene === "gh-actions"
-                  ? {
-                      sidebarShortcutOrder: ["pullRequests", "githubActions", "schedules"],
-                      sidebarHiddenShortcuts: [],
-                    }
-                  : {},
-            })),
-        ];
-        for (const { items, settings } of groups) {
-          if (!items.length) continue;
-          const wasm = await browserClient(browser, viewport, mode, false, settings);
-          const react = await browserClient(browser, viewport, mode, true, settings);
+      for (const { items, settings } of groups) {
+        if (!items.length) continue;
+        // A selected page can be resized in place. Keep independent browser
+        // sessions for compact vs desktop, theme, and device preferences.
+        const resizable =
+          items.length === 1 && (settingsScene(items[0]) || utilityScenes.includes(items[0]));
+        const views = new Map();
+        for (const size of dimensions.split(",")) {
+          const [width, height] = size.split("x").map(Number);
+          const viewport = { width, height };
+          const key = resizable ? webScale(width) : size;
+          const previous = views.get(key);
+          const wasm =
+            previous?.wasm ??
+            (await pair(() => browserClient(browser, viewport, mode, false, settings)));
+          const react =
+            previous?.react ??
+            (await pair(() => browserClient(browser, viewport, mode, true, settings)));
+          if (previous) {
+            for (const client of [wasm, react]) {
+              await client.page.setViewportSize(viewport);
+              client.viewport = viewport;
+            }
+          }
           for (const scene of items) {
             const dir = join(root, scene, mode, size);
             await mkdir(dir, { recursive: true });
             const captures = [await referenceCapture(dir, viewport, mode, scene)];
-            captures.push(await browserCapture(react, dir, scene));
+            captures.push(await browserCapture(react, dir, scene, !!previous));
             captures.push({ label: "Blood Desktop", file: join(dir, "desktop.png") });
-            captures.push(await browserCapture(wasm, dir, scene));
+            captures.push(await browserCapture(wasm, dir, scene, !!previous));
             const title = [scene, mode, size].join(" · ");
             const metrics = await sheet(dir, title, captures, mode, viewport);
             console.log(title, JSON.stringify(metrics));
@@ -781,6 +832,13 @@ async function main() {
           ) {
             await verifyFork(wasm.page, press);
           }
+          if (resizable) views.set(key, { wasm, react });
+          else {
+            await react.page.close();
+            await wasm.page.close();
+          }
+        }
+        for (const { wasm, react } of views.values()) {
           await react.page.close();
           await wasm.page.close();
         }

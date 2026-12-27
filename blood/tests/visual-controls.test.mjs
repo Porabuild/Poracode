@@ -118,7 +118,8 @@ await test("HeroUI native inputs use the visible switch and range bounds without
     <input role="switch" type="checkbox" aria-label="Colorful project badges" value="sensitive-value">
   </span></label>
   <div data-slot="slider" role="group" aria-label="Contrast"><div data-slot="slider-track">
-    <div data-slot="slider-thumb"><div class="hidden-input"><input type="range" value="99"></div></div>
+    <div data-slot="slider-thumb"><div class="hidden-input"><input type="range" aria-labelledby="range-number" value="99"></div>
+        <span id="range-number">99%</span></div>
   </div></div>
   <label data-slot="switch-content" style="top:830px"><span class="hidden-input"><input role="switch" type="checkbox" aria-label="Hidden"></span></label>`);
   await captureControls(page, join(dir, "visible.png"), true);
