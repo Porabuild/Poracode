@@ -291,7 +291,7 @@
       "id": "component:providers",
       "source": "src/renderer/components/providers",
       "status": "partial",
-      "proofs": ["ui-chat"]
+      "proofs": ["registered-artwork", "ui-chat"]
     },
     {
       "id": "component:repositories",
@@ -1625,8 +1625,8 @@
       "id": "http:provider-usage",
       "method": "GET",
       "path": "/api/provider-usage",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["reported-usage"]
     },
     {
       "id": "http:push-config",

@@ -29,6 +29,7 @@ pub enum Msg {
     ExpandSegment { index: u64, revision: u64, part: u64 }
     ExpandTool { position: u64, revision: u64 }
     ToolRows { position: u64, revision: u64, row: Option<u64> }
+    Meter { action:MeterAction }
     ExpandError
     HideError
     Show { menu: Menu }
@@ -58,6 +59,7 @@ pub enum Msg {
 }
 
 pub struct Model {
+    pub artwork: Artwork = Artwork {}
     pub advances: Vec<f32> = []
     pub catalog: state.Catalog = state.Catalog.source()
     pub theme: hero.theme.Theme
@@ -74,6 +76,7 @@ pub struct Model {
     pub navigation: Navigation = Navigation {}
     pub sidebar: bool = true
     pub title: str = "Home"
+    pub meter: Meter = Meter {}
     pub error_expanded: bool = false
     pub add_project: bool = false
     pub composer: Composer = Composer {}
@@ -215,7 +218,9 @@ impl ui.App<Msg> for Model {
             }
             .ExpandTool { position, revision } => s.connection.expand_tool(position,revision)
             .ToolRows { position, revision, row } => s.connection.timeline.reveal(position,revision,row)
+            .Meter(action) => s.meter_action(action)
             .ExpandError => {
+                s.meter.preview = false
                 s.error_expanded = !s.error_expanded
                 if s.error_expanded { s.composer.expanded = true }
             }

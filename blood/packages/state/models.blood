@@ -24,6 +24,9 @@ pub struct RuntimeSurface {
     pub label: str
     pub installed: bool
     pub auth: str
+    pub approvals: Vec<str> = []
+    pub policies: Vec<LabeledOption> = []
+    pub default_approval: str = ""
     pub modes: Vec<str>
     pub hidden: Vec<str>
     pub choices: Vec<ModelOption> = []
@@ -110,13 +113,39 @@ priv fn resolve_choices(row: std.json.Cursor, kind: str) -> Vec<ModelOption> fai
     move choices
 }
 
+pub struct LabeledOption {
+    pub id:str
+    pub label:str
+    pub description:str
+    pub tip:str
+}
+
+priv fn policy(row:std.json.Cursor) -> LabeledOption fails { std.json.Bad,protocol.Rejection } {
+    LabeledOption {
+        id:protocol.required(row,"id")?,label:protocol.required(row,"label")?
+        description:row.str_or("description","")?,tip:row.str_or("tooltipDescription","")?
+    }
+}
+
 priv fn surface_for(source: std.json.Cursor, caps: std.json.Cursor, kind: str, mode: str, variant: str)
     -> RuntimeSurface fails { std.json.Bad, protocol.Rejection } {
     let key = if mode == "gui" && !variant.is_empty() { "$kind-${std.text.lower(variant)}" } else { kind.clone() }
+    let approvals:Vec<str> = []
+    let policies:Vec<LabeledOption> = []
+    if caps.opt_field("approvalPolicies")? is .Some(values) {
+        let options = values
+        while options.next_elem()? is .Some(value) {
+            if approvals.len() >= 512 { fail .Limit }
+            let item = policy(value)?
+            approvals.push(item.id.clone())
+            policies.push(move item)
+        }
+    }
     RuntimeSurface {
         key: move key, runtime: variant.clone(), presentation: mode.clone()
         auth: source.str_or("authState", "unknown")?, installed: source.bool_or("installed", false)?
         label: caps.str_or("runtimeLabel", "")?, modes: strings(caps, "modes")?
+        approvals:move approvals,policies:move policies,default_approval:caps.str_or("defaultApprovalPolicy","")?
         hidden: strings(caps, "defaultHiddenModels")?, choices: resolve_choices(caps, kind)?
         input: caps.str_or("liveInputMode", "terminal")?, raw: std.text.from_utf8_slice(caps.raw()?) ?? ""
     }

@@ -27,6 +27,7 @@ export function isolated(dir) {
     LANG: "en_US.UTF-8",
     PORACODE_BASE_DIR: join(dir, "host"),
     PORACODE_MOCK_AGENTS: "1",
+    PORACODE_DISABLE_USAGE_COLLECTION: "1",
     PORACODE_TELEMETRY_ENABLED: "0",
     DO_NOT_TRACK: "1",
     PORACODE_CREDSTORE_TEST_VAULT_DIR: join(dir, "vault"),

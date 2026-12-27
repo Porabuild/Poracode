@@ -113,6 +113,9 @@ export function bridge(exports, handle, guard, reserve) {
     visible(visible) {
       return guard(() => exports.poracode_visibility(handle, visible));
     },
+    artwork(bytes) {
+      return transfer(bytes, (ptr, n) => exports.poracode_artwork(handle, ptr, n));
+    },
     contract(bytes) {
       return transfer(bytes, (ptr, n) => exports.poracode_contract(handle, ptr, n));
     },
@@ -405,13 +408,15 @@ export async function transport(port, redraw, options) {
     // Private storage may be inaccessible. Keep the in-memory bindings.
   }
   const language = port.preferred();
-  const [contract, response] = await Promise.all([
+  const [contract, response, art] = await Promise.all([
     fetch(new URL("./contract.json", import.meta.url), { redirect: "error", credentials: "omit" }),
     fetch(new URL("./locales/" + language + ".json", import.meta.url), {
       redirect: "error",
       credentials: "omit",
     }),
+    fetch(new URL("./artwork.json", import.meta.url), { redirect: "error", credentials: "omit" }),
   ]);
+  if (!art.ok || !port.artwork(await bounded(art))) throw Error("Invalid local artwork");
   if (!contract.ok || !port.contract(await bounded(contract)))
     throw Error("Invalid local protocol contract");
   if (!response.ok || !port.catalog(await bounded(response)))

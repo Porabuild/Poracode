@@ -1,0 +1,49 @@
+namespace state
+
+priv fn quota_fixture() -> str {
+    r#"{"snapshots":[{"providerId":"agent:work","status":"ok","fetchedAt":10,"authenticatedAs":"private","windows":[{"id":"daily","label":"Day","usedPercent":73.5},{"id":"session-5h","label":"Five hours","usedPercent":3},{"id":"weekly","label":"Week","usedPercent":99}]}],"fromCache":false,"ringLayouts":{"agent:work":{"outerWindowId":"daily","innerWindowId":"session-5h"}}}"#
+}
+
+test "usage validates host percentages and honors the owning account's exact pair of windows" {
+    let source = quota_fixture()
+    let snapshot = Usage.read(source)?
+    assert !snapshot.cached && snapshot.find("agent").is_none() && snapshot.find("agent:home").is_none()
+    let .Some(account) = snapshot.find("agent:work") else { assert false; return }
+    assert account.outer == .Some(0) && account.inner == .Some(1) && account.windows.len() == 3
+    assert account.windows[0].used_text == "74%" && account.windows[0].left_text == "27%"
+    assert account.windows[1].used == 3.0
+    let plain = Usage.read(source.replace("ringLayouts","ignored"))?
+    assert plain.accounts[0].outer == .Some(2) && plain.accounts[0].inner.is_none()
+    let changed = Usage.read(source.replace("\"outerWindowId\":\"daily\"","\"outerWindowId\":\"removed\""))?
+    assert changed.accounts[0].inner.is_none() && changed.accounts[0].outer == .Some(1)
+    for value in ["-0.1","100.01","true","null","1e9999","\"40\""] {
+        let rejected:Option<Usage> = try Usage.read(source.replace("73.5",value))
+        assert rejected.is_none()
+    }
+    let empty = Usage.read(source.replace("\"ok\"","\"unsupported\""))?
+    assert empty.accounts[0].outer.is_none() && empty.accounts[0].inner.is_none()
+}
+
+test "usage refresh coalesces on a thread, rejects stale samples and clears all data on disconnect" {
+    let s = provide { std.sys.Host } { selection_connection()? }
+    s.hydrate_usage(false)
+    let .Some(req) = s.take() else { assert false; return }
+    assert req.path == "/api/provider-usage" && req.method == "GET" && !req.bearer.is_empty()
+    s.hydrate_usage(true)
+    assert s.accept(req,200,quota_fixture(),"")
+    s.hydrate_usage(false)
+    assert s.usage.accounts.len() == 1 && s.take().is_none() && s.jobs.is_empty() && !s.usage.failed
+    s.timeline = Timeline.new("new-thread","")
+    s.hydrate_usage(false)
+    let .Some(again) = s.take() else { assert false; return }
+    assert s.accept(again,200,quota_fixture().replace(":10,",":9,").replace("73.5","9"),"")
+    s.hydrate_usage(false)
+    assert s.usage.accounts[0].at == 10 && s.usage.accounts[0].windows[0].used_text == "74%"
+    s.hydrate_usage(true)
+    let .Some(last) = s.take() else { assert false; return }
+    assert s.accept(last,200,quota_fixture().replace("73.5","120"),"")
+    s.hydrate_usage(false)
+    assert s.usage.failed && s.usage.accounts[0].windows[0].used_text == "74%"
+    s.disconnect()
+    assert s.usage.accounts.is_empty() && !s.accept(req,200,quota_fixture(),"")
+}

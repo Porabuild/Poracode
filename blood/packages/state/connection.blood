@@ -36,6 +36,7 @@ pub struct Connection {
     pub wsl_loaded: bool = false
     pub providers: Vec<Agent> = []
     pub picker: Vec<Slot> = []
+    pub usage: Usage = Usage {}
     pub model_revision: u64 = 0
     pub timeline: Timeline = Timeline.new("", "")
     pub requests: Vec<protocol.RuntimeEvent> = []

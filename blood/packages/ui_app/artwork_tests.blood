@@ -1,0 +1,14 @@
+namespace ui_app
+
+test "artwork resolves the exact installed registration before a matching profile base" {
+    let icons = Artwork.load(r#"[{"kind":"one","mask":"000080"},{"kind":"one:two","mask":"010102"}]"#)?
+    assert icons.icon("one:two") is .Some(own) && own[0] == 1
+    assert icons.icon("one:three") is .Some(base) && base[0] == 0 && base[2] == 128
+    assert icons.icon("unknown").is_none()
+    for data in ["", "broken", "000000", "20007f", "000081", "01010200"] {
+        let rejected:Option<Artwork> = try Artwork.load("[{\"kind\":\"one\",\"mask\":\"$data\"}]")
+        assert rejected.is_none()
+    }
+    let rejected:Option<Artwork> = try Artwork.load(r#"[{"kind":"a","mask":"010102"},{"kind":"a","mask":"000080"}]"#)
+    assert rejected.is_none()
+}

@@ -36,7 +36,7 @@ priv fn pick_models(s: Model, mut v: ui.View<Msg>, h: f32) {
             v.col_at("pick", i, ui.Box { gap: 3.0 }) { mut v =>
                 if separate && last != item.provider {
                     v.row("provider", ui.Box { h: .Fixed(28.0), pad: ui.Insets.xy(8.0, 0.0), gap: 6.0, align: .Center }) { mut v =>
-                        hero.hero_icon(mut v, "icon", .Bot, 14.0, s.theme.muted, "")
+                        agent_mark(s,mut v,"icon",agent.kind,14.0,s.theme.muted)
                         hero.text(mut v, "name", agent.name, s.theme, hero.Text { muted: true, size: 12.0, face: ui.FACE_SEMIBOLD, width: .Fill })
                         if !surface.label.is_empty() { hero.text(mut v, "runtime", surface.label, s.theme, hero.Text { muted: true, size: 11.0 }) }
                     }

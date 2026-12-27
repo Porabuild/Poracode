@@ -2,7 +2,7 @@
 namespace ui_app
 
 @derive(Copy)
-pub enum Glyph { GitFork, WrapText, Hammer, ShieldPlus }
+pub enum Glyph { GitFork, WrapText, Hammer, ShieldPlus, ShieldOff }
 
 priv fn pt(x: f32, y: f32, k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x*k, y*k) }
 
@@ -68,6 +68,22 @@ pub fn glyph(mut v: ui.View<Msg>, key: str, symbol: Glyph, side: f32, tint: hero
                 ctx.line(pt(20.0, 6.0, k), pt(20.0, 13.0, k), pen)
                 ctx.line(pt(9.0, 12.0, k), pt(15.0, 12.0, k), pen)
                 ctx.line(pt(12.0, 9.0, k), pt(12.0, 15.0, k), pen)
+            }
+            .ShieldOff => {
+                ctx.line(pt(2.0, 2.0, k), pt(22.0, 22.0, k), pen)
+                ctx.cubic_bezier(pt(5.0, 5.0, k), pt(4.7348, 5.0, k), pt(4.4804, 5.1054, k), pt(4.2929, 5.2929, k), pen)
+                ctx.cubic_bezier(pt(4.2929, 5.2929, k), pt(4.1054, 5.4804, k), pt(4.0, 5.7348, k), pt(4.0, 6.0, k), pen)
+                ctx.line(pt(4.0, 6.0, k), pt(4.0, 13.0, k), pen)
+                ctx.cubic_bezier(pt(4.0, 13.0, k), pt(4.0, 18.0, k), pt(7.5, 20.5, k), pt(11.67, 21.94, k), pen)
+                ctx.cubic_bezier(pt(11.67, 21.94, k), pt(11.8855, 22.0203, k), pt(12.1222, 22.0238, k), pt(12.34, 21.95, k), pen)
+                ctx.cubic_bezier(pt(12.34, 21.95, k), pt(14.69, 21.13, k), pt(16.82, 19.98, k), pt(18.24, 18.24, k), pen)
+                ctx.cubic_bezier(pt(9.309, 3.652, k), pt(9.9953, 3.2579, k), pt(10.642, 2.7984, k), pt(11.24, 2.28, k), pen)
+                ctx.cubic_bezier(pt(11.24, 2.28, k), pt(11.6777, 1.9061, k), pt(12.3223, 1.9061, k), pt(12.76, 2.28, k), pen)
+                ctx.cubic_bezier(pt(12.76, 2.28, k), pt(14.51, 3.81, k), pt(17.0, 5.0, k), pt(19.0, 5.0, k), pen)
+                ctx.cubic_bezier(pt(19.0, 5.0, k), pt(19.2652, 5.0, k), pt(19.5196, 5.1054, k), pt(19.7071, 5.2929, k), pen)
+                ctx.cubic_bezier(pt(19.7071, 5.2929, k), pt(19.8946, 5.4804, k), pt(20.0, 5.7348, k), pt(20.0, 6.0, k), pen)
+                ctx.line(pt(20.0, 6.0, k), pt(20.0, 13.0, k), pen)
+                ctx.cubic_bezier(pt(20.0, 13.0, k), pt(20.0001, 13.4226, k), pt(19.9733, 13.8448, k), pt(19.92, 14.264, k), pen)
             }
         }
     }

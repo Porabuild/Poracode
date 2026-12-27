@@ -1,0 +1,51 @@
+namespace ui_app
+
+/// Installed artwork is presentation data only. Registration, labels and
+/// account selection always come from the connected host's inventory.
+pub struct Artwork {
+    priv masks: std.OrderedMap<str,Vec<u8>> = std.OrderedMap.new<str,Vec<u8>>()
+}
+
+pub fn Artwork.load(data: str) -> Artwork fails { std.json.Bad, protocol.Rejection, std.Malformed } {
+    if data.len() > 1048576 { fail .Limit }
+    let rows = std.json.Cursor.new(data)
+    let out = Artwork {}
+    while rows.next_elem()? is .Some(row) {
+        let id = protocol.required(row,"kind")?
+        let mask = protocol.required(row,"mask")?
+        if mask.len() % 6 != 0 || mask.len() > 1536 || id.len() > 256 || out.masks.len() >= 512 ||
+            out.masks.contains(id) { fail .Invalid }
+        let bytes = std.enc.hex_decode_vec(mask)?
+        for i in 0..bytes.len()/3 {
+            let at = 3*i
+            if bytes[at] >= 32 || bytes[at+1] >= bytes[at+2] || bytes[at+2] > 128 { fail .Invalid }
+        }
+        out.masks.insert(move id,move bytes)
+    }
+    move out
+}
+
+pub fn Artwork.icon(a:Artwork,kind:str) -> Option<view Vec<u8>> from { a } {
+    if a.masks.get_view(kind) is .Some(exact) { return .Some(exact) }
+    let at = kind.find(":") ?? 0u64
+    if at > 0 { return a.masks.get_view(kind[0..at]) }
+    .None
+}
+
+pub fn agent_mark(s:Model,mut v:ui.View<Msg>, key:str, kind:str, side:f32, color:hero.core.RgbaColor) {
+    let .Some(spans) = s.artwork.icon(kind) else {
+        hero.hero_icon(mut v,key,.Bot,side,color,"")
+        return
+    }
+    v.canvas_static(key,ui.Size { w:side, h:side }) { mut ctx =>
+        let unit = side/32.0
+        let pen = ui.canvas.StrokeStyle { width:unit,ink:hero.ink(color) }
+        for i in 0..spans.len()/3 {
+            let at = i*3
+            let y = (spans[at].to_f32()+0.5)*unit
+            let left = spans[at+1].to_f32()*unit*0.25
+            let right = spans[at+2].to_f32()*unit*0.25
+            ctx.line(ui.canvas.Pt.new(left,y),ui.canvas.Pt.new(right,y),pen)
+        }
+    }
+}

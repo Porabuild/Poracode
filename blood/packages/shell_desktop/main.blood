@@ -8,6 +8,10 @@ priv fn launch() -> u8
     let platform = match std.os.target() { .MacOs => "darwin", .Windows => "win32", _ => "linux" }
     let model = ui_app.for_platform(.Desktop, !args.contains("light"), platform)
     model.catalog = dictionary()?
+    let icons = std.sys.Fs.read_regular_bounded_nofollow(local_path(install_dir()?, "artwork.json"),1048576)?.to_str()?
+    let installed:Option<ui_app.Artwork> = try ui_app.Artwork.load(icons)
+    let .Some(pack) = installed else { fail .Install }
+    model.artwork = move pack
     let path = local_path(install_dir()?, "contract.json")
     let graph = std.sys.Fs.read_regular_bounded_nofollow(path, 4194304)?.to_str()?
     if !model.connection.install_contract(graph) { fail .Install }

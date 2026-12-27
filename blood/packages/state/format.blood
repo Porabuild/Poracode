@@ -48,6 +48,7 @@ pub fn Thread.selection(row: Thread) -> Selection {
         context: config.opt_str("contextSize") ?? .None
         fast: config.opt_bool("fast") ?? .None, thinking: config.opt_bool("thinking") ?? .None
         saved: row.config.clone()
+        approval:config.str_or("approvalPolicy","") ?? ""
         provider: row.provider.clone(), model: config.str_or("model", "") ?? ""
         effort: config.str_or("effort", "") ?? "", mode: config.str_or("mode", "") ?? ""
         presentation: row.presentation.clone(), runtime: config.str_or("runtimeVariant", "") ?? ""

@@ -73,12 +73,18 @@ def runtime(name):
     return src
 
 
+def artwork(stage):
+    subprocess.run(["node", str(ROOT / "scripts/artwork.mjs"), str(stage / "artwork.json")],
+                   cwd=REPO, check=True)
+
+
 def web():
     destination = REPO / "dist" / "web-blood"
     destination.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".web-blood-", dir=destination.parent) as tmp:
         stage = Path(tmp) / "web"
         stage.mkdir()
+        artwork(stage)
         blood("build", "app_web", "--emit", "cdylib", "--target", "wasm32-unknown-unknown",
               "-o", str(stage / "surface.wasm"))
         for name in ("abi.js", "editor.js", "host.js", "render.js", "trap.js", "window.js"):
@@ -141,6 +147,7 @@ def desktop():
     output = dest / ("Poracode.exe" if os.name == "nt" else "Poracode")
     blood("build", "shell_desktop.main", "-o", str(output))
     stage_helpers(dest)
+    artwork(dest)
     shutil.copyfile(ROOT / "LUCIDE-LICENSE.txt", dest / "LUCIDE-LICENSE.txt")
     shutil.copyfile(ROOT / "contracts/v3.schema", dest / "contract.json")
     catalogs.export(dest / "locales")

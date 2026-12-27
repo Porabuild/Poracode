@@ -1769,5 +1769,36 @@
       "tests/fork-browser.test.mjs#fork through a finished answer",
       "tests/visual.mjs#verifyFork(wasm.page"
     ]
+  },
+  "reported-usage": {
+    "complete": false,
+    "features": ["http:provider-usage"],
+    "implementation": [
+      "packages/state/usage.blood",
+      "packages/state/json_calls.blood",
+      "packages/ui_app/usage.blood",
+      "packages/ui_app/phone_chat.blood"
+    ],
+    "checks": [
+      "packages/state/usage_tests.blood#usage validates host percentages",
+      "packages/state/usage_tests.blood#usage refresh coalesces",
+      "packages/ui_app/usage_tests.blood#compact usage has an iconless ring",
+      "tests/usage-browser.test.mjs#the compact thread obtains its named usage ring"
+    ]
+  },
+  "registered-artwork": {
+    "complete": false,
+    "features": ["component:providers"],
+    "implementation": [
+      "packages/ui_app/artwork.blood",
+      "scripts/artwork.mjs",
+      "packages/state/models.blood",
+      "packages/ui_app/phone_chat.blood"
+    ],
+    "checks": [
+      "packages/ui_app/artwork_tests.blood#artwork resolves the exact",
+      "packages/ui_app/usage_tests.blood#permission glyph levels follow",
+      "packages/ui_app/usage_tests.blood#compact usage has an iconless ring"
+    ]
   }
 }

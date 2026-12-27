@@ -47,6 +47,7 @@ pub struct ToolGroup {
     pub open: bool = false
     pub manual: bool = false
     pub all: bool = false
+    pub descriptive: str = ""
     pub label: str = ""
 }
 
@@ -209,6 +210,12 @@ pub fn collect_group(items: Vec<Item>, first: u64, end: u64) -> ToolGroup {
         entry.label = "${entry.number} ${entry.category.noun(entry.count)}"
         if !group.label.is_empty() { group.label.push(" · ") }
         group.label.push(entry.label)
+        if !group.descriptive.is_empty() { group.descriptive.push(" · ") }
+        group.descriptive.push(entry.label)
+        if entry.category == .Edit && !group.diff.is_empty() {
+            group.descriptive.push(" ")
+            group.descriptive.push(group.diff)
+        }
     }
     group.open = group.live && !group.edit_only
     let i = first

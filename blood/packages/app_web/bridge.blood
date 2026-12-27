@@ -25,6 +25,18 @@ pub fn visibility(handle: u64, visible: bool) -> bool {
     s.model.connection.browser_visibility(visible)
 }
 
+@export("poracode_artwork")
+pub fn load_artwork(handle:u64, bytes:[u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if bytes.len() > 1048576 { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let installed:Option<ui_app.Artwork> = try ui_app.Artwork.load(text)
+    let .Some(pack) = installed else { return false }
+    s.model.artwork = move pack
+    true
+}
+
 @export("poracode_contract")
 pub fn load_contract(handle: u64, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }

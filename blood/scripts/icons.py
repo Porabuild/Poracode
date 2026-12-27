@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "packages/ui_app/glyphs.blood"
-NAMES = ("GitFork", "WrapText", "Hammer", "ShieldPlus")
+NAMES = ("GitFork", "WrapText", "Hammer", "ShieldPlus", "ShieldOff")
 
 
 def generate(checkout):

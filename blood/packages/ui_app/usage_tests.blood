@@ -1,0 +1,62 @@
+namespace ui_app
+
+@budget(max_heap_allocs:0)
+priv fn redraw_summary(mut h:hero.scene.Harness<Model,Msg>) { h.redraw() }
+
+test "compact usage has an iconless ring and a separate preview for the active account" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.page = .Conversation
+    model.connection.timeline = state.Timeline.new("thread-fixture-001","")
+    model.connection.workspace.threads[0].provider = "sample"
+    model.connection.workspace.threads[0].presentation = "gui"
+    model.connection.workspace.threads[0].config = "{\"model\":\"saved and removed\"}"
+    model.connection.providers.clear()
+    let source = r#"{"kind":"sample","installed":true,"label":"Example","capabilities":{"presentationMode":"gui","modes":["agent","plan"],"models":[{"id":"other"}],"approvalPolicies":[{"id":"recommended","label":"Recommended"},{"id":"ask","label":"Ask every time","description":"Prompt before writing"},{"id":"always","label":"Always allow"}]}}"#
+    model.connection.providers.push(state.agent(std.json.Cursor.new(source))?)
+    model.connection.refresh_picker()?
+    assert model.connection.providers[0].surfaces[0].policies[1].description == "Prompt before writing"
+    model.connection.usage = state.Usage.read(r#"{"fromCache":false,"snapshots":[{"providerId":"sample","fetchedAt":5,"status":"ok","windows":[{"id":"daily","label":"Daily","usedPercent":73.5}]}]}"#)?
+    model.artwork = Artwork.load(r#"[{"kind":"sample","mask":"010102020307"}]"#)?
+    model.reconcile()
+    let h = hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    h.redraw()
+    h.redraw()
+    let stage = "surface/workspace/body/stage"
+    let target = "$stage/chips/usage/target"
+    assert h.speak(target).contains("Example usage")
+    assert h.find("$stage/chips/diff/target").is_none()
+    assert h.find("$stage/launch/summary/mode").is_some()
+    assert h.find("$stage/launch/summary/permission").is_some()
+    let .Some(box) = h.find(target) else { assert false; return }
+    assert box.w == 28.0 && box.h == 28.0 && std.f32.abs(390.0 - box.x - box.w - 14.4) < 0.1
+    let before = std.perf.heap_allocs()
+    redraw_summary(mut h)
+    assert std.perf.heap_allocs() == before
+    h.model.composer.current.selection.provider = "different"
+    h.model.composer.current.selection.edits = state.EDIT_MODEL
+    h.model.reconcile()
+    h.redraw()
+    assert h.speak(target).contains("Example usage")
+    assert h.click(target)
+    h.redraw()
+    assert h.model.meter.preview && h.find("$stage/quota/windows/#0/label/percent").is_some()
+    assert h.click("$stage/quota/head/open/action")
+    h.redraw()
+    assert !h.model.meter.preview && h.model.meter.detail
+    let _ = h.settle(90)
+    assert h.find("surface/usage/place/panel").is_some()
+    h.input(.Key { key:.Escape,mods:ui.Mods {} })
+    h.redraw()
+    assert !h.model.meter.detail
+    h.model.connection.workspace.threads[0].worktree = "/worktree"
+    h.model.reconcile()
+    h.redraw()
+    assert h.speak("$stage/chips/diff/target").contains("Review changes")
+}
+
+test "permission glyph levels follow the full host policy ordering, including a binary control" {
+    let all:Vec<str> = ["one","two","three","four"]
+    assert protection(all,"unknown") == 4 && protection(all,"one") == 4
+    assert protection(all,"two") == 3 && protection(all,"three") == 2 && protection(all,"four") == 1
+    assert protection(["yes","no"],"no") == 1 && protection(["a","b","c"],"b") == 2
+}

@@ -1,0 +1,180 @@
+namespace ui_app
+
+@derive(Copy)
+pub enum MeterAction { Toggle, Close, Open, Refresh }
+
+pub struct Meter {
+    pub owner: str = ""
+    pub revision: u64 = 0
+    pub account: str = ""
+    pub name: str = ""
+    pub label: str = ""
+    pub full: str = ""
+    pub preview: bool = false
+    pub detail: bool = false
+    pub remaining: bool = false
+    pub worktree: bool = false
+}
+
+pub fn Model.meter_action(mut s:Model, action:MeterAction) {
+    match action {
+        .Toggle => {
+            s.meter.preview = !s.meter.preview
+            if s.meter.preview { s.error_expanded = false }
+        }
+        .Close => { s.meter.preview = false; s.meter.detail = false }
+        .Open => { s.meter.preview = false; s.meter.detail = true }
+        .Refresh => s.connection.hydrate_usage(true)
+    }
+}
+
+/// A model selection may target the next message. The current thread's
+/// usage must stay attached to the host account that actually ran the turn.
+pub fn Model.update_meter(mut s:Model) {
+    let c = s.connection
+    if s.page != .Conversation {
+        if !s.meter.owner.is_empty() { s.meter = Meter {} }
+        return
+    }
+    for row in c.workspace.threads {
+        if row.id != c.timeline.thread { continue }
+        s.meter.worktree = !row.worktree.is_empty()
+        if s.meter.owner == row.id && s.meter.revision == c.model_revision && s.meter.account == row.provider { return }
+        let name = row.provider.clone()
+        let choice = row.selection()
+        for agent in c.providers {
+            if agent.kind == row.provider && agent.distro == choice.distro { name = agent.name.clone(); break }
+        }
+        let retain = s.meter.owner == row.id && s.meter.account == row.provider
+        let label = s.catalog.text("{label} usage").to_owned().replace("{label}",name)
+        let full = s.catalog.text("{label} usage — open usage panel").to_owned().replace("{label}",name)
+        s.meter = Meter {
+            owner:row.id.clone(),account:row.provider.clone(),revision:c.model_revision
+            label:move label,full:move full,name:move name,worktree:!row.worktree.is_empty()
+            remaining:s.meter.remaining,preview:retain && s.meter.preview,detail:retain && s.meter.detail
+        }
+        return
+    }
+}
+
+priv fn tone(t:hero.theme.Theme, used:f32) -> hero.core.RgbaColor {
+    if used >= 90.0 { t.danger } else if used >= 70.0 { t.warning } else { t.foreground }
+}
+
+priv fn ring(mut ctx:ui.canvas.Ctx, radius:f32, t:hero.theme.Theme, remaining:bool, used:f32) {
+    let empty = remaining && used == 100.0
+    let track = if empty { hero.core.with_alpha(t.danger,0.38) } else { hero.core.with_alpha(t.foreground,0.18) }
+    let center = ui.canvas.Pt.new(9.0,9.0)
+    ctx.arc(center,radius,0.0,std.f32.TAU,ui.canvas.StrokeStyle { width:1.3125,ink:hero.ink(track) })
+    if used < 0.0 || empty { return }
+    let fraction = (if remaining { 100.0-used } else { used }) / 100.0
+    if fraction <= 0.0 { return }
+    let start = -std.f32.TAU * 0.25
+    ctx.arc(center,radius,start,start+fraction*std.f32.TAU,
+        ui.canvas.StrokeStyle { width:1.3125,ink:hero.ink(tone(t,used)),caps:ui.CAP_ROUND })
+}
+
+priv fn meter_label(s:Model) -> view str from { s } {
+    if s.meter.label.is_empty() { return s.catalog.text("Usage") }
+    s.meter.label
+}
+
+pub fn usage_button(s:Model, mut v:ui.View<Msg>, t:hero.theme.Theme) {
+    let data = s.connection.usage.find(s.meter.account)
+    let label = meter_label(s)
+    let spec = ui.Style {
+        bg:.Some(hero.ink(t.default)),radius:14.0,border: .Some(hero.ink(t.border)),border_w:1.0
+    }
+    v.stack("usage",ui.Box { w:.Fixed(28.0),h:.Fixed(28.0),style:v.style(spec) }) { mut v =>
+        let clear = ui.Color.clear()
+        v.button_box("target",label,.Fill,.Fill,v.style(ui.Style {
+            color:.Some(clear),bg:.Some(clear),pad:ui.Insets.zero()
+        }), Msg.Meter(.Toggle))
+        v.describe(if s.meter.preview { ui.EXPANDED } else { 0u8 },"")
+        v.row("center",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
+            v.decorative()
+            v.canvas_static("quota",ui.Size { w:18.0,h:18.0 }) { mut ctx =>
+                let outer = if data is .Some(q) && q.outer is .Some(i) { q.windows[i].used } else { -1.0f32 }
+                ring(mut ctx,8.25,t,s.meter.remaining,outer)
+                if data is .Some(q) && q.inner is .Some(i) { ring(mut ctx,5.625,t,s.meter.remaining,q.windows[i].used) }
+            }
+        }
+    }
+}
+
+priv fn status(code:str) -> view str {
+    match code {
+        "ok" => "No windows reported"
+        "auth-missing" => "Not signed in"
+        "rate-limited" => "Rate limited. Try again shortly."
+        "quota-hit" => "Quota reached"
+        "error" => "Could not load usage. Check the host connection and permissions, then try again."
+        _ => "No data yet"
+    }
+}
+
+priv fn windows(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,account:str,width:f32) {
+    let data = s.connection.usage.find(account)
+    if data is .Some(q) && q.status == "ok" && !q.windows.is_empty() {
+        for i in 0..q.windows.len() {
+            let item = q.windows[i]
+            let ink = tone(t,item.used)
+            v.col_ix(i,ui.Box { gap:4.0 }) { mut v =>
+                v.row("label",ui.Box { align:.Center }) { mut v =>
+                    hero.text(mut v,"window",item.name,t,hero.Text { width:.Fill,size:12.0 })
+                    let label = if s.meter.remaining { item.left_text } else { item.used_text }
+                    hero.text(mut v,"percent",label,t,hero.Text { size:12.0,face:ui.FACE_MEDIUM,color:.Some(ink) })
+                }
+                let length = width * (if s.meter.remaining { 100.0-item.used } else { item.used }) / 100.0
+                let base = ui.Style { bg:.Some(hero.ink(t.border)),radius:2.0,clip_children:true }
+                v.row("bar",ui.Box { h:.Fixed(4.0),style:v.style(base) }) { mut v =>
+                    if length > 0.0 {
+                        v.row("fill",ui.Box { w:.Fixed(length),h:.Fill,style:v.style(ui.Style {
+                            bg:.Some(hero.ink(ink)),radius:2.0
+                        }) }) { mut _v => }
+                    }
+                }
+            }
+        }
+    } else {
+        let code = if data is .Some(q) { q.status } else if s.connection.usage.failed { "error" } else { "" }
+        hero.text(mut v,"status",s.catalog.text(status(code)),t,hero.Text { muted:true,size:12.0,width:.Fill })
+    }
+}
+
+pub fn quota_preview(s:Model,mut v:ui.View<Msg>,width:f32) {
+    let t = mobile_theme(s.theme)
+    v.col("quota",ui.Box {
+        w:.Fixed(width),gap:6.0,pad:ui.Insets.xy(12.0,8.0)
+        style:v.style(ui.Style { bg:.Some(hero.ink(t.default)),radius:16.0 })
+    }) { mut v =>
+        v.row("head",ui.Box { h:.Fixed(32.0),align:.Center,gap:6.0 }) { mut v =>
+            hero.hero_icon(mut v,"symbol",.Activity,14.0,t.muted,"")
+            hero.text(mut v,"label",s.catalog.text("Usage"),t,hero.Text { size:12.0,face:ui.FACE_SEMIBOLD })
+            hero.text(mut v,"provider",s.meter.name,t,hero.Text { muted:true,size:12.0,width:.Fill })
+            action(mut v,"open",s.meter.full,s.catalog.text("Open"),t,ActionStyle {
+                icon:.Some(.ExternalLink),glyph:14.0,width:76.0,inset:4.0
+            },.Meter(.Open))
+            compact_action(mut v,"close",s.catalog.text("Close usage details"),.X,t,32.0,.Meter(.Close))
+        }
+        v.scroll("windows",ui.Box { max_h:160.0,gap:10.0 }) { mut v =>
+            windows(s,mut v,t,s.meter.account,width-24.0)
+        }
+    }
+}
+
+pub fn usage_dialog(s:Model,mut v:ui.View<Msg>) {
+    let t = s.theme
+    modal(s,mut v,"usage",s.catalog.text("Usage"),t,hero.Panel { width:480.0 },.Meter(.Close)) { mut v =>
+        v.row("header",ui.Box { align:.Center }) { mut v =>
+            agent_mark(s,mut v,"icon",s.meter.account,16.0,t.foreground)
+            hero.text(mut v,"agent",s.meter.name,t,hero.Text { size:14.0,width:.Fill,face:ui.FACE_MEDIUM })
+            hero.button(mut v,"refresh",s.catalog.text("Refresh"),t,
+                hero.Button { variant:.Tertiary,pending:s.connection.usage.token!=0 },.Meter(.Refresh))
+        }
+        v.scroll("all",ui.Box { max_h:std.f32.max(64.0,v.height()-180.0),gap:12.0 }) { mut v =>
+            let width = std.f32.min(v.width()-24.0,432.0)
+            windows(s,mut v,t,s.meter.account,width)
+        }
+    }
+}

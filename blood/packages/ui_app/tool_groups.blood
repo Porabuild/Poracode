@@ -26,7 +26,7 @@ priv fn activity_symbol(mut v: ui.View<Msg>, entry: state.ActivityCount, color: 
 pub fn summary_row(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolGroup, width: f32) {
     let t = s.theme
     let label = ui.Font { size_pt: 12.0, line_height: 16.0, face: ui.FACE_MONO, explicit_face: true }
-    let natural = 16.0f32
+    let natural = 38.0f32
     let stats_font = ui.Font { size_pt:12.0, face:ui.FACE_MEDIUM, explicit_face:true,tabular_digits:true }
     let changes = if group.diff.is_empty() { 0.0 } else { advance(s,mut v,group.diff,stats_font)+4.0 }
     for i in 0..group.counts.len() {
@@ -41,7 +41,7 @@ pub fn summary_row(s: Model, mut v: ui.View<Msg>, index: u64, group: state.ToolG
     v.stack_at("group", group.first, ui.Box { h:.Fixed(28.0), pad:ui.Insets { left:16.0 } }) { mut v =>
         let clear = ui.Color.clear()
         let hit = ui.Style { color: .Some(clear), bg: .Some(clear), hover_bg: .Some(hero.ink(t.surface)), pad: ui.Insets.zero(), radius: 8.0 }
-        v.button_box("trigger", group.label, .Fixed(std.f32.max(1.0,hit_width)), .Fill, v.style(hit),
+        v.button_box("trigger", group.descriptive, .Fixed(std.f32.max(1.0,hit_width)), .Fill, v.style(hit),
             Msg.ExpandGroup { index, revision: s.connection.timeline.revision })
         v.describe(if group.open { ui.EXPANDED } else { 0u8 }, group.diff)
         v.row("content", ui.Box {

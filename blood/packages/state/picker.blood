@@ -19,6 +19,7 @@ pub struct Selection {
     pub model: str = ""
     pub effort: str = ""
     pub mode: str = ""
+    pub approval: str = ""
     pub context: Option<str> = .None
     pub fast: Option<bool> = .None
     pub thinking: Option<bool> = .None

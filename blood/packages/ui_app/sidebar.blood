@@ -27,9 +27,11 @@ priv fn filter_name(s: Model) -> view str from { s } {
     s.catalog.text("All projects")
 }
 
-pub fn thread_mark(mut v: ui.View<Msg>, row: state.Thread, t: hero.theme.Theme) {
+pub fn thread_mark(s:Model,mut v: ui.View<Msg>, row: state.Thread, t: hero.theme.Theme) {
     let tint = if row.status == "error" { t.danger } else if row.status == "working" { t.accent } else { t.muted }
-    hero.hero_icon(mut v, "mark", if row.starred { .Star } else if row.presentation == "terminal" { .Terminal } else { .Bot }, 16.0, tint, "")
+    if row.starred { hero.hero_icon(mut v,"mark",.Star,16.0,tint,"") }
+    else if row.presentation == "terminal" { hero.hero_icon(mut v,"mark",.Terminal,16.0,tint,"") }
+    else { agent_mark(s,mut v,"mark",row.provider,16.0,tint) }
 }
 
 priv fn thread_link(s: Model, mut v: ui.View<Msg>, i: u64, small: bool) {
@@ -49,7 +51,7 @@ priv fn thread_link(s: Model, mut v: ui.View<Msg>, i: u64, small: bool) {
             pad: ui.Insets.xy(if small { 9.0 } else { 7.0 }, 3.0), style: v.style(ui.Style { clip_children: true })
         }) { mut v =>
             v.decorative()
-            thread_mark(mut v, row, t)
+            thread_mark(s,mut v, row, t)
             v.col("info", ui.Box { gap: if small { 5.0 } else { 3.0 } }) { mut v =>
                 v.row("first", ui.Box { align: .Center, h: .Fixed(17.0), gap: 8.0 }) { mut v =>
                     let face = ui.Font { size_pt: 12.0, explicit_face: true, face: ui.FACE_MEDIUM }
