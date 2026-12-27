@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import os
 import platform
+import resource
 import shutil
 import statistics
 import subprocess as sp
@@ -14,13 +14,17 @@ import tempfile
 import time
 from pathlib import Path
 
-from lab import BIN, ENTRIES, HELPERS, NAMES, NATIVE, ROOT, RUST, SYSTEM, TMP, digest, executable, require, sandbox
+from lab import BIN, ENTRIES, HELPERS, NAMES, NATIVE, ROOT, RUST, SYSTEM, TMP, digest, executable, git_sandbox, require, sandbox
 
 
 def elapsed(fn):
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
     start = time.perf_counter_ns()
     fn()
-    return (time.perf_counter_ns() - start) / 1e6
+    duration = (time.perf_counter_ns() - start) / 1e6
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime
+    return duration, 1000 * cpu
 
 
 def launch(binary, env):
@@ -33,7 +37,8 @@ def launch(binary, env):
     _, status, usage = os.wait4(pid, 0)
     took = (time.perf_counter_ns() - start) / 1e6
     require(os.waitstatus_to_exitcode(status) == 0, "handshake failed")
-    return took, usage.ru_maxrss * (1 if SYSTEM == "darwin" else 1024)
+    return dict(hello_ms=took, hello_cpu_ms=1000 * (usage.ru_utime + usage.ru_stime),
+                hello_peak_bytes=usage.ru_maxrss * (1 if SYSTEM == "darwin" else 1024))
 
 
 def sizes(binary, root):
@@ -59,38 +64,44 @@ def build_sample(helper, side):
         else:
             cwd = ROOT
             env.update(BLOOD_DB=str(scratch / "database"), BLOOD_CACHE_DIR=str(scratch / "cache"))
-            build = ["blood", "build", "--symbols", ENTRIES[helper], "-o", str(scratch / "bin")]
+            build = ["blood", "build", "--release", "--symbols", ENTRIES[helper], "-o", str(scratch / "bin")]
             check = ["blood", "check", helper]
         def run(cmd):
             sp.run(cmd, check=True, cwd=cwd, env=env, stdout=sp.DEVNULL)
-        clean = elapsed(lambda: run(build))
+        clean, clean_cpu = elapsed(lambda: run(build))
         run(check)
-        incremental = elapsed(lambda: run(check))
-        return clean, incremental
+        incremental, inc_cpu = elapsed(lambda: run(check))
+        return dict(clean_build_ms=clean, clean_build_cpu_ms=clean_cpu,
+                    incremental_check_ms=incremental, incremental_check_cpu_ms=inc_cpu)
 
 
 def measure(helper, count, builds):
-    hot = importlib.import_module("verify_" + helper.replace("-", "_")).benchmark
+    def hot(binary, root, env):
+        argv = [sys.executable, ROOT / "scripts/benchmark_hot.py", helper, binary, root]
+        return json.loads(sp.check_output(argv, cwd=root, env=env, timeout=120))
+
     samples = {"rust": [], "blood": []}
     binaries = {"rust": executable(RUST, helper), "blood": executable(BIN, helper)}
-    with sandbox("bench") as (root, env):
+    with (git_sandbox() if helper == "git-helper" else sandbox("bench")) as (root, env):
         symbols = root / "blood-symbols"
-        sp.run(["blood", "build", "--symbols", ENTRIES[helper], "-o", symbols], cwd=ROOT, check=True)
+        sp.run(["blood", "build", "--release", "--symbols", ENTRIES[helper], "-o", symbols], cwd=ROOT, check=True)
+        # Populate log/repository fixtures before sampling so repository
+        # initialization and fixture subprocesses never enter the RSS numbers.
+        for binary in binaries.values():
+            hot(binary, root, env)
         for run in range(count):
             order = ("blood", "rust") if run % 2 else ("rust", "blood")
             for side in order:
                 binary = binaries[side]
-                startup, rss = launch(binary, env)
+                startup = launch(binary, env)
                 raw, stripped = sizes(binary if side == "rust" else symbols, root)
-                metric, rate = hot(binary, root, env)
                 samples[side].append(dict(unstripped_bytes=raw, stripped_bytes=stripped,
-                                          hello_ms=startup, hello_peak_bytes=rss, **{metric: rate}))
+                                          **startup, **hot(binary, root, env)))
     if builds:
         for i in range(count):
             for side in (("blood", "rust") if i % 2 else ("rust", "blood")):
                 print(helper, "build", i + 1, side, flush=True)
-                clean, incremental = build_sample(helper, side)
-                samples[side][i].update(clean_build_ms=clean, incremental_check_ms=incremental)
+                samples[side][i].update(build_sample(helper, side))
     return {
         "platform": platform.platform(), "runs": count,
         "binaries": {side: digest(path) for side, path in binaries.items()},
@@ -111,6 +122,7 @@ def main():
     dest = TMP / "bench"
     dest.mkdir(parents=True, exist_ok=True)
     for helper in args.helpers or HELPERS:
+        require(helper in HELPERS, "unknown helper")
         report = measure(helper, args.runs, args.builds)
         (dest / (helper + ".json")).write_text(json.dumps(report, indent=2) + "\n")
         print(helper, report["median"], flush=True)

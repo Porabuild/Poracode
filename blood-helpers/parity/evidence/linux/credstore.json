@@ -1,0 +1,41 @@
+{
+  "helper": "credstore",
+  "platform": "linux",
+  "kernel": "aarch64",
+  "arch": "arm64",
+  "hello": {
+    "helper": "poracode-credstore",
+    "helperVersion": "0.1.0",
+    "protocolVersion": 1,
+    "platform": "linux",
+    "arch": "arm64",
+    "backend": "linux-secret-service",
+    "capabilities": []
+  },
+  "cases": {
+    "hello": 1,
+    "usage": 1,
+    "precedence": 1,
+    "status": 1,
+    "relative": 2,
+    "keychain-isolation": 1,
+    "generic-target": 5,
+    "seal-unseal-delete": 1,
+    "cross-version-record": 2,
+    "malformed": 16,
+    "valid-framing": 4,
+    "request-cap": 3,
+    "identifier": 25,
+    "canonical-base64": 9,
+    "create-if-absent-type": 3,
+    "corrupt": 24,
+    "first-line": 1,
+    "secret-tool": 1,
+    "hostd.probe-restart": 1
+  },
+  "source": "a4c0983fb5d81648ac9649f7e30997cfad6c819d35c5db1c08acd77e382997ad",
+  "reference": "a9d92baa2760632c6a6617fd21791ddd944bc6c7fe6f2b2330da2340ef9390f6",
+  "rust": "40114179a9568d1a54f6b427a2fe71e7f46ab85c9dd0be24cbb796f344353c57",
+  "blood": "d085031ebccca8bbcc8ac39aad0bf2441c02f6bb2727c16fa13e9349f74e6a45",
+  "hostd": "a6c92fdd49635e169fd824f993e48a280d2aec4d84a25b223b9c0777ac286c5b"
+}

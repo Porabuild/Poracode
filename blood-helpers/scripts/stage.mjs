@@ -79,7 +79,10 @@ function universal(helper, filename, reference) {
   const entry = receipts[helper];
   assert.equal(entry.arm64, reference.blood, "stale macOS slice");
   assert.equal(hash(readFileSync(source)), entry.universal, "unverified universal image");
-  execFileSync("lipo", ["-verify_arch", "arm64", "x86_64", source]);
+  const arches = execFileSync("lipo", ["-archs", source], { encoding: "utf8" })
+    .trim()
+    .split(/\s+/u);
+  assert.deepEqual(arches.sort(), ["arm64", "x86_64"], "unexpected macOS slices");
   return { source, entry };
 }
 
