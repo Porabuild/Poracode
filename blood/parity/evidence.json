@@ -2497,5 +2497,206 @@
       "tests/composer-servers.test.mjs#the phone draft reads current project bindings",
       "tests/composer-servers.test.mjs#the desktop PWA switches a global server"
     ]
+  },
+  "actions-run-links": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/gh_actions.blood",
+      "packages/protocol/gh_actions_format.blood",
+      "packages/protocol/endpoint.blood"
+    ],
+    "checks": [
+      "packages/protocol/gh_actions_tests.blood#check links extract run IDs from workflow run and job URLs only"
+    ],
+    "suites": {
+      "src/renderer/utils/githubActions.test.ts": {
+        "digest": "e3c7bca7824c1e8277b2d0b8061a1f70e42bd1a88b8ffa64646da5284fc2508d",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "actions-format": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/gh_actions.blood",
+      "packages/protocol/gh_actions_format.blood"
+    ],
+    "checks": [
+      "packages/protocol/gh_actions_tests.blood#strips the standard .github/workflows/ prefix",
+      "packages/protocol/gh_actions_tests.blood#preserves dynamic and non-standard workflow paths",
+      "packages/protocol/gh_actions_tests.blood#formats intervals cleanly and handles sub-second spans",
+      "packages/protocol/gh_actions_tests.blood#prefers loaded non-skipped job bounds for completed run durations",
+      "packages/protocol/gh_actions_tests.blood#summarizes run counts by status",
+      "packages/protocol/gh_actions_tests.blood#extracts distinct branches in first-seen order",
+      "packages/protocol/gh_actions_tests.blood#filters runs by status, branch, text, SHA, and #number",
+      "packages/protocol/gh_actions_tests.blood#summarizes jobs cleanly",
+      "packages/protocol/gh_actions_tests.blood#falls back to createdAt when startedAt is a Go zero timestamp",
+      "packages/protocol/gh_actions_tests.blood#does not count an active run with a stale conclusion as failed or succeeded in filterRuns"
+    ],
+    "suites": {
+      "src/renderer/views/GitHubActionsView/gitHubActionsFormat.test.ts": {
+        "digest": "85ef7c700dbf44825027a87e5d1d6b06531cdb26a912f0f3584d5a7277ca27b0",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      }
+    }
+  },
+  "actions-dispatch-fields": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/gh_actions.blood",
+      "packages/protocol/gh_actions_format.blood",
+      "packages/protocol/gh_actions_decode.blood",
+      "packages/state/gh_actions_operations.blood",
+      "packages/ui_app/gh_actions_dialogs.blood"
+    ],
+    "checks": [
+      "packages/protocol/gh_actions_tests.blood#serializes declared workflow inputs without JSON",
+      "packages/protocol/gh_actions_tests.blood#dispatch build trims text, keeps booleans and reports missing required fields",
+      "packages/state/gh_actions_tests.blood#dispatches declared inputs once, closes on receipt and waits for the new workflow run",
+      "packages/ui_app/gh_actions_tests.blood#desktop dispatch form validates inputs, sends declared values and handles failure"
+    ],
+    "suites": {
+      "src/renderer/views/GitHubActionsView/GitHubActionsView.test.tsx": {
+        "digest": "c8dce3aa9732cfa0ddd692491d09f2dbea7443b2c36cd0afecb23b1fc8c87244",
+        "cases": [1]
+      }
+    }
+  },
+  "actions-tree": {
+    "complete": false,
+    "features": [
+      "view:GitHubActionsView",
+      "catalog:sidebar:githubActions",
+      "procedure:ghListWorkflows",
+      "procedure:ghListWorkflowRuns",
+      "procedure:ghListAccounts",
+      "procedure:ghGetWorkflowRun",
+      "procedure:ghGetWorkflowDefinition",
+      "procedure:ghCancelWorkflowRun",
+      "procedure:ghDeleteWorkflowRun",
+      "procedure:ghDispatchWorkflow",
+      "procedure:ghRerunWorkflowRun"
+    ],
+    "implementation": [
+      "packages/protocol/gh_actions.blood",
+      "packages/protocol/gh_actions_decode.blood",
+      "packages/protocol/gh_actions_format.blood",
+      "packages/state/gh_actions.blood",
+      "packages/state/gh_actions_cache.blood",
+      "packages/state/gh_actions_operations.blood",
+      "packages/state/gh_actions_projects.blood",
+      "packages/state/gh_actions_reads.blood",
+      "packages/state/gh_actions_results.blood",
+      "packages/state/gh_actions_selection.blood",
+      "packages/state/gh_actions_sync.blood",
+      "packages/ui_app/gh_actions.blood",
+      "packages/ui_app/gh_actions_compact.blood",
+      "packages/ui_app/gh_actions_controls.blood",
+      "packages/ui_app/gh_actions_desktop.blood",
+      "packages/ui_app/gh_actions_detail.blood",
+      "packages/ui_app/gh_actions_dialogs.blood",
+      "packages/ui_app/sidebar_actions.blood",
+      "packages/ui_app/workflow.blood",
+      "packages/app_web/bridge.blood",
+      "packages/app_web/browser/transport.js",
+      "packages/shell_desktop/external.c",
+      "packages/shell_desktop/worker.blood"
+    ],
+    "checks": [
+      "packages/protocol/gh_actions_tests.blood#parses real host workflow, run, definition and account payloads with stable bounds",
+      "packages/protocol/gh_actions_tests.blood#rejects malformed or oversized host payloads instead of promoting partial rows",
+      "packages/protocol/gh_actions_tests.blood#only absolute HTTPS links without credentials or control characters reach the external browser",
+      "packages/state/gh_actions_tests.blood#workflow read binds host, project location and optional account without stale publishing",
+      "packages/state/gh_actions_tests.blood#persisted project account scopes Actions calls and account info stays read-only",
+      "packages/state/gh_actions_tests.blood#changing project clears previous account data and scopes requests to the new project",
+      "packages/state/gh_actions_tests.blood#reopen seeds cached workflows and runs on first frame and revalidates in background",
+      "packages/state/gh_actions_tests.blood#reopening while the first workflow fetch is in flight reuses one request",
+      "packages/state/gh_actions_tests.blood#refresh failure keeps runs on screen while an uncached workflow failure clears the sidebar",
+      "packages/state/gh_actions_tests.blood#definition errors keep dispatch available and closing a failed branch resets it",
+      "packages/state/gh_actions_tests.blood#dispatches declared inputs once, closes on receipt and waits for the new workflow run",
+      "packages/state/gh_actions_tests.blood#mutation rules enforce run state, failed-only choice and host permissions",
+      "packages/state/gh_actions_tests.blood#failed-only job filter and expansion helpers reset for another run",
+      "packages/state/gh_actions_tests.blood#completed run details cache across selections and explicit refresh refetches",
+      "packages/state/gh_actions_tests.blood#deep link opens the run detail, selects its workflow and resets compact navigation",
+      "packages/state/gh_actions_tests.blood#pauses active-run polling while hidden and refreshes immediately when visible",
+      "packages/state/gh_actions_tests.blood#pins select the first pinned default and an explicit pick survives list refresh",
+      "packages/state/gh_actions_tests.blood#opening without a project selects the first active project and reads its location",
+      "packages/state/gh_actions_tests.blood#properties: scope keys remain distinct and cached projections never exceed one owner",
+      "packages/ui_app/gh_actions_tests.blood#desktop filters runs, inspects collapsed jobs and copies the commit",
+      "packages/ui_app/gh_actions_tests.blood#desktop detail receipt renders jobs, failed-only filter, expand-all and copy SHA",
+      "packages/ui_app/gh_actions_tests.blood#desktop dispatch form validates inputs, sends declared values and handles failure",
+      "packages/ui_app/gh_actions_tests.blood#desktop rerun split menu, cancel and delete confirmation require run state and permission",
+      "packages/ui_app/gh_actions_tests.blood#desktop read-only session disables mutation controls without simulative success",
+      "packages/ui_app/gh_actions_tests.blood#empty and failure states surface actionable workflow messages",
+      "packages/ui_app/gh_actions_tests.blood#compact navigates workflows, runs and detail as separate pages",
+      "packages/ui_app/gh_actions_tests.blood#compact workflow menu pins and opens dispatch without leaving the workflow list",
+      "packages/ui_app/gh_actions_tests.blood#compact project picker switches projects and scopes subsequent reads",
+      "packages/ui_app/gh_actions_tests.blood#compact run actions sheet respects run state and read-only permission",
+      "packages/ui_app/gh_actions_tests.blood#reopen paints cached page before reads and deep links show the run page",
+      "packages/ui_app/gh_actions_tests.blood#workflow search reset and available workflow details stay scoped to active workflows",
+      "packages/ui_app/gh_actions_tests.blood#pinned actions are usable through the desktop rail, wide browser and the phone More sheet",
+      "packages/ui_app/gh_actions_tests.blood#visible run links are one-shot and an unshown or stale URL cannot reach the shell"
+    ],
+    "suites": {
+      "src/renderer/views/GitHubActionsView/GitHubActionsView.test.tsx": {
+        "digest": "c8dce3aa9732cfa0ddd692491d09f2dbea7443b2c36cd0afecb23b1fc8c87244",
+        "cases": [40]
+      }
+    }
+  },
+  "usage-rail-calculations": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/rail_layout.blood"],
+    "checks": [
+      "packages/state/rail_layout_tests.blood#usage rail first paint, complete rows and overflow reserve precisely one slot for the extra accounts"
+    ],
+    "suites": {
+      "src/renderer/components/providers/usageRailFit.test.ts": {
+        "digest": "87ecbb93bda20bf22a7c48ee54b8c1e5a3bca01b79b54f208bbd92e452de4e59",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "collapsed-rail-space": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/rail_layout.blood", "packages/ui_app/sidebar.blood"],
+    "checks": [
+      "packages/state/rail_layout_tests.blood#initial rail is unclipped until measurement, then reclaims space even on short windows",
+      "packages/state/rail_layout_tests.blood#the rail steps down circles, folds shortcuts and drops the environment picker as space shrinks",
+      "packages/state/rail_layout_tests.blood#active threads and bottom controls share space before scrolling becomes necessary",
+      "packages/state/rail_layout_tests.blood#every hidden shortcut stays reachable and only measured thread counts are bounded"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/Sidebar/parts/collapsedRailLayout.test.ts": {
+        "digest": "e349ec04e2285e60ac527a8082c950e27e42d9fc2169475e46a159fd01bab948",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "sidebar-shortcut-edits": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/sidebar_links.blood",
+      "packages/state/preferences.blood",
+      "packages/state/transaction.blood",
+      "packages/ui_app/sidebar_selector.blood",
+      "packages/ui_app/sidebar_actions.blood",
+      "packages/app_web/browser/device-settings.js"
+    ],
+    "checks": [
+      "packages/state/sidebar_links_tests.blood#the shortcut list starts with Pull requests and Automations and resolves fresh settings destinations",
+      "packages/state/sidebar_links_tests.blood#hidden capabilities keep their saved positions through reordering and restored inventory never duplicates agents",
+      "packages/state/sidebar_links_tests.blood#a pinned profile moves across an unavailable slot without enabling other settings",
+      "packages/state/sidebar_links_tests.blood#the owner commits order and visibility in one transaction and rejects a concurrent change on either side",
+      "packages/ui_app/sidebar_selector_tests.blood#General places all settings shortcuts after the default actions and changes visibility on keyboard activation",
+      "packages/ui_app/sidebar_selector_tests.blood#keyboard reorder keeps the pinned settings row focused while an unavailable provider keeps its saved position",
+      "packages/ui_app/sidebar_selector_tests.blood#show all and hide all stay inside the same selector, bounded to the phone viewport"
+    ]
   }
 }

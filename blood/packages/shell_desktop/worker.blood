@@ -166,6 +166,11 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             message_times(mut model)
             scene.invalidate()
         }
+        let external=model.take_external_url()
+        if !external.is_empty() && Installation.open_https(external)==0 {
+            if model.gh_actions.open {model.gh_actions.set_notice(model.catalog.text("Error").to_owned(),true)}
+            scene.invalidate()
+        }
         if !model.selection.source.is_empty() {
             let text = std.mem.replace(mut model.selection.source,"")
             let serial = model.selection.serial

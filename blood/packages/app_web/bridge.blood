@@ -23,6 +23,7 @@ pub fn configure(handle: u64, flags: u32, bytes: [u8]) -> bool {
 pub fn visibility(handle: u64, visible: bool) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    s.model.set_gh_actions_hidden(!visible)
     s.model.connection.browser_visibility(visible)
 }
 
@@ -137,6 +138,16 @@ pub fn catalog(handle: u64, bytes: [u8]) -> bool {
 pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.pin_selector.open && (code==63232 || code==63233) && mods==4 {
+        let focus=s.surface.win.focused()
+        for row in s.model.links.all {
+            let item=ui_app.pin_id(row.key)
+            if focus==item.child("select") || focus==item.child("grip").child("drag") {
+                s.surface.win.input(mut s.model,.Key {key:ui.engine.mac_key(code.to_i32()),mods:ui.engine.mac_mods(mods)})
+                return true
+            }
+        }
+    }
     if !s.model.terminal_open || s.surface.win.focused() != ui_app.screen_id() ||
         s.surface.win.rect_of(ui_app.screen_id()).is_none() || s.model.add_project { return false }
     if code == 0 {

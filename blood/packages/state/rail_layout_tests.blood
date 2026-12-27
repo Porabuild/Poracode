@@ -1,0 +1,46 @@
+namespace state
+
+test "usage rail first paint, complete rows and overflow reserve precisely one slot for the extra accounts" {
+    for (width,count) in [(0.0f32,0u64),(27.0,0),(28.0,1),(65.0,1),(66.0,2),(180.0,5)] {
+        assert usage_slots(width)==count
+    }
+    for (slots,total,shown) in [(6u64,6u64,6u64),(5,6,4),(1,3,0),(0,5,5),(4,0,0)] {
+        assert usage_fit(slots,total)==shown
+    }
+}
+
+test "initial rail is unclipped until measurement, then reclaims space even on short windows" {
+    let input=RailInput {threads:5,accounts:11,machines:true,update:true,items:4}
+    assert rail_budget(input)==RailBudget {threads:std.u64.MAX,circles:4,picker:true,update:true,count:4,more:false,scroll:false}
+    let short=RailInput {middle:.Some(430),threads:1,update:false,..input}
+    assert rail_budget(short)==RailBudget {threads:1,circles:4,picker:true,update:false,count:4,more:false,scroll:false}
+}
+
+test "the rail steps down circles, folds shortcuts and drops the environment picker as space shrinks" {
+    let row=RailInput {threads:1,accounts:11,machines:true,items:4}
+    assert rail_budget(RailInput {middle:.Some(315),..row})==RailBudget {
+        threads:1,circles:1,picker:true,update:false,count:4,more:false,scroll:false}
+    assert rail_budget(RailInput {middle:.Some(205),..row})==RailBudget {
+        threads:1,circles:0,picker:true,update:false,count:1,more:true,scroll:false}
+    assert rail_budget(RailInput {middle:.Some(140),..row})==RailBudget {
+        threads:1,circles:0,picker:false,update:false,count:0,more:true,scroll:false}
+}
+
+test "active threads and bottom controls share space before scrolling becomes necessary" {
+    let busy=rail_budget(RailInput {middle:.Some(375),threads:7,accounts:11,machines:true,items:4})
+    assert busy.threads>=3 && busy.threads<7 && !busy.scroll
+    assert rail_budget(RailInput {middle:.Some(375),threads:7}).threads==7
+    let tiny=rail_budget(RailInput {middle:.Some(40),threads:3,accounts:5,machines:true,update:true,items:3})
+    assert tiny.scroll && tiny.more && tiny.threads>=1
+}
+
+test "every hidden shortcut stays reachable and only measured thread counts are bounded" (seed:u64) {
+    let input=RailInput {threads:seed%97,accounts:(seed>>8)%33,items:(seed>>15)%65,machines:(seed&1)==1,update:(seed&2)==2}
+    for size in 0..1024 {
+        let n=rail_budget(RailInput {middle:.Some(size.to_i64()),..input})
+        assert n.threads<=input.threads && (n.threads==0)==(input.threads==0)
+        assert n.circles<=4 && n.more==(n.count<input.items) && n.count<=input.items
+        assert !n.update || input.update
+        assert !n.picker || input.machines
+    }
+}

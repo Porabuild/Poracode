@@ -20,6 +20,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
             let open_git = panel == "git" || panel == "diff"
             let open_diff = panel == "diff"
             let open_workflow = panel == "workflow"
+            let open_actions = panel == "gh-actions"
             for _step in 0..1024 {
                 if model.connection.phase != .Live {
                     let event = socket.receive(15000)?
@@ -31,6 +32,12 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                 model.reconcile()
                 message_times(mut model)
                 let .Some(next) = model.connection.take() else {
+                    if selected && open_actions {
+                        open_actions=false
+                        model.open_gh_actions()
+                        if !model.gh_actions.open {fail .Bootstrap}
+                        continue
+                    }
                     if selected && open_workflow {
                         let found = model.connection.timeline.items.find_index { item =>
                             item.tool is .Some(tool) && tool.workflow().is_some()

@@ -9839,9 +9839,12 @@
       "domain": "src/renderer/components/providers",
       "digest": "87ecbb93bda20bf22a7c48ee54b8c1e5a3bca01b79b54f208bbd92e452de4e59",
       "cases": ["fits %i px into %i slots", "draws %i slots of %i providers as %i circles"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["usage-rail-calculations"],
+        "2": ["usage-rail-calculations"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/providers/useHostProviderUsage.test.ts",
@@ -24024,9 +24027,14 @@
         "HTTP URL (32 chars)",
         "string (9 chars)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["actions-run-links"],
+        "2": ["actions-run-links"],
+        "3": ["actions-run-links"],
+        "4": ["actions-run-links"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/utils/imageActions.test.ts",
@@ -24932,9 +24940,12 @@
         "coalesces overlapping in-flight workflow fetches across unmount and remount",
         "pauses active-run polling while hidden and refreshes immediately when visible"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["actions-dispatch-fields"],
+        "40": ["actions-tree"]
+      },
+      "verifiedCases": 1,
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/GitHubActionsView/gitHubActionsFormat.test.ts",
@@ -24952,9 +24963,20 @@
         "falls back to createdAt when startedAt is a Go zero timestamp",
         "does not count an active run with a stale conclusion as failed or succeeded in filterRuns"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["actions-format"],
+        "2": ["actions-format"],
+        "3": ["actions-format"],
+        "4": ["actions-format"],
+        "5": ["actions-format"],
+        "6": ["actions-format"],
+        "7": ["actions-format"],
+        "8": ["actions-format"],
+        "9": ["actions-format"],
+        "10": ["actions-format"]
+      },
+      "verifiedCases": 10,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/CompactGitReviewOverlay.test.tsx",
@@ -27058,9 +27080,16 @@
         "balances active threads with bottom controls and gives all space when bottom is empty",
         "falls back to scrolling only when the middle zone cannot hold the minimal overflow controls"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["collapsed-rail-space"],
+        "2": ["collapsed-rail-space"],
+        "3": ["collapsed-rail-space"],
+        "4": ["collapsed-rail-space"],
+        "5": ["collapsed-rail-space"],
+        "6": ["collapsed-rail-space"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/Sidebar/parts/newThreadTargetProject.test.ts",

@@ -1,0 +1,155 @@
+/// Host-bound GitHub Actions data, parsing, duration formatting, filters and
+/// dispatch input serialization. This module never talks to a host directly.
+namespace protocol
+
+pub const GH_MAX_WORKFLOWS: u64 = 500
+pub const GH_MAX_RUNS: u64 = 500
+pub const GH_MAX_JOBS: u64 = 500
+pub const GH_MAX_STEPS: u64 = 2000
+pub const GH_MAX_INPUTS: u64 = 200
+pub const GH_MAX_OPTIONS: u64 = 500
+pub const GH_MAX_TEXT: u64 = 65536
+
+@derive(Copy, Eq)
+pub enum StatusFilter { All, Failed, Active, Succeeded }
+
+@derive(Copy, Eq)
+pub enum Tone { Success, Danger, Accent, Warning, Muted }
+
+@derive(Eq)
+pub struct AccountRef {
+    pub host: str
+    pub login: str
+}
+
+pub struct Account {
+    pub host: str
+    pub login: str
+    pub active: bool = false
+}
+
+pub struct Workflow {
+    pub id: u64
+    pub name: str
+    pub path: str
+    pub state: str = "active"
+}
+
+pub struct WorkflowInput {
+    pub name: str
+    pub description: str = ""
+    pub required: bool = false
+    pub kind: str = "string"
+    pub has_default: bool = false
+    pub default_text: str = ""
+    pub default_bool: bool = false
+    pub options: Vec<str> = []
+}
+
+pub struct Definition {
+    pub workflow_id: u64
+    pub ref: str = ""
+    pub default_branch: str = ""
+    pub dispatchable: bool = false
+    pub triggers: Vec<str> = []
+    pub inputs: Vec<WorkflowInput> = []
+}
+
+@derive(Eq)
+pub struct Step {
+    pub number: u64 = 0
+    pub name: str = ""
+    pub status: str = ""
+    pub conclusion: str = ""
+    pub started_at: str = ""
+    pub completed_at: str = ""
+}
+
+@derive(Eq)
+pub struct Job {
+    pub id: u64 = 0
+    pub name: str = ""
+    pub status: str = ""
+    pub conclusion: str = ""
+    pub started_at: str = ""
+    pub completed_at: str = ""
+    pub url: str = ""
+    pub steps: Vec<Step> = []
+}
+
+@derive(Eq)
+pub struct Run {
+    pub id: u64 = 0
+    pub workflow_id: u64 = 0
+    pub workflow_name: str = ""
+    pub name: str = ""
+    pub number: u64 = 0
+    pub attempt: u64 = 1
+    pub title: str = ""
+    pub event: str = ""
+    pub head_branch: str = ""
+    pub head_sha: str = ""
+    pub status: str = ""
+    pub conclusion: str = ""
+    pub created_at: str = ""
+    pub started_at: str = ""
+    pub updated_at: str = ""
+    pub url: str = ""
+    pub jobs: Vec<Job> = []
+}
+
+pub struct WorkflowRead {
+    pub workflows: Vec<Workflow> = []
+    pub account: Option<AccountRef> = .None
+}
+
+@derive(Copy)
+pub struct RunSummary {
+    pub total: u64 = 0
+    pub failed: u64 = 0
+    pub active: u64 = 0
+    pub succeeded: u64 = 0
+}
+
+@derive(Copy)
+pub struct JobSummary {
+    pub total: u64 = 0
+    pub passed: u64 = 0
+    pub failed: u64 = 0
+    pub active: u64 = 0
+}
+
+pub struct WorkflowList {
+    pub sorted: Vec<Workflow> = []
+    pub filtered: Vec<Workflow> = []
+}
+
+pub struct DispatchValue {
+    pub text: str = ""
+    pub flag: bool = false
+}
+
+pub struct DispatchInput {
+    pub name: str
+    pub value: str
+}
+
+pub struct DispatchBuild {
+    pub inputs: Vec<DispatchInput> = []
+    pub missing: Vec<str> = []
+}
+
+priv fn text_or(row: std.json.Cursor, key: str, fallback: str) -> str fails { std.json.Bad, Rejection } {
+    let value = row.str_or(key, fallback)?
+    if value.len() > GH_MAX_TEXT { fail .Limit }
+    move value
+}
+
+priv fn opt_text(row: std.json.Cursor, key: str) -> str fails { std.json.Bad, Rejection } {
+    if row.get_field(key)? is .Some(value) {
+        let text = value.as_str()?
+        if text.len() > GH_MAX_TEXT { fail .Limit }
+        return move text
+    }
+    ""
+}

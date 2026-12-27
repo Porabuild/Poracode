@@ -61,16 +61,33 @@ export function deviceSettings(port, redraw, appearance, loadLanguage) {
         const { key: field, patch, base } = change;
         if (
           !localFields.includes(field) ||
-          Object.keys(patch).length !== 1 ||
-          !Object.hasOwn(patch, field)
+          !Object.hasOwn(patch, field) ||
+          (change.hiddenBase === undefined
+            ? Object.keys(patch).length !== 1
+            : field !== "sidebarShortcutOrder" ||
+              Object.keys(patch).length !== 2 ||
+              !Array.isArray(patch.sidebarShortcutOrder) ||
+              !Array.isArray(patch.sidebarHiddenShortcuts))
         )
           throw Error("Invalid local setting");
         current = latest();
-        if ((JSON.stringify(current[field]) ?? "") === base) {
-          const updated = { ...current, [field]: patch[field] };
+        const pins = change.hiddenBase !== undefined;
+        if (
+          (JSON.stringify(current[field]) ?? "") === base &&
+          (!pins || (JSON.stringify(current.sidebarHiddenShortcuts) ?? "") === change.hiddenBase)
+        ) {
+          const updated = {
+            ...current,
+            [field]: patch[field],
+            ...(pins ? { sidebarHiddenShortcuts: patch.sidebarHiddenShortcuts } : {}),
+          };
           localStorage.setItem(key, JSON.stringify(updated));
           current = latest();
-          ok = JSON.stringify(current[field]) === JSON.stringify(patch[field]);
+          ok =
+            JSON.stringify(current[field]) === JSON.stringify(patch[field]) &&
+            (!pins ||
+              JSON.stringify(current.sidebarHiddenShortcuts) ===
+                JSON.stringify(patch.sidebarHiddenShortcuts));
         }
       } catch {
         /* Return failure without overwriting an unreadable document. */

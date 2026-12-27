@@ -1,0 +1,105 @@
+namespace state
+
+/// The expanded rail reserves the final slot for overflow only after it
+/// has been measured. Each circle is 28 pt with a 10 pt horizontal gap.
+pub fn usage_slots(width:f32) -> u64 {
+    if !width.is_finite() || width<=0.0 {return 0}
+    std.f32.floor((width+10.0)/38.0).to_u64()
+}
+
+pub fn usage_fit(slots:u64,total:u64) -> u64 {
+    if slots==0 || slots>=total {total} else {slots-1}
+}
+
+@derive(Copy)
+pub struct RailInput {
+    pub middle:Option<i64> = .None
+    pub threads:u64=0
+    pub accounts:u64=0
+    pub machines:bool=false
+    pub update:bool=false
+    pub items:u64=0
+}
+
+@derive(Copy,Eq,Show)
+pub struct RailBudget {
+    pub threads:u64=0
+    pub circles:u64=4
+    pub picker:bool=false
+    pub update:bool=false
+    pub count:u64=0
+    pub more:bool=false
+    pub scroll:bool=false
+}
+
+priv fn ring_height(input:RailInput,count:u64,picker:bool) -> i64 {
+    if !picker && input.accounts==0 {return 0}
+    let bottom=if input.update || input.items>0 {13i64} else {8i64}
+    let env=if picker {32i64} else {0i64}
+    let shown=std.num.min(input.accounts,count)
+    let slots=shown+(if shown<input.accounts || input.accounts==0 {1u64} else {0u64})
+    9+env+slots.to_i64()*34-6+bottom
+}
+
+priv fn footer_height(buttons:u64,rings:bool) -> i64 {
+    if buttons==0 {return 0}
+    buttons.to_i64()*36+4+(if rings {0i64} else {9i64})
+}
+
+priv fn thread_room(space:i64,bottom:i64) -> u64 {
+    let gutter=if bottom>0 {8i64} else {0i64}
+    let usable=space-bottom-gutter+2
+    if usable<=0 {0u64} else {(usable/34).to_u64()}
+}
+
+priv fn rail_grow(mut b:RailBudget,env:RailInput,space:i64,bottom:i64) {
+    if b.threads==0 || b.threads>=env.threads || b.scroll {return}
+    b.threads=std.num.min(env.threads,std.num.max(b.threads,thread_room(space,bottom)))
+}
+
+/// Conserve the top and footer controls. Reserve up to three thread rows
+/// before fitting the variable middle zone, then give spare space back.
+@budget(max_heap_allocs: 0)
+pub fn rail_budget(input:RailInput) -> RailBudget {
+    let b=RailBudget {threads:input.threads,picker:input.machines,update:input.update,count:input.items}
+    let .Some(space)=input.middle else {b.threads=std.u64.MAX;return b}
+    let usage=input.machines || input.accounts>0
+    let update=if input.update {1u64} else {0u64}
+    let extra=if input.items>0 {1u64} else {0u64}
+    let actions=footer_height(input.items+update,usage)
+    let ideal=ring_height(input,4,input.machines)+actions
+    if ideal<=space && input.threads<=thread_room(space,ideal) {return b}
+    let least=ring_height(input,0,false)+footer_height(extra+update,usage)
+    let reserve=std.num.max(1u64,thread_room(space,least))
+    b.threads=std.num.min(input.threads,std.num.min(3u64,reserve))
+    let used=if b.threads==0 {0i64} else {b.threads.to_i64()*34-2+(if usage || actions!=0 {8i64} else {0i64})}
+    let available=space-used
+    b.circles=std.num.min(input.accounts,4u64)
+    loop {
+        let bottom=ring_height(input,b.circles,b.picker)+actions
+        if bottom<=available {
+            rail_grow(mut b,input,space,bottom)
+            return b
+        }
+        if b.circles==0 {break}
+        b.circles-=1
+    }
+    if usage {
+        let single=ring_height(input,1,input.machines)+footer_height(update+extra*2,true)
+        let chip=ring_height(input,0,input.machines)+footer_height(update+extra,true)
+        if input.accounts>0 && single<=available {b.circles=1}
+        else if chip>available {b.picker=false}
+    }
+    let rings=ring_height(input,b.circles,b.picker)
+    let free=available-rings-(if rings>0 {4i64} else {13i64})
+    let slots=if free<36 {0u64} else {(free/36).to_u64()}
+    b.update=input.update && slots>0
+    let reserved=if b.update {1u64} else {0u64}
+    let remain=slots-reserved
+    b.more=remain<input.items
+    b.count=if b.more {remain.saturating_sub(1)} else {input.items}
+    b.scroll=rings>available || (b.more && remain==0) || (input.items==0 && input.update && !b.update)
+    let buttons=reserved+b.count+(if b.more {1u64} else {0u64})
+    rail_grow(mut b,input,space,rings+footer_height(buttons,rings>0))
+    b
+}

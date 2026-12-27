@@ -23,9 +23,13 @@ pub fn device_reply(handle:u64,revision:u64,ok:bool,bytes:[u8]) -> bool {
     true
 }
 
-@export("poracode_public_link")
-pub fn public_link(handle:u64) -> u32 {
+@export("poracode_external_url")
+pub fn external_url(handle:u64,mut out:[u8]) -> u32 {
     let .Some(s)=std.hot.try_box_take<State>(handle) else {return 0}
     defer { std.hot.box_put<State>(handle,move s) }
-    std.mem.replace(mut s.model.directory.link,0)
+    if out.len()<2048 {return 0}
+    let value=s.model.take_external_url()
+    if value.len()>out.len() {return 0}
+    for i in 0..value.len() {out[i]=value.byte(i)}
+    value.len().to_u32()
 }

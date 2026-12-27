@@ -1,7 +1,7 @@
 namespace ui_app
 
 @derive(Copy, Eq)
-pub enum SidebarMenu { Closed, Filter, Search, More }
+pub enum SidebarMenu { Closed, Filter, Search, More, Overflow }
 
 pub struct Navigation {
     pub menu: SidebarMenu = .Closed
@@ -10,6 +10,7 @@ pub struct Navigation {
     pub done: bool = false
     pub visible: u64 = 80
     pub expanded_overlay: bool = false
+    pub skip:u64=0
 }
 
 pub fn sidebar_width(viewport: f32, expanded: bool) -> f32 {
@@ -126,6 +127,12 @@ priv fn slim_rail(s: Model, mut v: ui.View<Msg>) {
             }
         }
         compact_action(mut v, "add", s.catalog.text("Add Project"), .FolderPlus, t, side, .AddProject)
+        let fixed=if s.surface==.Desktop {342.0f32} else {318.0f32}
+        let height=std.f32.max(0.0,v.height()-fixed).to_i64()
+        let budget=state.rail_budget(state.RailInput {
+            middle:.Some(height),threads:s.connection.workspace.threads.len(),items:link_count(s)
+        })
+        pinned_links(s,mut v,true,budget.count+(if budget.more {1u64} else {0u64}))
         release_link(s,mut v,true)
         compact_action(mut v, "settings", s.catalog.text("Settings"), .SlidersHorizontal, t, side, .Settings)
         compact_action(mut v, "expand", s.catalog.text("Show sidebar"), .PanelLeft, t, side,
@@ -171,6 +178,8 @@ pub fn rail(s: Model, mut v: ui.View<Msg>) {
         let entry = ActionStyle { muted: true, size: 14.0, glyph: 16.0 }
         action(mut v, "workspace", s.catalog.text("Switch workspace"), s.catalog.text("Work"), t,
             ActionStyle { icon: .Some(.Briefcase), trailing: .Some(.ChevronsUpDown), width: 100.0, ..entry }, .Home)
+        let room=std.f32.max(1.0,std.f32.floor((v.height()-341.0)/36.0)).to_u64()
+        pinned_links(s,mut v,false,room)
         release_link(s,mut v,false)
         action(mut v, "settings", s.catalog.text("Settings"), s.catalog.text("Settings"), t,
             ActionStyle { icon: .Some(.SlidersHorizontal), ..entry }, .Settings)

@@ -34,6 +34,7 @@ pub struct ActionStyle {
     pub trailing_size:f32=12.0
     pub inset: f32 = 8.0
     pub gap: f32 = 6.0
+    pub radius:f32=6.0
     pub muted_icon:bool=false
     pub toggle:Option<bool> = .None
     pub face: u8 = ui.FACE_MEDIUM
@@ -52,7 +53,7 @@ pub fn action(mut v: ui.View<Msg>, key: str, name: str, value: str, t: hero.them
     let icon_ink=if spec.muted_icon {t.muted} else {ink}
     let surface = if spec.active { hero.ink(t.default) } else { ui.Color.clear() }
     let style = ui.Style {
-        color: .Some(ui.Color.clear()), bg: .Some(surface), pad: ui.Insets.zero(), radius: 6.0
+        color: .Some(ui.Color.clear()), bg: .Some(surface), pad: ui.Insets.zero(), radius: spec.radius
         hover_bg: .Some(if spec.disabled { surface } else { hero.ink(t.default) })
         pressed_bg: .Some(if spec.disabled { surface } else { hero.ink(t.surface_secondary) })
     }

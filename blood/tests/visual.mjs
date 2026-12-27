@@ -58,6 +58,7 @@ async function nativeCapture(thread, selected) {
   const env = isolated(profile);
   const plans = [];
   if (selected.some(onThread)) env.PORACODE_CAPTURE_THREAD_ID = thread;
+  if (selected.includes("gh-actions")) env.PORACODE_CAPTURE_PANE = "gh-actions";
   if (selected.includes("workflow")) env.PORACODE_CAPTURE_PANE = "workflow";
   if (selected.some(gitPane))
     env.PORACODE_CAPTURE_PANE = selected.includes("diff") ? "diff" : "git";
@@ -131,7 +132,7 @@ function referenceThread(page, title = "Fork smoke source") {
     .first();
 }
 
-async function browserClient(browser, viewport, colorScheme, reference) {
+async function browserClient(browser, viewport, colorScheme, reference, settings = {}) {
   const page = await browser.newPage({
     viewport,
     colorScheme,
@@ -147,11 +148,14 @@ async function browserClient(browser, viewport, colorScheme, reference) {
     // The browser's normal HTTP and WebSocket requests still reach hostd.
     // Chromium labels a synthetic top-level document as public, so scope
     // loopback permission to this ephemeral context and this exact origin.
-    await page.addInitScript((themeMode) => {
-      // Browser appearance is device-local. Exercise the same persisted
-      // preference that the renderer itself reads on first paint.
-      localStorage.setItem("poracode-shared-settings", JSON.stringify({ themeMode }));
-    }, colorScheme);
+    await page.addInitScript(
+      (preferences) => {
+        // Browser appearance is device-local. Exercise the same persisted
+        // preference that the renderer itself reads on first paint.
+        localStorage.setItem("poracode-shared-settings", JSON.stringify(preferences));
+      },
+      { themeMode: colorScheme, ...settings },
+    );
     if (!reference)
       await page.addInitScript(() => {
         const copies = [];
@@ -252,7 +256,15 @@ async function browserCapture(client, dir, scene) {
     await select(back);
     if (!compact) await button(page, back).waitFor({ state: "hidden", timeout: 7000 });
   }
-  if (settingsScene(scene)) {
+  if (scene === "gh-actions") {
+    if (compact) await select("More");
+    const destination = reference
+      ? referenceThread(page, "GitHub Actions")
+      : button(page, "GitHub Actions");
+    if (reference) await destination.click({ timeout: 7000 });
+    else await press(page, destination);
+    await readyActions(page, reference, compact);
+  } else if (settingsScene(scene)) {
     if (!settingsScene(client.current)) {
       if (onThread(client.current) && compact) await select("Return to app");
       if (compact) await select("More");
@@ -460,6 +472,26 @@ async function openWorkflow(page, reference) {
   else await button(page, "Builder").waitFor({ timeout: 7500 });
 }
 
+async function readyActions(page, reference, compact) {
+  // A host without a source remote may return an error. Accept a mounted
+  // error or empty state, but never a still-loading or unrelated home view.
+  const label = compact ? "Return to app" : "Refresh workflows";
+  const loaded = reference
+    ? page
+        .getByText(
+          /^(?:No active workflows (?:found|in this repository)|Could not load workflows|Add a project to use GitHub Actions)\.$/u,
+        )
+        .or(page.getByRole("navigation", { name: "Workflows" }))
+        .or(page.getByRole("button", { name: label, exact: true }))
+    : button(page, label);
+  await loaded.filter({ visible: true }).first().waitFor({ timeout: 7000 });
+  await page
+    .getByRole("status", { name: "Loading workflows" })
+    .first()
+    .waitFor({ state: "hidden", timeout: 7000 });
+  if (!reference && compact) await button(page, "Project").waitFor({ timeout: 7000 });
+}
+
 async function referenceCapture(dir, viewport, mode, scene) {
   const cdp = await electron.context().newCDPSession(electron);
   try {
@@ -483,7 +515,13 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await hidePanel.click({ timeout: 7000 });
       await hidePanel.waitFor({ state: "hidden", timeout: 7000 });
     }
-    if (settingsScene(scene)) {
+    if (scene === "gh-actions") {
+      await electron.evaluate(() => {
+        const { app } = window.__poracodeDev.stores;
+        app.getState().openGitHubActions("smoke-project");
+      });
+      await readyActions(electron, true, false);
+    } else if (settingsScene(scene)) {
       await electron.evaluate(
         (section) => window.__poracodeDev.stores.panel.getState().openSettingsSection(section),
         scene === "settings-appearance" ? "appearance" : "general",
@@ -554,6 +592,10 @@ async function referenceCapture(dir, viewport, mode, scene) {
     await captureControls(electron, file, true);
     return { file, label: "Electron" };
   } finally {
+    if (scene === "gh-actions")
+      await electron.evaluate(() => {
+        window.__poracodeDev.stores.panel.getState().setGitHubActionsContext(null);
+      });
     if (serverMenu(scene)) await electron.keyboard.press("Escape");
     await electron.keyboard.press("Escape");
     await cdp.send("Emulation.clearDeviceMetricsOverride");
@@ -582,7 +624,8 @@ async function main() {
   try {
     if (seed) await writeFile(hello, original + "\n" + marker + "\n");
     const selected = scenes.split(",");
-    const regular = selected.filter((x) => !rich(x) && x !== "workflow");
+    const regular = selected.filter((x) => !rich(x) && x !== "workflow" && x !== "gh-actions");
+    if (selected.includes("gh-actions")) await nativeCapture("", ["gh-actions"]);
     if (selected.includes("workflow")) await nativeCapture("sample-workflow", ["workflow"]);
     if (regular.length) await nativeCapture(thread, regular);
     if (selected.some(rich)) {
@@ -599,28 +642,44 @@ async function main() {
       for (const size of dimensions.split(",")) {
         const [width, height] = size.split("x").map(Number);
         const viewport = { width, height };
-        const wasm = await browserClient(browser, viewport, mode, false);
-        const react = await browserClient(browser, viewport, mode, true);
-        for (const scene of scenes.split(",")) {
-          const dir = join(root, scene, mode, size);
-          await mkdir(dir, { recursive: true });
-          const captures = [await referenceCapture(dir, viewport, mode, scene)];
-          captures.push(await browserCapture(react, dir, scene));
-          captures.push({ label: "Blood Desktop", file: join(dir, "desktop.png") });
-          captures.push(await browserCapture(wasm, dir, scene));
-          const title = [scene, mode, size].join(" · ");
-          const metrics = await sheet(dir, title, captures, mode, viewport);
-          console.log(title, JSON.stringify(metrics));
+        // Open a separate browser context when a scene requires specific
+        // device preferences so other comparisons keep the product defaults.
+        const groups = [
+          { items: selected.filter((scene) => scene !== "gh-actions"), settings: {} },
+          {
+            items: selected.filter((scene) => scene === "gh-actions"),
+            settings: {
+              sidebarShortcutOrder: ["pullRequests", "githubActions", "schedules"],
+              sidebarHiddenShortcuts: [],
+            },
+          },
+        ];
+        for (const { items, settings } of groups) {
+          if (!items.length) continue;
+          const wasm = await browserClient(browser, viewport, mode, false, settings);
+          const react = await browserClient(browser, viewport, mode, true, settings);
+          for (const scene of items) {
+            const dir = join(root, scene, mode, size);
+            await mkdir(dir, { recursive: true });
+            const captures = [await referenceCapture(dir, viewport, mode, scene)];
+            captures.push(await browserCapture(react, dir, scene));
+            captures.push({ label: "Blood Desktop", file: join(dir, "desktop.png") });
+            captures.push(await browserCapture(wasm, dir, scene));
+            const title = [scene, mode, size].join(" · ");
+            const metrics = await sheet(dir, title, captures, mode, viewport);
+            console.log(title, JSON.stringify(metrics));
+          }
+          if (
+            !items.includes("gh-actions") &&
+            process.env.PORACODE_BLOOD_VERIFY_FORK === "1" &&
+            mode === themes.split(",").at(-1) &&
+            size === dimensions.split(",").at(-1)
+          ) {
+            await verifyFork(wasm.page, press);
+          }
+          await react.page.close();
+          await wasm.page.close();
         }
-        if (
-          process.env.PORACODE_BLOOD_VERIFY_FORK === "1" &&
-          mode === themes.split(",").at(-1) &&
-          size === dimensions.split(",").at(-1)
-        ) {
-          await verifyFork(wasm.page, press);
-        }
-        await react.page.close();
-        await wasm.page.close();
       }
     }
   } finally {

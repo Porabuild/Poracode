@@ -1,0 +1,141 @@
+namespace ui_app
+
+@derive(Copy)
+pub enum SidebarEdit {
+    Open,Close
+    Change {generation:u64,action:state.PinChange}
+    Focus {generation:u64,position:u64}
+}
+
+@derive(Copy)
+pub struct PinSelector {
+    pub open:bool=false
+    pub anchor:ui.Rect=ui.Rect.new(0.0,0.0,0.0,0.0)
+}
+
+pub fn pin_id(key:u64) -> ui.Id {
+    ui.Id.root().child("surface").child("sidebar-links").child("place").child("panel").child("choices").index(key)
+}
+
+pub fn Model.edit_sidebar(mut s:Model,event:SidebarEdit,mut cmds:ui.Cmds<Msg>) {
+    if s.page!=.Settings || s.directory.active!="general" {return}
+    match event {
+        .Open=>s.pin_selector.open=true
+        .Close=>s.pin_selector.open=false
+        .Focus {generation,position}=>{
+            if s.pin_selector.open && s.links.generation==generation && position<s.links.all.len() {
+                cmds.focus(pin_id(s.links.all[position].key).child("select"))
+            }
+        }
+        .Change {generation,action}=>{
+            if !s.pin_selector.open || s.links.generation!=generation {return}
+            if s.prefs.set_links(mut s.connection,s.links,generation,action) {
+                if action is .Reorder {source,..} {
+                    cmds.focus(pin_id(s.links.all[source].key).child("select"))
+                }
+            }
+        }
+    }
+}
+
+pub fn pin_trigger(s:Model,mut v:ui.View<Msg>) {
+    let title=s.catalog.text("Sidebar shortcuts")
+    v.row("pin-control",ui.Box {h:.Fixed(38.0),gap:12.0,align:.Center}) {mut v=>
+        hero.text(mut v,"label",title,s.theme,hero.Text {size:14.0,face:ui.FACE_MEDIUM,width:.Fill})
+        action(mut v,"count",title,s.links.count,s.theme,ActionStyle {
+            height:32.0,width:76.0,center:true,active:true,size:12.0
+        },.Pins(.Open))
+    }
+}
+
+pub fn rail_icon(d:state.Directory,mut v:ui.View<Msg>,entry:state.SidebarLink,t:hero.theme.Theme,side:f32) {
+    if entry.id=="schedules" {glyph(mut v,"mark",.CalendarClock,side,t.muted)}
+    else if entry.id=="githubActions" {glyph(mut v,"mark",.Workflow,side,t.muted)}
+    else if entry.id=="pullRequests" {hero.hero_icon(mut v,"mark",.GitPullRequest,side,t.muted,"")}
+    else if entry.key>=3 && entry.key-3<d.pages.len() {
+        let id=d.pages[entry.key-3].id
+        if option_symbol(id) is .Some(icon) {glyph(mut v,"mark",icon,side,t.muted)}
+        else {hero.hero_icon(mut v,"mark",option_icon(id),side,t.muted,"")}
+    }
+}
+
+priv fn move_link(w:state.SidebarLinks,i:u64,j:u64) -> Msg {
+    .Pins(.Change {generation:w.generation,action:.Reorder {source:i,destination:j}})
+}
+
+priv fn link_key(w:state.SidebarLinks,i:u64,move e:ui.InputEvent) -> ui.Reply<Msg> {
+    let forward=match e.kind {
+        .Key {key:.Up,..}=>false
+        .Key {key:.Down,..}=>true
+        _=>return .Pass
+    }
+    let j=if forward {i+1} else {i.saturating_sub(1)}
+    if i==j || j>=w.all.len() {return .Pass}
+    if e.mods.opt {return .Send(move_link(w,i,j))}
+    .Send(Msg.Pins(.Focus {generation:w.generation,position:j}))
+}
+
+priv fn pin_row(s:Model,mut v:ui.View<Msg>,i:u64) {
+    let t=s.theme
+    let row=s.links.all[i]
+    let clear=ui.Color.clear()
+    let style=v.style(ui.Style {
+        color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hero.ink(t.default))
+        pressed_bg:.Some(hero.ink(t.surface_secondary)),radius:6.0,pad:ui.Insets.zero()
+    })
+    let checked=if row.shown {ui.SELECTED} else {0u8}
+    let flags=if s.prefs.pending {ui.READ_ONLY} else {0u8}
+    v.row_ix(row.key,ui.Box {h:.Fixed(32.0),gap:4.0,align:.Center}) {mut v=>
+        v.button_box("select",row.name,.Fill,.Fill,v.style(ui.Style {
+            font:ui.Font {size_pt:13.0},color:.Some(hero.ink(t.foreground)),text_align:.Some(.Left),text_trim:.Cap,
+            bg:.Some(clear),hover_bg:.Some(hero.ink(t.default)),pressed_bg:.Some(hero.ink(t.surface_secondary)),
+            radius:6.0,pad:ui.Insets {left:52.0,right:4.0}
+        }),Msg.Pins(.Change {generation:s.links.generation,action:.Toggle(i)}))
+        v.describe(flags | ui.SELECTABLE | checked,"")
+        v.on_input {move e=>link_key(s.links,i,move e)}
+        v.stack("grip",ui.Box {w:.Fixed(24.0),h:.Fixed(24.0)}) {mut v=>
+            v.button_box("drag",row.reorder,.Fill,.Fill,style,Msg.Pins(.Focus {generation:s.links.generation,position:i}))
+            v.describe(flags,"")
+            v.on_input {move e=>link_key(s.links,i,move e)}
+            v.on_drag {e=>
+                if e.kind!=.End || s.links.all.is_empty() {return .None}
+                let delta=std.f32.round((e.y-e.start_y)/32.0)
+                let j=std.f32.clamp(i.to_f32()+delta,0.0,(s.links.all.len()-1).to_f32()).to_u64()
+                if j==i {return .None}
+                .Some(move_link(s.links,i,j))
+            }
+            v.row("handle",ui.Box {align:.Center,justify:.Center,h:.Fill}) {mut v=>
+                v.decorative()
+                hero.hero_icon(mut v,"mark",.GripVertical,14.0,t.muted,"")
+            }
+        }
+        v.row("icons",ui.Box {w:.Fixed(52.0),h:.Fixed(32.0),align:.Center,gap:6.0,pad:ui.Insets {left:8.0},
+            style:v.style(ui.Style {overlay:true})}) {mut v=>
+            v.decorative()
+            if row.shown {hero.hero_icon(mut v,"selected",.Check,12.0,t.foreground,"")}
+            else {v.spacer("empty",.Fixed(12.0),.Hug)}
+            rail_icon(s.directory,mut v,row,t,14.0)
+        }
+    }
+}
+
+pub fn sidebar_selector(s:Model,mut v:ui.View<Msg>) {
+    let t=s.theme
+    let limit=std.f32.min(384.0,v.height()*0.55)
+    hero.popover(mut v,"sidebar-links",t,hero.Popover {
+        width:288.0,height:limit+92.0,padding:6.0,anchor:s.pin_selector.anchor,placement:.BottomEnd,offset:6.0
+    },Msg.Pins(.Close)) {mut v=>
+        v.row("header",ui.Box {h:.Fixed(24.0),gap:6.0,align:.Center,pad:ui.Insets.xy(6.0,0.0)}) {mut v=>
+            hero.text(mut v,"count",s.links.summary,t,hero.Text {size:10.0,muted:true,width:.Fill})
+            hero.button(mut v,"all",s.catalog.text("Show all"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:s.prefs.pending},
+                .Pins(.Change {generation:s.links.generation,action:.ShowAll}))
+            hero.button(mut v,"none",s.catalog.text("Hide all"),t,hero.Button {variant:.Ghost,size:.Sm,disabled:s.prefs.pending},
+                .Pins(.Change {generation:s.links.generation,action:.HideAll}))
+        }
+        hero.text(mut v,"caption",s.catalog.text("Select pages to show. Drag or use Alt + ↑ / ↓ to reorder."),t,
+            hero.Text {size:12.0,width:.Fill,muted:true})
+        v.scroll("choices",ui.Box {max_h:limit}) {mut v=>
+            for i in 0..s.links.all.len() {pin_row(s,mut v,i)}
+        }
+    }
+}

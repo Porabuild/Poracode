@@ -1,0 +1,131 @@
+namespace state
+
+/// The browser keeps an independent compact filter. Choosing "All" never
+/// clears the active desktop workspace or a deliberate new-thread target.
+pub struct WorkspaceFilter {
+    pub active:str=""
+    pub compact:str=""
+    pub ids:Set<str> = Set.new<str>()
+    pub names:Vec<WorkspaceName> = []
+    pub picks:std.OrderedMap<str,str> = std.OrderedMap.new<str,str>()
+    pub revision:u64=0
+}
+
+@derive(std.Json)
+pub struct WorkspaceName {
+    pub id:str
+    pub name:str
+    pub icon:str=""
+    pub createdAt:str=""
+}
+
+priv fn icon_ids() -> [str;12] {
+    ["briefcase","rocket","palette","code","building","graduation","heart","sprout","globe","lightbulb","music","gamepad"]
+}
+
+priv fn free_icon(taken:Set<str>) -> str {
+    for name in icon_ids() {if !taken.contains(name) {return name.clone()}}
+    "briefcase"
+}
+
+/// Parse the complete device list before adopting it. A duplicate id
+/// cannot be silently reattached to a different project.
+pub fn WorkspaceFilter.install(mut w:WorkspaceFilter,raw:str) fails {protocol.Rejection,std.json.Bad} {
+    let ids=Set.new<str>()
+    let icons=Set.new<str>()
+    let values:Vec<WorkspaceName> = []
+    let list=std.json.Cursor.new(raw)
+    while list.next_elem()? is .Some(item) {
+        let id=protocol.required(item,"id")?
+        let name=protocol.required(item,"name")?
+        let date=protocol.required(item,"createdAt")?
+        let selected=item.str_or("icon","")?
+        if !ids.insert(id.clone()) || values.len()>=4096 {fail .Invalid}
+        let valid=for option in icon_ids() {if option==selected {break true}} else {false}
+        let icon=if valid && !icons.contains(selected) {move selected} else {free_icon(icons)}
+        let _=icons.insert(icon.clone())
+        values.push(WorkspaceName {id:move id,name:move name,icon:move icon,createdAt:move date})
+    }
+    w.names=move values
+    w.ids=move ids
+    w.revision+=1
+}
+
+pub fn WorkspaceFilter.current(w:WorkspaceFilter,small:bool) -> view str from {w} {
+    if small {
+        if w.names.len()<2 || !w.ids.contains(w.compact) {return ""}
+        return w.compact
+    }
+    if w.ids.contains(w.active) {return w.active}
+    if w.names.is_empty() {return ""}
+    w.names[0].id
+}
+
+pub fn WorkspaceFilter.select(mut w:WorkspaceFilter,id:str,small:bool) -> bool {
+    if !id.is_empty() && !w.ids.contains(id) {return false}
+    if small {w.compact=id.clone()}
+    if !small || !id.is_empty() {w.active=id.clone()}
+    w.revision+=1
+    true
+}
+
+pub fn WorkspaceFilter.contains_project(w:WorkspaceFilter,id:str,assignment:str,small:bool) -> bool {
+    if id=="__lightcode_home__" || assignment.is_empty() || !w.ids.contains(assignment) {return true}
+    let current=w.current(small)
+    (small && current.is_empty()) || current==assignment
+}
+
+pub fn WorkspaceFilter.contains_thread(w:WorkspaceFilter,project:str,assignment:str,small:bool) -> bool {
+    if project!="__lightcode_home__" || assignment.is_empty() || !w.ids.contains(assignment) {return true}
+    let current=w.current(small)
+    (small && current.is_empty()) || current==assignment
+}
+
+pub fn WorkspaceFilter.remember(mut w:WorkspaceFilter,project:str) {
+    let group=w.current(false).to_owned()
+    w.picks.insert(move group,project.clone())
+    w.revision+=1
+}
+
+pub fn WorkspaceFilter.last(w:WorkspaceFilter) -> Option<view str> from {w} {
+    w.picks.get_view(w.current(false))
+}
+
+/// Decode v1 before and after the addition of per-workspace targets.
+pub fn WorkspaceFilter.restore(mut w:WorkspaceFilter,data:str) fails {protocol.Rejection,std.json.Bad} {
+    if data.len()>4194304 {fail .Limit}
+    let root=std.json.Cursor.new(data)
+    if root.field("version")?.as_u64()?!=1 {fail .Version}
+    let ui=root.field("state")?
+    let active=ui.opt_str("activeWorkspaceId")? ?? ""
+    let compact=ui.opt_str("compactWorkspaceFilter")? ?? ""
+    let picks=std.OrderedMap.new<str,str>()
+    if ui.opt_field("lastProjectIdByWorkspace")? is .Some(mapping) {
+        let rows=mapping
+        while rows.next_field()? is .Some(entry) {
+            let key=entry.key_str()?
+            if picks.len()>=4096 || picks.contains(key) {fail .Invalid}
+            picks.insert(move key,entry.value.as_str()?)
+        }
+    }
+    w.active=move active
+    w.compact=move compact
+    w.picks=move picks
+    w.revision+=1
+}
+
+pub fn WorkspaceFilter.saved(w:WorkspaceFilter) -> str {
+    let active=if w.active.is_empty() {"null"} else {std.json.encode(w.active)}
+    let compact=if w.compact.is_empty() {"null"} else {std.json.encode(w.compact)}
+    let value="{\"state\":{\"activeWorkspaceId\":$active,\"compactWorkspaceFilter\":$compact,\"lastProjectIdByWorkspace\":{"
+    let separator=false
+    w.picks.for_each {key,item=>
+        if separator {value.push(",")}
+        value.push(std.json.encode(key))
+        value.push(":")
+        value.push(std.json.encode(item))
+        separator=true
+    }
+    value.push("}},\"version\":1}")
+    move value
+}

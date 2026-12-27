@@ -1,0 +1,217 @@
+/// GitHub Actions over the active host session. All state and requests live
+/// in state.GhActions. The UI translates user gestures into actions.
+namespace ui_app
+
+pub enum GitHubActionsAction {
+    Open
+    Close
+    Back
+    SelectProject { id: str }
+    ToggleProjectPicker { open: bool }
+    ToggleBranchPicker { open: bool }
+    SetBranchFilter { branch: str }
+    SelectWorkflow { id: u64 }
+    SelectRun { id: u64 }
+    Refresh
+    RefreshRuns
+    RefreshRun
+    Retry
+    ToggleSidebar
+    SetWorkflowQuery { query: str }
+    SetRunQuery { query: str }
+    SetStatus { filter: protocol.StatusFilter }
+    ClearFilters
+    TogglePin { id: u64 }
+    WorkflowMenu { id: u64 }
+    CloseWorkflowMenu
+    OpenDispatchSelected
+    OpenWorkflowDispatch { id: u64 }
+    CloseDispatch
+    ToggleDispatchBranch
+    SetDispatchRef { ref_name: str }
+    DispatchText { index: u64, value: str }
+    DispatchBool { index: u64, checked: bool }
+    ToggleDispatchChoice { index: u64 }
+    DispatchChoice { index: u64, option: u64 }
+    SubmitDispatch
+    Rerun { run: u64, failedOnly: bool }
+    Cancel { run: u64 }
+    RunActions { run: u64 }
+    CloseRunActions
+    AskDelete { run: u64 }
+    ConfirmDelete
+    DismissDelete
+    ToggleFailedOnly
+    ToggleJob { job: u64 }
+    ToggleExpandAll
+    CopyCommit { sha: str }
+    OpenExternal { url: str }
+    DismissNotice { key: str }
+}
+
+pub fn Model.open_gh_actions(mut s: Model) {
+    s.open_gh_actions_run(0)
+}
+
+pub fn Model.open_gh_actions_run(mut s: Model, run_id: u64) {
+    if s.connection.phase!=.Live {return}
+    s.close_navigation()
+    s.git.dialog=.Closed
+    if s.workflow.open {s.workflow_action(.Close)}
+    s.composer.menu=.Closed
+    let project = s.selected_project.clone()
+    s.gh_actions.open(mut s.connection, project, run_id)
+    s.gh_title=std.text.upper(s.catalog.text("GitHub Actions").to_owned())
+}
+
+pub fn Model.close_gh_actions(mut s: Model) {
+    s.gh_actions.close(mut s.connection)
+}
+
+pub fn Model.reconcile_gh_actions(mut s: Model) {
+    s.gh_actions.update(mut s.connection)
+}
+
+pub fn Model.tick_gh_actions(mut s: Model, now: u64) {
+    s.connection.advance(now)
+    s.gh_actions.update(mut s.connection)
+}
+
+pub fn Model.gh_actions_deadline(s: Model) -> u64 {
+    s.gh_actions.deadline()
+}
+
+pub fn Model.set_gh_actions_hidden(mut s: Model, hidden: bool) {
+    s.gh_actions.set_hidden(mut s.connection, hidden)
+}
+
+pub fn Model.take_gh_external_url(mut s: Model) -> str {
+    if s.gh_actions.external_url.is_empty() {return ""}
+    let url=std.mem.replace(mut s.gh_actions.external_url, "")
+    if !s.gh_actions.open || s.gh_actions.host!=s.connection.host_id || s.gh_actions.epoch!=s.connection.epoch ||
+        s.connection.phase!=.Live || !gh_ui_url_on_screen(s.gh_actions,url) || !protocol.external_link(url) {return ""}
+    move url
+}
+
+priv fn gh_ui_text_arg(s: Model, msgid: str, arg: str) -> str {
+    s.catalog.text(msgid).to_owned().replace("{0}", arg)
+}
+
+priv fn gh_ui_text_two(s: Model, msgid: str, first: str, second: str) -> str {
+    s.catalog.text(msgid).to_owned().replace("{0}", first).replace("{1}", second)
+}
+
+priv fn gh_ui_relative(s: Model, iso: str) -> str {
+    if iso.is_empty() || s.connection.wall_ms <= 0 { return "" }
+    let stamp = protocol.timestamp_ms(iso)
+    if stamp <= 0 || s.connection.wall_ms <= stamp { return "" }
+    let seconds = (s.connection.wall_ms - stamp).to_u64() / 1000
+    state.relative(seconds)
+}
+
+priv fn gh_ui_short_sha(sha: str) -> str {
+    if sha.len() > 7 { return sha[0..7].clone() }
+    sha.clone()
+}
+
+pub fn Model.update_gh_actions(mut s: Model, event: GitHubActionsAction) {
+    match event {
+        .Open => s.open_gh_actions()
+        .Close => s.close_gh_actions()
+        .Back => s.gh_actions.back(mut s.connection)
+        .SelectProject { id } => {
+            s.gh_actions.set_project_picker(false)
+            s.gh_actions.select_project(mut s.connection, id, 0)
+        }
+        .ToggleProjectPicker { open } => s.gh_actions.set_project_picker(open)
+        .ToggleBranchPicker { open } => s.gh_actions.set_branch_picker(open)
+        .SetBranchFilter { branch } => {
+            s.gh_actions.set_branch_picker(false)
+            s.gh_actions.set_branch_filter(branch)
+        }
+        .SelectWorkflow { id } => s.gh_actions.select_workflow(mut s.connection, id, true)
+        .SelectRun { id } => s.gh_actions.select_run(mut s.connection, id, true)
+        .Refresh => s.gh_actions.refresh(mut s.connection)
+        .RefreshRuns => s.gh_actions.refresh_runs(mut s.connection)
+        .RefreshRun => {
+            s.gh_actions.dismiss_run_actions()
+            s.gh_actions.refresh_run(mut s.connection)
+        }
+        .Retry => s.gh_actions.refresh(mut s.connection)
+        .ToggleSidebar => s.gh_actions.toggle_sidebar()
+        .SetWorkflowQuery { query } => s.gh_actions.set_workflow_query(query)
+        .SetRunQuery { query } => s.gh_actions.set_run_query(query)
+        .SetStatus { filter } => s.gh_actions.set_status_filter(filter)
+        .ClearFilters => s.gh_actions.clear_filters()
+        .TogglePin { id } => {
+            s.gh_actions.toggle_pin(id)
+            s.gh_actions.set_workflow_menu(0)
+        }
+        .WorkflowMenu { id } => s.gh_actions.set_workflow_menu(id)
+        .CloseWorkflowMenu => s.gh_actions.set_workflow_menu(0)
+        .OpenDispatchSelected => s.gh_actions.open_dispatch_selected(mut s.connection)
+        .OpenWorkflowDispatch { id } => {
+            s.gh_actions.set_workflow_menu(0)
+            s.gh_actions.open_dispatch_workflow(mut s.connection, id)
+        }
+        .CloseDispatch => s.gh_actions.close_dispatch(mut s.connection)
+        .ToggleDispatchBranch => s.gh_actions.toggle_dispatch_branch()
+        .SetDispatchRef { ref_name } => s.gh_actions.set_dispatch_ref(mut s.connection, ref_name)
+        .DispatchText { index, value } => s.gh_actions.set_dispatch_text(index, value)
+        .DispatchBool { index, checked } => s.gh_actions.set_dispatch_bool(index, checked)
+        .ToggleDispatchChoice { index } => s.gh_actions.toggle_dispatch_choice(index)
+        .DispatchChoice { index, option } => s.gh_actions.set_dispatch_choice(index, option)
+        .SubmitDispatch => { let _ = s.gh_actions.dispatch(mut s.connection) }
+        .Rerun { run, failedOnly } => {
+            s.gh_actions.dismiss_run_actions()
+            let _ = s.gh_actions.rerun(mut s.connection, run, failedOnly)
+        }
+        .Cancel { run } => {
+            s.gh_actions.dismiss_run_actions()
+            let _ = s.gh_actions.cancel(mut s.connection, run)
+        }
+        .RunActions { run } => s.gh_actions.ask_run_actions(run)
+        .CloseRunActions => s.gh_actions.dismiss_run_actions()
+        .AskDelete { run } => {
+            if !s.connection.can_call("ghDeleteWorkflowRun") || s.gh_actions.pending_run!=0 ||
+                s.gh_actions.host!=s.connection.host_id || s.gh_actions.epoch!=s.connection.epoch {return}
+            s.gh_actions.dismiss_run_actions()
+            s.gh_actions.ask_delete(run)
+        }
+        .ConfirmDelete => { let _ = s.gh_actions.confirm_delete(mut s.connection) }
+        .DismissDelete => s.gh_actions.dismiss_delete()
+        .ToggleFailedOnly => s.gh_actions.toggle_failed_only()
+        .ToggleJob { job } => s.gh_actions.toggle_job(job)
+        .ToggleExpandAll => s.gh_actions.toggle_expand_all()
+        .CopyCommit { sha } => {
+            if sha.is_empty() || sha.len() > 128 { return }
+            let .Some(run) = s.gh_actions.selected_run_data() else { return }
+            if run.head_sha != sha { return }
+            s.selection.offer("gh-actions-sha", .None, sha.clone())
+        }
+        .OpenExternal { url } => {
+            if gh_ui_open_external(mut s, url) { s.gh_actions.dismiss_run_actions() }
+        }
+        .DismissNotice { key } => s.gh_actions.dismiss_notice(key)
+    }
+}
+
+priv fn gh_ui_open_external(mut s: Model, url: str) -> bool {
+    if !s.gh_actions.open || s.gh_actions.host!=s.connection.host_id || s.gh_actions.epoch!=s.connection.epoch ||
+        s.connection.phase!=.Live || !protocol.external_link(url) {return false}
+    let allowed = gh_ui_url_on_screen(s.gh_actions, url)
+    if allowed { s.gh_actions.external_url = url.clone() }
+    allowed
+}
+
+priv fn gh_ui_url_on_screen(a: state.GhActions, url: str) -> bool {
+    if a.detail is .Some(run) {
+        if url == run.url { return true }
+        for job in run.jobs { if url == job.url { return true } }
+    }
+    for run in a.runs {
+        if url == run.url { return true }
+        for job in run.jobs { if url == job.url { return true } }
+    }
+    false
+}

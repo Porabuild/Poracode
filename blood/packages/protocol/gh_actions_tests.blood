@@ -1,0 +1,329 @@
+namespace protocol
+
+priv fn gh_test_run(overrides: Run) -> Run {
+    let base = Run {
+        id: 1
+        workflow_id: 10
+        workflow_name: "CI"
+        name: "CI"
+        number: 100
+        attempt: 1
+        title: "Build and test"
+        event: "push"
+        head_branch: "master"
+        head_sha: "7d1a749abcdef"
+        status: "completed"
+        conclusion: "success"
+        created_at: "2026-12-25T10:00:00.000Z"
+        started_at: "2026-12-25T10:00:05.000Z"
+        updated_at: "2026-12-25T10:02:15.000Z"
+        url: "https://github.com/owner/repo/actions/runs/1"
+    }
+    // Overlay only the fields explicitly provided by a test helper.
+    if overrides.id != 0 { base.id = overrides.id }
+    if overrides.workflow_id != 0 { base.workflow_id = overrides.workflow_id }
+    if !overrides.workflow_name.is_empty() { base.workflow_name = overrides.workflow_name.clone() }
+    if !overrides.name.is_empty() { base.name = overrides.name.clone() }
+    if overrides.number != 0 { base.number = overrides.number }
+    if overrides.attempt != 0 { base.attempt = overrides.attempt }
+    if !overrides.title.is_empty() { base.title = overrides.title.clone() }
+    if !overrides.event.is_empty() { base.event = overrides.event.clone() }
+    if !overrides.head_branch.is_empty() { base.head_branch = overrides.head_branch.clone() }
+    if !overrides.head_sha.is_empty() { base.head_sha = overrides.head_sha.clone() }
+    if !overrides.status.is_empty() { base.status = overrides.status.clone() }
+    if !overrides.conclusion.is_empty() { base.conclusion = overrides.conclusion.clone() }
+    if !overrides.created_at.is_empty() { base.created_at = overrides.created_at.clone() }
+    if !overrides.started_at.is_empty() { base.started_at = overrides.started_at.clone() }
+    if !overrides.updated_at.is_empty() { base.updated_at = overrides.updated_at.clone() }
+    if !overrides.url.is_empty() { base.url = overrides.url.clone() }
+    if !overrides.jobs.is_empty() { base.jobs = overrides.jobs.clone() }
+    move base
+}
+
+test "strips the standard .github/workflows/ prefix" {
+    assert format_workflow_path(".github/workflows/release-nightly.yml") == "release-nightly.yml"
+}
+
+test "preserves dynamic and non-standard workflow paths" {
+    assert format_workflow_path("dynamic/agents/assistant-pull-request-review") ==
+        "dynamic/agents/assistant-pull-request-review"
+    assert format_workflow_path(".github/workflows/") == ""
+}
+
+test "formats intervals cleanly and handles sub-second spans" {
+    assert format_interval_duration("2026-12-25T10:00:00.000Z", "2026-12-25T10:02:05.000Z") == "2m 05s"
+    assert format_interval_duration("2026-12-25T10:00:00.000Z", "2026-12-25T10:00:00.200Z") == "<1s"
+    assert format_interval_duration("2026-12-25T10:05:00.000Z", "2026-12-25T10:00:00.000Z").is_empty()
+    assert format_interval_duration("", "2026-12-25T10:00:00.000Z").is_empty()
+    assert format_elapsed(0) == "0s" && format_elapsed(59) == "59s"
+    assert format_elapsed(65) == "1m 05s" && format_elapsed(3600) == "1h" && format_elapsed(3691) == "1h 1m"
+}
+
+test "prefers loaded non-skipped job bounds for completed run durations" {
+    let run = gh_test_run(Run {
+        started_at: "2026-12-25T10:00:00.000Z"
+        updated_at: "2026-12-25T10:20:00.000Z"
+        jobs: [
+            Job { id: 1, name: "build", status: "completed", conclusion: "success"
+                started_at: "2026-12-25T10:00:10.000Z", completed_at: "2026-12-25T10:01:40.000Z" }
+            Job { id: 2, name: "skipped", status: "completed", conclusion: "skipped"
+                started_at: "2026-12-25T10:15:00.000Z", completed_at: "2026-12-25T10:16:00.000Z" }
+        ]
+    })
+    assert format_run_duration(run) == "1m 30s"
+    let unfinished=gh_test_run(Run {status:"in_progress"})
+    unfinished.conclusion=""
+    assert format_run_duration(unfinished).is_empty()
+    assert format_run_duration(gh_test_run(Run { status: "in_progress", conclusion: "stale" })).is_empty()
+}
+
+test "summarizes run counts by status" {
+    let runs: Vec<Run> = [
+        gh_test_run(Run {}) // success
+        gh_test_run(Run { id: 2, number: 314, title: "Fix parser", head_branch: "feat/parser", head_sha: "deadbeef1234", conclusion: "failure" })
+        gh_test_run(Run { id: 3, number: 313, title: "Running check", status: "in_progress" })
+    ]
+    let summary = summarize_runs(runs)
+    assert summary.total == 3 && summary.failed == 1 && summary.active == 1 && summary.succeeded == 1
+}
+
+test "extracts distinct branches in first-seen order" {
+    let runs: Vec<Run> = [
+        gh_test_run(Run { head_branch: "master" })
+        gh_test_run(Run { id: 2, head_branch: "feat/parser" })
+        gh_test_run(Run { id: 3, head_branch: "master" })
+        gh_test_run(Run { id: 4, head_branch: "  " })
+    ]
+    assert distinct_branches(runs) == ["master", "feat/parser"]
+}
+
+test "filters runs by status, branch, text, SHA, and #number" {
+    let runs: Vec<Run> = [
+        gh_test_run(Run { id: 1, number: 315, title: "Release nightly", head_branch: "master", conclusion: "success" })
+        gh_test_run(Run { id: 2, number: 314, title: "Fix parser", head_branch: "feat/parser", conclusion: "failure", head_sha: "deadbeef1234" })
+        gh_test_run(Run { id: 3, number: 313, title: "Running check", head_branch: "master", status: "in_progress" })
+    ]
+    let failed = filter_runs(runs, .Failed, "", "")
+    assert failed.len() == 1 && failed[0].id == 2
+    let branch = filter_runs(runs, .All, "feat/parser", "")
+    assert branch.len() == 1 && branch[0].id == 2
+    let number = filter_runs(runs, .All, "", "#315")
+    assert number.len() == 1 && number[0].id == 1
+    let sha = filter_runs(runs, .All, "", "deadbee")
+    assert sha.len() == 1 && sha[0].id == 2
+    let text = filter_runs(runs, .All, "", "  running  ")
+    assert text.len() == 1 && text[0].id == 3
+    let active = filter_runs(runs, .Active, "", "")
+    assert active.len() == 1 && active[0].id == 3
+    let succeeded = filter_runs(runs, .Succeeded, "", "")
+    assert succeeded.len() == 1 && succeeded[0].id == 1
+}
+
+test "summarizes jobs cleanly" {
+    let jobs: Vec<Job> = [
+        Job { id: 1, name: "a", status: "completed", conclusion: "success" }
+        Job { id: 2, name: "b", status: "completed", conclusion: "failure" }
+        Job { id: 3, name: "c", status: "in_progress", conclusion: "" }
+        Job { id: 4, name: "d", status: "completed", conclusion: "skipped" }
+    ]
+    let summary = summarize_jobs(jobs)
+    assert summary.total == 4 && summary.passed == 1 && summary.failed == 1 && summary.active == 1
+}
+
+test "falls back to createdAt when startedAt is a Go zero timestamp" {
+    let run = gh_test_run(Run {
+        started_at: "0001-01-01T00:00:00Z"
+        created_at: "2026-12-25T10:00:00.000Z"
+        updated_at: "2026-12-25T10:03:00.000Z"
+    })
+    assert format_run_duration(run) == "3m 00s"
+}
+
+test "does not count an active run with a stale conclusion as failed or succeeded in filterRuns" {
+    let weird = gh_test_run(Run { id: 9, status: "in_progress", conclusion: "failure" })
+    let summary = summarize_runs([weird.clone()])
+    assert summary.total == 1 && summary.failed == 0 && summary.active == 1 && summary.succeeded == 0
+    assert filter_runs([weird.clone()], .Failed, "", "").is_empty()
+    let active = filter_runs([weird.clone()], .Active, "", "")
+    assert active.len() == 1 && active[0] == weird
+    assert filter_runs([weird], .Succeeded, "", "").is_empty()
+}
+
+test "serializes declared workflow inputs without JSON" {
+    let def = Definition {
+        workflow_id: 11, ref: "main", default_branch: "main", dispatchable: true
+        triggers: ["push", "workflow_dispatch"]
+        inputs: [
+            WorkflowInput { name: "channel", description: "Release channel", required: true, kind: "choice", has_default: true, default_text: "nightly", options: ["nightly", "stable"] }
+            WorkflowInput { name: "dry_run", description: "Skip publishing", required: false, kind: "boolean" }
+        ]
+    }
+    let values = default_values(def)
+    assert values.len() == 2 && values[0].text == "nightly" && !values[1].flag
+    values[0].text = "stable"
+    values[1].flag = true
+    let build = build_inputs(def, values)
+    assert build.missing.is_empty() && build.inputs.len() == 2
+    assert build.inputs[0].name == "channel" && build.inputs[0].value == "stable"
+    assert build.inputs[1].name == "dry_run" && build.inputs[1].value == "true"
+    assert inputs_json(build) == "{\"channel\":\"stable\",\"dry_run\":\"true\"}"
+}
+
+test "dispatch build trims text, keeps booleans and reports missing required fields" {
+    let def = Definition {
+        workflow_id: 7, ref: "main", default_branch: "main", dispatchable: true
+        inputs: [
+            WorkflowInput { name: "version", description: "Version", required: true, kind: "string" }
+            WorkflowInput { name: "channel", required: false, kind: "choice", has_default: true, default_text: "stable", options: ["stable", "nightly"] }
+            WorkflowInput { name: "dry_run", required: false, kind: "boolean" }
+        ]
+    }
+    let blank = build_inputs(def, default_values(def))
+    assert blank.missing == ["version"] && blank.inputs.len() == 2
+    let values = default_values(def)
+    values[0].text = "  1.2.3  "
+    values[1].text = "   "
+    let filled = build_inputs(def, values)
+    assert filled.missing.is_empty() && filled.inputs.len() == 2
+    assert filled.inputs[0].value == "1.2.3" && filled.inputs[1].name == "dry_run" && filled.inputs[1].value == "false"
+    assert inputs_json(filled) == "{\"version\":\"1.2.3\",\"dry_run\":\"false\"}"
+}
+
+test "parses real host workflow, run, definition and account payloads with stable bounds" {
+    let accounts_reply = r#"{"accounts":[{"host":"github.com","login":"octocat","active":true},{"host":"ghe.example.com","login":"octocat","active":false}]}"#
+    let accounts_list = accounts(accounts_reply)?
+    assert accounts_list.len() == 2 && accounts_list[0].active && !accounts_list[1].active
+    let workflow_reply = r#"{"workflows":[{"id":11,"name":"CI","path":".github/workflows/ci.yml","state":"active"},{"id":22,"name":"Old","path":".github/workflows/old.yml","state":"disabled_manually"}],"account":{"host":"github.com","login":"octocat"}}"#
+    let read = workflows(workflow_reply)?
+    assert read.workflows.len() == 2 && read.workflows[1].state == "disabled_manually"
+    assert read.account is .Some(ref) && ref.host == "github.com" && ref.login == "octocat"
+    let run_reply = r#"{"runs":[{"id":501,"workflowId":11,"workflowName":"CI","name":"CI","number":7,"attempt":2,"title":"Test Actions dashboard","event":"workflow_dispatch","headBranch":"main","headSha":"abc123","status":"completed","conclusion":"failure","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"https://github.com/owner/repo/actions/runs/501","jobs":[{"id":9001,"name":"Typecheck","status":"completed","conclusion":"failure","startedAt":"2026-07-25T10:00:01.000Z","completedAt":"2026-07-25T10:00:02.000Z","url":"https://github.com/owner/repo/actions/runs/501/job/9001","steps":[{"number":1,"name":"Checkout","status":"completed","conclusion":"success","startedAt":"2026-07-25T10:00:01.000Z","completedAt":"2026-07-25T10:00:02.000Z"}]}]}]}"#
+    let parsed = runs(run_reply)?
+    assert parsed.len() == 1 && parsed[0].id == 501 && parsed[0].attempt == 2
+    assert parsed[0].jobs.len() == 1 && parsed[0].jobs[0].steps.len() == 1
+    assert parsed[0].jobs[0].steps[0].name == "Checkout"
+    let detail_json = r#"{"run":{"id":501,"workflowId":11,"workflowName":"CI","name":"CI","number":7,"attempt":1,"title":"Detail","event":"push","headBranch":"main","headSha":"abc123","status":"in_progress","conclusion":"","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"","jobs":[]}}"#
+    let detail = run_data(detail_json)?
+    assert detail.id == 501 && detail.workflow_id == 11 && detail.title == "Detail" && detail.jobs.is_empty()
+    let def_reply = r#"{"definition":{"workflowId":7,"ref":"main","defaultBranch":"main","dispatchable":true,"triggers":["push","workflow_dispatch"],"inputs":[{"name":"version","description":"Version to release","required":true,"type":"string","options":[]},{"name":"channel","description":"","required":false,"type":"choice","defaultValue":"stable","options":["stable","nightly","2"]},{"name":"dry_run","description":"","required":false,"type":"boolean","defaultValue":false,"options":[]},{"name":"count","description":"","required":false,"type":"number","defaultValue":2,"options":[]}]}}"#
+    let parsed_def = definition(def_reply)?
+    assert parsed_def.workflow_id == 7 && parsed_def.triggers == ["push", "workflow_dispatch"]
+    assert parsed_def.inputs.len() == 4
+    assert parsed_def.inputs[0].required && !parsed_def.inputs[0].has_default
+    assert parsed_def.inputs[1].has_default && parsed_def.inputs[1].default_text == "stable"
+    assert parsed_def.inputs[1].options == ["stable", "nightly", "2"]
+    assert parsed_def.inputs[2].has_default && !parsed_def.inputs[2].default_bool
+    assert parsed_def.inputs[3].has_default && parsed_def.inputs[3].default_text == "2"
+    let defaults = default_values(parsed_def)
+    assert defaults[0].text.is_empty() && defaults[1].text == "stable" && !defaults[2].flag && defaults[3].text == "2"
+}
+
+test "sorts workflows pinned first by name and resolves the pinned default" {
+    let rows: Vec<Workflow> = [
+        Workflow { id: 11, name: "CI", path: ".github/workflows/ci.yml", state: "active" }
+        Workflow { id: 22, name: "Zulu", path: ".github/workflows/zulu.yml", state: "active" }
+        Workflow { id: 33, name: "Alpha", path: ".github/workflows/alpha.yml", state: "active" }
+        Workflow { id: 44, name: "Deploy Website", path: ".github/workflows/deploy-website.yml", state: "active" }
+    ]
+    let pinned: Vec<u64> = [22, 33]
+    let sorted = sort_workflows(rows, pinned, "")
+    assert sorted.sorted.len() == 4
+    assert sorted.sorted[0].name == "Alpha" && sorted.sorted[1].name == "Zulu"
+    assert sorted.sorted[2].name == "CI" && sorted.sorted[3].name == "Deploy Website"
+    assert default_workflow_id(rows, pinned) == 33
+    assert default_workflow_id(rows, []) == 11
+    assert default_workflow_id([], pinned) == 0
+    let matching = sort_workflows(rows, pinned, " DEPLOY ")
+    assert matching.filtered.len() == 1 && matching.filtered[0].id == 44
+    let by_path = sort_workflows(rows, [], "workflows/ci.yml")
+    assert by_path.filtered.len() == 1 && by_path.filtered[0].id == 11
+}
+
+test "project rows carry an optional validated ghAccount override" {
+    let raw = r#"{"id":"project-1","name":"Poracode","location":{"kind":"windows","path":"E:\\work\\poracode"},"ghAccount":{"host":"github.com","login":"octocat"}}"#
+    let account = project_account(raw)
+    assert account is .Some(chosen) && chosen.host == "github.com" && chosen.login == "octocat"
+    assert project_account(r#"{"id":"project-1","name":"Poracode"}"#).is_none()
+    assert project_account(r#"{"ghAccount":{"host":"github.com"}}"#).is_none()
+    assert project_account("").is_none()
+    assert project_account("[]").is_none()
+}
+
+test "status labels, tones and safety conclusions follow the shared mapping" {
+    assert status_label("completed", "success") == "Succeeded"
+    assert status_label("completed", "failure") == "Failed"
+    assert status_label("completed", "startup_failure") == "Failed"
+    assert status_label("completed", "action_required") == "Failed"
+    assert status_label("completed", "cancelled") == "Cancelled"
+    assert status_label("completed", "skipped") == "Skipped"
+    assert status_label("completed", "timed_out") == "Timed out"
+    assert status_label("in_progress", "") == "In progress"
+    assert status_label("queued", "") == "Queued"
+    assert status_label("requested", "") == "Queued"
+    assert status_label("waiting", "") == "Waiting"
+    assert status_label("pending", "") == "Waiting"
+    assert status_label("completed", "other") == "Unknown"
+    assert run_tone("completed", "SUCCESS") == .Success
+    assert run_tone("completed", "failure") == .Danger
+    assert run_tone("completed", "CANCELLED") == .Muted
+    assert run_tone("in_progress", "") == .Accent
+    assert run_tone("queued", "") == .Warning
+    for status in ["in_progress", "queued", "waiting", "pending", "requested"] {
+        for conclusion in ["success", "failure", "cancelled", "skipped"] {
+            assert is_run_active(status) && !is_run_failed(status, conclusion) && !is_run_succeeded(status, conclusion)
+            assert filter_runs([gh_test_run(Run { status: status.clone(), conclusion: conclusion.clone() })], .Failed, "", "").is_empty()
+            let active = filter_runs([gh_test_run(Run { status: status.clone(), conclusion: conclusion.clone() })], .Active, "", "")
+            assert active.len() == 1
+        }
+    }
+    for conclusion in ["failure", "timed_out", "action_required", "startup_failure"] {
+        assert is_run_completed("completed") && is_run_failed("completed", conclusion)
+        assert !is_run_succeeded("completed", conclusion)
+    }
+}
+
+test "rejects malformed or oversized host payloads instead of promoting partial rows" {
+    let bad_run: Option<Vec<Run>> = try runs(r#"{"runs":[{"id":0}]}"#)
+    assert bad_run.is_none()
+    let missing: Option<Vec<Run>> = try runs("{}")
+    assert missing.is_none()
+    let bad_def: Option<Definition> = try definition(r#"{"definition":{"workflowId":0}}"#)
+    assert bad_def.is_none()
+    let bad_workflow: Option<WorkflowRead> = try workflows(r#"{"workflows":[{"id":1,"name":"CI","path":"x","state":"active"},{"id":0,"name":"bad","path":"x","state":"active"}]}"#)
+    assert bad_workflow.is_none()
+    let bad_accounts: Option<Vec<Account>> = try accounts(r#"{"accounts":[{"host":"","login":"x","active":true}]}"#)
+    assert bad_accounts.is_none()
+    let oversized = "{\"workflows\":["
+    let list = ""
+    for i in 0..501u64 {
+        if i > 0 { list.push(",") }
+        list.push("{\"id\":${i + 1},\"name\":\"W\",\"path\":\".github/workflows/w.yml\",\"state\":\"active\"}")
+    }
+    oversized.push(list)
+    oversized.push("]}")
+    let limited: Option<WorkflowRead> = try workflows(oversized)
+    assert limited.is_none()
+}
+
+test "only absolute HTTPS links without credentials or control characters reach the external browser" {
+    for item in ["https://service.test/owner/project/actions/runs/4","https://enterprise.test:8443/p/@alias?opt=2#task"] {
+        assert external_link(item)
+    }
+    for item in ["", "http://example.test/p","https://","https://@example.test/","https://user:pw@example.test",
+        "file:///tmp/other","https://example.test/a\nb","https://host:65536/x","https://host/\"",
+        "https://example.test\\@example.invalid/","https://a.test/ a"] {assert !external_link(item)}
+}
+
+test "check links extract run IDs from workflow run and job URLs only" {
+    assert actions_run_id("https://github.com/owner/repo/actions/runs/501")==.Some(501)
+    assert actions_run_id("https://github.com/owner/repo/actions/runs/501/job/9001")==.Some(501)
+    assert actions_run_id("https://ci.example.com/build/501").is_none()
+    assert actions_run_id("not-a-url").is_none()
+    let base="https://ci.example.com/org/repo/actions/runs"
+    for tail in ["","/","/5x","/5x/job/17","/+1","/-2","/0","/9007199254740992","/18446744073709551616"] {
+        assert actions_run_id("$base$tail").is_none()
+    }
+    assert actions_run_id("https://ci.example.com/a?next=/actions/runs/5").is_none()
+    assert actions_run_id("https://ci.example.com/a#/actions/runs/5").is_none()
+    assert actions_run_id("$base/9007199254740991?attempt=2#test")==.Some(9007199254740991)
+}

@@ -1,0 +1,765 @@
+namespace ui_app
+
+priv fn gh_ui_t_ready(surface: Surface) -> Model needs { std.sys.Fs }
+    fails { protocol.InvalidLink, protocol.Rejection, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let m = new(surface, true)
+    m.connection.nonce = "per-device"
+    m.connection.start(protocol.parse_pairing("https://example.test/relay#token=test")?, "desktop")?
+    for name in ["environment", "pairing-token-response", "shell-snapshot"] {
+        let .Some(req) = m.connection.take() else { fail .Invalid }
+        let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/$name.json")?
+        m.connection.answer(req.epoch, req.serial, 200, data, "")?
+    }
+    let .Some(ticket) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(ticket.epoch, ticket.serial, 200, "{\"ticket\":\"once\",\"expiresAt\":\"soon\"}", "")?
+    let .Some(socket) = m.connection.take() else { fail .Invalid }
+    m.connection.message(socket.epoch, socket.serial, "{\"type\":\"ready\",\"seq\":42}")?
+    let .Some(agents) = m.connection.take() else { fail .Invalid }
+    let data = std.sys.Fs.read_text("../protocol/remote/v3/fixtures/client-model-visibility.json")?
+    let rows = protocol.field_json(std.json.Cursor.new(data), "agents")?
+    m.connection.answer(agents.epoch, agents.serial, 200, "{\"windows\":$rows,\"wsl\":[]}", "")?
+    let .Some(settings) = m.connection.take() else { fail .Invalid }
+    m.connection.answer(settings.epoch, settings.serial, 200, "{\"settings\":{}}", "")?
+    m.reconcile()
+    if m.git.repo.loading {
+        let .Some(snapshot) = m.connection.take() else { fail .Invalid }
+        assert protocol.call_name(snapshot.body)? == "gitProjectSnapshot"
+        let reply = "{\"result\":{\"status\":null,\"branches\":null,\"worktrees\":null,\"ghAvailable\":null}}"
+        m.connection.answer(snapshot.epoch, snapshot.serial, 200, reply, "")?
+        m.reconcile()
+        let .Some(watch) = m.connection.take() else { fail .Invalid }
+        assert protocol.interests(std.json.Cursor.new(watch.body))?.len() == 1
+    }
+    move m
+}
+
+priv fn gh_ui_t_accounts() -> str { r#"{"accounts":[{"host":"github.com","login":"octocat","active":true}]}"# }
+
+priv fn gh_ui_t_workflows() -> str {
+    r#"{"workflows":[{"id":11,"name":"CI","path":".github/workflows/ci.yml","state":"active"},{"id":22,"name":"Release","path":".github/workflows/release.yml","state":"active"},{"id":77,"name":"Old","path":".github/workflows/old.yml","state":"disabled_manually"}]}"#
+}
+
+priv fn gh_ui_t_runs() -> str {
+    r#"{"runs":[{"id":501,"workflowId":11,"workflowName":"CI","name":"CI","number":7,"attempt":1,"title":"Test Actions dashboard","event":"workflow_dispatch","headBranch":"main","headSha":"abc1234","status":"in_progress","conclusion":"","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"https://github.com/owner/repo/actions/runs/501","jobs":[]},{"id":502,"workflowId":11,"workflowName":"CI","name":"CI","number":8,"attempt":1,"title":"Fix flaky parser test","event":"push","headBranch":"fix/parser","headSha":"deadbeef1234","status":"completed","conclusion":"failure","createdAt":"2026-07-25T10:03:00.000Z","startedAt":"2026-07-25T10:03:01.000Z","updatedAt":"2026-07-25T10:05:00.000Z","url":"https://github.com/owner/repo/actions/runs/502","jobs":[]},{"id":503,"workflowId":11,"workflowName":"CI","name":"CI","number":9,"attempt":1,"title":"Release nightly build","event":"push","headBranch":"master","headSha":"cafebabe5678","status":"completed","conclusion":"success","createdAt":"2026-07-25T10:04:00.000Z","startedAt":"2026-07-25T10:04:01.000Z","updatedAt":"2026-07-25T10:06:00.000Z","url":"https://github.com/owner/repo/actions/runs/503","jobs":[]}]}"#
+}
+
+priv fn gh_ui_t_definition() -> str {
+    r#"{"definition":{"workflowId":11,"ref":"main","defaultBranch":"main","dispatchable":true,"triggers":["push","workflow_dispatch"],"inputs":[{"name":"version","description":"Version to release","required":true,"type":"string","options":[]},{"name":"channel","description":"Release channel","required":false,"type":"choice","defaultValue":"stable","options":["stable","nightly"]},{"name":"dry_run","description":"Skip publishing","required":false,"type":"boolean","defaultValue":false,"options":[]}]}}"#
+}
+
+priv fn gh_ui_t_detail_502() -> str {
+    r#"{"run":{"id":502,"workflowId":11,"workflowName":"CI","name":"CI","number":8,"attempt":1,"title":"Fix flaky parser test","event":"push","headBranch":"fix/parser","headSha":"deadbeef1234","status":"completed","conclusion":"failure","createdAt":"2026-07-25T10:03:00.000Z","startedAt":"2026-07-25T10:03:01.000Z","updatedAt":"2026-07-25T10:05:00.000Z","url":"https://github.com/owner/repo/actions/runs/502","jobs":[{"id":1,"name":"Lint","status":"completed","conclusion":"success","startedAt":"2026-07-25T10:03:01.000Z","completedAt":"2026-07-25T10:03:20.000Z","steps":[{"number":1,"name":"Run lint","status":"completed","conclusion":"success"}]},{"id":2,"name":"Unit tests","status":"completed","conclusion":"failure","startedAt":"2026-07-25T10:03:20.000Z","completedAt":"2026-07-25T10:04:00.000Z","url":"https://github.com/owner/repo/actions/runs/502/job/2","steps":[{"number":1,"name":"Run tests","status":"completed","conclusion":"failure"}]}]}}"#
+}
+
+priv fn gh_ui_t_detail_501() -> str {
+    r#"{"run":{"id":501,"workflowId":11,"workflowName":"CI","name":"CI","number":7,"attempt":1,"title":"Test Actions dashboard","event":"workflow_dispatch","headBranch":"main","headSha":"abc1234","status":"in_progress","conclusion":"","createdAt":"2026-07-25T10:00:00.000Z","startedAt":"2026-07-25T10:00:01.000Z","updatedAt":"2026-07-25T10:00:02.000Z","url":"https://github.com/owner/repo/actions/runs/501","jobs":[{"id":9001,"name":"Typecheck","status":"in_progress","conclusion":"","url":"https://github.com/owner/repo/actions/runs/501/job/9001","steps":[{"number":1,"name":"Checkout","status":"completed","conclusion":"success"}]}]}}"#
+}
+
+priv fn gh_ui_t_serve(mut m: Model, operation: str, body: str) -> bool {
+    let .Some(req) = m.connection.take() else { return false }
+    let name: Option<str> = try protocol.call_name(req.body)
+    if name is .Some(value) && value == operation {
+        let reply = "{\"result\":${body}}"
+        if !m.connection.accept(req, 200, reply, "") { return false }
+        m.reconcile()
+        return true
+    }
+    false
+}
+
+priv fn gh_ui_t_fail(mut m: Model, operation: str, status: u64, body: str) -> bool {
+    let .Some(req) = m.connection.take() else { return false }
+    let name: Option<str> = try protocol.call_name(req.body)
+    if name is .Some(value) && value == operation {
+        if !m.connection.accept(req, status, body, "") { return false }
+        m.reconcile()
+        return true
+    }
+    false
+}
+
+priv fn gh_ui_t_load(mut m: Model) -> bool {
+    m.open_gh_actions()
+    if !gh_ui_t_serve(mut m, "ghListAccounts", gh_ui_t_accounts()) { return false }
+    if !gh_ui_t_serve(mut m, "ghListWorkflows", gh_ui_t_workflows()) { return false }
+    if !gh_ui_t_serve(mut m, "ghListWorkflowRuns", gh_ui_t_runs()) { return false }
+    gh_ui_t_serve(mut m, "ghGetWorkflowDefinition", gh_ui_t_definition())
+}
+
+test "desktop filters runs, inspects collapsed jobs and copies the commit" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut h.model)
+    h.redraw()
+    let base = "surface/gh-actions/body"
+    assert h.find("$base/sidebar") is .Some(_)
+    assert h.find("$base/sidebar/controls/project/action") is .Some(_)
+    assert h.find("$base/content/page/workflow/header/title/name").is_some()
+    assert h.find("$base/detail-panel").is_none()
+    // Active workflow list groups pinned separately after pinning.
+    assert h.find("$base/sidebar/list/workflows/others/#0/row/open/action") is .Some(_)
+    assert h.click("$base/sidebar/list/workflows/others/#0/row/pin/action")
+    h.redraw()
+    assert h.model.gh_actions.pinned_ids() == [11u64]
+    assert h.find("$base/sidebar/list/workflows/pinned/#0/row/open/action") is .Some(_)
+    assert h.find("$base/sidebar/list/workflows/others/header/label").is_some()
+    // Filter runs by status tab and search.
+    assert h.find("$base/content/page/workflow/runs/run-502/open/action") is .Some(_)
+    assert h.click("$base/content/page/workflow/filters/status-tabs/items/#2")
+    h.redraw()
+    assert h.model.gh_actions.status_filter == .Failed
+    assert h.find("$base/content/page/workflow/runs/run-503/open/action").is_none()
+    assert h.find("$base/content/page/workflow/runs/run-502/open/action") is .Some(_)
+    assert h.click("$base/content/page/workflow/filters/status-tabs/items/#0")
+    h.redraw()
+    assert h.model.gh_actions.status_filter == .All
+    let query = "$base/content/page/workflow/filters/search/run-query/edit"
+    h.input(.Focus(hero.scene.id(query)))
+    h.input(.Commit { text: "parser" })
+    h.redraw()
+    assert h.model.gh_actions.run_query == "parser"
+    assert h.find("$base/content/page/workflow/runs/run-502/open/action") is .Some(_)
+    assert h.find("$base/content/page/workflow/runs/run-503/open/action").is_none()
+    assert h.click("$base/content/page/workflow/filters/search/clear-run-filter/action")
+    h.redraw()
+    assert h.model.gh_actions.run_query.is_empty()
+    // Branch filter dialog narrows runs.
+    assert h.click("$base/content/page/workflow/filters/branch-filter/action")
+    h.redraw()
+    let _ = h.settle(120)
+    assert h.model.gh_actions.branch_picker
+    let branch_dialog = "surface/gh-actions/gh-branch-picker/place/panel"
+    assert h.speak("$branch_dialog/branches/#1/pick/action").contains("fix/parser")
+    assert h.click("$branch_dialog/branches/#1/pick/action")
+    h.redraw()
+    assert !h.model.gh_actions.branch_picker && h.model.gh_actions.active_branch() == "fix/parser"
+    assert h.find("$base/content/page/workflow/runs/run-502/open/action") is .Some(_)
+    assert h.find("$base/content/page/workflow/runs/run-501/open/action").is_none()
+    assert h.click("$base/content/page/workflow/filters/branch-filter/action")
+    h.redraw()
+    let _ = h.settle(120)
+    assert h.click("$branch_dialog/branches/all/action")
+    h.redraw()
+    assert h.model.gh_actions.active_branch().is_empty()
+    // Selecting a run queues its detail read and paints the list summary first.
+    assert h.click("$base/content/page/workflow/runs/run-502/open/action")
+    h.redraw()
+    assert h.find("$base/detail-panel").is_some() && h.model.gh_actions.loading_run
+    let .Some(detail_req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(detail_req.body)? == "ghGetWorkflowRun"
+    assert h.model.connection.accept(detail_req, 200, "{\"result\":${gh_ui_t_detail_502()}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$base/detail-panel/run-detail/body/jobs/job-list/job-2").is_some()
+}
+
+test "desktop detail receipt renders jobs, failed-only filter, expand-all and copy SHA" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut h.model)
+    h.redraw()
+    let base = "surface/gh-actions/body"
+    assert h.click("$base/content/page/workflow/runs/run-502/open/action")
+    h.redraw()
+    assert h.model.gh_actions.selected_run == 502 && h.model.gh_actions.loading_run
+    // Answer the queued detail request.
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "ghGetWorkflowRun"
+    assert h.model.connection.accept(req, 200, "{\"result\":${gh_ui_t_detail_502()}}", "")
+    h.model.reconcile()
+    h.redraw()
+    let detail = "$base/detail-panel/run-detail"
+    assert h.find("$detail/body/jobs/job-list/job-1").is_some()
+    assert h.find("$detail/body/jobs/job-list/job-2").is_some()
+    assert h.find("$detail/body/jobs/job-list/job-1/head/toggle/action").is_some()
+    // Steps stay collapsed until the job is activated.
+    assert h.find("$detail/body/jobs/job-list/job-2/steps").is_none()
+    assert h.click("$detail/body/jobs/job-list/job-2/head/toggle/action")
+    h.redraw()
+    assert h.find("$detail/body/jobs/job-list/job-2/steps/#0/name").is_some()
+    // Open job on GitHub records a validated external URL request without leaving the job open.
+    assert h.click("$detail/body/jobs/job-list/job-2/head/open-job/action")
+    h.redraw()
+    assert h.model.take_gh_external_url() == "https://github.com/owner/repo/actions/runs/502/job/2"
+    assert h.find("$detail/body/jobs/job-list/job-2/steps/#0/name").is_some()
+    // Failed only isolates the failing job; Expand all stays hidden while only one job is expandable.
+    assert h.click("$detail/body/jobs/jobs-head/failed-only")
+    h.redraw()
+    assert h.find("$detail/body/jobs/job-list/job-1").is_none()
+    assert h.find("$detail/body/jobs/job-list/job-2").is_some()
+    assert h.find("$detail/body/jobs/jobs-head/expand-all/action").is_none()
+    assert h.click("$detail/body/jobs/jobs-head/failed-only")
+    h.redraw()
+    assert h.find("$detail/body/jobs/job-list/job-1").is_some()
+    // Expand all opens every visible expandable job, and individual disclosure still collapses one.
+    assert h.click("$detail/body/jobs/jobs-head/expand-all/action")
+    h.redraw()
+    assert h.find("$detail/body/jobs/job-list/job-1/steps/#0/name") is .Some(_)
+    assert h.find("$detail/body/jobs/job-list/job-2/steps/#0/name") is .Some(_)
+    assert h.speak("$detail/body/jobs/jobs-head/expand-all/action").contains("Collapse all")
+    assert h.click("$detail/body/jobs/job-list/job-2/head/toggle/action")
+    h.redraw()
+    assert h.find("$detail/body/jobs/job-list/job-2/steps").is_none()
+    assert h.find("$detail/body/jobs/job-list/job-1/steps/#0/name") is .Some(_)
+    assert h.speak("$detail/body/jobs/jobs-head/expand-all/action").contains("Expand all")
+    assert h.click("$detail/body/jobs/jobs-head/expand-all/action")
+    h.redraw()
+    assert h.speak("$detail/body/jobs/jobs-head/expand-all/action").contains("Collapse all")
+    assert h.click("$detail/body/jobs/jobs-head/expand-all/action")
+    h.redraw()
+    assert h.find("$detail/body/jobs/job-list/job-1/steps/#0/name").is_none()
+    assert h.find("$detail/body/jobs/job-list/job-2/steps/#0/name").is_none()
+    // Copy commit SHA uses the shared clipboard selection pipeline and shows Copied after confirmation.
+    let copy = "$detail/body/meta/row-2/commit/value/copy-sha/action"
+    assert h.click(copy)
+    h.redraw()
+    let serial = h.model.selection.serial
+    assert h.model.selection.source == "deadbeef1234"
+    let sent = std.mem.replace(mut h.model.selection.source, "")
+    assert sent == "deadbeef1234"
+    h.model.selection.finish(serial, true)
+    h.redraw()
+    assert h.model.selection.copied && h.speak(copy).contains("Copied")
+    // Closing the desktop panel hides it.
+    assert h.click("$detail/head/close/action")
+    h.redraw()
+    assert h.model.gh_actions.selected_run == 0 && h.find("$base/detail-panel").is_none()
+}
+
+test "desktop dispatch form validates inputs, sends declared values and handles failure" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut h.model)
+    h.redraw()
+    let base = "surface/gh-actions/body/content/page/workflow"
+    assert h.click("$base/header/actions/dispatch/action")
+    h.redraw()
+    let _ = h.settle(120)
+    let dialog = "surface/gh-actions/gh-dispatch/place/panel"
+    assert h.model.gh_actions.dispatch_open
+    assert h.find("$dialog/dispatch/branch/action") is .Some(_)
+    assert h.find("$dialog/dispatch/inputs/#0/field/edit") is .Some(_)
+    assert h.find("$dialog/dispatch/inputs/#1/choice/action") is .Some(_)
+    assert h.find("$dialog/dispatch/inputs/#2/check/action") is .Some(_)
+    // Missing required input blocks submission without a request.
+    assert h.click("$dialog/footer/run/action")
+    h.redraw()
+    assert h.model.gh_actions.dispatch_missing == ["version"]
+    assert h.find("$dialog/dispatch/missing").is_some()
+    assert h.model.connection.take().is_none()
+    h.input(.Focus(hero.scene.id("$dialog/dispatch/inputs/#0/field/edit")))
+    h.input(.Commit { text: "1.2.3" })
+    h.redraw()
+    assert h.model.gh_actions.dispatch_values[0].text == "1.2.3"
+    assert h.click("$dialog/dispatch/inputs/#1/choice/action")
+    h.redraw()
+    assert h.find("$dialog/dispatch/inputs/#1/options/#1/option/action") is .Some(_)
+    assert h.click("$dialog/dispatch/inputs/#1/options/#1/option/action")
+    h.redraw()
+    assert h.model.gh_actions.dispatch_values[1].text == "nightly"
+    assert h.click("$dialog/dispatch/inputs/#2/check/action")
+    h.redraw()
+    assert h.model.gh_actions.dispatch_values[2].flag
+    // Choose a branch ref and keep the dialog open with its error when the branch definition fails.
+    assert h.click("$dialog/dispatch/branch/action")
+    h.redraw()
+    assert h.model.gh_actions.dispatch_branch_open
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    // Escape closes the whole sheet; reopen and submit against the default ref instead.
+    assert !h.model.gh_actions.dispatch_open
+    assert h.click("$base/header/actions/dispatch/action")
+    h.redraw()
+    let _ = h.settle(120)
+    assert h.click("$dialog/footer/run/action")
+    h.redraw()
+    assert h.model.gh_actions.dispatching
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(req.body)? == "ghDispatchWorkflow"
+    let payload = std.json.Cursor.new(req.body).field("payload")?
+    assert payload.field("inputs")?.field("version")?.as_str()? == "1.2.3"
+    assert payload.field("inputs")?.field("channel")?.as_str()? == "nightly"
+    assert payload.field("inputs")?.field("dry_run")?.as_str()? == "true"
+    assert h.model.connection.accept(req, 200, "{}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert !h.model.gh_actions.dispatch_open && !h.model.gh_actions.dispatching
+    assert h.model.gh_actions.notice == "Workflow dispatch requested."
+    assert h.find("surface/gh-actions/gh-toast").is_some()
+    let .Some(runs_refresh) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(runs_refresh.body)? == "ghListWorkflowRuns"
+    assert h.model.connection.accept(runs_refresh, 200, "{\"result\":${gh_ui_t_runs()}}", "")
+    h.model.reconcile()
+    h.redraw()
+    // A failed definition keeps the dispatch dialog openable with its branch selector and error alert.
+    h.model.gh_actions.refresh(mut h.model.connection)
+    assert gh_ui_t_serve(mut h.model, "ghListWorkflows", gh_ui_t_workflows())
+    assert gh_ui_t_serve(mut h.model, "ghListWorkflowRuns", gh_ui_t_runs())
+    assert gh_ui_t_fail(mut h.model, "ghGetWorkflowDefinition", 404, r#"{"code":"Workflow file not found"}"#)
+    h.redraw()
+    // Cached definition stays active after a failed refresh; force a branch failure to exercise the run dialog.
+    assert h.click("$base/header/actions/dispatch/action")
+    h.redraw()
+    let _ = h.settle(120)
+    h.model.gh_actions.set_dispatch_ref(mut h.model.connection, "feature/nope")
+    let .Some(branch_req) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(branch_req.body).field("payload")?.field("ref")?.as_str()? == "feature/nope"
+    assert h.model.connection.accept(branch_req, 404, r#"{"code":"Workflow file not found"}"#, "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$dialog/dispatch/definition-error").is_some()
+    assert h.model.gh_actions.definition is .None && h.model.gh_actions.definition_error == "Workflow file not found"
+    // The run button is disabled while the definition is unavailable.
+    let disabled_flags = h.flags("$dialog/footer/run/action") ?? 0u8
+    assert (disabled_flags & ui.DISABLED) != 0
+    // Closing the dialog resets the failed branch to the default branch.
+    assert h.click("$dialog/footer/cancel/action")
+    h.redraw()
+    assert !h.model.gh_actions.dispatch_open && h.model.gh_actions.definition_ref.is_empty()
+    let .Some(default_req) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(default_req.body).field("payload")?.get_field("ref")?.is_none()
+    assert h.model.connection.accept(default_req, 200, "{\"result\":${gh_ui_t_definition()}}", "")
+    h.model.reconcile()
+    h.redraw()
+    // A non-dispatchable workflow exposes the manual-start explanation after loading.
+    h.model.gh_actions.refresh(mut h.model.connection)
+    assert gh_ui_t_serve(mut h.model, "ghListWorkflows", gh_ui_t_workflows())
+    assert gh_ui_t_serve(mut h.model, "ghListWorkflowRuns", gh_ui_t_runs())
+    assert gh_ui_t_serve(mut h.model, "ghGetWorkflowDefinition", r#"{"definition":{"workflowId":11,"ref":"main","defaultBranch":"main","dispatchable":false,"triggers":["push"],"inputs":[]}}"#)
+    h.redraw()
+    assert h.speak("$base/header/actions/workflow-note").contains("This workflow cannot be started manually.")
+    assert h.find("$base/header/actions/dispatch/action").is_none()
+}
+
+test "desktop rerun split menu, cancel and delete confirmation require run state and permission" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut h.model)
+    h.redraw()
+    let detail = "surface/gh-actions/body/detail-panel/run-detail"
+    // Open the failed run detail.
+    assert h.click("surface/gh-actions/body/content/page/workflow/runs/run-502/open/action")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(req, 200, "{\"result\":${gh_ui_t_detail_502()}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$detail/head/rerun/action") is .Some(_)
+    assert h.find("$detail/head/cancel/action").is_none()
+    assert h.find("$detail/head/actions/action") is .Some(_)
+    assert h.click("$detail/head/actions/action")
+    h.redraw()
+    let _ = h.settle(120)
+    let menu = "surface/gh-actions/gh-run-actions/place/panel/actions"
+    assert h.find("$menu/rerun-failed/action") is .Some(_)
+    assert h.find("$menu/rerun/action") is .Some(_)
+    assert h.find("$menu/cancel/action") is .Some(_)
+    let cancel_flags = h.flags("$menu/cancel/action") ?? 0u8
+    assert (cancel_flags & ui.DISABLED) != 0
+    assert h.click("$menu/rerun-failed/action")
+    h.redraw()
+    assert h.model.gh_actions.run_actions == 0
+    let .Some(rerun) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(rerun.body)? == "ghRerunWorkflowRun"
+    assert std.json.Cursor.new(rerun.body).field("payload")?.field("failedOnly")?.as_bool()?
+    assert h.model.connection.accept(rerun, 200, "{}", "")
+    h.model.reconcile()
+    assert h.model.gh_actions.notice == "Failed jobs queued to run again."
+    // Answer the refresh reads queued by the successful rerun.
+    assert gh_ui_t_serve(mut h.model, "ghListWorkflowRuns", gh_ui_t_runs())
+    assert gh_ui_t_serve(mut h.model, "ghGetWorkflowRun", gh_ui_t_detail_502())
+    h.redraw()
+    // Active run exposes Cancel workflow and hides rerun.
+    assert h.click("surface/gh-actions/body/content/page/workflow/runs/run-501/open/action")
+    let .Some(active_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(active_req, 200, "{\"result\":${gh_ui_t_detail_501()}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$detail/head/cancel/action") is .Some(_)
+    assert h.find("$detail/head/rerun/action").is_none()
+    assert h.click("$detail/head/cancel/action")
+    h.redraw()
+    let .Some(cancel) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(cancel.body)? == "ghCancelWorkflowRun"
+    assert h.model.connection.accept(cancel, 200, "{}", "")
+    h.model.reconcile()
+    assert h.model.gh_actions.notice == "Workflow cancellation requested."
+    assert gh_ui_t_serve(mut h.model, "ghListWorkflowRuns", gh_ui_t_runs())
+    assert gh_ui_t_serve(mut h.model, "ghGetWorkflowRun", gh_ui_t_detail_501())
+    h.redraw()
+    // Delete confirmation only accepts completed runs.
+    assert h.click("surface/gh-actions/body/content/page/workflow/runs/run-503/open/action")
+    let .Some(done_req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(done_req, 200, "{\"result\":${r#"{"run":{"id":503,"workflowId":11,"workflowName":"CI","name":"CI","number":9,"attempt":1,"title":"Release nightly build","event":"push","headBranch":"master","headSha":"cafebabe5678","status":"completed","conclusion":"success","createdAt":"2026-07-25T10:04:00.000Z","startedAt":"2026-07-25T10:04:01.000Z","updatedAt":"2026-07-25T10:06:00.000Z","url":"https://github.com/owner/repo/actions/runs/503","jobs":[]}}"#}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.click("$detail/head/delete/action")
+    h.redraw()
+    let _ = h.settle(120)
+    let confirm = "surface/gh-actions/gh-delete/place/panel"
+    assert h.speak("$confirm/body").contains("This permanently deletes run #9 and its logs from GitHub.")
+    assert h.click("$confirm/actions/confirm/action")
+    h.redraw()
+    let .Some(delete) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(delete.body)? == "ghDeleteWorkflowRun"
+    // Failure keeps the confirmation open and does not pretend the run disappeared.
+    assert h.model.connection.accept(delete, 502, r#"{"code":"offline"}"#, "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.gh_actions.delete_run == 503 && h.model.gh_actions.notice == "offline"
+    assert h.find(confirm).is_some()
+    assert h.click("$confirm/actions/confirm/action")
+    h.redraw()
+    let .Some(delete_again) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(delete_again, 200, "{}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.gh_actions.notice == "Workflow run deleted." && h.model.gh_actions.delete_run == 0
+    assert h.model.gh_actions.selected_run == 0 && h.find("surface/gh-actions/body/detail-panel").is_none()
+    assert h.find("surface/gh-actions/body/content/page/workflow/runs/run-503/open/action").is_none()
+}
+
+test "desktop read-only session disables mutation controls without simulative success" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
+    model.connection.scopes = protocol.scope_bit("session:read")
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut h.model)
+    h.redraw()
+    assert h.click("surface/gh-actions/body/content/page/workflow/runs/run-502/open/action")
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(req, 200, "{\"result\":${gh_ui_t_detail_502()}}", "")
+    h.model.reconcile()
+    h.redraw()
+    let detail = "surface/gh-actions/body/detail-panel/run-detail"
+    let rerun_flags = h.flags("$detail/head/rerun/action") ?? 0u8
+    let delete_flags = h.flags("$detail/head/delete/action") ?? 0u8
+    let dispatch_flags = h.flags("surface/gh-actions/body/content/page/workflow/header/actions/dispatch/action") ?? 0u8
+    assert (rerun_flags & ui.DISABLED) != 0 && (delete_flags & ui.DISABLED) != 0 && (dispatch_flags & ui.DISABLED) != 0
+    let _ = h.click("$detail/head/rerun/action")
+    assert h.model.gh_actions.pending_run == 0 && h.model.connection.take().is_none()
+}
+
+test "empty and failure states surface actionable workflow messages" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1440.0, 900.0, true)
+    h.model.selected_project = "project-fixture-001"
+    h.model.open_gh_actions()
+    assert gh_ui_t_serve(mut h.model, "ghListAccounts", gh_ui_t_accounts())
+    assert gh_ui_t_serve(mut h.model, "ghListWorkflows", r#"{"workflows":[]}"#)
+    h.redraw()
+    assert h.speak("surface/gh-actions/body/content/content-empty/title").contains("No active workflows in this repository.")
+    assert h.speak("surface/gh-actions/body/content/content-empty/detail").contains("Workflows added under .github/workflows will appear here.")
+    assert h.find("surface/gh-actions/body/content/content-empty").is_some()
+    assert !h.speak("surface/gh-actions/body/content/content-empty/title").contains("Select a workflow to see its runs.")
+    // A failed refresh with no cache clears the list and offers Retry.
+    h.model.gh_actions.refresh(mut h.model.connection)
+    assert gh_ui_t_fail(mut h.model, "ghListWorkflows", 502, r#"{"code":"offline"}"#)
+    h.redraw()
+    assert h.speak("surface/gh-actions/body/content/notice/error-banner/message").contains("offline")
+    assert h.find("surface/gh-actions/body/content/notice/error-banner/retry/action") is .Some(_)
+    assert h.speak("surface/gh-actions/body/content/content-empty/title").contains("Could not load workflows.")
+    assert h.click("surface/gh-actions/body/content/notice/error-banner/retry/action")
+    h.redraw()
+    assert gh_ui_t_serve(mut h.model, "ghListWorkflows", gh_ui_t_workflows())
+    h.redraw()
+    assert h.model.gh_actions.workflows.len() == 2
+    // Removing every active project shows the add-project empty state.
+    h.model.connection.workspace.projects.clear()
+    h.model.reconcile()
+    h.redraw()
+    assert h.speak("surface/gh-actions/body/content/content-empty/title").contains("Add a project to use GitHub Actions.")
+}
+
+test "compact navigates workflows, runs and detail as separate pages" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Browser)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut h.model)
+    h.redraw()
+    let mobile = "surface/gh-actions/mobile"
+    assert h.speak("$mobile/header/title").contains("CI Actions: Workflows")
+    assert h.speak("$mobile/workflows-page/project-bar/project/action").contains("Project")
+    assert h.find("$mobile/workflows-page/page/workflows/workflow-11/row/open/action") is .Some(_)
+    assert h.find("$mobile/page/workflow/header/name").is_none()
+    // Selecting a workflow moves to the runs page.
+    assert h.click("$mobile/workflows-page/page/workflows/workflow-11/row/open/action")
+    h.redraw()
+    assert h.model.gh_actions.compact_page == .Runs
+    assert h.speak("$mobile/header/title").contains("CI")
+    assert h.find("$mobile/page/workflow/runs/run-502/open/action") is .Some(_)
+    assert h.find("$mobile/floating/refresh-runs/action") is .Some(_)
+    assert h.find("$mobile/floating/dispatch/action") is .Some(_)
+    assert h.model.gh_actions.runs.len() == 3 && h.model.gh_actions.definition is .Some(_)
+    h.redraw()
+    // Selecting a run moves to the run page with the detail and a Run actions menu.
+    assert h.click("$mobile/page/workflow/runs/run-502/open/action")
+    h.redraw()
+    assert h.model.gh_actions.compact_page == .Run && h.model.gh_actions.selected_run == 502
+    assert h.speak("$mobile/header/title").contains("#8")
+    assert h.find("$mobile/run-detail/head/actions/action") is .Some(_)
+    let .Some(req) = h.model.connection.take() else { assert false; return }
+    assert h.model.connection.accept(req, 200, "{\"result\":${gh_ui_t_detail_502()}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.find("$mobile/run-detail/body/jobs/job-list/job-2/head/toggle/action") is .Some(_)
+    // Back returns to runs, then to workflows.
+    assert h.click("$mobile/header/back/action")
+    h.redraw()
+    assert h.model.gh_actions.compact_page == .Runs && h.model.gh_actions.selected_run == 0
+    assert h.find("$mobile/page/workflow/runs/run-502/open/action") is .Some(_)
+    assert h.click("$mobile/header/back/action")
+    h.redraw()
+    assert h.model.gh_actions.compact_page == .Workflows
+    assert h.find("$mobile/workflows-page/page/workflows/workflow-11/row/open/action") is .Some(_)
+    // Terminal back closes the view.
+    assert h.click("$mobile/header/back/action")
+    h.redraw()
+    assert !h.model.gh_actions.open
+}
+
+test "compact workflow menu pins and opens dispatch without leaving the workflow list" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Browser)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut h.model)
+    h.redraw()
+    let mobile = "surface/gh-actions/mobile"
+    let row = "$mobile/workflows-page/page/workflows/workflow-11/row"
+    assert h.click("$row/menu/action")
+    h.redraw()
+    let _ = h.settle(120)
+    let menu = "surface/gh-actions/gh-workflow-menu/place/panel"
+    assert h.find("$menu/actions/toggle-pin/action") is .Some(_)
+    assert h.speak("$menu/actions/toggle-pin/action").contains("Pin workflow")
+    assert h.click("$menu/actions/toggle-pin/action")
+    h.redraw()
+    assert h.model.gh_actions.pinned_ids() == [11u64]
+    assert h.model.gh_actions.compact_page == .Workflows
+    assert h.click("$row/menu/action")
+    h.redraw()
+    let _ = h.settle(120)
+    assert h.speak("$menu/actions/toggle-pin/action").contains("Unpin workflow")
+    assert h.click("$menu/actions/run/action")
+    h.redraw()
+    let _ = h.settle(120)
+    let dispatch = "surface/gh-actions/gh-dispatch/place/panel"
+    assert h.model.gh_actions.compact_page == .Workflows && h.model.gh_actions.dispatch_open
+    assert h.speak("$dispatch/title/header/caption/text").contains("Run CI")
+    assert h.find("$dispatch/footer/cancel/action").is_none()
+    assert h.find("$dispatch/dispatch/branch/action") is .Some(_)
+    // Escape dismisses the sheet without changing pages.
+    h.input(.Key { key: .Escape, mods: ui.Mods {} })
+    h.redraw()
+    assert !h.model.gh_actions.dispatch_open && h.model.gh_actions.compact_page == .Workflows
+}
+
+test "compact project picker switches projects and scopes subsequent reads" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Browser)? }
+    model.connection.workspace.projects.push(state.Project {
+        id: "project-2", name: "Other", path: "/second"
+        location: r#"{"kind":"posix","path":"/second"}"#
+        raw: r#"{"id":"project-2","name":"Other","location":{"kind":"posix","path":"/second"}}"#
+    })
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut h.model)
+    h.redraw()
+    let mobile = "surface/gh-actions/mobile"
+    assert h.click("$mobile/workflows-page/project-bar/project/action")
+    h.redraw()
+    let _ = h.settle(120)
+    let picker = "surface/gh-actions/gh-project-picker/place/panel"
+    assert h.model.gh_actions.project_picker
+    assert h.speak("$picker/projects/#0/pick/action").contains("Fixture Project")
+    assert h.speak("$picker/projects/#1/pick/action").contains("Other")
+    assert h.click("$picker/projects/#1/pick/action")
+    h.redraw()
+    assert !h.model.gh_actions.project_picker && h.model.gh_actions.project == "project-2"
+    assert h.model.gh_actions.workflows.is_empty()
+    let .Some(accounts_req) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(accounts_req.body).field("payload")?.field("runtime")?.field("path")?.as_str()? == "/second"
+    assert h.model.connection.accept(accounts_req, 200, "{\"result\":${r#"{"accounts":[]}"#}}", "")
+    h.model.reconcile()
+    let .Some(workflows_req) = h.model.connection.take() else { assert false; return }
+    assert std.json.Cursor.new(workflows_req.body).field("payload")?.field("projectLocation")?.field("path")?.as_str()? == "/second"
+    assert h.model.connection.accept(workflows_req, 200, "{\"result\":${r#"{"workflows":[]}"#}}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.speak("$mobile/workflows-page/page/empty-area/empty/title").contains("No active workflows found.")
+}
+
+test "compact run actions sheet respects run state and read-only permission" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Browser)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut h.model)
+    h.redraw()
+    let mobile = "surface/gh-actions/mobile"
+    // Open the workflow page, then use the action sheet on an active compact run row.
+    assert h.click("$mobile/workflows-page/page/workflows/workflow-11/row/open/action")
+    h.redraw()
+    assert h.click("$mobile/page/workflow/runs/run-501/actions/action")
+    h.redraw()
+    let _ = h.settle(120)
+    let sheet = "surface/gh-actions/gh-run-actions/place/panel/actions"
+    assert h.find("$sheet/cancel/action") is .Some(_)
+    let rerun_flags = h.flags("$sheet/rerun/action") ?? 0u8
+    assert (rerun_flags & ui.DISABLED) != 0
+    assert h.find("$sheet/rerun-failed/action").is_none()
+    assert h.click("$sheet/open/action")
+    h.redraw()
+    assert h.model.take_gh_external_url() == "https://github.com/owner/repo/actions/runs/501"
+    // Cancel queues the host mutation for the active run.
+    assert h.click("$mobile/page/workflow/runs/run-501/actions/action")
+    h.redraw()
+    let _ = h.settle(120)
+    assert h.click("$sheet/cancel/action")
+    h.redraw()
+    let .Some(cancel) = h.model.connection.take() else { assert false; return }
+    assert protocol.call_name(cancel.body)? == "ghCancelWorkflowRun"
+    assert std.json.Cursor.new(cancel.body).field("payload")?.field("runId")?.as_u64()? == 501
+    assert h.model.connection.accept(cancel, 200, "{}", "")
+    h.model.reconcile()
+    h.redraw()
+    assert h.model.gh_actions.notice == "Workflow cancellation requested."
+    assert gh_ui_t_serve(mut h.model, "ghListWorkflowRuns", gh_ui_t_runs())
+    h.redraw()
+    // Read-only session disables cancel, rerun, delete and dispatch controls.
+    let ro = provide { std.sys.Host } { gh_ui_t_ready(.Browser)? }
+    ro.connection.scopes = protocol.scope_bit("session:read")
+    let hr = hero.scene.Harness.open<Model, Msg>(move ro, 390.0, 844.0, true)
+    hr.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut hr.model)
+    hr.redraw()
+    assert hr.click("$mobile/workflows-page/page/workflows/workflow-11/row/open/action")
+    hr.redraw()
+    assert hr.click("$mobile/page/workflow/runs/run-502/actions/action")
+    hr.redraw()
+    let _ = hr.settle(120)
+    let disabled_cancel = hr.flags("$sheet/cancel/action") ?? 0u8
+    let disabled_rerun = hr.flags("$sheet/rerun/action") ?? 0u8
+    let disabled_delete = hr.flags("$sheet/delete/action") ?? 0u8
+    assert (disabled_cancel & ui.DISABLED) != 0 && (disabled_rerun & ui.DISABLED) != 0 && (disabled_delete & ui.DISABLED) != 0
+    // Harness.click reports hit geometry. Assert both a real hit and
+    // the absence of a transition or a request on the read-only grant.
+    assert hr.click("$sheet/delete/action")
+    hr.redraw()
+    assert hr.model.gh_actions.delete_run == 0
+    hr.model.update_gh_actions(.AskDelete {run:502})
+    assert hr.model.gh_actions.delete_run==0 && hr.model.connection.take().is_none()
+}
+
+test "reopen paints cached page before reads and deep links show the run page" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Browser)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 390.0, 844.0, true)
+    h.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut h.model)
+    h.model.close_gh_actions()
+    h.model.open_gh_actions()
+    h.redraw()
+    let mobile = "surface/gh-actions/mobile"
+    // First frame paints cached workflows synchronously while the refetch is pending.
+    assert h.find("$mobile/workflows-page/page/workflows/workflow-11/row/open/action") is .Some(_)
+    assert h.model.gh_actions.loading_workflows && h.model.gh_actions.loading_runs
+    assert !h.model.gh_actions.requests.is_empty()
+    // Deep link to a run opens the run page and fetches only detail after cached selection.
+    h.model.close_gh_actions()
+    h.model.open_gh_actions_run(501)
+    h.redraw()
+    assert h.model.gh_actions.compact_page == .Run && h.model.gh_actions.selected_run == 501
+    assert h.speak("$mobile/header/title").contains("#7")
+}
+
+test "workflow search reset and available workflow details stay scoped to active workflows" {
+    let model = provide { std.sys.Host } { gh_ui_t_ready(.Desktop)? }
+    let h = hero.scene.Harness.open<Model, Msg>(move model, 1280.0, 800.0, true)
+    h.model.selected_project = "project-fixture-001"
+    assert gh_ui_t_load(mut h.model)
+    h.redraw()
+    let base = "surface/gh-actions/body/sidebar"
+    assert h.model.gh_actions.workflows.len() == 2 // disabled workflow is hidden
+    // Focus and type a search, then clear it through the accessible clear action.
+    h.input(.Focus(hero.scene.id("$base/filters/search/query/edit")))
+    h.input(.Commit { text: "release" })
+    h.redraw()
+    assert h.model.gh_actions.workflow_query == "release"
+    assert h.find("$base/list/workflows/others/#0/row/open/action") is .Some(_)
+    assert h.speak("$base/list/workflows/others/#0/row/open/action").contains("Release")
+    assert h.find("$base/filters/search/clear/action") is .Some(_)
+    assert h.click("$base/filters/search/clear/action")
+    h.redraw()
+    assert h.model.gh_actions.workflow_query.is_empty()
+    assert h.find("$base/filters/search/clear/action").is_none()
+    // A reload after selecting Release keeps the explicit pick and resets filters only on project switch.
+    assert h.click("$base/list/workflows/others/#1/row/open/action")
+    h.redraw()
+    assert h.model.gh_actions.selected_workflow == 22
+    assert h.model.gh_actions.loading_runs && h.model.gh_actions.loading_definition
+}
+
+test "pinned actions are usable through the desktop rail, wide browser and the phone More sheet" {
+    for surface in [Surface.Browser,Surface.Desktop] {
+        for width in [390.0f32,768.0f32,1280.0f32] {
+            let model=provide {std.sys.Host} {gh_ui_t_ready(surface)?}
+            model.page=.Home
+            assert model.prefs.accept_local(r#"{"sidebarHiddenShortcuts":[]}"#)
+            model.device_values()
+            let h=hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+            h.redraw()
+            let compact_web=surface==.Browser && width<768.0
+            let root="surface/workspace/sidebar"
+            if compact_web {
+                assert h.click("surface/workspace/body/dock/more/action")
+                h.redraw()
+                let _=h.settle(120)
+                h.redraw()
+                root="surface/navigate/place/panel/links"
+            }
+            let visit="$root/link/#1/visit/action"
+            assert h.speak(visit).contains("GitHub Actions")
+            assert h.click(visit)
+            h.redraw()
+            assert h.model.gh_actions.open && h.model.navigation.menu==.Closed
+            assert !h.model.can_edit() && h.model.key_action("ctrl+n",ui.Id.none(),false).is_none()
+            assert h.find("surface/gh-actions/mobile").is_some()==compact_web
+            assert h.find("surface/gh-actions/body").is_some()==!compact_web
+            assert gh_ui_t_serve(mut h.model,"ghListAccounts",gh_ui_t_accounts())
+            assert gh_ui_t_serve(mut h.model,"ghListWorkflows",gh_ui_t_workflows())
+            assert gh_ui_t_serve(mut h.model,"ghListWorkflowRuns",gh_ui_t_runs())
+            assert gh_ui_t_serve(mut h.model,"ghGetWorkflowDefinition",gh_ui_t_definition())
+            assert h.model.deadline()>0
+            h.model.set_gh_actions_hidden(true)
+            assert h.model.deadline()==0
+            h.model.set_gh_actions_hidden(false)
+            assert gh_ui_t_serve(mut h.model,"ghListWorkflowRuns",gh_ui_t_runs())
+            let due=h.model.deadline()
+            assert due>0
+            h.model.tick_reads(due-1)
+            assert h.model.connection.take().is_none()
+            h.model.tick_reads(due)
+            assert gh_ui_t_serve(mut h.model,"ghListWorkflowRuns",gh_ui_t_runs())
+            h.redraw()
+            h.input(.Key {key:.Escape,mods:ui.Mods {}})
+            h.redraw()
+            assert !h.model.gh_actions.open && h.model.page==.Home && h.model.deadline()==0
+        }
+    }
+}
+
+test "visible run links are one-shot and an unshown or stale URL cannot reach the shell" {
+    let m=provide {std.sys.Host} {gh_ui_t_ready(.Browser)?}
+    assert gh_ui_t_load(mut m)
+    let link=m.gh_actions.runs[0].url.clone()
+    assert !link.is_empty()
+    m.update_gh_actions(.OpenExternal("https://example.test/unshown"))
+    assert m.take_external_url().is_empty()
+    m.update_gh_actions(.OpenExternal(link.clone()))
+    assert m.take_external_url()==link && m.take_external_url().is_empty()
+    m.update_gh_actions(.OpenExternal(link))
+    m.connection.disconnect()
+    assert m.take_external_url().is_empty()
+}

@@ -163,8 +163,21 @@ export function bridge(exports, handle, guard, reserve) {
         exports.poracode_preferences(handle, ptr, n),
       );
     },
-    publicLink() {
-      return guard(() => exports.poracode_public_link(handle));
+    externalUrl() {
+      return guard(() => {
+        const ptr = reserve(2048);
+        const size = exports.poracode_external_url(handle, ptr, 2048) >>> 0;
+        if (!size || size > 2048) return "";
+        const data = new Uint8Array(exports.memory.buffer, ptr, size);
+        try {
+          const url = new URL(decoder.decode(data));
+          return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
+        } catch {
+          return "";
+        } finally {
+          data.fill(0);
+        }
+      });
     },
     devicePatch() {
       return guard(() => {
@@ -635,13 +648,8 @@ export async function transport(port, redraw, options) {
       localFiles.frame(frame);
       scheduleRead();
       updates.frame();
-      const link = port.publicLink();
-      if (link === 1 || link === 2)
-        window.open(
-          link === 1 ? "https://poracode.com/privacy" : "https://poracode.com/support",
-          "_blank",
-          "noopener,noreferrer",
-        );
+      const link = port.externalUrl();
+      if (link) window.open(link, "_blank", "noopener,noreferrer");
       const patch = port.devicePatch();
       if (patch) settings.commit(patch);
       const cmd = port.voiceCommand();

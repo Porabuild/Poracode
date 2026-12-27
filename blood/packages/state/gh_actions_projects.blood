@@ -1,0 +1,227 @@
+namespace state
+
+priv fn gh_select_project(mut a: GhActions, mut s: Connection, project_id: str, run_id: u64) -> bool {
+    if a.host != s.host_id || a.epoch != s.epoch {
+        if a.host != s.host_id { gh_reset_for_host(mut a, mut s) }
+        else {
+            gh_release_read_requests(mut a, mut s)
+            a.epoch = s.epoch
+        }
+    }
+    let .Some(index) = gh_active_index(s, project_id) else {
+        gh_release_read_requests(mut a, mut s)
+        gh_clear_project_view(mut a)
+        return false
+    }
+    gh_release_read_requests(mut a, mut s)
+    let now = s.clock()
+    let p = s.workspace.projects[index]
+    let location = p.location.clone()
+    let account = a.account_for(s, p.id)
+    a.project = p.id.clone()
+    a.location = move location
+    a.account = account
+    a.resolved_account = .None
+    a.user_picked_workflow = false
+    a.workflows.clear()
+    a.runs.clear()
+    a.definition = .None
+    a.detail = .None
+    a.selected_workflow = 0
+    a.selected_run = run_id
+    a.definition_ref = ""
+    a.definition_error = ""
+    a.load_error = ""
+    a.loading_workflows = false
+    a.loading_runs = false
+    a.loading_definition = false
+    a.loading_run = false
+    a.status_filter = .All
+    a.branch_filter = ""
+    a.run_query = ""
+    a.workflow_query = ""
+    a.delete_run = 0
+    a.run_actions = 0
+    a.workflow_menu = 0
+    a.branch_picker = false
+    a.project_picker = false
+    a.dispatch_waiting = false
+    a.dispatch_known.clear()
+    a.dispatch_deadline = 0
+    a.poll_due = 0
+    a.active_accounts_key = ""
+    a.active_workflows_key = ""
+    a.active_runs_key = ""
+    a.active_definition_key = ""
+    a.active_detail_key = ""
+    a.runs_seed_key = ""
+    a.definition_seed_key = ""
+    a.detail_seed_key = ""
+    gh_reset_detail_ui(mut a)
+    gh_clear_dispatch(mut a)
+    a.definition_revision += 1
+    let account_key = gh_accounts_key(a.project, a.location)
+    if gh_cache_get_accounts(a, account_key, now) is .Some(rows) { a.accounts = move rows } else { a.accounts.clear() }
+    let workflow_key = gh_workflows_key(a.project, a.location, a.account)
+    if gh_cache_get_workflows(a, workflow_key, now) is .Some(rows) { a.workflows = move rows } else { a.workflows.clear() }
+    if !a.workflows.is_empty() {
+        a.selected_workflow = protocol.default_workflow_id(a.workflows.clone(), a.pinned_ids())
+    }
+    a.compact_page = if run_id != 0 { .Run } else { .Workflows }
+    true
+}
+
+priv fn gh_start_reads(mut a: GhActions, mut s: Connection, seed: bool) {
+    if !a.open || a.project.is_empty() { return }
+    gh_begin_accounts(mut a, mut s)
+    gh_begin_workflows(mut a, mut s, seed)
+    if a.selected_workflow != 0 {
+        gh_begin_runs(mut a, mut s, seed)
+        gh_begin_definition(mut a, mut s, seed)
+    }
+    if a.selected_run != 0 { gh_begin_detail(mut a, mut s) }
+}
+
+pub fn GhActions.open(mut a: GhActions, mut s: Connection, project_id: str, run_id: u64) {
+    if s.phase != .Live || s.host_id.is_empty() {
+        a.open = true
+        if a.host.is_empty() {
+            a.host = s.host_id.clone()
+            a.epoch = s.epoch
+        }
+        return
+    }
+    if a.host != s.host_id {
+        gh_reset_for_host(mut a, mut s)
+        a.open = true
+        a.project = ""
+    }
+    let epoch_changed = false
+    if a.epoch != s.epoch {
+        gh_release_read_requests(mut a, mut s)
+        a.epoch = s.epoch
+        a.loading_workflows = false
+        a.loading_runs = false
+        a.loading_definition = false
+        a.loading_run = false
+        a.poll_due = 0
+        epoch_changed = true
+    }
+    if epoch_changed && a.open && !a.project.is_empty() {
+        let matches = if gh_active_index(s, a.project) is .Some(index) {
+            s.workspace.projects[index].location == a.location
+        } else { false }
+        if matches {
+            gh_start_reads(mut a, mut s, true)
+            return
+        }
+    }
+    let same = a.open && a.host == s.host_id && !a.project.is_empty()
+    if same {
+        if gh_active_index(s, a.project) is .Some(index) {
+            if s.workspace.projects[index].location != a.location { same = false }
+        } else { same = false }
+    }
+    if same && !project_id.is_empty() && project_id != a.project { same = false }
+    if same {
+        if run_id != 0 && run_id != a.selected_run {
+            a.open = true
+            a.selected_run = run_id
+            a.compact_page = .Run
+            a.detail_seed_key = ""
+            gh_reset_detail_ui(mut a)
+            if a.selected_workflow != 0 { gh_begin_detail(mut a, mut s) }
+        }
+        return
+    }
+    let was_closed = !a.open
+    a.open = true
+    if a.host.is_empty() { a.host = s.host_id.clone(); a.epoch = s.epoch }
+    let target = if !project_id.is_empty() && gh_active_index(s, project_id).is_some() {
+        project_id.clone()
+    } else if !a.project.is_empty() && gh_active_index(s, a.project).is_some() {
+        a.project.clone()
+    } else { gh_first_active(s) ?? "" }
+    if target.is_empty() {
+        gh_release_read_requests(mut a, mut s)
+        gh_clear_project_view(mut a)
+        return
+    }
+    // Reopening while a read from this exact scope is still in flight keeps that
+    // request and resumes the remaining reads when its receipt arrives.
+    if was_closed && a.host == s.host_id && a.epoch == s.epoch && a.project == target &&
+        a.location == s.workspace.projects[gh_active_index(s, target) ?? 0].location &&
+        (a.requests.any { req => req.kind == .Workflows }) {
+        a.open = true
+        if a.selected_workflow == 0 && !a.workflows.is_empty() {
+            a.selected_workflow = protocol.default_workflow_id(a.workflows.clone(), a.pinned_ids())
+        }
+        let now = s.clock()
+        if a.selected_workflow != 0 && a.runs.is_empty() {
+            let runs_key = gh_runs_key(a.project, a.location, a.account, a.selected_workflow)
+            if gh_cache_get_runs(a, runs_key, now) is .Some(rows) { a.runs = move rows }
+        }
+        if a.selected_workflow != 0 && a.definition is .None {
+            let ref_name = a.definition_ref.clone()
+            let def_key = gh_definition_key(a.project, a.location, a.account, a.selected_workflow, ref_name)
+            if gh_cache_get_definition(a, def_key, now) is .Some(def) { gh_assign_definition(mut a, .Some(def)) }
+        }
+        if run_id != 0 && run_id != a.selected_run {
+            a.selected_run = run_id
+            a.compact_page = .Run
+            a.detail_seed_key = ""
+            gh_reset_detail_ui(mut a)
+            if a.selected_workflow != 0 { gh_begin_detail(mut a, mut s) }
+        } else { a.compact_page = if run_id != 0 { .Run } else { .Workflows } }
+        a.loading_workflows = a.requests.any { req => req.kind == .Workflows }
+        a.loading_runs = a.requests.any { req => req.kind == .Runs }
+        a.loading_definition = a.requests.any { req => req.kind == .Definition }
+        a.loading_run = a.requests.any { req => req.kind == .RunDetail }
+        a.sync_flags()
+        return
+    }
+    let _ = gh_select_project(mut a, mut s, target.clone(), run_id)
+    if a.project.is_empty() { return }
+    gh_start_reads(mut a, mut s, true)
+}
+
+pub fn GhActions.close(mut a: GhActions, mut s: Connection) {
+    if !a.open { return }
+    a.open = false
+    a.selected_workflow = 0
+    a.selected_run = 0
+    a.runs.clear()
+    a.definition = .None
+    a.detail = .None
+    a.definition_ref = ""
+    a.definition_error = ""
+    a.load_error = ""
+    a.loading_workflows = false
+    a.loading_runs = false
+    a.loading_definition = false
+    a.loading_run = false
+    a.status_filter = .All
+    a.branch_filter = ""
+    a.run_query = ""
+    a.workflow_query = ""
+    a.delete_run = 0
+    a.run_actions = 0
+    a.workflow_menu = 0
+    a.branch_picker = false
+    a.project_picker = false
+    a.runs_seed_key = ""
+    a.definition_seed_key = ""
+    a.detail_seed_key = ""
+    a.active_runs_key = ""
+    a.active_definition_key = ""
+    a.active_detail_key = ""
+    a.dispatch_waiting = false
+    a.dispatch_known.clear()
+    a.dispatch_deadline = 0
+    a.poll_due = 0
+    a.compact_page = .Workflows
+    gh_reset_detail_ui(mut a)
+    gh_clear_dispatch(mut a)
+    a.definition_revision += 1
+    a.sync_flags()
+}

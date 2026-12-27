@@ -119,8 +119,8 @@
     },
     {
       "id": "catalog:sidebar:githubActions",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["actions-tree"]
     },
     {
       "id": "certificate:leaf-a",
@@ -2544,8 +2544,8 @@
     {
       "id": "procedure:ghCancelWorkflowRun",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["actions-tree"]
     },
     {
       "id": "procedure:ghCheckAvailable",
@@ -2568,14 +2568,14 @@
     {
       "id": "procedure:ghDeleteWorkflowRun",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["actions-tree"]
     },
     {
       "id": "procedure:ghDispatchWorkflow",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["actions-tree"]
     },
     {
       "id": "procedure:ghGetPrChecks",
@@ -2616,20 +2616,20 @@
     {
       "id": "procedure:ghGetWorkflowDefinition",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["actions-tree"]
     },
     {
       "id": "procedure:ghGetWorkflowRun",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["actions-tree"]
     },
     {
       "id": "procedure:ghListAccounts",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["actions-tree"]
     },
     {
       "id": "procedure:ghListPrs",
@@ -2652,14 +2652,14 @@
     {
       "id": "procedure:ghListWorkflowRuns",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["actions-tree"]
     },
     {
       "id": "procedure:ghListWorkflows",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["actions-tree"]
     },
     {
       "id": "procedure:ghMarkPrReady",
@@ -2694,8 +2694,8 @@
     {
       "id": "procedure:ghRerunWorkflowRun",
       "scope": "session:operate",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["actions-tree"]
     },
     {
       "id": "procedure:ghSubmitPrReview",
@@ -5413,8 +5413,8 @@
     {
       "id": "view:GitHubActionsView",
       "source": "src/renderer/views/GitHubActionsView",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["actions-tree"]
     },
     {
       "id": "view:GitReviewOverlay",

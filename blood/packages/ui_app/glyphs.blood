@@ -2,7 +2,7 @@
 namespace ui_app
 
 @derive(Copy)
-pub enum Glyph { GitFork, WrapText, Hammer, ShieldPlus, ShieldOff, Megaphone, CalendarClock, ChartNoAxesColumn, MonitorCog, LifeBuoy, SquareTerminal, Brain, Cable, FolderGit2, Gauge, PanelLeftOpen, PanelLeftClose, ClipboardList }
+pub enum Glyph { GitFork, WrapText, Hammer, ShieldPlus, ShieldOff, Megaphone, CalendarClock, ChartNoAxesColumn, MonitorCog, LifeBuoy, SquareTerminal, Brain, Cable, FolderGit2, Gauge, PanelLeftOpen, PanelLeftClose, ClipboardList, Workflow, CircleStop }
 
 priv fn pt(x: f32, y: f32, k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x*k, y*k) }
 
@@ -330,6 +330,51 @@ pub fn glyph(mut v: ui.View<Msg>, key: str, symbol: Glyph, side: f32, tint: hero
                 ctx.line(pt(12.0, 16.0, k), pt(16.0, 16.0, k), pen)
                 ctx.line(pt(8.0, 11.0, k), pt(8.01, 11.0, k), pen)
                 ctx.line(pt(8.0, 16.0, k), pt(8.01, 16.0, k), pen)
+            }
+            .Workflow => {
+                ctx.line(pt(5.0, 3.0, k), pt(9.0, 3.0, k), pen)
+                ctx.cubic_bezier(pt(9.0, 3.0, k), pt(9.5304, 3.0, k), pt(10.0391, 3.2107, k), pt(10.4142, 3.5858, k), pen)
+                ctx.cubic_bezier(pt(10.4142, 3.5858, k), pt(10.7893, 3.9609, k), pt(11.0, 4.4696, k), pt(11.0, 5.0, k), pen)
+                ctx.line(pt(11.0, 5.0, k), pt(11.0, 9.0, k), pen)
+                ctx.cubic_bezier(pt(11.0, 9.0, k), pt(11.0, 9.5304, k), pt(10.7893, 10.0391, k), pt(10.4142, 10.4142, k), pen)
+                ctx.cubic_bezier(pt(10.4142, 10.4142, k), pt(10.0391, 10.7893, k), pt(9.5304, 11.0, k), pt(9.0, 11.0, k), pen)
+                ctx.line(pt(9.0, 11.0, k), pt(5.0, 11.0, k), pen)
+                ctx.cubic_bezier(pt(5.0, 11.0, k), pt(4.4696, 11.0, k), pt(3.9609, 10.7893, k), pt(3.5858, 10.4142, k), pen)
+                ctx.cubic_bezier(pt(3.5858, 10.4142, k), pt(3.2107, 10.0391, k), pt(3.0, 9.5304, k), pt(3.0, 9.0, k), pen)
+                ctx.line(pt(3.0, 9.0, k), pt(3.0, 5.0, k), pen)
+                ctx.cubic_bezier(pt(3.0, 5.0, k), pt(3.0, 4.4696, k), pt(3.2107, 3.9609, k), pt(3.5858, 3.5858, k), pen)
+                ctx.cubic_bezier(pt(3.5858, 3.5858, k), pt(3.9609, 3.2107, k), pt(4.4696, 3.0, k), pt(5.0, 3.0, k), pen)
+                ctx.line(pt(7.0, 11.0, k), pt(7.0, 15.0, k), pen)
+                ctx.cubic_bezier(pt(7.0, 15.0, k), pt(7.0, 15.5304, k), pt(7.2107, 16.0391, k), pt(7.5858, 16.4142, k), pen)
+                ctx.cubic_bezier(pt(7.5858, 16.4142, k), pt(7.9609, 16.7893, k), pt(8.4696, 17.0, k), pt(9.0, 17.0, k), pen)
+                ctx.line(pt(9.0, 17.0, k), pt(13.0, 17.0, k), pen)
+                ctx.line(pt(15.0, 13.0, k), pt(19.0, 13.0, k), pen)
+                ctx.cubic_bezier(pt(19.0, 13.0, k), pt(19.5304, 13.0, k), pt(20.0391, 13.2107, k), pt(20.4142, 13.5858, k), pen)
+                ctx.cubic_bezier(pt(20.4142, 13.5858, k), pt(20.7893, 13.9609, k), pt(21.0, 14.4696, k), pt(21.0, 15.0, k), pen)
+                ctx.line(pt(21.0, 15.0, k), pt(21.0, 19.0, k), pen)
+                ctx.cubic_bezier(pt(21.0, 19.0, k), pt(21.0, 19.5304, k), pt(20.7893, 20.0391, k), pt(20.4142, 20.4142, k), pen)
+                ctx.cubic_bezier(pt(20.4142, 20.4142, k), pt(20.0391, 20.7893, k), pt(19.5304, 21.0, k), pt(19.0, 21.0, k), pen)
+                ctx.line(pt(19.0, 21.0, k), pt(15.0, 21.0, k), pen)
+                ctx.cubic_bezier(pt(15.0, 21.0, k), pt(14.4696, 21.0, k), pt(13.9609, 20.7893, k), pt(13.5858, 20.4142, k), pen)
+                ctx.cubic_bezier(pt(13.5858, 20.4142, k), pt(13.2107, 20.0391, k), pt(13.0, 19.5304, k), pt(13.0, 19.0, k), pen)
+                ctx.line(pt(13.0, 19.0, k), pt(13.0, 15.0, k), pen)
+                ctx.cubic_bezier(pt(13.0, 15.0, k), pt(13.0, 14.4696, k), pt(13.2107, 13.9609, k), pt(13.5858, 13.5858, k), pen)
+                ctx.cubic_bezier(pt(13.5858, 13.5858, k), pt(13.9609, 13.2107, k), pt(14.4696, 13.0, k), pt(15.0, 13.0, k), pen)
+            }
+            .CircleStop => {
+                ctx.arc(pt(12.0, 12.0, k), 10.0*k, 0.0, std.f32.TAU, pen)
+                ctx.line(pt(10.0, 9.0, k), pt(14.0, 9.0, k), pen)
+                ctx.cubic_bezier(pt(14.0, 9.0, k), pt(14.2652, 9.0, k), pt(14.5196, 9.1054, k), pt(14.7071, 9.2929, k), pen)
+                ctx.cubic_bezier(pt(14.7071, 9.2929, k), pt(14.8946, 9.4804, k), pt(15.0, 9.7348, k), pt(15.0, 10.0, k), pen)
+                ctx.line(pt(15.0, 10.0, k), pt(15.0, 14.0, k), pen)
+                ctx.cubic_bezier(pt(15.0, 14.0, k), pt(15.0, 14.2652, k), pt(14.8946, 14.5196, k), pt(14.7071, 14.7071, k), pen)
+                ctx.cubic_bezier(pt(14.7071, 14.7071, k), pt(14.5196, 14.8946, k), pt(14.2652, 15.0, k), pt(14.0, 15.0, k), pen)
+                ctx.line(pt(14.0, 15.0, k), pt(10.0, 15.0, k), pen)
+                ctx.cubic_bezier(pt(10.0, 15.0, k), pt(9.7348, 15.0, k), pt(9.4804, 14.8946, k), pt(9.2929, 14.7071, k), pen)
+                ctx.cubic_bezier(pt(9.2929, 14.7071, k), pt(9.1054, 14.5196, k), pt(9.0, 14.2652, k), pt(9.0, 14.0, k), pen)
+                ctx.line(pt(9.0, 14.0, k), pt(9.0, 10.0, k), pen)
+                ctx.cubic_bezier(pt(9.0, 10.0, k), pt(9.0, 9.7348, k), pt(9.1054, 9.4804, k), pt(9.2929, 9.2929, k), pen)
+                ctx.cubic_bezier(pt(9.2929, 9.2929, k), pt(9.4804, 9.1054, k), pt(9.7348, 9.0, k), pt(10.0, 9.0, k), pen)
             }
         }
     }

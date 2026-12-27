@@ -191,3 +191,17 @@ pub fn loopback(value: str) -> bool {
     let u = url(value) catch { InvalidLink { .. } => return false }
     u.hostname == "127.0.0.1" || u.hostname == "[::1]" || u.hostname == "localhost"
 }
+
+/// Only a presented HTTPS destination may reach an external browser. Pairing
+/// normalization accepts pasted credentials. External navigation rejects them.
+pub fn external_link(link:str) -> bool {
+    if link.len()<=8 || link.len()>2048 || !link.starts_with("https://") {return false}
+    let authority=true
+    for i in 8..link.len() {
+        let b=link.byte(i)
+        if b<=32 || b==34 || b==60 || b==62 || b==92 || b==127 {return false}
+        if b==47 || b==63 || b==35 {authority=false}
+        if b==64 && authority {return false}
+    }
+    (try url(link)).is_ok()
+}

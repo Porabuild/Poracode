@@ -45,7 +45,7 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
     let (label, icon) = match menu {
         .Search => ("Search", hero.theme.IconName.Search)
         .Filter => ("Filter threads", hero.theme.IconName.ListFilter)
-        .More => ("More", hero.theme.IconName.Ellipsis)
+        .More | .Overflow => ("More", hero.theme.IconName.Ellipsis)
         .Closed => return
     }
     let size = std.f32.min(v.height() * 0.54, 460.0)
@@ -55,7 +55,15 @@ pub fn navigation_menu(s: Model, mut v: ui.View<Msg>) {
                 hero.Input { clearable: true }) { move text => .FindThread(move text) }
             v.scroll("results", ui.Box { h: .Fixed(size), gap: 2.0 }) { mut v => thread_rows(s, mut v, false) }
         } else if menu == .Filter { filter_body(s, mut v) }
+        else if menu == .Overflow {
+            v.scroll("links",ui.Box {max_h:size}) {mut v=>
+                sidebar_actions(s,mut v,.Sidebar,s.navigation.skip,std.u64.MAX)
+            }
+        }
         else {
+            v.scroll("links",ui.Box {max_h:size}) {mut v=>
+                sidebar_actions(s,mut v,.Phone,0,std.u64.MAX)
+            }
             action(mut v, "project", s.catalog.text("Add Project"), s.catalog.text("Add Project"), t, ActionStyle { icon: .Some(.FolderPlus) }, .AddProject)
             action(mut v, "git", s.catalog.text("Git"), s.catalog.text("Git"), t, ActionStyle { icon: .Some(.GitBranch) }, .Git(.Toggle))
             action(mut v, "terminal", s.catalog.text("Open terminal"), s.catalog.text("Open terminal"), t, ActionStyle { icon: .Some(.Terminal) }, .ToggleTerminal)

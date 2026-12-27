@@ -1,0 +1,161 @@
+namespace state
+
+// ---- polling and update ----
+
+priv fn GhActions.has_active_runs(a: GhActions) -> bool {
+    for run in a.runs {
+        if protocol.run_active(run) { return true }
+    }
+    false
+}
+
+priv fn gh_poll_tick(mut a: GhActions, mut s: Connection) {
+    if !a.open || a.project.is_empty() || a.hidden { return }
+    if a.host != s.host_id || a.epoch != s.epoch || s.phase != .Live { return }
+    let runs_key = gh_runs_key(a.project, a.location, a.account, a.selected_workflow)
+    let runs_request_key = "$runs_key:${a.runs_version}"
+    if a.selected_workflow != 0 && !gh_has_pending(a, .Runs, runs_request_key) {
+        a.runs_version += 1
+        gh_begin_runs(mut a, mut s, false)
+    }
+    if a.selected_run != 0 {
+        let detail_key = gh_detail_key(a.project, a.location, a.account, a.selected_run)
+        let detail_request_key = "$detail_key:${a.detail_version}"
+        if !gh_has_pending(a, .RunDetail, detail_request_key) {
+            a.detail_version += 1
+            gh_begin_detail(mut a, mut s)
+        }
+    }
+}
+
+priv fn gh_schedule_poll(mut a: GhActions, s: Connection) {
+    if !a.open || a.project.is_empty() || a.hidden || s.phase != .Live {
+        a.poll_due = 0
+        return
+    }
+    let need = a.has_active_runs() || a.dispatch_waiting
+    if !need {
+        a.poll_due = 0
+        return
+    }
+    if a.dispatch_waiting && s.clock() >= a.dispatch_deadline {
+        a.dispatch_waiting = false
+        a.dispatch_deadline = 0
+    }
+    if a.has_active_runs() || a.dispatch_waiting {
+        if a.poll_due == 0 { a.poll_due = s.clock() + GH_POLL_MS }
+    } else { a.poll_due = 0 }
+}
+
+pub fn GhActions.deadline(a: GhActions) -> u64 {
+    if !a.open || a.hidden { return 0 }
+    a.poll_due
+}
+
+pub fn GhActions.set_hidden(mut a: GhActions, mut s: Connection, hidden: bool) {
+    if a.hidden == hidden { return }
+    a.hidden = hidden
+    if hidden {
+        a.poll_due = 0
+        return
+    }
+    if a.open && s.phase == .Live && a.epoch == s.epoch && (a.has_active_runs() || a.dispatch_waiting) {
+        a.poll_due = 0
+        gh_poll_tick(mut a, mut s)
+    }
+}
+
+pub fn GhActions.update(mut a: GhActions, mut s: Connection) {
+    if s.phase != .Live || s.host_id.is_empty() {
+        if a.host != s.host_id || s.phase == .Disconnected || s.phase == .Refused {
+            gh_release_all_requests(mut a, mut s)
+            let hidden = a.hidden
+            gh_reset_all(mut a, hidden)
+            return
+        }
+        if a.epoch != s.epoch {
+            gh_release_read_requests(mut a, mut s)
+            a.epoch = s.epoch
+            a.loading_workflows = false
+            a.loading_runs = false
+            a.loading_definition = false
+            a.loading_run = false
+            a.poll_due = 0
+            a.resume_reads = a.open && !a.project.is_empty()
+        }
+        return
+    }
+    if a.host != s.host_id {
+        let hidden = a.hidden
+        gh_reset_for_host(mut a, mut s)
+        a.hidden = hidden
+        a.open = false
+        a.project = ""
+        return
+    }
+    if a.epoch != s.epoch {
+        gh_release_read_requests(mut a, mut s)
+        a.epoch = s.epoch
+        a.loading_workflows = false
+        a.loading_runs = false
+        a.loading_definition = false
+        a.loading_run = false
+        a.poll_due = 0
+        a.resume_reads = a.open && !a.project.is_empty()
+    }
+    if a.resume_reads {
+        a.resume_reads = false
+        if a.open && !a.project.is_empty() { gh_start_reads(mut a, mut s, true) }
+    }
+    // Consume completed receipts even while closed so jobs are released and caches stay bounded.
+    let i = a.requests.len()
+    while i > 0 {
+        i -= 1
+        let token = a.requests[i].token
+        let .Some(result) = s.receipt(token) else { continue }
+        let req = a.requests[i].clone()
+        let _ = a.requests.try_remove(i)
+        gh_apply_receipt(mut a, mut s, req, result)
+    }
+    a.sync_flags()
+    if !a.open { return }
+    // Project list and account override drift reset the view to the active project.
+    let drifted = a.project.is_empty()
+    if !drifted {
+        if gh_active_index(s, a.project) is .Some(index) {
+            if s.workspace.projects[index].location != a.location { drifted = true }
+        } else { drifted = true }
+    }
+    if drifted {
+        let was_run = if a.compact_page == .Run { a.selected_run } else { 0 }
+        let target = gh_first_active(s) ?? ""
+        if target.is_empty() {
+            gh_clear_project_view(mut a)
+        } else {
+            let _ = gh_select_project(mut a, mut s, target, was_run)
+            if !a.project.is_empty() { gh_start_reads(mut a, mut s, true) }
+        }
+        a.sync_flags()
+        return
+    }
+    if a.account_for(s, a.project) != a.account {
+        let _ = gh_select_project(mut a, mut s, a.project.clone(), if a.compact_page == .Run { a.selected_run } else { 0 })
+        if !a.project.is_empty() { gh_start_reads(mut a, mut s, true) }
+        a.sync_flags()
+        return
+    }
+    a.sync_dispatch_form()
+    if a.dispatch_open && a.dispatch_workflow != a.selected_workflow {
+        a.close_dispatch(mut s)
+    }
+    // Poll due active runs while visible.
+    if !a.hidden && a.poll_due > 0 && s.clock() >= a.poll_due {
+        a.poll_due = 0
+        if a.dispatch_waiting && s.clock() >= a.dispatch_deadline {
+            a.dispatch_waiting = false
+            a.dispatch_deadline = 0
+        }
+        gh_poll_tick(mut a, mut s)
+    }
+    gh_schedule_poll(mut a, s)
+}

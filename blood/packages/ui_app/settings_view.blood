@@ -18,6 +18,8 @@ pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
     if s.workflow.open { s.workflow_action(.Close) }
     if s.page!=.Settings {s.return_page=s.page}
     s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
+    s.links.refresh(s.directory,s.prefs,s.catalog)
+    s.pin_selector.open=false
     if !s.directory.select(section,direct) {return}
     s.directory.detail=direct
     s.directory.paired=false
@@ -28,6 +30,7 @@ pub fn Model.open_options(mut s:Model,section:str,direct:bool) {
 
 pub fn Model.options_action(mut s:Model, action:OptionsAction) {
     if s.page!=.Settings {return}
+    if s.pin_selector.open {s.pin_selector.open=false;return}
     match action {
         .Select { index,generation }=>{
             if generation!=s.directory.generation || index>=s.directory.pages.len() {return}
@@ -161,7 +164,7 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
     let sidebar=if small {v.width()} else if !s.directory.expanded || (s.surface==.Desktop && v.width()<890.0) {48.0f32} else {350.0f32}
     let view_width=std.f32.max(1.0,if small {v.width()} else {v.width()-sidebar})
     v.row("settings",ui.Box { h:.Fill,style:v.style(ui.Style {bg:.Some(hero.ink(t.background))}) }) { mut v =>
-        if s.form.pick.is_none() {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
+        if !s.pin_selector.open && s.form.pick.is_none() {v.key(.Escape,ui.Mods {},if small {Msg.Options(.Back)} else {Msg.Options(.Close)})}
         if !small || root {
             v.col("sidebar",ui.Box { h:.Fill,w:if small {.Fill} else {.Fixed(sidebar)},gap:0.0,
                 pad:ui.Insets.xy(if small {0.0} else {8.0},0.0) }) { mut v =>
@@ -192,4 +195,5 @@ pub fn settings_view(s:Model,mut v:ui.View<Msg>) {
         }
     }
     if s.form.pick is .Some(index) { choice_dialog(s,mut v,index) }
+    else if s.pin_selector.open {sidebar_selector(s,mut v)}
 }

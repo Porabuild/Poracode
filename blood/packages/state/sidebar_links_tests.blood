@@ -1,0 +1,117 @@
+namespace state
+
+priv fn index_of_link(s:SidebarLinks,id:str) -> u64 {
+    s.all.find_index {entry=>entry.id==id}??s.all.len()
+}
+
+test "the shortcut list starts with Pull requests and Automations and resolves fresh settings destinations" {
+    let c=Connection.new()
+    let labels=Catalog.source()
+    let d=Directory {}
+    d.refresh(c,labels,false)
+    let prefs=Preferences {}
+    let links=SidebarLinks {}
+    links.refresh(d,prefs,labels)
+    assert links.visible==[0u64,2u64] && links.count.starts_with("2 / ")
+    assert links.all[0].name=="Pull requests" && links.all[2].name=="Automations"
+    assert links.all[0].shown && !links.all[1].shown && links.all[2].shown
+    let i=index_of_link(links,"settings:profile")
+    assert i==3 && !links.all[i].shown && links.all[i].reorder=="Reorder Profile"
+    for id in ["settings:plugins","settings:skills","settings:mcpServers","settings:acpRegistry","settings:threads","settings:search","settings:agentsGeneral"] {
+        assert index_of_link(links,id)<links.all.len()
+    }
+    for id in ["settings:privacy","settings:browser","settings:about","settings:dev","settings:remoteAccess"] {
+        assert index_of_link(links,id)==links.all.len()
+    }
+    let .Some(add)=links.change(links.generation,.Toggle(1)) else {assert false;return}
+    assert add.hidden.is_empty() && add.order==protocol.core_actions()
+    assert links.visible==[0u64,2u64]
+    let .Some(profile)=links.change(links.generation,.Toggle(i)) else {assert false;return}
+    assert profile.order==["pullRequests","githubActions","schedules","settings:profile"]
+    assert profile.hidden==["githubActions"]
+    assert prefs.accept_local("{\"sidebarShortcutOrder\":${std.json.encode(profile.order)}}")
+    links.refresh(d,prefs,labels)
+    assert links.visible.len()==3 && links.all[3].shown && links.count.starts_with("3 / ")
+}
+
+test "hidden capabilities keep their saved positions through reordering and restored inventory never duplicates agents" {
+    let c=Connection.new()
+    let labels=Catalog.source()
+    let d=Directory {}
+    d.refresh(c,labels,false)
+    let prefs=Preferences {}
+    assert prefs.accept_local(r#"{"sidebarShortcutOrder":["settings:agents:fixture","settings:future-page","schedules","settings:profile"],"sidebarHiddenShortcuts":[]}"#)
+    let links=SidebarLinks {}
+    links.refresh(d,prefs,labels)
+    assert links.visible==[0u64,1u64]
+    assert links.all[0].name=="Automations" && links.all[1].name=="Profile"
+    let before=links.generation
+    let mock=r#"{"kind":"fixture","label":"Fixture","installed":true,"authState":"unknown","capabilities":{}}"#
+    let row=agent(std.json.Cursor.new(mock))?
+    c.providers=[row.clone(),move row]
+    c.refresh_picker()?
+    d.refresh(c,labels,false)
+    links.refresh(d,prefs,labels)
+    assert links.generation!=before && links.change(before,.Toggle(1)).is_none()
+    assert links.visible==[0u64,1u64,2u64]
+    assert links.all[0].name=="Fixture" && links.all[1].name=="Automations" && links.all[2].name=="Profile"
+    assert links.order[1]=="settings:future-page"
+    c.providers.clear()
+    c.refresh_picker()?
+    d.refresh(c,labels,false)
+    links.refresh(d,prefs,labels)
+    assert links.visible.len()==2 && index_of_link(links,"settings:agents:fixture")==links.all.len()
+    assert links.order[0]=="settings:agents:fixture" && links.order[1]=="settings:future-page"
+}
+
+test "a pinned profile moves across an unavailable slot without enabling other settings" {
+    let c=Connection.new()
+    let labels=Catalog.source()
+    let d=Directory {}
+    d.refresh(c,labels,true)
+    let prefs=Preferences {}
+    assert prefs.accept_local(r#"{"sidebarShortcutOrder":["pullRequests","settings:agents:missing","githubActions","schedules","settings:profile"],"sidebarHiddenShortcuts":["githubActions"]}"#)
+    let links=SidebarLinks {}
+    links.refresh(d,prefs,labels)
+    let .Some(next)=links.change(links.generation,.Reorder {source:3,destination:2}) else {assert false;return}
+    let expected=["pullRequests","settings:agents:missing","githubActions","settings:profile","schedules"]
+    for i in 0..5 {assert next.order[i]==expected[i]}
+    assert next.hidden.contains("settings:appearance") && !next.hidden.contains("settings:profile")
+    assert !next.hidden.contains("settings:agents:missing")
+    let .Some(all)=links.change(links.generation,.ShowAll) else {assert false;return}
+    assert all.hidden.is_empty() && all.order.contains("settings:appearance")
+    let .Some(none)=links.change(links.generation,.HideAll) else {assert false;return}
+    assert none.hidden.len()==links.all.len() && !none.hidden.contains("settings:agents:missing")
+}
+
+test "the owner commits order and visibility in one transaction and rejects a concurrent change on either side" {
+    let c=provide {std.sys.Host} {selection_connection()?}
+    let prefs=Preferences {}
+    let labels=Catalog.source()
+    let d=Directory {}
+    d.refresh(c,labels,true)
+    let links=SidebarLinks {}
+    let initial=r#"{"sidebarShortcutOrder":["pullRequests","schedules","githubActions"],"sidebarHiddenShortcuts":["githubActions"]}"#
+    assert prefs.accept_local(initial)
+    links.refresh(d,prefs,labels)
+    let i=index_of_link(links,"settings:profile")
+    assert prefs.set_links(mut c,links,links.generation,.Toggle(i))
+    assert !prefs.set_links(mut c,links,links.generation,.Toggle(i))
+    let request=prefs.take()
+    let snap="{\"settings\":$initial,\"authorityId\":\"owner\",\"revisions\":{\"[\\\"field\\\",\\\"sidebarShortcutOrder\\\"]\":\"first\",\"[\\\"field\\\",\\\"sidebarHiddenShortcuts\\\"]\":\"second\"}}"
+    let command=device_transaction(request,snap)?
+    let changes=std.json.Cursor.new(command).field("edits")?
+    let .Some(edit)=changes.next_elem()? else {assert false;return}
+    assert edit.field("expectedRevision")?.as_str()?=="first"
+    assert edit.field("value")?.decode<Vec<str>>()?==["pullRequests","schedules","githubActions","settings:profile"]
+    let .Some(hidden)=changes.next_elem()? else {assert false;return}
+    assert hidden.field("expectedRevision")?.as_str()?=="second"
+    assert hidden.field("value")?.decode<Vec<str>>()?==["githubActions"] && changes.next_elem()?.is_none()
+    assert device_transaction(request,snap.replace("[\"githubActions\"]","[]"))?.is_empty()
+    assert device_transaction(request,snap.replace("\"schedules\",",""))?.is_empty()
+    let patch=protocol.field_json(std.json.Cursor.new(request),"patch")?
+    assert prefs.commit_local(prefs.revision,true,patch) && !prefs.pending && !prefs.failed
+    assert !prefs.set_links(mut c,links,links.generation,.Toggle(i))
+    links.refresh(d,prefs,labels)
+    assert links.all[i].shown && links.visible.len()==3 && c.take().is_none()
+}

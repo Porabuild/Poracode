@@ -1,0 +1,165 @@
+namespace state
+
+// ---- view reset and selection helpers ----
+
+priv fn gh_reset_detail_ui(mut a: GhActions) {
+    a.detail_failed_only = false
+    a.detail_expanded.clear()
+    a.detail_run = 0
+}
+
+priv fn gh_clear_dispatch(mut a: GhActions) {
+    a.dispatch_open = false
+    a.dispatch_workflow = 0
+    a.dispatch_ref = ""
+    a.dispatch_default_branch = ""
+    a.dispatch_values.clear()
+    a.dispatch_missing.clear()
+    a.dispatch_branch_open = false
+    a.dispatch_choice = .None
+    a.dispatch_sync = true
+}
+
+priv fn gh_clear_project_view(mut a: GhActions) {
+    a.project = ""
+    a.location = ""
+    a.account = .None
+    a.resolved_account = .None
+    a.accounts.clear()
+    a.workflows.clear()
+    a.runs.clear()
+    a.definition = .None
+    a.detail = .None
+    a.selected_workflow = 0
+    a.selected_run = 0
+    a.definition_ref = ""
+    a.definition_error = ""
+    a.load_error = ""
+    a.loading_workflows = false
+    a.loading_runs = false
+    a.loading_definition = false
+    a.loading_run = false
+    a.user_picked_workflow = false
+    a.status_filter = .All
+    a.branch_filter = ""
+    a.run_query = ""
+    a.workflow_query = ""
+    a.delete_run = 0
+    a.run_actions = 0
+    a.workflow_menu = 0
+    a.branch_picker = false
+    a.project_picker = false
+    a.active_accounts_key = ""
+    a.active_workflows_key = ""
+    a.active_runs_key = ""
+    a.active_definition_key = ""
+    a.active_detail_key = ""
+    a.runs_seed_key = ""
+    a.definition_seed_key = ""
+    a.detail_seed_key = ""
+    a.dispatch_waiting = false
+    a.dispatch_known.clear()
+    a.dispatch_deadline = 0
+    gh_reset_detail_ui(mut a)
+    gh_clear_dispatch(mut a)
+}
+
+priv fn gh_reset_all(mut a: GhActions, hidden: bool) {
+    a = GhActions { hidden }
+}
+
+priv fn gh_reset_for_host(mut a: GhActions, mut s: Connection) {
+    gh_release_all_requests(mut a, mut s)
+    let open = a.open
+    let hidden = a.hidden
+    a = GhActions { host: s.host_id.clone(), epoch: s.epoch, open, hidden }
+}
+
+priv fn gh_assign_definition(mut a: GhActions, value: Option<protocol.Definition>) {
+    a.definition = value.clone()
+    a.definition_revision += 1
+    a.dispatch_sync = true
+}
+
+pub fn GhActions.sync_dispatch_form(mut a: GhActions) {
+    if !a.dispatch_sync && a.dispatch_seen_revision == a.definition_revision { return }
+    if a.definition is .Some(def) && def.workflow_id == a.selected_workflow {
+        a.dispatch_ref = def.ref.clone()
+        a.dispatch_default_branch = def.default_branch.clone()
+        a.dispatch_values = protocol.default_values(def)
+        a.dispatch_missing.clear()
+    } else {
+        a.dispatch_values.clear()
+        a.dispatch_missing.clear()
+    }
+    a.dispatch_seen_revision = a.definition_revision
+    a.dispatch_sync = false
+}
+
+pub fn GhActions.selected_workflow_data(a: GhActions) -> Option<protocol.Workflow> {
+    for row in a.workflows {
+        if row.id == a.selected_workflow { return .Some(row.clone()) }
+    }
+    .None
+}
+
+pub fn GhActions.selected_definition(a: GhActions) -> Option<protocol.Definition> {
+    if a.definition is .Some(def) && def.workflow_id == a.selected_workflow { return .Some(def.clone()) }
+    .None
+}
+
+pub fn GhActions.dispatchable(a: GhActions) -> bool {
+    if a.selected_definition() is .Some(def) && def.dispatchable { return true }
+    false
+}
+
+pub fn GhActions.selected_run_data(a: GhActions) -> Option<protocol.Run> {
+    if a.selected_run == 0 { return .None }
+    if a.detail is .Some(run) && run.id == a.selected_run { return .Some(run.clone()) }
+    for run in a.runs {
+        if run.id == a.selected_run { return .Some(run.clone()) }
+    }
+    .None
+}
+
+pub fn GhActions.visible_runs(a: GhActions) -> Vec<protocol.Run> {
+    protocol.filter_runs(a.runs, a.status_filter, a.active_branch(), a.run_query)
+}
+
+pub fn GhActions.active_branch(a: GhActions) -> str {
+    if a.branch_filter.is_empty() { return "" }
+    if protocol.distinct_branches(a.runs).contains(a.branch_filter) { return a.branch_filter.clone() }
+    ""
+}
+
+pub fn GhActions.has_filters(a: GhActions) -> bool {
+    a.status_filter != .All || !a.active_branch().is_empty() || !protocol.trim_js(a.run_query).is_empty()
+}
+
+pub fn GhActions.selected_jobs(a: GhActions) -> Vec<protocol.Job> {
+    let .Some(run) = a.selected_run_data() else { return [] }
+    if run.jobs.len() <= 1 { return run.jobs }
+    let summary = protocol.summarize_jobs(run.jobs)
+    if summary.failed == 0 || !a.detail_failed_only { return run.jobs }
+    let result: Vec<protocol.Job> = []
+    for job in run.jobs {
+        if protocol.job_failed(job) { result.push(job.clone()) }
+    }
+    move result
+}
+
+pub fn GhActions.all_jobs_expanded(a: GhActions) -> bool {
+    let jobs = a.selected_jobs()
+    let expandable = 0u64
+    for job in jobs {
+        if job.steps.is_empty() { continue }
+        expandable += 1
+        if !a.detail_expanded.contains(job.id) { return false }
+    }
+    expandable > 0
+}
+
+pub fn GhActions.show_failed_jobs_toggle(a: GhActions) -> bool {
+    let .Some(run) = a.selected_run_data() else { return false }
+    run.jobs.len() > 1 && protocol.summarize_jobs(run.jobs).failed > 0
+}

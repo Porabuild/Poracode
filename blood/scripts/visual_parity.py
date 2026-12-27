@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 CDP = REPO / ".agents/skills/interactive-testing/scripts/poracode-cdp.mjs"
 OUT = REPO / "tmp/pr-shots/blood"
 TMP = REPO / "tmp/blood"
-SCENES = ("draft", "model-picker", "effort", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "settings", "settings-appearance", "tools-add", "tools-servers", "draft-servers")
+SCENES = ("draft", "model-picker", "effort", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "settings", "settings-appearance", "tools-add", "tools-servers", "draft-servers", "gh-actions")
 SIZES = ("1440x900", "1280x800", "390x844")
 BREAKPOINTS = ("767x844", "768x844", "889x844", "890x844")
 

@@ -1,0 +1,177 @@
+namespace ui_app
+
+// ---- compact ----
+
+priv fn gh_ui_mobile(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let a = s.gh_actions
+    v.col("mobile", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+        if a.compact_page == .Workflows { gh_ui_mobile_workflows(s, mut v, t) }
+        else if a.compact_page == .Runs {
+            if a.selected_workflow_data() is .Some(workflow) { gh_ui_mobile_runs(s, mut v, workflow, t) }
+            else { gh_ui_mobile_workflows(s, mut v, t) }
+        } else {
+            if a.selected_run_data() is .Some(run) { gh_ui_mobile_run(s, mut v, run, t) }
+            else {
+                gh_ui_mobile_header(s, mut v, s.catalog.text("Workflow run"), t, false)
+                gh_ui_empty(mut v, "run-empty", .FileCode, s.catalog.text("Workflow run"), "", t)
+            }
+        }
+    }
+}
+
+priv fn gh_ui_mobile_header(s: Model, mut v: ui.View<Msg>, title: str, t: hero.theme.Theme, root: bool) {
+    let label = if root { s.catalog.text("Return to app") } else { s.catalog.text("Back") }
+    let event = if root { GitHubActionsAction.Close } else { GitHubActionsAction.Back }
+    v.row("header", ui.Box {
+        h:.Fixed(48.0),align:.Center,pad:ui.Insets {left:3.2,right:11.2}
+        style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) })
+    }) { mut v =>
+        action(mut v, "back", label, "", t, ActionStyle {
+            icon: .Some(.ChevronLeft), width: 40.0, height: 44.0, center: true, label: false, glyph: 20.0
+        }, Msg.GitHubActions(event))
+        hero.text(mut v, "title", title, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD, width:.Fill,align:.Left })
+    }
+}
+
+priv fn gh_ui_mobile_workflows(s: Model, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let a = s.gh_actions
+    gh_ui_mobile_header(s, mut v, s.catalog.text("CI Actions: Workflows"), t, true)
+    if !a.load_error.is_empty() {
+        gh_ui_error_banner(s,mut v,t)
+    }
+    if !gh_has_project(s) {
+        gh_ui_empty(mut v, "no-projects", .FileCode, s.catalog.text("Add a project to use GitHub Actions."), "", t)
+        return
+    }
+    v.col("workflows-page", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+        v.scroll("page", ui.Box {
+            h: .Fill, gap: 8.0, pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0, bottom: 76.0 }
+        }) { mut v =>
+            if a.workflows.len() > 6 {
+                v.row("search", ui.Box { h: .Fixed(40.0), align: .Center, gap: 4.0 }) { mut v =>
+                    hero.input(mut v, "query", s.catalog.text("Search workflows"), a.workflow_query, t,
+                        hero.Input { size: .Lg, icon: .Some(.Search), width: .Fill }) { move query =>
+                        Msg.GitHubActions(.SetWorkflowQuery { query: move query })
+                    }
+                    if !a.workflow_query.is_empty() {
+                        compact_action(mut v, "clear", s.catalog.text("Clear workflow search"), .X, t, 32.0,
+                            Msg.GitHubActions(.SetWorkflowQuery { query: "" }))
+                    }
+                }
+            }
+            if a.loading_workflows && a.workflows.is_empty() {
+                v.col("loading", ui.Box { align: .Center, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
+                    gh_ui_loader(mut v, "loader", s.catalog.text("Loading workflows"), t)
+                }
+            } else if a.workflows.is_empty() {
+                v.col("empty-area",ui.Box { h:.Fixed(240.0) }) {mut v=>
+                    gh_ui_empty(mut v,"empty",.FileCode,s.catalog.text("No active workflows found."),"",t)
+                }
+            } else {
+                let sorted = protocol.sort_workflows(a.workflows.clone(), a.pinned_ids(), a.workflow_query)
+                if sorted.filtered.is_empty() {
+                    gh_ui_empty(mut v, "empty", .FileCode, s.catalog.text("No matching workflows."), "", t)
+                } else {
+                    v.col("workflows", ui.Box { gap: 2.0 }) { mut v =>
+                        for i in 0..sorted.filtered.len() {
+                            let workflow = sorted.filtered[i]
+                            let pinned = a.is_pinned(workflow.id)
+                            v.col("workflow-${workflow.id}", ui.Box {}) { mut v =>
+                                v.row("row", ui.Box {
+                                    h: .Fixed(54.0), align: .Center, gap: 2.0,
+                                    style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 10.0 })
+                                }) { mut v =>
+                                    v.stack("open", ui.Box { h: .Fill, w: .Fill }) { mut v =>
+                                        v.button_box("action", workflow.name, .Fill, .Fill, gh_ui_hit_style(mut v), Msg.GitHubActions(.SelectWorkflow { id: workflow.id }))
+                                        v.describe(ui.SELECTABLE, workflow.path)
+                                        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                                            v.decorative()
+                                            v.col("text", ui.Box { gap: 1.0, w: .Fill }) { mut v =>
+                                                v.text_box("name", workflow.name, .Fill, .Fixed(18.0), v.style(ui.Style {
+                                                    font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, explicit_face: true }
+                                                    color: .Some(hero.ink(t.foreground))
+                                                }))
+                                                v.text_box("path", protocol.format_workflow_path(workflow.path), .Fill, .Fixed(15.0), v.style(ui.Style {
+                                                    font: ui.Font { size_pt: 10.0, face: ui.FACE_MONO, explicit_face: true }
+                                                    color: .Some(hero.ink(t.muted))
+                                                }))
+                                            }
+                                            if pinned { hero.hero_icon(mut v, "pin", .Pin, 14.0, t.accent, "") }
+                                        }
+                                    }
+                                    action(mut v, "menu", s.catalog.text("Workflow actions"), "", t, ActionStyle {
+                                        icon: .Some(.Ellipsis), width: 36.0, height: 36.0, center: true, label: false, muted: true
+                                    }, Msg.GitHubActions(.WorkflowMenu { id: workflow.id }))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.row("project-bar", ui.Box {
+            h:.Fixed(68.0),align:.Center,justify:.Center,gap:8.0,pad:ui.Insets.xy(16.0,12.0)
+        }) { mut v =>
+            if gh_ui_project(s) is .Some(project) {
+                action(mut v, "project", s.catalog.text("Project"), project.name, t, ActionStyle {
+                    icon:.Some(.FolderOpen),trailing:.Some(.ChevronUp),height:44.0,size:14.0,glyph:16.0,
+                    inset:16.0,gap:8.0,muted_icon:true,radius:22.0,active:true
+                },Msg.GitHubActions(.ToggleProjectPicker {open:true}))
+                gh_ui_host(s,mut v,t,true)
+            }
+        }
+    }
+}
+
+priv fn gh_ui_mobile_runs(s: Model, mut v: ui.View<Msg>, workflow: protocol.Workflow, t: hero.theme.Theme) {
+    let a = s.gh_actions
+    gh_ui_mobile_header(s, mut v, workflow.name, t, false)
+    if !a.load_error.is_empty() {
+        v.col("banner", ui.Box { pad: ui.Insets.xy(12.0, 4.0) }) { mut v => gh_ui_error_banner(s, mut v, t) }
+    }
+    gh_ui_workflow_page(s, mut v, workflow, t, true)
+    let def = a.selected_definition()
+    let openable = !a.definition_error.is_empty() || a.dispatch_open || (def is .Some(value) && value.dispatchable)
+    v.row("floating", ui.Box {
+        h: .Fixed(64.0), align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 8.0)
+    }) { mut v =>
+        v.spacer("air", .Fill, .Hug)
+        hero.button(mut v, "refresh-runs", s.catalog.text("Refresh workflow runs"), t, hero.Button {
+            variant: .Tertiary, size: .Lg, radius: .Full, icon: .Some(.RefreshCw), icon_only: true
+            disabled: a.loading_runs, pending: a.loading_runs && !a.runs.is_empty()
+        }, Msg.GitHubActions(.RefreshRuns))
+        if openable && s.connection.can_call("ghDispatchWorkflow") {
+            hero.button(mut v, "dispatch", s.catalog.text("Run workflow"), t, hero.Button {
+                variant: .Tertiary, size: .Lg, radius: .Full, icon: .Some(.Play), icon_only: true
+            }, Msg.GitHubActions(.OpenDispatchSelected))
+        } else if openable || a.loading_definition || def.is_none() {
+            hero.button(mut v, "dispatch", s.catalog.text("Run workflow"), t, hero.Button {
+                variant: .Tertiary, size: .Lg, radius: .Full, icon: .Some(.Play), icon_only: true, disabled: true
+            }, Msg.GitHubActions(.OpenDispatchSelected))
+        }
+    }
+}
+
+priv fn gh_ui_mobile_run(s: Model, mut v: ui.View<Msg>, run: protocol.Run, t: hero.theme.Theme) {
+    let title = "#${run.number}"
+    gh_ui_mobile_header(s, mut v, title, t, false)
+    if !s.gh_actions.load_error.is_empty() {
+        v.col("banner", ui.Box { pad: ui.Insets.xy(12.0, 4.0) }) { mut v => gh_ui_error_banner(s, mut v, t) }
+    }
+    gh_ui_run_detail(s, mut v, run, t, true)
+}
+
+pub fn gh_actions_view(s: Model, mut v: ui.View<Msg>) {
+    let small = compact(s.surface, v.width())
+    let a=s.gh_actions
+    if !a.project_picker && !a.branch_picker && !a.dispatch_open && a.workflow_menu==0 && a.run_actions==0 && a.delete_run==0 {
+        let back=if small && a.compact_page!=.Workflows {GitHubActionsAction.Back} else {GitHubActionsAction.Close}
+        v.key(.Escape,ui.Mods {},Msg.GitHubActions(move back))
+    }
+    let t = if small { mobile_theme(s.theme) } else { s.theme }
+    v.stack("gh-actions", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
+        if small { gh_ui_mobile(s, mut v, t) } else { gh_ui_desktop(s, mut v, t) }
+        gh_ui_dialogs(s, mut v, t, small)
+        gh_ui_notice(s, mut v, t)
+    }
+}

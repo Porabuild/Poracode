@@ -1,0 +1,168 @@
+namespace state
+
+// ---- bounded TTL caches ----
+
+priv fn gh_cache_put_workflows(mut a: GhActions, key: str, at: u64, move workflows: Vec<protocol.Workflow>) {
+    for i in 0..a.workflow_cache.len() {
+        if a.workflow_cache[i].key == key {
+            a.workflow_cache[i] = GhWorkflowCache { key: key.clone(), at, workflows: move workflows }
+            return
+        }
+    }
+    if a.workflow_cache.len() >= 24 { let _ = a.workflow_cache.try_remove(0) }
+    a.workflow_cache.push(GhWorkflowCache { key: key.clone(), at, workflows: move workflows })
+}
+
+priv fn gh_cache_get_workflows(a: GhActions, key: str, now: u64) -> Option<Vec<protocol.Workflow>> {
+    for row in a.workflow_cache {
+        if row.key != key { continue }
+        if now >= row.at && now - row.at <= GH_WORKFLOWS_TTL_MS { return .Some(row.workflows.clone()) }
+        return .None
+    }
+    .None
+}
+
+priv fn gh_cache_put_runs(mut a: GhActions, key: str, at: u64, move runs: Vec<protocol.Run>) {
+    for i in 0..a.run_cache.len() {
+        if a.run_cache[i].key == key {
+            a.run_cache[i] = GhRunCache { key: key.clone(), at, runs: move runs }
+            return
+        }
+    }
+    if a.run_cache.len() >= 32 { let _ = a.run_cache.try_remove(0) }
+    a.run_cache.push(GhRunCache { key: key.clone(), at, runs: move runs })
+}
+
+priv fn gh_cache_get_runs(a: GhActions, key: str, now: u64) -> Option<Vec<protocol.Run>> {
+    for row in a.run_cache {
+        if row.key != key { continue }
+        if now >= row.at && now - row.at <= GH_RUNS_TTL_MS { return .Some(row.runs.clone()) }
+        return .None
+    }
+    .None
+}
+
+priv fn gh_cache_put_definition(mut a: GhActions, key: str, at: u64, definition: protocol.Definition) {
+    for i in 0..a.definition_cache.len() {
+        if a.definition_cache[i].key == key {
+            a.definition_cache[i] = GhDefinitionCache { key: key.clone(), at, definition: definition.clone() }
+            return
+        }
+    }
+    if a.definition_cache.len() >= 48 { let _ = a.definition_cache.try_remove(0) }
+    a.definition_cache.push(GhDefinitionCache { key: key.clone(), at, definition: definition.clone() })
+}
+
+priv fn gh_cache_get_definition(a: GhActions, key: str, now: u64) -> Option<protocol.Definition> {
+    for row in a.definition_cache {
+        if row.key != key { continue }
+        if now >= row.at && now - row.at <= GH_DEFINITION_TTL_MS { return .Some(row.definition.clone()) }
+        return .None
+    }
+    .None
+}
+
+priv fn gh_detail_ttl(run: protocol.Run) -> u64 {
+    if protocol.run_active(run) { GH_DETAIL_ACTIVE_TTL_MS } else { GH_DETAIL_COMPLETED_TTL_MS }
+}
+
+priv fn gh_cache_put_detail(mut a: GhActions, key: str, at: u64, run: protocol.Run) {
+    for i in 0..a.detail_cache.len() {
+        if a.detail_cache[i].key == key {
+            a.detail_cache[i] = GhDetailCache { key: key.clone(), at, run: run.clone() }
+            return
+        }
+    }
+    if a.detail_cache.len() >= 100 { let _ = a.detail_cache.try_remove(0) }
+    a.detail_cache.push(GhDetailCache { key: key.clone(), at, run: run.clone() })
+}
+
+priv fn gh_cache_get_detail(a: GhActions, key: str, now: u64) -> Option<protocol.Run> {
+    for row in a.detail_cache {
+        if row.key != key { continue }
+        let ttl = gh_detail_ttl(row.run)
+        if now >= row.at && now - row.at <= ttl { return .Some(row.run.clone()) }
+        return .None
+    }
+    .None
+}
+
+priv fn gh_cache_drop_detail(mut a: GhActions, key: str) {
+    a.detail_cache.retain { row => row.key != key }
+}
+
+priv fn gh_cache_put_accounts(mut a: GhActions, key: str, at: u64, move accounts: Vec<protocol.Account>) {
+    for i in 0..a.account_cache.len() {
+        if a.account_cache[i].key == key {
+            a.account_cache[i] = GhAccountCache { key: key.clone(), at, accounts: move accounts }
+            return
+        }
+    }
+    if a.account_cache.len() >= 16 { let _ = a.account_cache.try_remove(0) }
+    a.account_cache.push(GhAccountCache { key: key.clone(), at, accounts: move accounts })
+}
+
+priv fn gh_cache_get_accounts(a: GhActions, key: str, now: u64) -> Option<Vec<protocol.Account>> {
+    for row in a.account_cache {
+        if row.key != key { continue }
+        if now >= row.at && now - row.at <= GH_ACCOUNTS_TTL_MS { return .Some(row.accounts.clone()) }
+        return .None
+    }
+    .None
+}
+
+// ---- pending cleanup ----
+
+priv fn gh_has_pending(a: GhActions, kind: GhKind, request_key: str) -> bool {
+    for req in a.requests {
+        if req.kind == kind && req.request_key == request_key { return true }
+    }
+    false
+}
+
+priv fn gh_drop_reads(mut a: GhActions, mut s: Connection, kind: GhKind, keep_key: str) {
+    let i = a.requests.len()
+    while i > 0 {
+        i -= 1
+        let token = a.requests[i].token
+        if a.requests[i].kind == kind && a.requests[i].request_key != keep_key {
+            s.retract(token)
+            let _ = a.requests.try_remove(i)
+        }
+    }
+}
+
+priv fn gh_release_read_requests(mut a: GhActions, mut s: Connection) {
+    let i = a.requests.len()
+    while i > 0 {
+        i -= 1
+        if !gh_is_read(a.requests[i].kind) { continue }
+        let token = a.requests[i].token
+        s.retract(token)
+        let _ = a.requests.try_remove(i)
+    }
+}
+
+priv fn gh_release_all_requests(mut a: GhActions, mut s: Connection) {
+    let i = a.requests.len()
+    while i > 0 {
+        i -= 1
+        let token = a.requests[i].token
+        s.retract(token)
+        let _ = a.requests.try_remove(i)
+    }
+}
+
+pub fn GhActions.sync_flags(mut a: GhActions) {
+    let dispatch = false
+    let pending = 0u64
+    for req in a.requests {
+        if req.kind == .Dispatch { dispatch = true }
+        if (req.kind == .Rerun || req.kind == .Cancel || req.kind == .Delete) &&
+            req.project == a.project && req.location == a.location {
+            if pending == 0 { pending = req.run }
+        }
+    }
+    a.dispatching = dispatch
+    a.pending_run = pending
+}

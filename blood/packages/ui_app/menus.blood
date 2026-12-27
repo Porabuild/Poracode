@@ -1,6 +1,11 @@
 namespace ui_app
 
 pub fn Model.track_controls(mut s: Model, scene: ui.Scene<Msg>) {
+    if s.page==.Settings && !s.pin_selector.open {
+        let control=ui.Id.root().child("surface").child("settings").child("detail")
+            .child("page").child("pin-control").child("count")
+        if scene.rect_of(control) is .Some(anchor) {s.pin_selector.anchor=anchor}
+    }
     s.keys.focus = scene.focused()
     s.keys.input = scene.field_route(s.keys.focus).is_some()
     if s.composer.menu != .Closed { return }

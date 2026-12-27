@@ -1,0 +1,230 @@
+namespace state
+
+// ---- read starts ----
+
+priv fn gh_push_request(mut a: GhActions, token: u64, kind: GhKind, s: Connection,
+    workflow: u64, run: u64, ref_name: str, failed_only: bool, data_key: str, request_key: str) {
+    a.requests.push(GhRequest {
+        token, kind, epoch: s.epoch, host: s.host_id.clone(), project: a.project.clone()
+        location: a.location.clone(), account: a.account.clone(), workflow, run, ref_name: ref_name.clone()
+        failed_only, data_key: data_key.clone(), request_key: request_key.clone()
+    })
+}
+
+priv fn gh_begin_accounts(mut a: GhActions, mut s: Connection) {
+    if !a.open || a.project.is_empty() || a.host != s.host_id || a.epoch != s.epoch || s.phase != .Live { return }
+    let key = gh_accounts_key(a.project, a.location)
+    a.active_accounts_key = key.clone()
+    if gh_has_pending(a, .Accounts, key) { return }
+    if !gh_location_ok(a.location) { return }
+    if !s.can_call("ghListAccounts") { return }
+    let payload = "{\"runtime\":${a.location}}"
+    let token: Option<u64> = try s.call("ghListAccounts", payload)
+    if token is .Some(value) { gh_push_request(mut a, value, .Accounts, s, 0, 0, "", false, key, key) }
+}
+
+priv fn gh_begin_workflows(mut a: GhActions, mut s: Connection, seed: bool) {
+    if !a.open || a.project.is_empty() || a.host != s.host_id || a.epoch != s.epoch || s.phase != .Live {
+        a.loading_workflows = false
+        return
+    }
+    let now = s.clock()
+    let data_key = gh_workflows_key(a.project, a.location, a.account)
+    let request_key = "$data_key:${a.workflows_version}"
+    a.active_workflows_key = request_key.clone()
+    if seed && a.workflows.is_empty() {
+        if gh_cache_get_workflows(a, data_key, now) is .Some(rows) { a.workflows = move rows }
+    }
+    gh_drop_reads(mut a, mut s, .Workflows, request_key)
+    if gh_has_pending(a, .Workflows, request_key) {
+        a.loading_workflows = true
+        return
+    }
+    if !gh_location_ok(a.location) { a.loading_workflows = false; a.load_error = "invalid-location"; return }
+    a.loading_workflows = true
+    a.load_error = ""
+    if !s.can_call("ghListWorkflows") {
+        a.loading_workflows = false
+        a.load_error = "permission-denied"
+        return
+    }
+    let payload = gh_payload(a.location, a.account, "")
+    let token: Option<u64> = try s.call("ghListWorkflows", payload)
+    if token is .Some(value) {
+        gh_push_request(mut a, value, .Workflows, s, 0, 0, "", false, data_key, request_key)
+    } else {
+        a.loading_workflows = false
+        a.load_error = "unavailable"
+    }
+}
+
+priv fn gh_begin_runs(mut a: GhActions, mut s: Connection, seed: bool) {
+    if a.selected_workflow == 0 {
+        a.runs.clear()
+        a.loading_runs = false
+        a.runs_seed_key = ""
+        a.active_runs_key = ""
+        gh_drop_reads(mut a, mut s, .Runs, "")
+        return
+    }
+    if !a.open || a.project.is_empty() || a.host != s.host_id || a.epoch != s.epoch || s.phase != .Live {
+        a.loading_runs = false
+        return
+    }
+    let now = s.clock()
+    let data_key = gh_runs_key(a.project, a.location, a.account, a.selected_workflow)
+    let request_key = "$data_key:${a.runs_version}"
+    a.active_runs_key = request_key.clone()
+    if a.runs_seed_key != data_key {
+        a.runs_seed_key = data_key.clone()
+        if seed && gh_cache_get_runs(a, data_key, now) is .Some(rows) { a.runs = move rows }
+        else { a.runs.clear() }
+    }
+    gh_drop_reads(mut a, mut s, .Runs, request_key)
+    if gh_has_pending(a, .Runs, request_key) {
+        a.loading_runs = true
+        return
+    }
+    if !gh_location_ok(a.location) { a.loading_runs = false; a.load_error = "invalid-location"; return }
+    a.loading_runs = true
+    a.load_error = ""
+    if !s.can_call("ghListWorkflowRuns") {
+        a.loading_runs = false
+        a.load_error = "permission-denied"
+        return
+    }
+    let payload = gh_payload(a.location, a.account, ",\"workflowId\":${a.selected_workflow}")
+    let token: Option<u64> = try s.call("ghListWorkflowRuns", payload)
+    if token is .Some(value) {
+        gh_push_request(mut a, value, .Runs, s, a.selected_workflow, 0, "", false, data_key, request_key)
+    } else {
+        a.loading_runs = false
+        a.load_error = "unavailable"
+    }
+}
+
+priv fn gh_begin_definition(mut a: GhActions, mut s: Connection, seed: bool) {
+    if a.selected_workflow == 0 {
+        if a.definition.is_some() { gh_assign_definition(mut a, .None) }
+        a.loading_definition = false
+        a.definition_error = ""
+        a.definition_seed_key = ""
+        a.active_definition_key = ""
+        gh_drop_reads(mut a, mut s, .Definition, "")
+        a.sync_dispatch_form()
+        return
+    }
+    if !a.open || a.project.is_empty() || a.host != s.host_id || a.epoch != s.epoch || s.phase != .Live {
+        a.loading_definition = false
+        return
+    }
+    let now = s.clock()
+    let ref_name = a.definition_ref.clone()
+    let data_key = gh_definition_key(a.project, a.location, a.account, a.selected_workflow, ref_name)
+    let request_key = "$data_key:${a.definition_version}"
+    a.active_definition_key = request_key.clone()
+    if a.definition_seed_key != data_key {
+        a.definition_seed_key = data_key.clone()
+        if seed && gh_cache_get_definition(a, data_key, now) is .Some(def) {
+            gh_assign_definition(mut a, .Some(def))
+        } else { gh_assign_definition(mut a, .None) }
+        a.definition_error = ""
+    }
+    a.sync_dispatch_form()
+    gh_drop_reads(mut a, mut s, .Definition, request_key)
+    if gh_has_pending(a, .Definition, request_key) {
+        a.loading_definition = true
+        return
+    }
+    if !gh_location_ok(a.location) { a.loading_definition = false; a.load_error = "invalid-location"; return }
+    a.loading_definition = true
+    a.load_error = ""
+    if !s.can_call("ghGetWorkflowDefinition") {
+        a.loading_definition = false
+        a.load_error = "permission-denied"
+        return
+    }
+    let fields = ",\"workflowId\":${a.selected_workflow}${if ref_name.is_empty() { "" } else { ",\"ref\":${std.json.encode(ref_name)}" }}"
+    let payload = gh_payload(a.location, a.account, fields)
+    let token: Option<u64> = try s.call("ghGetWorkflowDefinition", payload)
+    if token is .Some(value) {
+        gh_push_request(mut a, value, .Definition, s, a.selected_workflow, 0, ref_name, false, data_key, request_key)
+    } else {
+        a.loading_definition = false
+        a.load_error = "unavailable"
+    }
+}
+
+priv fn gh_matches_list(detail: protocol.Run, list: protocol.Run) -> bool {
+    list.status == detail.status && list.conclusion == detail.conclusion &&
+        list.attempt == detail.attempt && list.updated_at == detail.updated_at
+}
+
+priv fn gh_matching_run(a: GhActions, id: u64) -> Option<protocol.Run> {
+    for run in a.runs {
+        if run.id == id { return .Some(run.clone()) }
+    }
+    .None
+}
+
+priv fn gh_begin_detail(mut a: GhActions, mut s: Connection) {
+    if a.selected_run == 0 {
+        a.detail = .None
+        a.loading_run = false
+        a.detail_seed_key = ""
+        a.active_detail_key = ""
+        gh_drop_reads(mut a, mut s, .RunDetail, "")
+        return
+    }
+    if !a.open || a.project.is_empty() || a.host != s.host_id || a.epoch != s.epoch || s.phase != .Live {
+        a.loading_run = false
+        return
+    }
+    let now = s.clock()
+    let data_key = gh_detail_key(a.project, a.location, a.account, a.selected_run)
+    let request_key = "$data_key:${a.detail_version}"
+    a.active_detail_key = request_key.clone()
+    let cached = gh_cache_get_detail(a, data_key, now)
+    let switching = a.detail_seed_key != data_key
+    if switching {
+        a.detail_seed_key = data_key.clone()
+        if cached is .Some(run) { a.detail = .Some(run.clone()) } else { a.detail = .None }
+    }
+    let reuse = if cached is .Some(run) {
+        if !protocol.run_active(run) {
+            if gh_matching_run(a, a.selected_run) is .Some(list_run) { gh_matches_list(run, list_run) } else { false }
+        } else { false }
+    } else { false }
+    if reuse {
+        a.loading_run = false
+        gh_drop_reads(mut a, mut s, .RunDetail, request_key)
+        return
+    }
+    if switching {
+        if cached is .Some(run) {
+            if run.workflow_id != 0 && run.workflow_id != a.selected_workflow {
+                gh_sync_workflow_from_run(mut a, mut s, run.workflow_id)
+            }
+        }
+    }
+    gh_drop_reads(mut a, mut s, .RunDetail, request_key)
+    if gh_has_pending(a, .RunDetail, request_key) {
+        a.loading_run = true
+        return
+    }
+    if !gh_location_ok(a.location) { a.loading_run = false; a.load_error = "invalid-location"; return }
+    a.loading_run = true
+    if !s.can_call("ghGetWorkflowRun") {
+        a.loading_run = false
+        a.load_error = "permission-denied"
+        return
+    }
+    let payload = gh_payload(a.location, a.account, ",\"runId\":${a.selected_run}")
+    let token: Option<u64> = try s.call("ghGetWorkflowRun", payload)
+    if token is .Some(value) {
+        gh_push_request(mut a, value, .RunDetail, s, 0, a.selected_run, "", false, data_key, request_key)
+    } else {
+        a.loading_run = false
+        a.load_error = "unavailable"
+    }
+}

@@ -1,0 +1,78 @@
+namespace ui_app
+
+pub fn Model.visit_link(mut s:Model,index:u64,generation:u64) {
+    if s.connection.phase!=.Live || generation!=s.links.generation || index>=s.links.all.len() {return}
+    let entry=s.links.all[index]
+    if !entry.shown || s.links.directory!=s.directory.generation {return}
+    if entry.id=="githubActions" {s.open_gh_actions();return}
+    if entry.key<3 || entry.key-3>=s.directory.pages.len() {return}
+    let page=s.directory.pages[entry.key-3]
+    if entry.id!=page.pin {return}
+    let section=page.id.clone()
+    s.open_options(section,true)
+}
+
+priv fn available_link(link:state.SidebarLink) -> bool {
+    link.id=="githubActions" || link.key>=3
+}
+
+pub fn link_count(s:Model) -> u64 {
+    let count=0u64
+    for i in s.links.visible {
+        if available_link(s.links.all[i]) {count+=1}
+    }
+    count
+}
+
+priv fn link_style(s:Model,entry:state.SidebarLink,options:ActionStyle) -> ActionStyle {
+    if entry.id=="githubActions" {return ActionStyle {extra:.Some(.Workflow),..options}}
+    if entry.key>=3 && entry.key-3<s.directory.pages.len() {
+        let id=s.directory.pages[entry.key-3].id
+        if option_symbol(id) is .Some(icon) {return ActionStyle {extra:.Some(icon),..options}}
+        return ActionStyle {icon:.Some(option_icon(id)),..options}
+    }
+    options
+}
+
+/// Use one projection for sidebar, overflow menu and mobile sheet. Persisted
+/// entries from an unavailable host keep their slots without becoming actions.
+@derive(Copy,Eq)
+pub enum LinkPlacement { Sidebar, Rail, Phone }
+
+pub fn sidebar_actions(s:Model,mut v:ui.View<Msg>,placement:LinkPlacement,skip:u64,limit:u64) {
+    let slim=placement==.Rail
+    let phone=placement==.Phone
+    let next=0u64
+    let opts=ActionStyle {
+        width:if slim {32.0} else {0.0},height:if phone {44.0} else {32.0},
+        size:14.0,muted:!phone,glyph:16.0,label:!slim,center:slim
+    }
+    for i in s.links.visible {
+        let row=s.links.all[i]
+        if !available_link(row) {continue}
+        next+=1
+        if next<=skip {continue}
+        if next-skip>limit {break}
+        v.col_at("link",row.key,ui.Box {w:if slim {.Fixed(32.0)} else {.Fill}}) {mut v=>
+            action(mut v,"visit",row.name,row.name,s.theme,link_style(s,row,opts),
+                .SidebarLink {index:i,generation:s.links.generation})
+        }
+    }
+}
+
+pub fn pinned_links(s:Model,mut v:ui.View<Msg>,slim:bool,count:u64) {
+    let available=link_count(s)
+    let target=if slim {LinkPlacement.Rail} else {LinkPlacement.Sidebar}
+    if available==0 {return}
+    if available<=count {
+        sidebar_actions(s,mut v,target,0,available)
+        return
+    }
+    let keep=count.saturating_sub(1)
+    sidebar_actions(s,mut v,target,0,keep)
+    let name=s.catalog.text("More")
+    action(mut v,"more-links",name,name,s.theme,ActionStyle {
+        width:if slim {32.0} else {0.0},icon:.Some(.Ellipsis),label:!slim,muted:true,
+        center:slim,height:32.0,size:14.0,glyph:16.0
+    },.Overflow(keep))
+}

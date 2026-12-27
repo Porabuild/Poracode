@@ -11,6 +11,9 @@ pub enum Msg {
     Files { action: FileMessage }
     Fork { action: ForkAction }
     Shortcut { index: u64 }
+    Pins {event:SidebarEdit}
+    SidebarLink {index:u64,generation:u64}
+    Overflow {skip:u64}
     ToggleFiles
     CycleOption { menu: Menu }
     ToggleTerminal
@@ -34,6 +37,7 @@ pub enum Msg {
     Options { action:OptionsAction }
     Releases { action:ReleaseAction }
     Workflow { event:WorkflowAction }
+    GitHubActions { event:GitHubActionsAction }
     Meter { action:MeterAction }
     ExpandError
     HideError
@@ -86,6 +90,8 @@ pub struct Model {
     pub title: str = "Home"
     pub prefs:state.Preferences = state.Preferences {}
     pub form:state.SettingsForm = state.SettingsForm {}
+    pub links:state.SidebarLinks=state.SidebarLinks {}
+    pub pin_selector:PinSelector=PinSelector {}
     pub directory:state.Directory = state.Directory {}
     pub return_page:Page = .Start
     pub releases:state.Releases = state.Releases {}
@@ -98,6 +104,8 @@ pub struct Model {
     pub pictures:Map<u32,Texture> = Map.new()
     pub voice_job:state.VoiceJob=state.VoiceJob.new()
     pub workflow:state.Workflow = state.Workflow.new()
+    pub gh_title:str=""
+    pub gh_actions:state.GhActions = state.GhActions.new()
     pub phases:WorkflowTabs = WorkflowTabs {}
     pub error_expanded: bool = false
     pub add_project: bool = false
@@ -166,6 +174,9 @@ impl ui.App<Msg> for Model {
     }
 
     fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        if s.gh_actions.open && (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal | .ToggleFiles | .Git { .. }) {
+            s.close_gh_actions()
+        }
         if s.workflow.open && !(msg is .Workflow { .. }) &&
             (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal | .ToggleFiles | .Git { .. }) {
             s.workflow_action(.Close)
@@ -255,8 +266,12 @@ impl ui.App<Msg> for Model {
             .ExpandTool { position, revision } => s.connection.expand_tool(position,revision)
             .ToolRows { position, revision, row } => s.connection.timeline.reveal(position,revision,row)
             .Options(action) => s.options_action(action)
+            .Pins(e)=>s.edit_sidebar(e,mut cmds)
+            .SidebarLink {index,generation}=>s.visit_link(index,generation)
+            .Overflow(skip)=>{s.navigation.skip=skip;s.navigation.menu=.Overflow}
             .Releases(action) => s.release_action(action)
             .Workflow(event) => s.workflow_action(event)
+            .GitHubActions(event) => s.update_gh_actions(event)
             .Meter(action) => s.meter_action(action)
             .ExpandError => {
                 s.meter.preview = false

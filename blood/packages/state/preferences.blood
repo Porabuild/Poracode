@@ -11,6 +11,8 @@ pub struct Preferences {
     pub key:str = ""
     pub value:str = ""
     pub base:str = ""
+    pub pins:str=""
+    pub hidden_base:str=""
     pub pending:bool = false
     pub host:str = ""
 }
@@ -87,6 +89,8 @@ pub fn Preferences.start(mut p:Preferences, mut s:Connection, key:str, value:str
         p.base=protocol.field_json(std.json.Cursor.new(p.local),key)??""
     }
     p.failed=false
+    p.pins=""
+    p.hidden_base=""
     p.key=key.clone()
     p.value=value.clone()
     p.pending=true
@@ -111,6 +115,9 @@ pub fn Preferences.commit_local(mut p:Preferences, revision:u64,ok:bool,raw:str)
     let accepted=if !raw.is_empty() { p.accept_local(raw) } else {false}
     p.pending=false
     p.failed=!ok || !accepted || (protocol.field_json(std.json.Cursor.new(p.local),p.key)??"")!=p.value
+    if !p.pins.is_empty() && (protocol.field_json(std.json.Cursor.new(p.local),"sidebarHiddenShortcuts")??"")!=p.pins {p.failed=true}
+    p.pins=""
+    p.hidden_base=""
     p.outgoing=""
     p.revision+=1
     accepted
@@ -119,5 +126,21 @@ pub fn Preferences.commit_local(mut p:Preferences, revision:u64,ok:bool,raw:str)
 pub fn Preferences.take(mut p:Preferences) -> str {
     if !p.pending || p.outgoing.is_empty() { return "" }
     let patch=std.mem.replace(mut p.outgoing,"")
-    "{\"revision\":${p.revision},\"key\":${std.json.encode(p.key)},\"base\":${std.json.encode(p.base)},\"patch\":$patch}"
+    let extra=if p.pins.is_empty() {""} else {",\"hiddenBase\":${std.json.encode(p.hidden_base)}"}
+    "{\"revision\":${p.revision},\"key\":${std.json.encode(p.key)},\"base\":${std.json.encode(p.base)}$extra,\"patch\":$patch}"
+}
+
+/// Order and visibility form one local user preference. Both base fields
+/// must still match when a host or another window commits a concurrent edit.
+pub fn Preferences.set_links(mut p:Preferences,mut c:Connection,links:SidebarLinks,generation:u64,change:PinChange) -> bool {
+    if p.revision!=links.prefs || p.pending {return false}
+    let .Some(next)=links.change(generation,change) else {return false}
+    let order=std.json.encode(next.order)
+    let hidden=std.json.encode(next.hidden)
+    if order.len()+hidden.len()>1048576 {return false}
+    if !p.start(mut c,"sidebarShortcutOrder",order) {return false}
+    p.pins=hidden.clone()
+    p.hidden_base=protocol.field_json(std.json.Cursor.new(p.local),"sidebarHiddenShortcuts")??""
+    p.outgoing="{\"sidebarShortcutOrder\":$order,\"sidebarHiddenShortcuts\":$hidden}"
+    true
 }
