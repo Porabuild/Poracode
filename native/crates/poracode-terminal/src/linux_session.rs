@@ -34,6 +34,10 @@ fn proc_session(pid: u32) -> Result<Option<(u32, u8)>, SessionError> {
         }
         Err(_) => return Err(SessionError),
     };
+    parse_proc_session(pid, &bytes)
+}
+
+fn parse_proc_session(pid: u32, bytes: &[u8]) -> Result<Option<(u32, u8)>, SessionError> {
     let end = bytes
         .iter()
         .rposition(|byte| *byte == b')')
@@ -45,11 +49,23 @@ fn proc_session(pid: u32) -> Result<Option<(u32, u8)>, SessionError> {
         .next()
         .and_then(|field| field.as_bytes().first())
         .ok_or(SessionError)?;
-    let session = fields
-        .nth(2)
-        .ok_or(SessionError)?
-        .parse()
-        .map_err(|_| SessionError)?;
+    let parent = fields.next().ok_or(SessionError)?;
+    let group = fields.next().ok_or(SessionError)?;
+    let session = fields.next().ok_or(SessionError)?;
+    // Linux do_task_stat can lose the task's sighand during exit, leaving
+    // these three defaults even if it sampled a live state earlier. Only
+    // treat the entry as gone when the kernel confirms the PID disappeared.
+    if (parent, group, session) == ("0", "-1", "-1") {
+        let pid = i32::try_from(pid).map_err(|_| SessionError)?;
+        // SAFETY: getsid only queries the numeric PID and takes no pointers.
+        if unsafe { libc::getsid(pid) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            return Ok(None);
+        }
+        return Err(SessionError);
+    }
+    let session = session.parse().map_err(|_| SessionError)?;
     Ok(Some((session, state)))
 }
 
@@ -190,5 +206,40 @@ pub fn wait_for_exit_unreaped(pid: i32) -> Result<u32, SessionError> {
         if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
             return Err(SessionError);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Above Linux's maximum PID, so getsid cannot race another test.
+    const ABSENT_PID: u32 = i32::MAX as u32;
+
+    #[test]
+    fn a_peer_reaped_during_stat_does_not_abort_the_session_scan() {
+        // The kernel samples the state before reading the session ID.
+        for state in ["X", "Z", "S"] {
+            let stat = format!("{ABSENT_PID} (exiting) {state} 0 -1 -1 0 -1");
+            assert!(matches!(
+                parse_proc_session(ABSENT_PID, stat.as_bytes()),
+                Ok(None)
+            ));
+        }
+    }
+
+    #[test]
+    fn an_unresolved_session_still_blocks_retirement() {
+        let live = std::process::id();
+        let stat = format!("{live} (present) X 0 -1 -1 0 -1");
+        assert!(parse_proc_session(live, stat.as_bytes()).is_err());
+        for fields in ["S 1 1 -1", "S 0 -1 -2", "X 0 -1", "S 0 -1 unknown"] {
+            let stat = format!("{ABSENT_PID} (invalid) {fields}");
+            assert!(parse_proc_session(ABSENT_PID, stat.as_bytes()).is_err());
+        }
+        assert!(matches!(
+            parse_proc_session(42, b"42 (shell ) job) S 1 42 17 0 -1"),
+            Ok(Some((17, b'S')))
+        ));
     }
 }
