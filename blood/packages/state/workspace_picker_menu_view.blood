@@ -1,0 +1,220 @@
+namespace state
+
+priv fn wp_view_msg_item(id: str, msgid: str, catalog: Catalog, icon: str, role: str) -> WorkspacePickerMenuItemView {
+    let label = catalog.text(msgid).to_owned()
+    WorkspacePickerMenuItemView {
+        id: id.clone(), label_key: msgid.clone(), label, icon: icon.clone(), role: role.clone()
+    }
+}
+
+priv fn wp_view_text_item(id: str, text: WorkspacePickerItemText, icon: str, role: str) -> WorkspacePickerMenuItemView {
+    WorkspacePickerMenuItemView {
+        id: id.clone(), label_key: text.key.clone(), label: text.label.clone(), icon: icon.clone(), role: role.clone()
+    }
+}
+
+priv fn wp_view_entry_machine_label(entry: WorkspacePickerEntry, servers: [WorkspacePickerServer], catalog: Catalog) -> str {
+    let env = wp_view_environment(entry, servers, catalog)
+    env.machine_label
+}
+
+priv fn wp_view_environment_items(picker: WorkspacePicker, entry: WorkspacePickerEntry, catalog: Catalog, role: str) -> Vec<WorkspacePickerMenuItemView> {
+    let items: Vec<WorkspacePickerMenuItemView> = []
+    if entry.meta.home { return items }
+    let .Some(index) = picker.group_index else { return items }
+    let .Some(g_view) = index.group_by_project.get_view(entry.meta.id) else { return items }
+    let gi = g_view.to_owned()
+    let group = index.groups[gi]
+    if group.members.len() > 1 {
+        for i in 0..group.members.len() {
+            let member = group.members[i]
+            let machine = wp_view_entry_machine_label(member, picker.servers, catalog)
+            let key = WORKSPACE_PICKER_MSG_SHOW_AS_OWN
+            let args: Vec<(str, str)> = [("machine", machine)]
+            let label = profile_render(catalog, key, args)
+            let text = WorkspacePickerItemText { key: key, label }
+            items.push(wp_view_text_item("environment-separate:${member.meta.id}", text, "split", role))
+        }
+    }
+    let env_keys = Set.new<str>()
+    for i in 0..group.members.len() { let _ = env_keys.insert(group.members[i].environment_key()) }
+    for ci in 0..index.groups.len() {
+        if ci == gi { continue }
+        let candidate = index.groups[ci]
+        if candidate.members.is_empty() || candidate.members[0].meta.home { continue }
+        let overlap = for i in 0..candidate.members.len() {
+            if env_keys.contains(candidate.members[i].environment_key()) { break true }
+        } else { false }
+        if overlap { continue }
+        let labels: Vec<str> = []
+        for i in 0..candidate.members.len() { labels.push(wp_view_entry_machine_label(candidate.members[i], picker.servers, catalog)) }
+        let machines = std.text.join(labels, ", ")
+        let name = candidate.members[0].meta.name.clone()
+        let key = WORKSPACE_PICKER_MSG_COMBINE_WITH
+        let args: Vec<(str, str)> = [("name", name), ("machines", machines)]
+        let label = profile_render(catalog, key, args)
+        let text = WorkspacePickerItemText { key, label }
+        items.push(wp_view_text_item("environment-combine:${candidate.id}", text, "combine", role))
+    }
+    move items
+}
+
+priv fn wp_view_workspace_items(picker: WorkspacePicker, entry: WorkspacePickerEntry, catalog: Catalog, role: str) -> Vec<WorkspacePickerMenuItemView> {
+    let items: Vec<WorkspacePickerMenuItemView> = []
+    for i in 0..picker.workspace.names.len() {
+        let workspace = picker.workspace.names[i]
+        let text = WorkspacePickerItemText { key: "", label: workspace.name.clone() }
+        let mut_item = wp_view_text_item("workspace:${workspace.id}", text, "workspace", role)
+        mut_item.icon_value = workspace.icon.clone()
+        if workspace.id == entry.meta.workspace_id { mut_item.disabled = true }
+        items.push(move mut_item)
+    }
+    let unfiled = wp_view_msg_item("workspace:unfiled", WORKSPACE_PICKER_MSG_ALL_WORKSPACES, catalog, "layers", role)
+    if entry.meta.workspace_id.is_empty() { unfiled.disabled = true }
+    items.push(move unfiled)
+    move items
+}
+
+priv fn wp_view_project_items(picker: WorkspacePicker, entry: WorkspacePickerEntry, catalog: Catalog, mobile: bool) -> Vec<WorkspacePickerMenuItemView> {
+    let items: Vec<WorkspacePickerMenuItemView> = []
+    let role = if mobile { "button" } else { "menuitem" }
+    let unreachable = workspace_picker_entry_unreachable(entry, picker.servers)
+    let settings = wp_view_msg_item("project-settings", WORKSPACE_PICKER_MSG_PROJECT_SETTINGS, catalog, "settings", role)
+    items.push(move settings)
+    if !entry.meta.disabled {
+        let terminal = wp_view_msg_item("open-terminal", WORKSPACE_PICKER_MSG_OPEN_TERMINAL, catalog, "terminal", role)
+        terminal.disabled = unreachable
+        items.push(move terminal)
+        let git = wp_view_msg_item("git", WORKSPACE_PICKER_MSG_GIT, catalog, "git", role)
+        git.has_submenu = true
+        git.submenu_id = "git"
+        items.push(move git)
+        if !entry.meta.actions.is_empty() {
+            let run = wp_view_msg_item("run", WORKSPACE_PICKER_MSG_RUN, catalog, "run", role)
+            run.has_submenu = true
+            run.submenu_id = "run"
+            items.push(move run)
+        }
+    }
+    if picker.workspace.names.len() >= 2 {
+        let move_item = wp_view_msg_item("move-to-workspace", WORKSPACE_PICKER_MSG_MOVE_TO_WORKSPACE, catalog, "layers", role)
+        move_item.has_submenu = true
+        move_item.submenu_id = "workspaces"
+        items.push(move move_item)
+    }
+    let env_items = wp_view_environment_items(picker, entry, catalog, role)
+    if !env_items.is_empty() {
+        let machines = wp_view_msg_item("environments", WORKSPACE_PICKER_MSG_MACHINES, catalog, "server", role)
+        machines.has_submenu = true
+        machines.submenu_id = "environments"
+        items.push(move machines)
+    }
+    if !picker.remote_client || !entry.mirrored() {
+        let key = if entry.meta.disabled { WORKSPACE_PICKER_MSG_ENABLE_PROJECT } else { WORKSPACE_PICKER_MSG_DISABLE_PROJECT }
+        let icon = if entry.meta.disabled { "power" } else { "power-off" }
+        let toggle = wp_view_msg_item("toggle-disabled", key, catalog, icon, role)
+        items.push(move toggle)
+    }
+    if entry.mirrored() {
+        let stop = wp_view_msg_item("stop-syncing", WORKSPACE_PICKER_MSG_STOP_SYNCING, catalog, "eye-off", role)
+        items.push(move stop)
+    }
+    let remove = wp_view_msg_item("remove-project", WORKSPACE_PICKER_MSG_REMOVE_PROJECT, catalog, "trash", role)
+    remove.disabled = unreachable
+    remove.danger = true
+    items.push(move remove)
+    move items
+}
+
+priv fn wp_view_running_action(picker: WorkspacePicker, project_id: str, action_id: str) -> bool {
+    for i in 0..picker.running_actions.len() {
+        let running = picker.running_actions[i]
+        if running.project_id == project_id && running.action_id == action_id { return true }
+    }
+    false
+}
+
+priv fn wp_view_submenu_label_key(submenu_id: str) -> str {
+    match submenu_id {
+        "git" => WORKSPACE_PICKER_MSG_GIT
+        "run" => WORKSPACE_PICKER_MSG_RUN
+        "workspaces" => WORKSPACE_PICKER_MSG_MOVE_TO_WORKSPACE
+        "environments" => WORKSPACE_PICKER_MSG_MACHINES
+        _ => ""
+    }
+}
+
+priv fn wp_view_submenu_items(picker: WorkspacePicker, entry: WorkspacePickerEntry, submenu_id: str, catalog: Catalog, role: str) -> Vec<WorkspacePickerMenuItemView> {
+    let items: Vec<WorkspacePickerMenuItemView> = []
+    let unreachable = workspace_picker_entry_unreachable(entry, picker.servers)
+    if submenu_id == "git" {
+        let review = wp_view_msg_item("git-review", WORKSPACE_PICKER_MSG_REVIEW_CHANGES, catalog, "file-diff", role)
+        review.disabled = unreachable
+        items.push(move review)
+        let actions = wp_view_msg_item("github-actions", WORKSPACE_PICKER_MSG_GITHUB_ACTIONS, catalog, "workflow", role)
+        actions.disabled = unreachable
+        items.push(move actions)
+        if !picker.several_repositories.contains(entry.meta.id) {
+            let sync = wp_view_msg_item("git-sync", WORKSPACE_PICKER_MSG_SYNC, catalog, "refresh", role)
+            sync.disabled = unreachable
+            items.push(move sync)
+        }
+    } else if submenu_id == "run" {
+        for i in 0..entry.meta.actions.len() {
+            let action = entry.meta.actions[i]
+            let icon = if action.icon.is_empty() { "play" } else { action.icon.clone() }
+            let text = WorkspacePickerItemText { key: "", label: action.name.clone() }
+            let run_item = wp_view_text_item("action:${action.id}", text, icon, role)
+            run_item.disabled = unreachable
+            if wp_view_running_action(picker, entry.meta.id, action.id) {
+                run_item.end_action_id = "stop-action:${action.id}"
+                run_item.end_action_label_key = WORKSPACE_PICKER_MSG_STOP_ACTION
+                let stop_args: Vec<(str, str)> = [("0", action.name.clone())]
+                run_item.end_action_label = profile_render(catalog, WORKSPACE_PICKER_MSG_STOP_ACTION, stop_args)
+                run_item.end_action_disabled = unreachable
+            }
+            items.push(move run_item)
+        }
+    } else if submenu_id == "workspaces" {
+        return wp_view_workspace_items(picker, entry, catalog, role)
+    } else if submenu_id == "environments" {
+        return wp_view_environment_items(picker, entry, catalog, role)
+    }
+    move items
+}
+
+priv fn wp_view_find_entry(rows: WorkspacePickerFilterRows, id: str) -> Option<WorkspacePickerEntry> {
+    for ri in 0..rows.available.len() {
+        let row = rows.available[ri]
+        if row.project.meta.id == id { return .Some(row.project.clone()) }
+        for ei in 0..row.environments.len() {
+            if row.environments[ei].meta.id == id { return .Some(row.environments[ei].clone()) }
+        }
+    }
+    for ri in 0..rows.unavailable.len() {
+        let row = rows.unavailable[ri]
+        if row.project.meta.id == id { return .Some(row.project.clone()) }
+        for ei in 0..row.environments.len() {
+            if row.environments[ei].meta.id == id { return .Some(row.environments[ei].clone()) }
+        }
+    }
+    .None
+}
+
+priv fn wp_view_find_row(rows: WorkspacePickerFilterRows, row_id: str) -> Option<WorkspacePickerFilterRow> {
+    for ri in 0..rows.available.len() {
+        if rows.available[ri].id == row_id { return .Some(rows.available[ri].clone()) }
+    }
+    for ri in 0..rows.unavailable.len() {
+        if rows.unavailable[ri].id == row_id { return .Some(rows.unavailable[ri].clone()) }
+    }
+    .None
+}
+
+priv fn wp_view_layer_label_key(picker: WorkspacePicker, kind: str) -> str {
+    if kind == "filter" {
+        if picker.mobile { return if picker.has_status_view { WORKSPACE_PICKER_MSG_FILTER_THREADS } else { WORKSPACE_PICKER_MSG_FILTER_BY_PROJECT } }
+        return WORKSPACE_PICKER_MSG_PROJECTS_MENU
+    }
+    ""
+}

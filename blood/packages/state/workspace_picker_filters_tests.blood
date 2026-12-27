@@ -1,0 +1,320 @@
+namespace state
+
+test "workspace picker: keeps unavailable combined rows compact with connection details on hover" {
+    let base = wp_test_base()?
+    let mirrored = wp_test_mirrored_alpha("")?
+    let list: Vec<Project> = [base[0].clone(), mirrored, base[1].clone()]
+    let picker = wp_test_picker(list, wp_test_ids(["b"]))
+    picker.group_index = .Some(wp_test_index(list))
+    picker.servers.push(wp_test_server("desktop-1", "Poracode on MacBook 16", "offline"))
+    picker.open_filter()
+    let catalog = Catalog.source()
+    let view = picker.view(catalog)
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    assert menu.unavailable.len() == 1 && menu.unavailable[0].name == "Alpha"
+    let alpha = menu.unavailable[0]
+    assert alpha.static_row && alpha.count.is_none() && alpha.icon_kind == "folder-open"
+    assert alpha.connection.aria_label == "Local, MacBook 16"
+    assert alpha.description.contains("/Users/me/alpha")
+    assert !alpha.name.contains("Local") && !alpha.name.contains("MacBook 16")
+    assert picker.hover_connection("a", true)
+    let hovered = picker.view(catalog)
+    let .Some(tooltip) = hovered.connection_details else { assert false; return }
+    assert tooltip.entries.len() == 2
+    assert tooltip.entries[1].machine_label == "MacBook 16" && tooltip.entries[1].status_title_key == "Offline"
+    assert !tooltip.visible_text.contains("Online") && !tooltip.visible_text.contains("Offline")
+    assert !tooltip.visible_text.contains("Online")
+}
+
+test "workspace picker: shows a project selected when a saved filter holds one of its machines" {
+    let base = wp_test_base()?
+    let mirrored = wp_test_mirrored_alpha("")?
+    let list: Vec<Project> = [base[0].clone(), mirrored, base[1].clone()]
+    let picker = wp_test_picker(list, wp_test_ids(["a", "r", "b"]))
+    picker.group_index = .Some(wp_test_index(list))
+    picker.thread_counts = [
+        WorkspacePickerThreadCount { project_id: "a", count: 2 }
+        WorkspacePickerThreadCount { project_id: "r", count: 3 }
+        WorkspacePickerThreadCount { project_id: "b", count: 1 }
+    ]
+    picker.selection = wp_test_selection(["r"])
+    picker.servers.push(wp_test_server("desktop-1", "Poracode on MacBook 16", "online"))
+    let catalog = Catalog.source()
+    picker.open_filter()
+    let view = picker.view(catalog)
+    assert view.trigger.text == "Alpha" && view.trigger.label.machine.is_empty()
+    assert view.selected_keys == ["a"]
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    let alpha = menu.filterable[0]
+    assert alpha.name == "Alpha" && alpha.selected && alpha.count == .Some(5u64)
+    assert alpha.connection.aria_label == "Local, MacBook 16"
+    assert picker.choose_row("a")
+    assert picker.selection.is_none() && picker.selection_change_seq == 1
+}
+
+test "workspace picker: labels the trigger with the current selection" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    let view = picker.view(Catalog.source())
+    assert view.trigger.text == "All projects" && view.trigger.label.kind == "all-projects"
+    assert view.trigger.label.machine.is_empty()
+}
+
+test "workspace picker: labels the trigger with the project name when one project is selected" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.selection = wp_test_selection(["b"])
+    let view = picker.view(Catalog.source())
+    assert view.trigger.text == "Beta" && view.trigger.label.kind == "project"
+    assert view.trigger.label.project_name == "Beta" && view.trigger.label.machine.is_empty()
+}
+
+test "workspace picker: labels the trigger with the count when several projects are selected" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.selection = wp_test_selection(["a", "c"])
+    let view = picker.view(Catalog.source())
+    assert view.trigger.text == "2 projects" && view.trigger.label.kind == "count"
+    assert view.trigger.label.count == 2u64
+    let singular = workspace_picker_label_text(WorkspacePickerLabel { kind: "count", count: 1u64 }, Catalog.source())
+    assert singular == "1 project"
+}
+
+test "workspace picker: unchecking a project in the all state filters to the remaining projects" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.open_filter()
+    assert picker.choose_row("b")
+    assert picker.selection == .Some(["a", "c"]) && picker.selection_change_seq == 1
+    assert picker.filter_open()
+}
+
+test "workspace picker: toggling a project adds it to an active filter" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.selection = wp_test_selection(["a"])
+    picker.open_filter()
+    assert picker.choose_row("c")
+    assert picker.selection == .Some(["a", "c"]) && picker.selection_change_seq == 1
+}
+
+test "workspace picker: resetting via All projects clears the filter" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.selection = wp_test_selection(["a"])
+    picker.open_filter()
+    assert picker.select_all()
+    assert picker.selection.is_none() && picker.selection_change_seq == 1
+    assert picker.filter_open()
+}
+
+test "workspace picker: deselecting the last selected project collapses back to all projects" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.selection = wp_test_selection(["b"])
+    picker.open_filter()
+    assert picker.choose_row("b")
+    assert picker.selection.is_none() && picker.selection_change_seq == 1
+    let view = picker.view(Catalog.source())
+    assert view.trigger.text == "All projects" && view.trigger.label.kind == "all-projects"
+}
+
+test "workspace picker: selecting every project individually collapses back to all projects" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.selection = wp_test_selection(["a", "b"])
+    picker.open_filter()
+    assert picker.choose_row("c")
+    assert picker.selection.is_none() && picker.selection_change_seq == 1
+    let view = picker.view(Catalog.source())
+    assert view.desktop_menu is .Some(menu) && menu.all_selected
+}
+
+test "workspace picker: keeps the mobile project drawer open while the controlled selection changes" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.mobile = true
+    picker.open_filter()
+    assert picker.choose_row("b")
+    let view = picker.view(Catalog.source())
+    assert view.sheet is .Some(sheet) && sheet.filterable.len() == 3
+    let .Some(sheet) = view.sheet else { assert false; return }
+    assert view.filter_open && view.trigger.expanded
+    assert sheet.filterable[0].selected && !sheet.filterable[1].selected && sheet.filterable[2].selected
+    assert picker.selection == .Some(["a", "c"])
+}
+
+test "workspace picker: animates the mobile project drawer before unmounting it" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.mobile = true
+    picker.open_filter()
+    let before = picker.view(Catalog.source())
+    assert before.sheet is .Some(sheet) && !sheet.closing
+    assert picker.escape()
+    let closing_view = picker.view(Catalog.source())
+    assert closing_view.filter_closing && !closing_view.filter_open
+    let .Some(closing_sheet) = closing_view.sheet else { assert false; return }
+    assert closing_sheet.closing && closing_sheet.label == "Filter by project"
+    picker.finish_sheet_exit()
+    let gone = picker.view(Catalog.source())
+    assert gone.sheet.is_none() && !gone.filter_closing && !gone.open
+    assert WORKSPACE_PICKER_SHEET_EXIT_MS == 200u64
+}
+
+test "workspace picker: closes when the trigger is pressed again" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.trigger_click()
+    assert picker.filter_open() && picker.view(Catalog.source()).desktop_menu.is_some()
+    picker.trigger_press()
+    assert !picker.filter_open() && picker.view(Catalog.source()).desktop_menu.is_none()
+    assert picker.swallow_trigger
+    picker.trigger_click()
+    assert !picker.filter_open() && !picker.swallow_trigger
+    picker.trigger_click()
+    assert picker.filter_open()
+}
+
+test "workspace picker: shows per-project thread counts in the menu" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.thread_counts = wp_test_counts()
+    picker.open_filter()
+    let view = picker.view(Catalog.source())
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    assert wp_test_row(menu.filterable, "Alpha").is_some()
+    let alpha = wp_test_row(menu.filterable, "Alpha") ?? WorkspacePickerRowView {}
+    let gamma = wp_test_row(menu.filterable, "Gamma") ?? WorkspacePickerRowView {}
+    assert alpha.count == .Some(2u64) && gamma.count == .Some(0u64)
+    assert wp_test_row(menu.filterable, "Beta") is .Some(beta) && beta.count == .Some(1u64)
+}
+
+test "workspace picker: renders one divider when every listed project is unavailable" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, Set.new<str>())
+    picker.open_filter()
+    let view = picker.view(Catalog.source())
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    assert menu.separator_count == 1u64 && menu.filterable.is_empty() && menu.unavailable.len() == 3
+    let beta = wp_test_row(menu.unavailable, "Beta") ?? WorkspacePickerRowView {}
+    let .Some(overflow) = beta.overflow else { assert false; return }
+    assert overflow.ms_auto
+    assert beta.item_indicator
+}
+
+test "workspace picker: keeps a single divider between All projects and a filterable-only list" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.open_filter()
+    let view = picker.view(Catalog.source())
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    assert menu.separator_count == 1u64 && menu.unavailable.is_empty() && menu.filterable.len() == 3
+}
+
+test "workspace picker: separates filterable and unavailable projects with one extra divider" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a"]))
+    picker.open_filter()
+    let view = picker.view(Catalog.source())
+    let .Some(menu) = view.desktop_menu else { assert false; return }
+    assert menu.separator_count == 2u64
+    assert wp_test_items(menu.filterable) == ["Alpha"]
+    assert wp_test_items(menu.unavailable) == ["Beta", "Gamma"]
+}
+
+test "workspace picker: stacks the project context menu on top of the open filter menu" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.open_filter()
+    assert picker.overflow_press("b", 10.0, 20.0).opened
+    let catalog = Catalog.source()
+    let view = picker.view(catalog)
+    assert view.filter_open && view.desktop_menu.is_some() && view.layers.len() == 2
+    let .Some(menu) = view.project_menu else { assert false; return }
+    assert menu.project_id == "b" && menu.title == "Beta" && menu.role == "menu" && menu.backdrop
+    assert menu.anchor_x == 10.0 && menu.anchor_y == 20.0
+    assert wp_test_item(menu.items, "project-settings") is .Some(settings) && settings.label == "Project Settings"
+    assert wp_test_item(menu.items, "open-terminal") is .Some(terminal) && terminal.label == "Open terminal"
+    assert wp_test_item(menu.items, "toggle-disabled") is .Some(toggle) && toggle.label == "Disable Project"
+    assert wp_test_item(menu.items, "remove-project") is .Some(remove) && remove.label == "Remove Project"
+    assert picker.selection_change_seq == 0 && picker.selection.is_none()
+    assert view.desktop_menu is .Some(filter_menu) && filter_menu.filterable.len() == 3
+}
+
+test "workspace picker: opens the project terminal from the overflow menu" {
+    let projects = wp_test_base()?
+    let picker = wp_test_picker(projects, wp_test_ids(["a", "b", "c"]))
+    picker.open_filter()
+    assert picker.overflow_open("b", 4.0, 8.0)
+    assert picker.choose_action("open-terminal")
+    assert picker.intent_seq == 1 && picker.last_intent_kind() == "open-terminal"
+    assert picker.last_intent_project() == "b" && picker.last_intent_action().is_empty()
+    assert !picker.filter_open() && picker.view(Catalog.source()).project_menu.is_none()
+    assert picker.selection_change_seq == 0
+}
+
+test "workspace picker: keeps a disabled project available for re-enabling" {
+    let base = wp_test_base()?
+    let original_b = base[1].clone()
+    let disabled_b = wp_test_project("b", "Beta", wp_test_windows("C:\\b"), wp_test_true("disabled"))?
+    let list: Vec<Project> = [base[0].clone(), disabled_b.clone()]
+    let picker = wp_test_picker(list, wp_test_ids(["a"]))
+    picker.group_index = .Some(wp_test_index(list))
+    picker.open_filter()
+    assert picker.overflow_open("b", 0.0, 0.0)
+    let catalog = Catalog.source()
+    let view = picker.view(catalog)
+    let .Some(menu) = view.project_menu else { assert false; return }
+    assert wp_test_item(menu.items, "toggle-disabled") is .Some(toggle) && toggle.label == "Enable Project"
+    assert wp_test_item(menu.items, "open-terminal").is_none()
+    assert picker.choose_action("toggle-disabled")
+    assert picker.last_intent_kind() == "toggle-disabled" && picker.last_intent_project() == "b"
+    assert !picker.last_intent_disabled()
+    let c = provide { std.sys.Host } { wp_test_connection(list)? }
+    let actions = WorkspacePickerActions {}
+    assert actions.set_disabled(mut c, "b", false)
+    assert actions.pending is .Some(pending) && pending.kind == "toggle-disabled"
+    let .Some(req) = c.take() else { assert false; return }
+    assert req.operation == "project-command" && req.path == "/api/projects/command" && req.method == "POST"
+    assert req.body == "{\"kind\":\"update\",\"projectId\":\"b\",\"patch\":{\"disabled\":false}}"
+    let response = "{\"projects\":[${base[0].raw},${original_b.raw}]}"
+    assert c.accept(req, 200, response, "")
+    assert actions.reconcile(mut c)
+    assert actions.applied_count == 1 && actions.last_applied && actions.pending.is_none()
+    assert c.workspace.projects.len() == 2 && c.workspace.projects[1].raw == original_b.raw
+    picker.projects = c.workspace.projects.clone()
+    picker.open_filter()
+    assert picker.overflow_open("b", 0.0, 0.0)
+    let refreshed = picker.view(catalog)
+    let .Some(refreshed_menu) = refreshed.project_menu else { assert false; return }
+    assert wp_test_item(refreshed_menu.items, "toggle-disabled") is .Some(refreshed_toggle) && refreshed_toggle.label == "Disable Project"
+    assert wp_test_item(refreshed_menu.items, "open-terminal").is_some()
+}
+
+test "workspace picker: stacks project and nested action drawers on mobile" {
+    let base = wp_test_base()?
+    let list: Vec<Project> = [base[0].clone(), base[1].clone(), base[2].clone()]
+    let picker = wp_test_picker(list, wp_test_ids(["a", "c"]))
+    picker.mobile = true
+    picker.group_index = .Some(wp_test_index(list))
+    picker.trigger_press()
+    let first = picker.view(Catalog.source())
+    let .Some(sheet) = first.sheet else { assert false; return }
+    assert wp_test_row(sheet.unavailable, "Beta").is_some()
+    let pressed = picker.overflow_press("b", 0.0, 0.0)
+    assert pressed.opened && pressed.swallow && !pressed.toggled && !pressed.focus_taken
+    let second = picker.view(Catalog.source())
+    let .Some(project_menu) = second.project_menu else { assert false; return }
+    assert project_menu.role == "dialog" && project_menu.title == "Beta" && project_menu.mobile
+    assert project_menu.items.len() > 0
+    for i in 0..project_menu.items.len() { assert project_menu.items[i].role == "button" }
+    assert wp_test_item(project_menu.items, "project-settings") is .Some(settings) && settings.label == "Project Settings"
+    assert picker.choose_action("git")
+    let third = picker.view(Catalog.source())
+    assert third.layers.len() == 3 && third.sheet.is_some() && third.project_menu.is_some()
+    assert third.layers[0].label == "Filter by project" && third.layers[1].label == "Beta" && third.layers[2].label == "Git"
+    let .Some(submenu) = third.submenu else { assert false; return }
+    assert submenu.label_key == "Git" && submenu.label == "Git" && submenu.role == "dialog"
+    assert wp_test_item(submenu.items, "git-review") is .Some(review) && review.label == "Review Changes" && review.role == "button"
+}

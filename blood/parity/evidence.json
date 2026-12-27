@@ -9771,5 +9771,80 @@
         ]
       }
     }
+  },
+  "workspace-picker-sidebarprojectfilter-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/workspace_picker.blood",
+      "packages/state/workspace_picker.blood",
+      "packages/state/workspace_picker_actions.blood",
+      "packages/state/workspace_picker_groups.blood",
+      "packages/state/workspace_picker_intents.blood",
+      "packages/state/workspace_picker_layers.blood",
+      "packages/state/workspace_picker_menu_view.blood",
+      "packages/state/workspace_picker_menus.blood",
+      "packages/state/workspace_picker_rows.blood",
+      "packages/state/workspace_picker_view.blood"
+    ],
+    "checks": [
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: animates the mobile project drawer before unmounting it",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: closes when the trigger is pressed again",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: deselecting the last selected project collapses back to all projects",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: keeps a disabled project available for re-enabling",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: keeps a single divider between All projects and a filterable-only list",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: keeps the mobile project drawer open while the controlled selection changes",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: keeps unavailable combined rows compact with connection details on hover",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: labels the trigger with the count when several projects are selected",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: labels the trigger with the current selection",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: labels the trigger with the project name when one project is selected",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: opens the project terminal from the overflow menu",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: renders one divider when every listed project is unavailable",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: resetting via All projects clears the filter",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: selecting every project individually collapses back to all projects",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: separates filterable and unavailable projects with one extra divider",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: shows a project selected when a saved filter holds one of its machines",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: shows per-project thread counts in the menu",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: stacks project and nested action drawers on mobile",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: stacks the project context menu on top of the open filter menu",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: toggling a project adds it to an active filter",
+      "packages/state/workspace_picker_filters_tests.blood#workspace picker: unchecking a project in the all state filters to the remaining projects",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: blur-closes the overflow menu when focus leaves all menus",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: closes both menus once an action is picked",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: dismisses both menus on a press outside them",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: dismisses the overflow menu when a filter checkbox is toggled",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: dismisses through its backdrop without disturbing the filter",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: does not blur-close the overflow menu when hover moves focus into the filter menu",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: hides host actions while a project is disabled",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: keeps a disabled project available for re-enabling on mobile",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: keeps host actions disabled for an unreachable remote project",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: offers no overflow button for the Home project",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: offers only the local sync action for a mirrored project on mobile",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: opens settings for a selectable project on mobile without changing the filter",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: peels the stack top-down on Escape, wherever focus sits",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: renders All workspaces and workspace rows in the mobile filter drawer and highlights when filtered",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: right-aligns the overflow button on unavailable rows like the selectable ones",
+      "packages/state/workspace_picker_menu_tests.blood#workspace picker: swallows the overflow press so the row neither toggles nor takes focus",
+      "packages/state/workspace_picker_tests.blood#workspace picker: dismisses keyboard connection details before closing the project filter",
+      "packages/state/workspace_picker_tests.blood#workspace picker: groups canonical and mirrored Home into one row",
+      "packages/state/workspace_picker_tests.blood#workspace picker: keeps Home first in the mobile project sheet",
+      "packages/state/workspace_picker_tests.blood#workspace picker: keeps Home first without disturbing the other projects' order",
+      "packages/state/workspace_picker_tests.blood#workspace picker: keeps connection details out of the mobile sheet's dialog description",
+      "packages/state/workspace_picker_tests.blood#workspace picker: keeps the machine name on a single-machine row in the mobile sheet",
+      "packages/state/workspace_picker_tests.blood#workspace picker: lists a project on several environments as one row that toggles every environment",
+      "packages/state/workspace_picker_tests.blood#workspace picker: marks the compact filter trigger active while Done is selected",
+      "packages/state/workspace_picker_tests.blood#workspace picker: moves the hosting machine into a connection tooltip while preserving the selected label",
+      "packages/state/workspace_picker_tests.blood#workspace picker: offers Active and Done views above the projects in the compact sheet",
+      "packages/state/workspace_picker_tests.blood#workspace picker: uses the same Home, local, remote ordering as the new-thread pickers"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.test.tsx": {
+        "digest": "f2efb6396a1dd17307adaf35d452b33eb0285ed02c3b9fa2ca10609e8f318c97",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48
+        ]
+      }
+    }
   }
 }

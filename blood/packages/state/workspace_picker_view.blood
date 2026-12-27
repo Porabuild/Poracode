@@ -1,0 +1,298 @@
+namespace state
+
+/// Menu id of the "All projects" reset row; generated project ids can never
+/// collide with the sentinel.
+pub const WORKSPACE_PICKER_ALL_PROJECTS_KEY: str = "__all__"
+/// Shared mobile sheet exit motion, matching the renderer BottomSheet.
+pub const WORKSPACE_PICKER_SHEET_EXIT_MS: u64 = 200
+
+pub const WORKSPACE_PICKER_MSG_FILTER_BY_PROJECT: str = "Filter by project"
+pub const WORKSPACE_PICKER_MSG_FILTER_THREADS: str = "Filter threads"
+pub const WORKSPACE_PICKER_MSG_ALL_PROJECTS: str = "All projects"
+pub const WORKSPACE_PICKER_MSG_ALL_WORKSPACES: str = "All workspaces"
+pub const WORKSPACE_PICKER_MSG_WORKSPACE: str = "Workspace"
+pub const WORKSPACE_PICKER_MSG_PROJECTS: str = "Projects"
+pub const WORKSPACE_PICKER_MSG_ACTIVE: str = "Active"
+pub const WORKSPACE_PICKER_MSG_DONE: str = "Done"
+pub const WORKSPACE_PICKER_MSG_PROJECT_SETTINGS: str = "Project Settings"
+pub const WORKSPACE_PICKER_MSG_OPEN_TERMINAL: str = "Open terminal"
+pub const WORKSPACE_PICKER_MSG_ENABLE_PROJECT: str = "Enable Project"
+pub const WORKSPACE_PICKER_MSG_DISABLE_PROJECT: str = "Disable Project"
+pub const WORKSPACE_PICKER_MSG_REMOVE_PROJECT: str = "Remove Project"
+pub const WORKSPACE_PICKER_MSG_STOP_SYNCING: str = "Stop syncing"
+pub const WORKSPACE_PICKER_MSG_GIT: str = "Git"
+pub const WORKSPACE_PICKER_MSG_REVIEW_CHANGES: str = "Review Changes"
+pub const WORKSPACE_PICKER_MSG_GITHUB_ACTIONS: str = "GitHub Actions"
+pub const WORKSPACE_PICKER_MSG_SYNC: str = "Sync"
+pub const WORKSPACE_PICKER_MSG_RUN: str = "Run"
+pub const WORKSPACE_PICKER_MSG_MACHINES: str = "Machines"
+pub const WORKSPACE_PICKER_MSG_MOVE_TO_WORKSPACE: str = "Move to Workspace"
+pub const WORKSPACE_PICKER_MSG_PROJECT_ACTIONS: str = "Project actions for {0}"
+pub const WORKSPACE_PICKER_MSG_SHOW_AS_OWN: str = "Show {machine} as its own project"
+pub const WORKSPACE_PICKER_MSG_COMBINE_WITH: str = "Combine with {name} ({machines})"
+pub const WORKSPACE_PICKER_MSG_STOP_ACTION: str = "Stop {0}"
+pub const WORKSPACE_PICKER_MSG_PROJECTS_MENU: str = "Projects"
+pub const WORKSPACE_PICKER_MSG_ONLINE: str = "Online"
+pub const WORKSPACE_PICKER_MSG_CONNECTING: str = "Connecting…"
+pub const WORKSPACE_PICKER_MSG_OFFLINE: str = "Offline"
+pub const WORKSPACE_PICKER_MSG_LOCAL: str = "Local"
+pub const WORKSPACE_PICKER_MSG_WSL_LABEL: str = "WSL · {0}"
+pub const WORKSPACE_PICKER_MSG_REMOTE_WSL_LABEL: str = "{serverName} · WSL {0}"
+pub const WORKSPACE_PICKER_MSG_CONNECTION_ERROR: str = "Connection error"
+pub const WORKSPACE_PICKER_MSG_PLURAL_PROJECTS: str = "{0, plural, one {# project} other {# projects}}"
+
+/// Display label of the filter trigger: all projects, one selected project
+/// (optionally with its hosting machine), or the selected project count.
+pub struct WorkspacePickerLabel {
+    pub kind: str = "all-projects"
+    pub project_name: str = ""
+    pub count: u64 = 0
+    pub machine: str = ""
+}
+
+/// Localized trigger label text, including the muted machine suffix.
+pub fn workspace_picker_label_text(label: WorkspacePickerLabel, catalog: Catalog) -> str {
+    let text = if label.kind == "project" {
+        label.project_name.clone()
+    } else if label.kind == "count" {
+        let args: Vec<(str, str)> = [("0", "${label.count}")]
+        profile_render(catalog, WORKSPACE_PICKER_MSG_PLURAL_PROJECTS, args)
+    } else {
+        catalog.text(WORKSPACE_PICKER_MSG_ALL_PROJECTS).to_owned()
+    }
+    if label.machine.is_empty() { text } else { "$text · ${label.machine}" }
+}
+
+/// Trigger label, sheet/desktop accessible names and active-accent state.
+pub struct WorkspacePickerTrigger {
+    pub label: WorkspacePickerLabel = WorkspacePickerLabel {}
+    pub text: str = ""
+    pub sheet_label_key: str = ""
+    pub sheet_label: str = ""
+    pub desktop_aria_label_key: str = ""
+    pub desktop_aria_label: str = ""
+    pub mobile_icon_trigger: bool = false
+    pub expanded: bool = false
+    pub filtered: bool = false
+    pub accent: bool = false
+}
+
+/// One environment entry as shown in a connection tooltip.
+pub struct WorkspacePickerEnvironmentView {
+    pub project_id: str = ""
+    pub machine_kind: str = ""
+    pub machine_label: str = ""
+    pub option_label: str = ""
+    pub path: str = ""
+    pub status: str = ""
+    pub status_title_key: str = ""
+    pub status_title: str = ""
+    pub description: str = ""
+}
+
+/// Connection presentation for one filter row. Desktop menus use `indicator`,
+/// `aria_label` and `description`; mobile rows use `mobile_indicator` and
+/// `mobile_text` instead of a single-machine indicator.
+pub struct WorkspacePickerConnectionView {
+    pub indicator: bool = false
+    pub kind: str = "none"
+    pub machine_kind: str = ""
+    pub status: str = ""
+    pub status_title_key: str = ""
+    pub status_title: str = ""
+    pub aria_label: str = ""
+    pub description: str = ""
+    pub entries: Vec<WorkspacePickerEnvironmentView> = []
+    pub mobile_indicator: bool = false
+    pub mobile_has_text: bool = false
+    pub mobile_text: str = ""
+}
+
+/// Row overflow button presentation (`Project actions for {0}`).
+pub struct WorkspacePickerOverflow {
+    pub label_key: str = WORKSPACE_PICKER_MSG_PROJECT_ACTIONS
+    pub label: str = ""
+    pub role: str = "button"
+    pub mobile: bool = false
+    pub hover_bg: bool = true
+    pub ms_auto: bool = false
+}
+
+/// One rendered project row for either the desktop menu or mobile sheet.
+pub struct WorkspacePickerRowView {
+    pub id: str = ""
+    pub project_id: str = ""
+    pub name: str = ""
+    pub available: bool = true
+    pub selected: bool = false
+    pub count: Option<u64> = .None
+    pub home: bool = false
+    pub disabled: bool = false
+    pub mirrored: bool = false
+    pub unreachable: bool = false
+    pub icon_kind: str = "folder-open"
+    pub icon_show_environment: bool = false
+    pub icon_status: str = ""
+    pub connection: WorkspacePickerConnectionView = WorkspacePickerConnectionView {}
+    pub description: str = ""
+    pub overflow: Option<WorkspacePickerOverflow> = .None
+    pub overflow_spacer: bool = false
+    pub mobile_text: str = ""
+    pub mobile_indicator: bool = false
+    pub role: str = ""
+    pub static_row: bool = false
+    pub item_indicator: bool = true
+}
+
+/// Desktop multi-select filter popover content.
+pub struct WorkspacePickerDesktopMenu {
+    pub aria_label_key: str = WORKSPACE_PICKER_MSG_PROJECTS_MENU
+    pub aria_label: str = ""
+    pub all_label_key: str = WORKSPACE_PICKER_MSG_ALL_PROJECTS
+    pub all_label: str = ""
+    pub all_selected: bool = false
+    pub selected_keys: Vec<str> = []
+    pub filterable: Vec<WorkspacePickerRowView> = []
+    pub unavailable: Vec<WorkspacePickerRowView> = []
+    pub separator_count: u64 = 0
+    pub has_unavailable_section: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum WorkspacePickerSlot {
+    Active, Done, Separator, WorkspaceHeading, AllWorkspaces, Workspace(u64),
+    ProjectsHeading, AllProjects, Filterable(u64), Unavailable(u64)
+}
+
+/// One workspace row inside the compact filter sheet.
+pub struct WorkspacePickerSheetWorkspaceRow {
+    pub id: str = ""
+    pub name: str = ""
+    pub icon: str = ""
+    pub selected: bool = false
+}
+
+/// Compact bottom-sheet content; `slots` keeps the exact section/row order.
+pub struct WorkspacePickerSheet {
+    pub label_key: str = WORKSPACE_PICKER_MSG_FILTER_BY_PROJECT
+    pub label: str = ""
+    pub closing: bool = false
+    pub slots: Vec<WorkspacePickerSlot> = []
+    pub has_status: bool = false
+    pub status_active_label_key: str = WORKSPACE_PICKER_MSG_ACTIVE
+    pub status_active_label: str = ""
+    pub status_active_selected: bool = false
+    pub status_done_label_key: str = WORKSPACE_PICKER_MSG_DONE
+    pub status_done_label: str = ""
+    pub status_done_count: u64 = 0
+    pub status_done_selected: bool = false
+    pub has_workspace_section: bool = false
+    pub workspace_heading_key: str = WORKSPACE_PICKER_MSG_WORKSPACE
+    pub workspace_heading: str = ""
+    pub all_workspaces_label_key: str = WORKSPACE_PICKER_MSG_ALL_WORKSPACES
+    pub all_workspaces_label: str = ""
+    pub all_workspaces_selected: bool = false
+    pub workspaces: Vec<WorkspacePickerSheetWorkspaceRow> = []
+    pub has_projects_section: bool = false
+    pub projects_heading_key: str = WORKSPACE_PICKER_MSG_PROJECTS
+    pub projects_heading: str = ""
+    pub all_projects_label_key: str = WORKSPACE_PICKER_MSG_ALL_PROJECTS
+    pub all_projects_label: str = ""
+    pub all_projects_selected: bool = false
+    pub filterable: Vec<WorkspacePickerRowView> = []
+    pub unavailable: Vec<WorkspacePickerRowView> = []
+    pub separator_count: u64 = 0
+}
+
+/// One context-menu or mobile action item, including optional end action.
+pub struct WorkspacePickerMenuItemView {
+    pub id: str = ""
+    pub label_key: str = ""
+    pub label: str = ""
+    pub role: str = "menuitem"
+    pub icon: str = ""
+    pub icon_value: str = ""
+    pub disabled: bool = false
+    pub danger: bool = false
+    pub has_submenu: bool = false
+    pub submenu_id: str = ""
+    pub end_action_id: str = ""
+    pub end_action_label_key: str = ""
+    pub end_action_label: str = ""
+    pub end_action_disabled: bool = false
+}
+
+/// Stacked project context menu anchored at a filter row overflow button.
+pub struct WorkspacePickerProjectMenu {
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub title: str = ""
+    pub role: str = "menu"
+    pub mobile: bool = false
+    pub items: Vec<WorkspacePickerMenuItemView> = []
+    pub backdrop: bool = false
+    pub anchor_x: f64 = 0.0
+    pub anchor_y: f64 = 0.0
+}
+
+/// Nested project action drawer/menu (Git, Run, Workspaces, Machines).
+pub struct WorkspacePickerSubmenu {
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub submenu_id: str = ""
+    pub label_key: str = ""
+    pub label: str = ""
+    pub role: str = "menu"
+    pub mobile: bool = false
+    pub items: Vec<WorkspacePickerMenuItemView> = []
+}
+
+/// One open overlay layer from bottom (filter) to top (nested action).
+pub struct WorkspacePickerLayerView {
+    pub kind: str = ""
+    pub label_key: str = ""
+    pub label: str = ""
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub submenu_id: str = ""
+}
+
+/// One machine line in an open connection tooltip; status dots are separate.
+pub struct WorkspacePickerTooltipEntry {
+    pub machine_label: str = ""
+    pub path: str = ""
+    pub status: str = ""
+    pub status_title_key: str = ""
+    pub status_title: str = ""
+}
+
+/// Open connection tooltip for a row; visible_text never includes statuses.
+pub struct WorkspacePickerTooltip {
+    pub row_id: str = ""
+    pub project_id: str = ""
+    pub entries: Vec<WorkspacePickerTooltipEntry> = []
+    pub visible_text: str = ""
+    pub aria_label: str = ""
+}
+
+/// Complete render-ready projection of the project picker.
+pub struct WorkspacePickerView {
+    pub mobile: bool = false
+    pub open: bool = false
+    pub filter_open: bool = false
+    pub filter_closing: bool = false
+    pub trigger: WorkspacePickerTrigger = WorkspacePickerTrigger {}
+    pub desktop_menu: Option<WorkspacePickerDesktopMenu> = .None
+    pub sheet: Option<WorkspacePickerSheet> = .None
+    pub project_menu: Option<WorkspacePickerProjectMenu> = .None
+    pub submenu: Option<WorkspacePickerSubmenu> = .None
+    pub layers: Vec<WorkspacePickerLayerView> = []
+    pub connection_details: Option<WorkspacePickerTooltip> = .None
+    pub selected_keys: Vec<str> = []
+}
+
+priv struct WorkspacePickerServerInfo {
+    index: Option<u64> = .None,
+    name: str = "",
+    status: str = ""
+}

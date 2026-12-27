@@ -1,0 +1,452 @@
+namespace state
+
+/// One project row with the picker metadata the host declared for it.
+pub struct WorkspacePickerEntry {
+    pub meta: protocol.WorkspacePickerMeta
+    pub repo_key: str = ""
+}
+
+pub struct WorkspacePickerGroup {
+    pub id: str
+    pub members: Vec<WorkspacePickerEntry> = []
+}
+
+pub struct WorkspacePickerGroupIndex {
+    pub groups: Vec<WorkspacePickerGroup> = []
+    pub group_by_project: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+}
+
+pub struct WorkspacePickerGroupRow {
+    pub id: str
+    pub members: Vec<WorkspacePickerEntry> = []
+}
+
+/// One logical project row as the filter presents it: `environments` holds
+/// every offered member row (local first) and `members` the filterable ones.
+pub struct WorkspacePickerFilterRow {
+    pub id: str
+    pub project: WorkspacePickerEntry
+    pub members: Vec<WorkspacePickerEntry> = []
+    pub environments: Vec<WorkspacePickerEntry> = []
+}
+
+pub struct WorkspacePickerFilterRows {
+    pub available: Vec<WorkspacePickerFilterRow> = []
+    pub unavailable: Vec<WorkspacePickerFilterRow> = []
+}
+
+/// Result of a checkbox or All-projects interaction. `applied` is false when
+/// the row is not currently filterable; `next` is the emitted value (`None`
+/// collapses to "All projects").
+pub struct WorkspacePickerSelectionChange {
+    pub applied: bool = false
+    pub next: Option<Vec<str>> = .None
+}
+
+pub fn WorkspacePickerEntry.host_server(e: WorkspacePickerEntry) -> str {
+    if !e.meta.remote_server.is_empty() { return e.meta.remote_server.clone() }
+    e.meta.location_remote.clone()
+}
+
+pub fn WorkspacePickerEntry.mirrored(e: WorkspacePickerEntry) -> bool {
+    !e.meta.remote_server.is_empty() && !e.meta.remote_id.is_empty()
+}
+
+pub fn WorkspacePickerEntry.display_path(e: WorkspacePickerEntry) -> str {
+    if e.meta.location_kind == "wsl" { e.meta.linux_path.clone() } else { e.meta.path.clone() }
+}
+
+pub fn WorkspacePickerEntry.environment_key(e: WorkspacePickerEntry) -> str {
+    let host = e.host_server()
+    let env = if e.meta.location_kind == "wsl" { "wsl:${e.meta.distro}" } else { "native" }
+    "${host}|$env"
+}
+
+/// Selector ordering: Home, local rows, remote-mirrored rows.
+pub fn WorkspacePickerEntry.selector_rank(e: WorkspacePickerEntry) -> u64 {
+    if e.meta.home { return 0 }
+    if !e.meta.remote_server.is_empty() { return 2 }
+    1
+}
+
+/// Group member order: local native, local WSL, paired native, paired WSL.
+pub fn WorkspacePickerEntry.member_rank(e: WorkspacePickerEntry) -> u64 {
+    let remote = if !e.meta.remote_server.is_empty() || !e.meta.location_remote.is_empty() { 2u64 } else { 0u64 }
+    let wsl = if e.meta.location_kind == "wsl" { 1u64 } else { 0u64 }
+    remote + wsl
+}
+
+/// Project picker entries for the listed rows, preserving the location and
+/// metadata projection carried by `state.Project`.
+pub fn workspace_picker_entries(projects: [state.Project], repo_keys: std.OrderedMap<str, str>) -> Vec<WorkspacePickerEntry> {
+    let entries: Vec<WorkspacePickerEntry> = []
+    for project in projects {
+        if entries.len() >= 100000 { break }
+        let source = protocol.WorkspacePickerMetaSource { id: project.id.clone(), name: project.name.clone(), location: project.location.clone() }
+        let meta = protocol.workspace_picker_meta(project.raw, source)
+        let repo_key = if repo_keys.get_view(meta.id) is .Some(value) { value.to_owned() } else { "" }
+        entries.push(WorkspacePickerEntry { meta, repo_key })
+    }
+    move entries
+}
+
+priv struct WorkspacePickerGroupBuild {
+    members: Vec<u64> = []
+    environments: Set<str> = Set.new<str>()
+    names: Set<str> = Set.new<str>()
+    repo_key: str = ""
+    manual: bool = false
+    min_position: u64 = 0
+}
+
+priv fn wp_group_add(mut builder: WorkspacePickerGroupBuild, index: u64, entry: WorkspacePickerEntry) {
+    builder.members.push(index)
+    let env = entry.environment_key()
+    let _ = builder.environments.insert(env)
+    let name = std.text.lower(entry.meta.name.trim())
+    let _ = builder.names.insert(name)
+    if !entry.meta.home && builder.repo_key.is_empty() && !entry.repo_key.is_empty() { builder.repo_key = entry.repo_key.clone() }
+    if index < builder.min_position { builder.min_position = index }
+}
+
+/// Derive logical project groups across environments. Known repository keys
+/// decide when both rows carry one, manual tokens pin rows together, and
+/// otherwise the trimmed case-folded name groups rows; a group never holds two
+/// rows from one environment. Home rows always join one Home group.
+pub fn workspace_picker_derive_groups(entries: [WorkspacePickerEntry], manual_groups: std.OrderedMap<str, str>) -> WorkspacePickerGroupIndex {
+    let order: Vec<u64> = []
+    for i in 0..entries.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let by_rank = entries[a].member_rank().cmp(entries[b].member_rank())
+        by_rank.then(a.cmp(b))
+    }
+    let builders: Vec<WorkspacePickerGroupBuild> = []
+    let manual_builders: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    let home_builder: Option<u64> = .None
+    for index in order {
+        let entry = entries[index]
+        let meta = entry.meta
+        let env = entry.environment_key()
+        if meta.home {
+            if home_builder is .Some(bi) && !builders[bi].environments.contains(env) {
+                wp_group_add(mut builders[bi], index, entry)
+            } else {
+                let builder = WorkspacePickerGroupBuild { manual: true, min_position: index }
+                wp_group_add(mut builder, index, entry)
+                builders.push(move builder)
+                if home_builder is .None { home_builder = .Some(builders.len() - 1) }
+            }
+            continue
+        }
+        let name_key = std.text.lower(meta.name.trim())
+        let repo_key = entry.repo_key.clone()
+        if name_key.is_empty() {
+            let builder = WorkspacePickerGroupBuild { repo_key, manual: true, min_position: index }
+            wp_group_add(mut builder, index, entry)
+            builders.push(move builder)
+            continue
+        }
+        let token_opt: Option<str> = if manual_groups.get_view(meta.id) is .Some(token) { .Some(token.to_owned()) } else { .None }
+        if token_opt is .Some(token) {
+            let existing: Option<u64> = if manual_builders.get_view(token) is .Some(value) { .Some(value.to_owned()) } else { .None }
+            if existing is .Some(bi) && !builders[bi].environments.contains(env) {
+                wp_group_add(mut builders[bi], index, entry)
+                continue
+            }
+            let builder = WorkspacePickerGroupBuild { repo_key, manual: true, min_position: index }
+            wp_group_add(mut builder, index, entry)
+            builders.push(move builder)
+            if existing is .None { manual_builders.insert(token, builders.len() - 1) }
+            continue
+        }
+        let matched: Option<u64> = .None
+        for bi in 0..builders.len() {
+            if builders[bi].manual || builders[bi].environments.contains(env) { continue }
+            let both_repos = !builders[bi].repo_key.is_empty() && !repo_key.is_empty()
+            let matches = if both_repos {
+                builders[bi].repo_key == repo_key
+            } else {
+                builders[bi].names.contains(name_key)
+            }
+            if matches { matched = .Some(bi); break }
+        }
+        if matched is .Some(bi) {
+            wp_group_add(mut builders[bi], index, entry)
+        } else {
+            let builder = WorkspacePickerGroupBuild { repo_key, min_position: index }
+            wp_group_add(mut builder, index, entry)
+            builders.push(move builder)
+        }
+    }
+    builders.sort_by { a, b => a.min_position.cmp(b.min_position) }
+    let groups: Vec<WorkspacePickerGroup> = []
+    let group_by_project: std.OrderedMap<str, u64> = std.OrderedMap.new<str, u64>()
+    for builder in builders {
+        if builder.members.is_empty() { continue }
+        let group_index = groups.len()
+        let members: Vec<WorkspacePickerEntry> = []
+        for member_index in builder.members {
+            let entry = entries[member_index].clone()
+            group_by_project.insert(entry.meta.id.clone(), group_index)
+            members.push(move entry)
+        }
+        let id = members[0].meta.id.clone()
+        groups.push(WorkspacePickerGroup { id, members })
+    }
+    WorkspacePickerGroupIndex { groups, group_by_project }
+}
+
+/// Collapse listed entries into rows keyed by the derived group, preserving
+/// the listed order of first appearance and the group's member order.
+pub fn workspace_picker_group_rows(entries: [WorkspacePickerEntry], index: WorkspacePickerGroupIndex) -> Vec<WorkspacePickerGroupRow> {
+    let keys: Vec<str> = []
+    let group_of: Vec<Option<u64>> = []
+    let buckets: Vec<Vec<WorkspacePickerEntry>> = []
+    for entry in entries {
+        let g_opt: Option<u64> = if index.group_by_project.get_view(entry.meta.id) is .Some(g) { .Some(g.to_owned()) } else { .None }
+        let key = if g_opt is .Some(gi) { "g:$gi" } else { "p:${entry.meta.id}" }
+        let found = keys.find_index { value => value == key }
+        if found is .Some(bi) {
+            buckets[bi].push(entry.clone())
+        } else {
+            keys.push(key)
+            group_of.push(g_opt)
+            let list: Vec<WorkspacePickerEntry> = []
+            list.push(entry.clone())
+            buckets.push(move list)
+        }
+    }
+    let rows: Vec<WorkspacePickerGroupRow> = []
+    for bi in 0..buckets.len() {
+        let listed = buckets[bi]
+        let g = group_of[bi]
+        let ordered: Vec<WorkspacePickerEntry> = []
+        if g is .Some(gi) {
+            for group_member in index.groups[gi].members {
+                for j in 0..listed.len() {
+                    let item = listed[j]
+                    if item.meta.id == group_member.meta.id { ordered.push(item.clone()) }
+                }
+            }
+        } else {
+            for j in 0..listed.len() { ordered.push(listed[j].clone()) }
+        }
+        if ordered.is_empty() { continue }
+        let id = ordered[0].meta.id.clone()
+        rows.push(WorkspacePickerGroupRow { id, members: ordered })
+    }
+    move rows
+}
+
+priv struct WorkspacePickerOrderedRow {
+    row: WorkspacePickerGroupRow
+    rank: u64
+    index: u64
+}
+
+/// Build the filter's available and unavailable rows in selector order: Home
+/// first, then local projects, then remote mirrors, preserving store order in
+/// each bucket. A row with at least one filterable member is available; its
+/// members are the filterable subset and its environments every listed row.
+pub fn workspace_picker_filter_rows(entries: [WorkspacePickerEntry], index: WorkspacePickerGroupIndex, filterable_ids: Set<str>) -> WorkspacePickerFilterRows {
+    let grouped = workspace_picker_group_rows(entries, index)
+    let ordered: Vec<WorkspacePickerOrderedRow> = []
+    let count = grouped.len()
+    for i in 0..count {
+        let .Some(row) = grouped.try_remove(0) else { break }
+        let rank = row.members[0].selector_rank()
+        ordered.push(WorkspacePickerOrderedRow { row, rank, index: i })
+    }
+    ordered.sort_by { a, b =>
+        let by_rank = a.rank.cmp(b.rank)
+        by_rank.then(a.index.cmp(b.index))
+    }
+    let available: Vec<WorkspacePickerFilterRow> = []
+    let unavailable: Vec<WorkspacePickerFilterRow> = []
+    let ordered_count = ordered.len()
+    for oi in 0..ordered_count {
+        let .Some(item) = ordered.try_remove(0) else { break }
+        let row = item.row
+        let environments = row.members
+        let members: Vec<WorkspacePickerEntry> = []
+        for ei in 0..environments.len() {
+            if filterable_ids.contains(environments[ei].meta.id) { members.push(environments[ei].clone()) }
+        }
+        let project = if !members.is_empty() { members[0].clone() } else { environments[0].clone() }
+        let filter_row = WorkspacePickerFilterRow { id: row.id.clone(), project, members, environments }
+        if filter_row.members.is_empty() { unavailable.push(move filter_row) } else { available.push(move filter_row) }
+    }
+    WorkspacePickerFilterRows { available, unavailable }
+}
+
+
+/// Build filter rows directly from the listed projects, optional group index
+/// and filterable id set. With no index every listed project is its own row.
+pub fn workspace_picker_project_filter_rows(
+    projects: [state.Project],
+    repo_keys: std.OrderedMap<str, str>,
+    index: Option<WorkspacePickerGroupIndex>,
+    filterable_ids: Set<str>,
+) -> WorkspacePickerFilterRows {
+    let entries = workspace_picker_entries(projects, repo_keys)
+    if index is .Some(group_index) { return workspace_picker_filter_rows(entries, group_index, filterable_ids) }
+    workspace_picker_filter_rows(entries, WorkspacePickerGroupIndex {}, filterable_ids)
+}
+
+/// Filterable member ids in row order.
+pub fn workspace_picker_filterable_ids(rows: WorkspacePickerFilterRows) -> Vec<str> {
+    let ids: Vec<str> = []
+    let seen = Set.new<str>()
+    for row in rows.available {
+        for member in row.members {
+            if seen.insert(member.meta.id.clone()) { ids.push(member.meta.id.clone()) }
+        }
+    }
+    move ids
+}
+
+/// Selected project ids in stable insertion order: an explicit selection
+/// keeps its order and deduplicates; `None` selects every filterable id.
+pub fn workspace_picker_selected_order(rows: WorkspacePickerFilterRows, selection: Option<Vec<str>>) -> Vec<str> {
+    let selected: Vec<str> = []
+    let seen = Set.new<str>()
+    if selection is .Some(ids) {
+        for i in 0..ids.len() {
+            let id = ids[i].clone()
+            if seen.insert(id.clone()) { selected.push(move id) }
+        }
+    } else {
+        for row in rows.available {
+            for member in row.members {
+                let id = member.meta.id.clone()
+                if seen.insert(id.clone()) { selected.push(move id) }
+            }
+        }
+    }
+    move selected
+}
+
+/// Membership set of selected project ids (all filterable ids for `None`).
+pub fn workspace_picker_selected_set(rows: WorkspacePickerFilterRows, selection: Option<Vec<str>>) -> Set<str> {
+    let order = workspace_picker_selected_order(rows, selection)
+    let result = Set.new<str>()
+    for i in 0..order.len() { let _ = result.insert(order[i].clone()) }
+    move result
+}
+
+/// Whether any filterable environment of the logical row is selected.
+pub fn workspace_picker_row_is_selected(row: WorkspacePickerFilterRow, selected: Set<str>) -> bool {
+    for member in row.members {
+        if selected.contains(member.meta.id) { return true }
+    }
+    false
+}
+
+/// Row ids currently selected in row order, matching the desktop menu's
+/// controlled `selectedKeys` entries.
+pub fn workspace_picker_selected_row_ids(rows: WorkspacePickerFilterRows, selection: Option<Vec<str>>) -> Vec<str> {
+    let selected = workspace_picker_selected_set(rows, selection)
+    let ids: Vec<str> = []
+    for row in rows.available {
+        if workspace_picker_row_is_selected(row, selected) { ids.push(row.id.clone()) }
+    }
+    move ids
+}
+
+/// Controlled multi-select keys: `__all__` while in the all state plus every
+/// selected logical row id.
+pub fn workspace_picker_selected_keys(rows: WorkspacePickerFilterRows, selection: Option<Vec<str>>) -> Vec<str> {
+    let keys: Vec<str> = []
+    if selection is .None { keys.push(WORKSPACE_PICKER_ALL_PROJECTS_KEY.clone()) }
+    let selected_ids = workspace_picker_selected_row_ids(rows, selection)
+    for i in 0..selected_ids.len() { keys.push(selected_ids[i].clone()) }
+    move keys
+}
+
+/// Toggle one filterable row. Every environment of a logical project toggles
+/// together; empty and complete selections both collapse to `None`.
+pub fn workspace_picker_toggle_selection(rows: WorkspacePickerFilterRows, selection: Option<Vec<str>>, row_id: str) -> WorkspacePickerSelectionChange {
+    let .Some(row_index) = rows.available.find_index { row => row.id == row_id } else {
+        return WorkspacePickerSelectionChange {}
+    }
+    let row = rows.available[row_index]
+    let order = workspace_picker_selected_order(rows, selection)
+    let selected = Set.new<str>()
+    for i in 0..order.len() { let _ = selected.insert(order[i].clone()) }
+    let select = for member in row.members {
+        if selected.contains(member.meta.id) { break false }
+    } else { true }
+    if select {
+        for member in row.members {
+            let id = member.meta.id.clone()
+            if selected.insert(id.clone()) { order.push(move id) }
+        }
+    } else {
+        let removed = Set.new<str>()
+        for member in row.members { let _ = removed.insert(member.meta.id.clone()) }
+        order.retain { id => !removed.contains(id) }
+    }
+    let next_set = Set.new<str>()
+    for i in 0..order.len() { let _ = next_set.insert(order[i].clone()) }
+    let complete = true
+    for candidate in rows.available {
+        for member in candidate.members {
+            if !next_set.contains(member.meta.id) { complete = false }
+        }
+        if !complete { break }
+    }
+    let next: Option<Vec<str>> = if order.is_empty() || complete { .None } else { .Some(order) }
+    WorkspacePickerSelectionChange { applied: true, next }
+}
+
+/// The explicit change emitted by the All projects reset row.
+pub fn workspace_picker_select_all_change() -> WorkspacePickerSelectionChange {
+    WorkspacePickerSelectionChange { applied: true, next: .None }
+}
+
+/// Normalize a persisted project filter against the visible project ids:
+/// stale ids from another workspace or deleted projects drop out, a visible
+/// member expands to every visible sibling in its logical group, and empty or
+/// complete selections collapse to `None` ("All projects").
+pub fn workspace_picker_normalize_selection(selection: Option<Vec<str>>, visible_ids: Set<str>, index: WorkspacePickerGroupIndex) -> Option<Vec<str>> {
+    let .Some(ids) = selection else { return .None }
+    if visible_ids.is_empty() { return .None }
+    let result: Vec<str> = []
+    let seen = Set.new<str>()
+    for id in ids {
+        if !visible_ids.contains(id) { continue }
+        let group_opt: Option<u64> = if index.group_by_project.get_view(id) is .Some(g) { .Some(g.to_owned()) } else { .None }
+        if group_opt is .Some(gi) {
+            for member in index.groups[gi].members {
+                let member_id = member.meta.id.clone()
+                if visible_ids.contains(member_id) && seen.insert(member_id.clone()) { result.push(move member_id) }
+            }
+        } else if seen.insert(id.clone()) {
+            result.push(id.clone())
+        }
+    }
+    if result.is_empty() || result.len() >= visible_ids.len() { return .None }
+    .Some(move result)
+}
+
+/// Whether a project row belongs to the workspace scope described by the
+/// shared `WorkspaceFilter`; Home and unfiled rows always remain visible.
+pub fn workspace_picker_project_in_workspace(project: state.Project, workspace: state.WorkspaceFilter, compact: bool) -> bool {
+    let source = protocol.WorkspacePickerMetaSource { id: project.id.clone(), name: project.name.clone(), location: project.location.clone() }
+        let meta = protocol.workspace_picker_meta(project.raw, source)
+    if meta.home { return true }
+    workspace.contains_project(meta.id, meta.workspace_id, compact)
+}
+
+/// Workspace-scoped copy of a project list using the shared membership rule.
+pub fn workspace_picker_scope_projects(projects: [state.Project], workspace: state.WorkspaceFilter, compact: bool) -> Vec<state.Project> {
+    let result: Vec<state.Project> = []
+    for project in projects {
+        let source = protocol.WorkspacePickerMetaSource { id: project.id.clone(), name: project.name.clone(), location: project.location.clone() }
+        let meta = protocol.workspace_picker_meta(project.raw, source)
+        if meta.home || workspace.contains_project(meta.id, meta.workspace_id, compact) {
+            result.push(project.clone())
+        }
+    }
+    move result
+}

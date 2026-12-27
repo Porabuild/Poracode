@@ -1,0 +1,51 @@
+namespace protocol
+
+test "workspace picker protocol: metadata parses remote, workspace, disabled, actions and Home while malformed metadata falls back safely" {
+    let raw = r#"{"id":"project-a","name":"Alpha","location":{"kind":"posix","path":"/work/alpha","remoteServerId":"host-a"},"remoteServerId":"desk-1","remoteId":"rp-1","workspaceId":"work","disabled":true,"scripts":{"actions":[{"id":"test","name":"Test","command":"bun test","icon":"check"},{"id":"","name":"Broken"},{"id":"lint","name":"Lint"}]}}"#
+    let meta = workspace_picker_meta(raw, WorkspacePickerMetaSource { id: "", name: "", location: "{}" })
+    assert meta.id == "project-a" && meta.name == "Alpha"
+    assert !meta.home
+    assert meta.disabled && meta.remote_server == "desk-1" && meta.remote_id == "rp-1"
+    assert meta.location_kind == "posix" && meta.path == "/work/alpha"
+    assert meta.location_remote == "host-a" && meta.workspace_id == "work"
+    assert meta.actions.len() == 2
+    assert meta.actions[0].id == "test" && meta.actions[0].name == "Test" && meta.actions[0].icon == "check"
+    assert meta.actions[1].id == "lint" && meta.actions[1].icon.is_empty()
+
+    let fallback = workspace_picker_meta("{not json", WorkspacePickerMetaSource { id: "fallback-id", name: "Fallback", location: r#"{"kind":"windows","path":"C:\\fallback"}"# })
+    assert fallback.id == "fallback-id" && fallback.name == "Fallback"
+    assert fallback.location_kind == "windows" && fallback.path == "C:\\fallback"
+    assert !fallback.disabled && !fallback.home && fallback.actions.is_empty()
+
+    let wsl = workspace_picker_meta(r#"{"id":"wsl","name":"W","location":{"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/me"}}"#, WorkspacePickerMetaSource { id: "", name: "", location: "" })
+    assert wsl.location_kind == "wsl" && wsl.distro == "Ubuntu" && wsl.linux_path == "/home/me"
+
+    assert workspace_picker_is_home_id("__lightcode_home__")
+    assert workspace_picker_is_home_id("remote:desktop-1:project:__lightcode_home__")
+    assert !workspace_picker_is_home_id("remote:desktop-1:project:other")
+    assert workspace_picker_is_home("remote:desktop-1:project:__lightcode_home__", "__lightcode_home__")
+    assert !workspace_picker_is_home("remote:desktop-1:project:other", "other")
+    let home = workspace_picker_meta(r#"{"id":"remote:desktop-1:project:__lightcode_home__","name":"Home","remoteId":"__lightcode_home__","location":{"kind":"posix","path":"/Users/me","remoteServerId":"desktop-1"}}"#, WorkspacePickerMetaSource { id: "", name: "", location: "{}" })
+    assert home.home && home.remote_id == "__lightcode_home__"
+}
+
+test "workspace picker protocol: desktop titles strip current and legacy brand prefixes and exact project command bodies escape ids" {
+    assert workspace_picker_desktop_title("Poracode on MacBook 16") == "MacBook 16"
+    assert workspace_picker_desktop_title("Lightcode on Studio") == "Studio"
+    assert workspace_picker_desktop_title("poracode  on\tBuilder") == "Builder"
+    assert workspace_picker_desktop_title("Poracode on ") == "Poracode on "
+    assert workspace_picker_desktop_title("My Machine") == "My Machine"
+    assert workspace_picker_desktop_title("Poracode Online") == "Poracode Online"
+    assert workspace_picker_desktop_title("") == ""
+
+    assert workspace_picker_disabled_body("b", false)? == r#"{"kind":"update","projectId":"b","patch":{"disabled":false}}"#
+    assert workspace_picker_disabled_body("b", true)? == r#"{"kind":"update","projectId":"b","patch":{"disabled":true}}"#
+    assert workspace_picker_disabled_body("pro\"ject", true)? == r#"{"kind":"update","projectId":"pro\"ject","patch":{"disabled":true}}"#
+    let missing: Option<str> = try workspace_picker_disabled_body("", false)
+    assert missing.is_none()
+    assert workspace_picker_remove_body("b")? == r#"{"kind":"remove","projectId":"b"}"#
+    let missing_remove: Option<str> = try workspace_picker_remove_body("")
+    assert missing_remove.is_none()
+    assert workspace_picker_sync_key("desk-1", "rp-1") == "desk-1\x1frp-1"
+    assert workspace_picker_sync_key("", "rp-1").is_empty()
+}

@@ -1,0 +1,259 @@
+namespace state
+
+/// The single retryable project-command mutation owned by the picker.
+pub struct WorkspacePickerRetry {
+    pub body: str
+    pub kind: str = "toggle-disabled"
+    pub project_id: str = ""
+    pub disabled: bool = false
+}
+
+pub struct WorkspacePickerActionPending {
+    pub token: u64 = 0
+    pub body: str = ""
+    pub kind: str = "toggle-disabled"
+    pub project_id: str = ""
+    pub disabled: bool = false
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub seq: u64 = 0
+}
+
+/// Host-bound mutation controller for the filter's mirrored/enable/remove
+/// actions. Tokens, replies and retries are fenced by host, connection epoch,
+/// controller generation and the connection's project event sequence.
+pub struct WorkspacePickerActions {
+    pub host_id: str = ""
+    pub epoch: u64 = 0
+    pub generation: u64 = 0
+    pub pending: Option<WorkspacePickerActionPending> = .None
+    pub retry: Option<WorkspacePickerRetry> = .None
+    pub error: str = ""
+    pub stopped_sync: Vec<str> = []
+    pub applied_count: u64 = 0
+    pub stale_rejected: u64 = 0
+    pub last_kind: str = ""
+    pub last_project: str = ""
+    pub last_disabled: bool = false
+    pub last_applied: bool = false
+    pub last_stale: bool = false
+}
+
+/// Whether a project-command receipt is still pending.
+pub fn WorkspacePickerActions.is_busy(a: WorkspacePickerActions) -> bool {
+    a.pending.is_some()
+}
+
+priv fn wp_actions_parse_projects(data: str) -> Vec<Project> fails { std.json.Bad, protocol.Rejection } {
+    let rows = project_list(std.json.Cursor.new(data).field("projects")?)?
+    move rows
+}
+
+priv fn wp_actions_sync(mut a: WorkspacePickerActions, mut c: Connection) -> bool {
+    if a.host_id.is_empty() {
+        a.host_id = c.host_id.clone()
+        a.epoch = c.epoch
+        a.generation += 1
+        return true
+    }
+    if a.host_id != c.host_id {
+        // A different host owns a new id space; nothing from the previous
+        // owner (including a retry or error) may be applied here.
+        let pending_opt = std.mem.replace(mut a.pending, .None)
+        if pending_opt is .Some(pending) { let _ = c.retract(pending.token) }
+        a.host_id = c.host_id.clone()
+        a.epoch = c.epoch
+        a.generation += 1
+        a.retry = .None
+        a.error = ""
+        a.last_applied = false
+        a.last_stale = false
+        return true
+    }
+    if a.epoch != c.epoch {
+        let pending_opt = std.mem.replace(mut a.pending, .None)
+        if pending_opt is .Some(pending) {
+            let _ = c.retract(pending.token)
+            if a.retry is .None {
+                a.retry = .Some(WorkspacePickerRetry {
+                    body: pending.body.clone(), kind: pending.kind.clone()
+                    project_id: pending.project_id.clone(), disabled: pending.disabled
+                })
+            }
+            if a.error.is_empty() { a.error = "connection_changed" }
+        }
+        a.epoch = c.epoch
+        return true
+    }
+    false
+}
+
+priv fn wp_actions_dispatch(mut a: WorkspacePickerActions, mut c: Connection, body: str, kind: str, project_id: str, disabled: bool) -> bool {
+    a.last_applied = false
+    a.last_stale = false
+    a.last_kind = kind.clone()
+    a.last_project = project_id.clone()
+    a.last_disabled = disabled
+    if c.phase != .Live {
+        a.error = "not_live"
+        a.retry = .Some(WorkspacePickerRetry { body: body.clone(), kind: kind.clone(), project_id: project_id.clone(), disabled })
+        return false
+    }
+    if !c.permits("project-command") {
+        a.error = "permission_denied"
+        a.retry = .Some(WorkspacePickerRetry { body: body.clone(), kind: kind.clone(), project_id: project_id.clone(), disabled })
+        return false
+    }
+    let token = c.request_json("project-command", Command { body: body.clone() }) ?? 0
+    if token == 0 {
+        a.error = "rejected"
+        a.retry = .Some(WorkspacePickerRetry { body: body.clone(), kind: kind.clone(), project_id: project_id.clone(), disabled })
+        return false
+    }
+    a.error = ""
+    a.retry = .None
+    a.pending = .Some(WorkspacePickerActionPending {
+        token, body: body.clone(), kind: kind.clone(), project_id: project_id.clone(), disabled
+        host_id: c.host_id.clone(), epoch: c.epoch, generation: a.generation, seq: c.project_seq
+    })
+    true
+}
+
+/// Toggle one project's disabled flag on the owning host. The wire body is
+/// built from the exact catalogue kind and patch shape.
+pub fn WorkspacePickerActions.set_disabled(mut a: WorkspacePickerActions, mut c: Connection, project_id: str, disabled: bool) -> bool {
+    let _ = wp_actions_sync(mut a, mut c)
+    if a.pending is .Some(_) { return false }
+    if project_id.is_empty() {
+        a.error = "invalid_project"
+        return false
+    }
+    let body = protocol.workspace_picker_disabled_body(project_id, disabled) ?? ""
+    if body.is_empty() {
+        a.error = "invalid_project"
+        return false
+    }
+    wp_actions_dispatch(mut a, mut c, body, "toggle-disabled", project_id, disabled)
+}
+
+/// Remove a project on the owning host; the acknowledgement carries the
+/// authoritative project list (without the removed row).
+pub fn WorkspacePickerActions.remove_project(mut a: WorkspacePickerActions, mut c: Connection, project_id: str) -> bool {
+    let _ = wp_actions_sync(mut a, mut c)
+    if a.pending is .Some(_) { return false }
+    if project_id.is_empty() {
+        a.error = "invalid_project"
+        return false
+    }
+    let body = protocol.workspace_picker_remove_body(project_id) ?? ""
+    if body.is_empty() {
+        a.error = "invalid_project"
+        return false
+    }
+    wp_actions_dispatch(mut a, mut c, body, "remove-project", project_id, false)
+}
+
+/// Retry the last failed or reconnect-interrupted mutation with the same body.
+pub fn WorkspacePickerActions.retry(mut a: WorkspacePickerActions, mut c: Connection) -> bool {
+    let _ = wp_actions_sync(mut a, mut c)
+    if a.pending is .Some(_) { return false }
+    let .Some(retry) = std.mem.replace(mut a.retry, .None) else { return false }
+    wp_actions_dispatch(mut a, mut c, retry.body, retry.kind, retry.project_id, retry.disabled)
+}
+
+/// Consume the owner's receipt once. A reply whose host, epoch or generation
+/// no longer matches is dropped; a successful reply only replaces the local
+/// project list while the session's project event sequence has not advanced.
+pub fn WorkspacePickerActions.reconcile(mut a: WorkspacePickerActions, mut c: Connection) -> bool {
+    let changed = wp_actions_sync(mut a, mut c)
+    if a.pending is .None { return changed }
+    let .Some(pending) = std.mem.replace(mut a.pending, .None) else { return changed }
+    let .Some(reply) = c.receipt(pending.token) else {
+        a.pending = .Some(move pending)
+        return changed
+    }
+    if pending.host_id != c.host_id || pending.epoch != c.epoch || pending.generation != a.generation {
+        a.stale_rejected += 1
+        a.last_stale = true
+        return true
+    }
+    if reply.ok() {
+        let parsed_opt: Option<Vec<Project>> = try { .Some(wp_actions_parse_projects(reply.data)?) } catch {
+            std.json.Bad { .. } | protocol.Rejection.Invalid | protocol.Rejection.Version | protocol.Rejection.Scopes | protocol.Rejection.Grant | protocol.Rejection.Stale | protocol.Rejection.Limit | protocol.Rejection.Transport => .None
+        }
+        if parsed_opt is .None {
+            a.error = "invalid_response"
+            a.last_applied = false
+            a.last_stale = false
+            a.retry = .Some(WorkspacePickerRetry {
+                body: pending.body.clone(), kind: pending.kind.clone()
+                project_id: pending.project_id.clone(), disabled: pending.disabled
+            })
+            return true
+        }
+        let .Some(rows) = parsed_opt else { return true }
+        if c.project_seq <= pending.seq {
+            c.workspace.projects = move rows
+            c.workspace.index_threads()
+            c.revision += 1
+            a.applied_count += 1
+            a.last_applied = true
+            a.last_stale = false
+            a.error = ""
+        } else {
+            a.stale_rejected += 1
+            a.last_applied = false
+            a.last_stale = true
+            a.error = ""
+        }
+        a.retry = .None
+        return true
+    }
+    let message = reply.explanation()
+    a.error = if !message.is_empty() { message.to_owned() }
+        else if !reply.error.is_empty() { reply.error.clone() }
+        else { "host_error" }
+    a.last_applied = false
+    a.last_stale = false
+    a.retry = .Some(WorkspacePickerRetry {
+        body: pending.body.clone(), kind: pending.kind.clone()
+        project_id: pending.project_id.clone(), disabled: pending.disabled
+    })
+    true
+}
+
+/// Release any in-flight token and forget all host-owned state, for unmount or
+/// switching the projected owner. Device-local sync exclusions remain.
+pub fn WorkspacePickerActions.reset(mut a: WorkspacePickerActions, mut c: Connection) {
+    let pending_opt = std.mem.replace(mut a.pending, .None)
+    if pending_opt is .Some(pending) {
+        if pending.host_id == c.host_id && pending.epoch == c.epoch {
+            let _ = c.retract(pending.token)
+        }
+    }
+    a.host_id = ""
+    a.epoch = 0
+    a.generation += 1
+    a.retry = .None
+    a.error = ""
+    a.last_applied = false
+    a.last_stale = false
+    a.last_kind = ""
+    a.last_project = ""
+    a.last_disabled = false
+}
+
+/// Record a device-local "Stop syncing" choice for one mirrored project.
+pub fn WorkspacePickerActions.stop_syncing(mut a: WorkspacePickerActions, server_id: str, remote_id: str) -> bool {
+    let key = protocol.workspace_picker_sync_key(server_id, remote_id)
+    if key.is_empty() || a.stopped_sync.contains(key) { return false }
+    a.stopped_sync.push(move key)
+    true
+}
+
+/// Whether the mirrored project for this server/remote pair still syncs here.
+pub fn WorkspacePickerActions.is_synced(a: WorkspacePickerActions, server_id: str, remote_id: str) -> bool {
+    let key = protocol.workspace_picker_sync_key(server_id, remote_id)
+    !key.is_empty() && !a.stopped_sync.contains(key)
+}
