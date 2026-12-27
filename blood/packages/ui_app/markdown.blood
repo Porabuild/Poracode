@@ -39,6 +39,9 @@ priv struct SourceLine {
     block: u64
     line: u64
     width: f32
+    toolbar_width: f32 = 0.0
+    toolbar_height: f32 = 0.0
+    pan_limit: u64 = 0
 }
 
 pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
@@ -79,7 +82,7 @@ pub fn advance(s: Model, mut v: ui.View<Msg>, text: str, face: ui.Font) -> f32 {
 
 /// Break only at complete graphemes. Keep individual syntax spans aligned
 /// even when a preceding inline run wraps at a different viewport width.
-priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: state.RichBlock, spec: SourceLine) {
+priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: state.RichBlock, spec: SourceLine) -> u64 {
     let code = block.kind == .Code
     let height: f32 = if code { s.chat_size * 0.875 * 1.375 } else {
         match block.level { 1 => s.chat_size + 18.0, 2 => s.chat_size + 13.0, 3 => s.chat_size + 10.0, _ => s.chat_size * 1.375 }
@@ -88,8 +91,9 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
     let ordinal = 0u64
     let group = v.open_row_ix(ordinal, row)
     let x = 0.0f32
-    let available = std.f32.max(1.0, spec.width)
-    let skip = if code && !block.wrap { std.num.min(block.left, block.longest.saturating_sub((available / (s.chat_size * 0.525)).to_u64())) } else { 0u64 }
+    let rows = 1u64
+    let available = std.f32.max(1.0,spec.width - (if spec.toolbar_height > 0.0 { spec.toolbar_width } else { 0.0 }))
+    let skip = if code && !block.wrap { std.num.min(block.left,spec.pan_limit) } else { 0u64 }
     for i in 0..line.parts.len() {
         let part = line.parts[i]
         let face = rich_font(part,block.level,s.chat_size)
@@ -146,6 +150,8 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
                 v.end(move group)
                 ordinal += 1
                 group = v.open_row_ix(ordinal, row)
+                if rows.to_f32()*height >= spec.toolbar_height { available = std.f32.max(1.0,spec.width) }
+                rows += 1
                 x = 0.0
                 if !code { while end < text.len() && text.byte(end) == 32 { end += 1 } }
             }
@@ -153,17 +159,21 @@ priv fn render_line(s: Model, mut v: ui.View<Msg>, line: state.RichLine, block: 
         }
     }
     v.end(move group)
+    rows
 }
 
 priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.RichBlock, item: u64, width: f32) {
     let t = s.theme
     let small = compact(s.surface, v.width())
-    let side: f32 = if small { 44.0 } else { 24.0 }
+    let side: f32 = if small || (s.surface != .Desktop && s.coarse_pointer) { 44.0 } else { 24.0 }
     let size = s.chat_size * 0.875
     let inset = size * 0.25
-    let corner = 24.0 + 2.0*inset
+    // The full hit target determines the minimum height. Keep a short
+    // body centered under the same box as the two pinned actions.
+    let corner = side + 2.0*inset + 2.0
+    let body_width = std.f32.max(1.0,width - 2.0 - size)
     let revision = s.connection.timeline.revision
-    let available = std.f32.max(1.0,width - 16.0 - 2.0 * side)
+    let available = std.f32.max(1.0,body_width - 2.0 * side)
     let limit = block.longest.saturating_sub((available / (s.chat_size * 0.525)).to_u64())
     let copied = s.selection.owner == s.connection.timeline.items[item].id && s.selection.block == .Some(index)
     let bg = ui.Style {
@@ -171,7 +181,7 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
         border:.Some(hero.ink(hero.core.with_alpha(t.foreground,0.06))), border_w:1.0
     }
     v.stack("code", ui.Box { style:v.style(bg) }) { mut v =>
-        v.col("source",ui.Box { pad:ui.Insets.xy(1.0 + size * 0.5,size * 0.375), min_h:corner+1.0 }) { mut v =>
+        v.col("source",ui.Box { pad:ui.Insets.xy(1.0 + size * 0.5,1.0 + size * 0.375), min_h:corner,justify:.Center }) { mut v =>
             if limit > 0 && !block.wrap {
                 v.on_drag { drag =>
                     let delta = std.f32.round((drag.start_x - drag.x) / 7.3).to_i64()
@@ -191,14 +201,18 @@ priv fn markdown_code(s: Model, mut v: ui.View<Msg>, index: u64, block: state.Ri
                     .Send(Msg.Transcript(.Pan { item,revision,block:index,limit,amount:delta,mode:.Increment }))
                 }
             }
+            let remaining = corner-2.0-size*0.375
             for k in 0..block.lines.len() {
                 v.col_ix(k,ui.Box {}) { mut v =>
-                    let extent = width - 16.0 - (if k.to_f32() * size * 1.375 < corner - size * 0.375 { 2.0 * side } else { 0.0 })
-                    render_line(s,mut v,block.lines[k],block,SourceLine { item,block:index,line:k,width:extent })
+                    let count = render_line(s,mut v,block.lines[k],block,SourceLine {
+                        item,block:index,line:k,width:body_width,toolbar_height:remaining
+                        toolbar_width:2.0*side,pan_limit:limit
+                    })
+                    remaining -= count.to_f32()*size*1.375
                 }
             }
         }
-        v.row("actions",ui.Box { h:.Fixed(corner), align:.Start, justify:.End, pad:ui.Insets { top:inset,right:inset+1.0 } }) { mut v =>
+        v.row("actions",ui.Box { h:.Fixed(corner), align:.Center, justify:.End, pad:ui.Insets { right:inset+1.0 } }) { mut v =>
             let clear = ui.Color.clear()
             let wrap = ui.Style {
                 color:.Some(clear),bg:.Some(hero.ink(if block.wrap { t.default } else { t.surface }))
@@ -234,7 +248,7 @@ priv fn table(s: Model, mut v: ui.View<Msg>, block: state.RichBlock, index:u64, 
             for col in 0..block.columns {
                 let line = r * block.columns + col
                 v.col_ix(col,ui.Box { w:.Fill,pad:ui.Insets.xy(6.0,4.0) }) { mut v =>
-                    render_line(s,mut v,block.lines[line],block,SourceLine { item,block:index,line,width:w })
+                    let _ = render_line(s,mut v,block.lines[line],block,SourceLine { item,block:index,line,width:w })
                 }
             }
         }
@@ -267,7 +281,7 @@ pub fn render_markdown(s: Model, mut v: ui.View<Msg>, doc: state.Markdown, item:
                         v.col("lines",ui.Box {}) { mut v =>
                             for i in 0..block.lines.len() {
                                 v.col_ix(i,ui.Box {}) { mut v =>
-                                    render_line(s,mut v,block.lines[i],block,SourceLine { item,block:index,line:i,width:length })
+                                    let _ = render_line(s,mut v,block.lines[i],block,SourceLine { item,block:index,line:i,width:length })
                                 }
                             }
                         }

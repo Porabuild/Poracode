@@ -4,7 +4,7 @@
     "renderer": 1362,
     "main": 131,
     "protocol": 17,
-    "declarations": 14737
+    "declarations": 14739
   },
   "suites": [
     {
@@ -11593,7 +11593,7 @@
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.chromium.test.tsx",
       "domain": "src/renderer/components/thread",
-      "digest": "4a71274a5c53a2b8693ca3a7276c53908f22f541dd7c0595a05b4ce6a7bf38a5",
+      "digest": "b799c61fe33860b104caddd60b680258307ecabaf1b1a4102e49d39193ee859d",
       "cases": [
         "wraps a $name fence on request without overflowing its shared surface",
         "wraps a highlighted markdown fence on request without overflowing its shared surface",
@@ -11604,6 +11604,8 @@
         "keeps the controls visible over the body at %ipx",
         "keeps a long first line of a $name fence reachable beside the controls",
         "holds the overlaid controls inside a one-line fence",
+        "centers both actions on a short $name line without clipping",
+        "gives compact wrapped lines the full width below the toolbar",
         "clamps only the highlighted body in a custom dark palette with a #707070 panel",
         "clamps a custom-palette code body only once highlighted markup exists",
         "keeps plain fences and controls on a white custom dark panel",
@@ -11611,9 +11613,14 @@
         "aligns diagram borders after icon and emoji glyphs (%s fence)",
         "copies the source spacing of a corrected diagram"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "7": ["one-line-code-fences"],
+        "9": ["one-line-code-fences"],
+        "10": ["one-line-code-fences"],
+        "11": ["one-line-code-fences"]
+      },
+      "verifiedCases": 4,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.test.tsx",

@@ -1,3 +1,4 @@
 - Check Blood Desktop against Electron's resizable native layout, Blood Web at ≥768 CSS px against the desktop React PWA, and Blood Web at <768 CSS px against the mobile React PWA, including live transitions across the breakpoint.
 - Generate shared client defaults from their renderer sources with `node blood/scripts/defaults.mjs --write` and verify them in the parity check.
 - Use native `ui-diff` with both control trees, DPR, previous summary and `--fail-on missing` for every pair, then inspect boxes and crops, including split sheets.
+- Check geometry and reachability independently of the diff. If both clients share a defect, fix the in-scope clients and keep any approved reference correction in its own commit.

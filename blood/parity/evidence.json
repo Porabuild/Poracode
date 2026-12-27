@@ -1800,5 +1800,26 @@
       "packages/ui_app/usage_tests.blood#permission glyph levels follow",
       "packages/ui_app/usage_tests.blood#compact usage has an iconless ring"
     ]
+  },
+  "one-line-code-fences": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/ui_app/markdown.blood",
+      "packages/app_web/bridge.blood",
+      "packages/app_web/browser/transport.js"
+    ],
+    "checks": [
+      "packages/ui_app/markdown_tests.blood#short code and full-size actions",
+      "packages/ui_app/markdown_tests.blood#wrapped rows clear both touch",
+      "packages/ui_app/markdown_tests.blood#Markdown wraps code on demand",
+      "tests/visual.mjs#window.capturedCopies"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.chromium.test.tsx": {
+        "digest": "b799c61fe33860b104caddd60b680258307ecabaf1b1a4102e49d39193ee859d",
+        "cases": [7, 9, 10, 11]
+      }
+    }
   }
 }

@@ -150,9 +150,11 @@ pub fn appearance(handle: u64, bits: u32) -> bool {
     defer { std.hot.box_put<State>(handle, move s) }
     let dark = (bits & 1u32) != 0
     let wrap = (bits & 2u32) != 0
+    let coarse = (bits & 4u32) != 0
     let size = (bits >> 8u32).to_f32()
     if size < 8.0 || size > 20.0 { return false }
-    if s.model.theme.is_dark() == dark && s.model.code_wrap == wrap && s.model.chat_size == size { return false }
+    if s.model.theme.is_dark() == dark && s.model.code_wrap == wrap && s.model.chat_size == size && s.model.coarse_pointer == coarse { return false }
+    s.model.coarse_pointer = coarse
     s.model.chat_size = size
     s.model.theme = ui_app.palette(dark)
     if s.model.code_wrap != wrap {

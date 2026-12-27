@@ -105,9 +105,12 @@ export function bridge(exports, handle, guard, reserve) {
         return decoder.decode(new Uint8Array(exports.memory.buffer, ptr + 4096, length));
       });
     },
-    appearance(dark, wrap, fontSize) {
+    appearance(dark, wrap, fontSize, coarse) {
       return guard(() =>
-        exports.poracode_appearance(handle, (dark ? 1 : 0) | (wrap ? 2 : 0) | (fontSize << 8)),
+        exports.poracode_appearance(
+          handle,
+          (dark ? 1 : 0) | (wrap ? 2 : 0) | (coarse ? 4 : 0) | (fontSize << 8),
+        ),
       );
     },
     visible(visible) {
@@ -380,13 +383,14 @@ export async function transport(port, redraw, options) {
     }
     port.advances(new Float32Array(widths));
   }
+  const pointer = matchMedia("(pointer: coarse)");
   function appearance() {
     if (closed) return;
     const { dark, wrap, fontSize } = options.appearance();
-    if (port.appearance(dark, wrap, fontSize)) redraw();
+    if (port.appearance(dark, wrap, fontSize, pointer.matches)) redraw();
   }
   const initial = options.appearance();
-  port.appearance(initial.dark, initial.wrap, initial.fontSize);
+  port.appearance(initial.dark, initial.wrap, initial.fontSize, pointer.matches);
   function preferences() {
     try {
       const data = JSON.parse(localStorage.getItem("poracode-shared-settings") ?? "{}");
@@ -430,6 +434,7 @@ export async function transport(port, redraw, options) {
     if (!closed && port.visible(document.visibilityState === "visible")) redraw();
   }
   options.system.addEventListener("change", appearance);
+  pointer.addEventListener("change", appearance);
   window.addEventListener("storage", appearance);
   window.addEventListener("storage", preferences);
   document.addEventListener("visibilitychange", visibility);
@@ -466,6 +471,7 @@ export async function transport(port, redraw, options) {
     close() {
       closed = true;
       options.system.removeEventListener("change", appearance);
+      pointer.removeEventListener("change", appearance);
       window.removeEventListener("storage", appearance);
       window.removeEventListener("storage", preferences);
       document.removeEventListener("visibilitychange", visibility);

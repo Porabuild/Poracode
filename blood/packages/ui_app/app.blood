@@ -64,6 +64,7 @@ pub struct Model {
     pub catalog: state.Catalog = state.Catalog.source()
     pub theme: hero.theme.Theme
     pub code_wrap: bool = false
+    pub coarse_pointer: bool = false
     pub chat_size: f32 = 13.0
     pub keys: ShortcutMap
     pub managed: bool = false

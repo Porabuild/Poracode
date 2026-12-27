@@ -42,7 +42,15 @@ def compare(args, env, session):
             Path(data["baseDir"]).resolve().parent != session.parent or
             "tmp" not in session.parent.parts):
         raise ValueError("A managed, isolated mock session from this worktree is required")
-    if not (TMP / "pwa/index.html").is_file():
+    # A previous build can outlive a renderer fix in the same worktree.
+    # Never use the stale client as the visual reference after a style change.
+    index = TMP / "pwa/index.html"
+    sources = (REPO / "src/renderer", REPO / "src/shared")
+    if not index.is_file() or any(
+        item.stat().st_mtime_ns > index.stat().st_mtime_ns
+        for tree in sources for item in tree.rglob("*")
+        if item.is_file() and item.suffix in {".ts", ".tsx", ".css", ".js", ".svg", ".woff2", ".po"}
+    ):
         run(["node", "node_modules/vite/bin/vite.js", "build", "--outDir", str(TMP / "pwa")],
             env={**env, "PORACODE_BUILD_TARGET": "web"}, label="reference-web")
     run(["node", "blood/tests/visual.mjs", str(session), ",".join(args.scene),

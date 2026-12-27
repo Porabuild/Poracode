@@ -90,3 +90,68 @@ test "per-message wrap choices survive trailing reference definitions and indepe
         assert h.find("$prefix/#0/code/actions/copy/action").is_none()
     }
 }
+
+test "short code and full-size actions share one center in compact, coarse, wide and narrow native layouts" {
+    for language in ["text","ts"] {
+        for (surface,width,coarse,side) in [
+            (Surface.Desktop,390.0f32,false,24.0f32), (Surface.Desktop,1440.0f32,false,24.0f32)
+            (Surface.Browser,390.0f32,false,44.0f32), (Surface.Browser,767.0f32,true,44.0f32)
+            (Surface.Browser,768.0f32,false,24.0f32), (Surface.Browser,900.0f32,true,44.0f32)
+        ] {
+            let model = provide { std.sys.Host } { ready_model(surface)? }
+            model.coarse_pointer = coarse
+            model.page = .Conversation
+            model.connection.timeline = state.Timeline.new("thread","")
+            model.connection.timeline.append(state.Item {
+                id:"one",kind:"assistant_message",status:"completed",text:"\x60\x60\x60$language\nconst n = 1\n\x60\x60\x60"
+            })?
+            model.reconcile()
+            let h = hero.scene.Harness.open<Model,Msg>(move model,width,844.0,true)
+            let root = "surface/workspace/body/timeline/transcript/item/#0/line/message/markdown/#0/code"
+            for wrapped in [false,true] {
+                h.redraw()
+                let .Some(box) = h.find(root) else { assert false; return }
+                let .Some(line) = h.find("$root/source/#0/#0/run/#1/value") else { assert false; return }
+                let mid = line.y + line.h*0.5
+                assert std.f32.abs(mid-(box.y+box.h*0.5)) < 0.51
+                for key in ["wrap/trigger","copy/action"] {
+                    let .Some(button) = h.find("$root/actions/$key") else { assert false; return }
+                    assert button.w == side && button.h == side
+                    assert button.y >= box.y && button.y+button.h <= box.y+box.h
+                    assert button.x > line.x+line.w && button.x+button.w <= box.x+box.w
+                    assert std.f32.abs(mid-(button.y+button.h*0.5)) < 0.51
+                }
+                assert h.model.connection.timeline.items[0].rich is .Some(doc) && doc.blocks[0].wrap == wrapped
+                assert h.click("$root/actions/wrap/trigger")
+            }
+            h.redraw()
+            assert h.click("$root/actions/copy/action")
+            h.redraw()
+            assert h.model.selection.source == "const n = 1"
+        }
+    }
+}
+
+test "wrapped rows clear both touch actions then regain the full fence width" {
+    let model = provide { std.sys.Host } { ready_model(.Browser)? }
+    model.page = .Conversation
+    model.connection.timeline = state.Timeline.new("thread","")
+    let token = "x".repeat(240)
+    model.connection.timeline.append(state.Item {
+        id:"long",kind:"assistant_message",status:"completed",text:"\x60\x60\x60text\n$token\n\x60\x60\x60"
+    })?
+    model.reconcile()
+    let h = hero.scene.Harness.open<Model,Msg>(move model,390.0,844.0,true)
+    let root = "surface/workspace/body/timeline/transcript/item/#0/line/message/markdown/#0/code"
+    h.redraw()
+    assert h.click("$root/actions/wrap/trigger")
+    h.redraw()
+    let .Some(box) = h.find(root) else { assert false; return }
+    let .Some(toggle) = h.find("$root/actions/wrap/trigger") else { assert false; return }
+    let .Some(first) = h.find("$root/source/#0/#0/run/#1/value") else { assert false; return }
+    let .Some(below) = h.find("$root/source/#0/#6/run/#7/value") else { assert false; return }
+    assert first.y < toggle.y+toggle.h && first.x+first.w <= toggle.x+0.5
+    assert below.y > toggle.y+toggle.h && below.x+below.w > toggle.x+44.0 && below.x+below.w <= box.x+box.w
+    assert h.click("$root/actions/copy/action")
+    assert h.model.selection.source == token
+}
