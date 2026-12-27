@@ -1,0 +1,129 @@
+namespace state
+
+fn cw_reads_present(data: str) -> bool {
+    let row = std.json.Cursor.new(data)
+    let parsed = row.get_field("reads") catch { std.json.Bad { .. } => return false }
+    parsed.is_some()
+}
+
+fn cw_echo_code(data: str) -> str {
+    let row = std.json.Cursor.new(data)
+    let field = row.get_field("reads") catch { std.json.Bad { .. } => return "bounded_response_invalid" }
+    if field is .Some(reads) {
+        let text = reads.as_str() catch { std.json.Bad { .. } => return "reads_echo_mismatch" }
+        if text != "bounded-v1" { return "reads_echo_mismatch" }
+    }
+    "bounded_response_invalid"
+}
+
+fn cw_parse_thread_rows(data: str) -> Vec<Thread> fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(data)
+    thread_list(row.field("threads")?)?
+}
+
+fn cw_parse_project_rows(data: str) -> Vec<Project> fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(data)
+    project_list(row.field("projects")?)?
+}
+
+pub fn CatalogWalk.is_known_legacy(w: CatalogWalk, key: str) -> bool {
+    let .Some(li) = cw_live_index(w, key) else { return false }
+    let generation = w.live[li].generation
+    for i in 0..w.legacy_keys.len() {
+        if w.legacy_keys[i].key == key && w.legacy_keys[i].generation == generation { return true }
+    }
+    false
+}
+
+fn cw_note_legacy(mut w: CatalogWalk, key: str, generation: u64) {
+    for i in 0..w.legacy_keys.len() {
+        if w.legacy_keys[i].key == key {
+            w.legacy_keys[i] = CatalogWalkLegacy { key: key.clone(), generation }
+            return
+        }
+    }
+    w.legacy_keys.push(CatalogWalkLegacy { key: key.clone(), generation })
+}
+
+fn cw_clear_legacy(mut w: CatalogWalk, key: str) {
+    for i in 0..w.legacy_keys.len() {
+        if w.legacy_keys[i].key == key { let _ = w.legacy_keys.try_remove(i); return }
+    }
+}
+
+pub fn CatalogWalk.begin_attempt(mut w: CatalogWalk, key: str) {
+    cw_clear_legacy(mut w, key)
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    let conn = w.connections[ci]
+    w.connections[ci] = CatalogWalkConnection {
+        key: conn.key.clone(), owner_id: conn.owner_id.clone(), generation: conn.generation,
+        identity: conn.identity.clone(), attempt: conn.attempt + 1,
+        runtime_threads: conn.runtime_threads.clone(), runtime_projects: conn.runtime_projects.clone(),
+        app_threads: conn.app_threads.clone(), app_projects: conn.app_projects.clone(),
+        last_reconcile_at: conn.last_reconcile_at, reconcile_kind: conn.reconcile_kind,
+        last_removal_at: conn.last_removal_at, online: conn.online, connection_seq: conn.connection_seq,
+        applied_thread_seq: conn.applied_thread_seq.clone(), protected_thread_ids: conn.protected_thread_ids.clone(),
+        last_preserve_ids: conn.last_preserve_ids.clone(), last_served_ids: conn.last_served_ids.clone(),
+        last_commit_kind: conn.last_commit_kind, status: conn.status, message: conn.message.clone(),
+        status_history: conn.status_history.clone(), agent_status_error: conn.agent_status_error.clone(),
+        legacy: conn.legacy, threads_paint_running: conn.threads_paint_running,
+        projects_paint_running: conn.projects_paint_running, threads_running: conn.threads_running,
+        projects_running: conn.projects_running, threads_scheduled_at: conn.threads_scheduled_at,
+        projects_scheduled_at: conn.projects_scheduled_at
+    }
+    // Fresh attempt clears the per-attempt walks/paints but keeps the live row cache.
+    w.connections[ci].passes_started = false
+    w.connections[ci].inventory_with_paint = false
+    w.connections[ci].pending_paint_ids = []
+    w.connections[ci].has_pending_paint_ids = false
+    w.connections[ci].threads_paint = .None
+    w.connections[ci].projects_paint = .None
+    w.connections[ci].refresh_threads_paint = false
+    w.connections[ci].refresh_projects_paint = false
+    w.connections[ci].threads_slot = .None
+    w.connections[ci].projects_slot = .None
+    w.connections[ci].pending_threads = true
+    w.connections[ci].pending_projects = true
+    w.connections[ci].threads_gate = .None
+    w.connections[ci].projects_gate = .None
+}
+
+pub fn CatalogWalk.request_shell(mut w: CatalogWalk, key: str) -> Option<u64> {
+    if !w.has_consumer_for(key) { return .None }
+    if cw_conn_index(w, key) is .None {
+        if cw_ensure_connection(mut w, key) is .None { return .None }
+    }
+    let .Some(ci) = cw_conn_index(w, key) else { return .None }
+    let legacy = w.is_known_legacy(key)
+    let path = if legacy {
+        "/api/snapshot"
+    } else {
+        let parsed: Option<str> = try protocol.catalog_walk_shell_path(
+            CATALOG_WALK_PAGE_LIMIT, protocol.CATALOG_WALK_PROJECT_LIMIT)
+        let .Some(value) = parsed else { return .None }
+        value
+    }
+    let job = CatalogWalkJob {
+        connection: key.clone(), kind: .Threads, purpose: .Shell,
+        generation: w.connections[ci].generation, legacy_known: legacy, started_at: w.clock,
+        removal_mark: w.removal_clock
+    }
+    let request = CatalogWalkRequest {
+        connection: key.clone(), kind: .Threads, purpose: .Shell, operation: "shell-snapshot",
+        path: move path, generation: job.generation, legacy
+    }
+    let id = w.next_id + 1
+    w.connections[ci].shell_job = id
+    cw_emit(mut w, move job, move request)
+    .Some(id)
+}
+
+pub fn CatalogWalk.cancel_shell(mut w: CatalogWalk, key: str) {
+    let .Some(ci) = cw_conn_index(w, key) else { return }
+    let id = w.connections[ci].shell_job
+    w.connections[ci].shell_job = 0
+    if id != 0 {
+        let _ = cw_remove_job(mut w, id)
+        cw_remove_outbox(mut w, id)
+    }
+}

@@ -1,0 +1,206 @@
+namespace state
+
+fn cw_inventory_slot_clear(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind) {
+    if kind == .Threads { w.connections[ci].threads_slot = .None }
+    else { w.connections[ci].projects_slot = .None }
+}
+
+fn cw_inventory_finish(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, attempt: u64, reschedule: bool) {
+    if cw_conn_index(w, w.connections[ci].key) is .None { return }
+    if kind == .Threads {
+        if w.connections[ci].threads_running == attempt { w.connections[ci].threads_running = 0 }
+        let slot_none = w.connections[ci].threads_slot.is_none()
+        if reschedule || (w.connections[ci].pending_threads && slot_none) {
+            cw_schedule_inventory(mut w, ci, .Threads, 0)
+        }
+    } else {
+        if w.connections[ci].projects_running == attempt { w.connections[ci].projects_running = 0 }
+        let slot_none = w.connections[ci].projects_slot.is_none()
+        if reschedule || (w.connections[ci].pending_projects && slot_none) {
+            cw_schedule_inventory(mut w, ci, .Projects, 0)
+        }
+    }
+}
+
+fn cw_reset_walk(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind) {
+    cw_inventory_slot_clear(mut w, ci, kind)
+    if kind == .Threads { w.connections[ci].pending_threads = true }
+    else { w.connections[ci].pending_projects = true }
+    cw_schedule_inventory(mut w, ci, kind, 0)
+}
+
+fn cw_emit_inventory_request(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind) -> bool {
+    let conn = w.connections[ci]
+    let key = conn.key.clone()
+    let slot = if kind == .Threads { conn.threads_slot } else { conn.projects_slot }
+    let .Some(current) = slot else { return false }
+    let cursor = current.walk.cursor.clone()
+    let path: Option<str> = if kind == .Threads {
+        try protocol.catalog_walk_thread_path("inventory", current.inventory_ids, CATALOG_WALK_INVENTORY_LIMIT, cursor)
+    } else {
+        try protocol.catalog_walk_project_path("inventory", CATALOG_WALK_INVENTORY_LIMIT, cursor)
+    }
+    let .Some(path) = path else { return false }
+    let operation = if kind == .Threads { "thread-list" } else { "project-list" }
+    let job = CatalogWalkJob {
+        connection: key.clone(), kind, purpose: .Inventory, attempt: conn.attempt,
+        guard_seq: conn.connection_seq, removal_mark: conn.last_removal_at,
+        mode: "inventory", cursor: cursor.clone(), inventory_ids: current.inventory_ids
+    }
+    let request = CatalogWalkRequest {
+        connection: key, kind, purpose: .Inventory, operation, path, attempt: conn.attempt,
+        mode: "inventory", cursor, inventory_ids: current.inventory_ids
+    }
+    cw_emit(mut w, move job, move request)
+    true
+}
+
+fn cw_start_inventory_segment(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind) {
+    if w.connections[ci].online == false { return }
+    let running = if kind == .Threads { w.connections[ci].threads_running } else { w.connections[ci].projects_running }
+    if running != 0 { return }
+    let attempt = w.connections[ci].attempt
+    let existing = if kind == .Threads { w.connections[ci].threads_slot } else { w.connections[ci].projects_slot }
+    if existing is .None {
+        let known: Vec<str> = if kind == .Threads {
+            catalog_walk_thread_ids(w.connections[ci].runtime_threads)
+        } else { catalog_walk_project_ids(w.connections[ci].runtime_projects) }
+        let started_seq = w.connections[ci].connection_seq
+        let inventory_ids = kind == .Threads && w.connections[ci].inventory_with_paint
+        let slot = CatalogWalkSlot {
+            walk: catalog_walk_begin(kind, attempt, known, started_seq),
+            inventory_ids
+        }
+        if kind == .Threads {
+            w.connections[ci].threads_slot = .Some(move slot)
+            w.connections[ci].pending_threads = false
+            w.connections[ci].inventory_with_paint = false
+        } else {
+            w.connections[ci].projects_slot = .Some(move slot)
+            w.connections[ci].pending_projects = false
+        }
+    }
+    let slot = if kind == .Threads { w.connections[ci].threads_slot } else { w.connections[ci].projects_slot }
+    let .Some(current) = slot else { return }
+    if current.walk.attempt != attempt {
+        cw_inventory_slot_clear(mut w, ci, kind)
+        return
+    }
+    if kind == .Threads { w.connections[ci].threads_running = attempt }
+    else { w.connections[ci].projects_running = attempt }
+    if !current.walk.cursor.is_empty() && !current.proof {
+        cw_reset_walk(mut w, ci, kind)
+        cw_inventory_finish(mut w, ci, kind, attempt, false)
+        return
+    }
+    if !cw_emit_inventory_request(mut w, ci, kind) {
+        cw_inventory_finish(mut w, ci, kind, attempt, false)
+    }
+}
+
+fn cw_commit_confirmed_removal(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, ids: Vec<str>) {
+    w.removal_clock += 1
+    w.connections[ci].last_removal_at = w.removal_clock
+    w.removals.push(CatalogWalkRemoval {
+        connection: w.connections[ci].key.clone(), kind, ids: ids.clone()
+    })
+    if kind == .Threads {
+        w.connections[ci].runtime_threads.retain { row => !ids.contains(row.id) }
+        w.connections[ci].app_threads.retain { row => !ids.contains(row.id) }
+    } else {
+        w.connections[ci].runtime_projects.retain { row => !ids.contains(row.id) }
+        w.connections[ci].app_projects.retain { row => !ids.contains(row.id) }
+    }
+    let paint_running = if kind == .Threads { w.connections[ci].threads_paint_running }
+        else { w.connections[ci].projects_paint_running }
+    let paint_cursor = if kind == .Threads {
+        if w.connections[ci].threads_paint is .Some(paint) { !paint.cursor.is_empty() } else { false }
+    } else {
+        if w.connections[ci].projects_paint is .Some(paint) { !paint.cursor.is_empty() } else { false }
+    }
+    if paint_running != 0 || paint_cursor {
+        cw_set_refresh_requested(mut w, ci, kind, true)
+        let key = w.connections[ci].key.clone()
+        cw_schedule_paint(mut w, key, kind)
+    }
+}
+
+fn cw_emit_membership(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, ids: Vec<str>) -> bool {
+    let conn = w.connections[ci]
+    let key = conn.key.clone()
+    let body: Option<str> = if kind == .Threads {
+        try protocol.catalog_walk_membership_body(ids, [])
+    } else { try protocol.catalog_walk_membership_body([], ids) }
+    let .Some(body) = body else { return false }
+    let job = CatalogWalkJob {
+        connection: key.clone(), kind, purpose: .Membership, attempt: conn.attempt,
+        requested_ids: ids.clone()
+    }
+    let request = CatalogWalkRequest {
+        connection: key, kind, purpose: .Membership, operation: "catalog-membership",
+        path: "/api/catalog/membership", body, attempt: conn.attempt
+    }
+    cw_emit(mut w, move job, move request)
+    true
+}
+
+fn cw_finish_gate(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, attempt: u64) {
+    cw_set_gate(mut w, ci, kind, .None)
+    cw_inventory_slot_clear(mut w, ci, kind)
+    cw_inventory_finish(mut w, ci, kind, attempt, false)
+}
+
+fn cw_complete_inventory_pass(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, rail: CatalogWalkSlot, attempt: u64) {
+    let walk = rail.walk.clone()
+    let local_ids: Vec<str> = if kind == .Threads {
+        catalog_walk_thread_ids(w.connections[ci].runtime_threads)
+    } else { catalog_walk_project_ids(w.connections[ci].runtime_projects) }
+    let live_newer: Vec<str> = []
+    if kind == .Threads {
+        for i in 0..local_ids.len() {
+            let id = local_ids[i].clone()
+            if w.connections[ci].applied_thread_seq.get_cloned(id) is .Some(seq) {
+                if seq > walk.started_seq { live_newer.push(local_ids[i].clone()) }
+            }
+        }
+    }
+    let protected: Vec<str> = if kind == .Threads {
+        let ids: Vec<str> = []
+        for id in w.connections[ci].protected_thread_ids.items_view() { ids.push(id.clone()) }
+        ids
+    } else { [] }
+    let candidates = walk.deletion_candidates(local_ids, protected, live_newer)
+    if candidates.is_empty() {
+        cw_inventory_slot_clear(mut w, ci, kind)
+        cw_inventory_finish(mut w, ci, kind, attempt, false)
+        return
+    }
+    let chunked: Option<Vec<Vec<str>>> = try catalog_walk_chunk_ids(candidates, CATALOG_WALK_MEMBERSHIP_BATCH)
+    let batches: Vec<Vec<str>> = if chunked is .Some(value) { move value } else { [] }
+    if batches.is_empty() {
+        cw_inventory_slot_clear(mut w, ci, kind)
+        cw_inventory_finish(mut w, ci, kind, attempt, false)
+        return
+    }
+    let first = batches[0].clone()
+    let gate = CatalogWalkGate { kind, attempt, walk, batches, index: 0, requested_ids: first.clone() }
+    cw_set_gate(mut w, ci, kind, .Some(move gate))
+    if !cw_emit_membership(mut w, ci, kind, first) {
+        cw_finish_gate(mut w, ci, kind, attempt)
+    }
+}
+
+fn cw_gate_present(w: CatalogWalk, ci: u64, kind: CatalogWalkKind) -> bool {
+    if kind == .Threads { w.connections[ci].threads_gate.is_some() }
+    else { w.connections[ci].projects_gate.is_some() }
+}
+
+fn cw_set_gate(mut w: CatalogWalk, ci: u64, kind: CatalogWalkKind, gate: Option<CatalogWalkGate>) {
+    if kind == .Threads { w.connections[ci].threads_gate = gate.clone() }
+    else { w.connections[ci].projects_gate = gate.clone() }
+}
+
+fn cw_take_gate(w: CatalogWalk, ci: u64, kind: CatalogWalkKind) -> Option<CatalogWalkGate> {
+    if kind == .Threads { w.connections[ci].threads_gate.clone() }
+    else { w.connections[ci].projects_gate.clone() }
+}

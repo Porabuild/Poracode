@@ -67,6 +67,11 @@ pub fn Connection.call(mut s: Connection, name: str, payload: str) -> u64
     token
 }
 
+/// All command responses have been consumed or released by their owners.
+pub fn Connection.receipts_idle(s:Connection) -> bool {
+    s.jobs.is_empty() && s.retained==0
+}
+
 pub fn Connection.receipt(mut s: Connection, token: u64) -> Option<Receipt> {
     for i in 0..s.jobs.len() {
         if s.jobs[i].token == token && s.jobs[i].completed {

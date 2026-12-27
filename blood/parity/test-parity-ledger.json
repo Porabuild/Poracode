@@ -21578,9 +21578,16 @@
         "[] / 200",
         "[\"a\", \"b\", \"c\"] / 2"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["catalog-walk-boundedcatalogalgorithm-1"],
+        "2": ["catalog-walk-boundedcatalogalgorithm-1"],
+        "3": ["catalog-walk-boundedcatalogalgorithm-1"],
+        "4": ["catalog-walk-boundedcatalogalgorithm-1"],
+        "5": ["catalog-walk-boundedcatalogalgorithm-1"],
+        "6": ["catalog-walk-boundedcatalogalgorithm-1"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/catalog/boundedCatalogController.test.ts",
@@ -21622,9 +21629,42 @@
         "commits a shell page whose read started after the confirmed removal",
         "does not overwrite a live row outside page 1 when a later bounded shell page omits it"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["catalog-walk-boundedcatalogcontroller-1"],
+        "4": ["catalog-walk-boundedcatalogcontroller-1"],
+        "2": ["catalog-walk-boundedcatalogcontroller-2"],
+        "3": ["catalog-walk-boundedcatalogcontroller-2"],
+        "6": ["catalog-walk-boundedcatalogcontroller-2"],
+        "7": ["catalog-walk-boundedcatalogcontroller-2"],
+        "8": ["catalog-walk-boundedcatalogcontroller-2"],
+        "9": ["catalog-walk-boundedcatalogcontroller-2"],
+        "10": ["catalog-walk-boundedcatalogcontroller-2"],
+        "11": ["catalog-walk-boundedcatalogcontroller-2"],
+        "12": ["catalog-walk-boundedcatalogcontroller-2"],
+        "13": ["catalog-walk-boundedcatalogcontroller-2"],
+        "14": ["catalog-walk-boundedcatalogcontroller-2"],
+        "16": ["catalog-walk-boundedcatalogcontroller-2"],
+        "17": ["catalog-walk-boundedcatalogcontroller-2"],
+        "18": ["catalog-walk-boundedcatalogcontroller-2"],
+        "19": ["catalog-walk-boundedcatalogcontroller-2"],
+        "23": ["catalog-walk-boundedcatalogcontroller-2"],
+        "25": ["catalog-walk-boundedcatalogcontroller-2"],
+        "26": ["catalog-walk-boundedcatalogcontroller-2"],
+        "27": ["catalog-walk-boundedcatalogcontroller-2"],
+        "28": ["catalog-walk-boundedcatalogcontroller-2"],
+        "29": ["catalog-walk-boundedcatalogcontroller-2"],
+        "30": ["catalog-walk-boundedcatalogcontroller-2"],
+        "31": ["catalog-walk-boundedcatalogcontroller-2"],
+        "32": ["catalog-walk-boundedcatalogcontroller-2"],
+        "33": ["catalog-walk-boundedcatalogcontroller-2"],
+        "34": ["catalog-walk-boundedcatalogcontroller-2"],
+        "5": ["catalog-walk-boundedcatalogcontroller-5"],
+        "20": ["catalog-walk-boundedcatalogcontroller-5"],
+        "21": ["catalog-walk-boundedcatalogcontroller-5"],
+        "22": ["catalog-walk-boundedcatalogcontroller-5"]
+      },
+      "verifiedCases": 28,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/catalog/boundedCatalogManualOrder.test.ts",
@@ -21638,9 +21678,16 @@
         "runs a refresh requested while the walk awaited its final page (no unrelated event needed)",
         "re-walks a pass whose captured generation was superseded instead of dropping its order"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["catalog-walk-boundedcatalogmanualorder-1"],
+        "2": ["catalog-walk-boundedcatalogmanualorder-1"],
+        "3": ["catalog-walk-boundedcatalogmanualorder-1"],
+        "4": ["catalog-walk-boundedcatalogmanualorder-1"],
+        "5": ["catalog-walk-boundedcatalogmanualorder-1"],
+        "6": ["catalog-walk-boundedcatalogmanualorder-1"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/catalog/boundedCatalogOwnership.test.ts",
@@ -21653,9 +21700,15 @@
         "keeps a paired reorder local while the host has not advertised catalog mutations",
         "defers an authoritative pass while a local order intent is in flight"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["catalog-walk-boundedcatalogownership-1"],
+        "2": ["catalog-walk-boundedcatalogownership-1"],
+        "3": ["catalog-walk-boundedcatalogownership-1"],
+        "4": ["catalog-walk-boundedcatalogownership-1"],
+        "5": ["catalog-walk-boundedcatalogownership-1"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/catalog/boundedHistory.test.ts",
@@ -21688,9 +21741,12 @@
         "shares removal capacity across environment endpoints on the same HTTP origin",
         "keeps foreground commands available during queued %s requests and continues after failure"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["catalog-walk-clientcatalogcommands-1"],
+        "2": ["catalog-walk-clientcatalogcommands-1"]
+      },
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/remoteServers/catalog/pairedCatalogOrder.integration.test.ts",
@@ -21700,9 +21756,12 @@
         "converges App Controls reorders, prepended rows, and real drag dispatches",
         "keeps last-updated sidebar order aligned after live thread-state on threads beyond manual page 1 without 1s revert"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["catalog-walk-pairedcatalogorder-integration-1"],
+        "2": ["catalog-walk-pairedcatalogorder-integration-1"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/remoteServers/certFingerprintProbe.test.ts",

@@ -141,3 +141,21 @@ def seed_workflow(db: sqlite3.Connection, project: Path, date: str):
     db.execute("""INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams)
                   VALUES ('sample-workflow','workflow-call',0,'tool_call','completed',?,'{}')""",
                (json.dumps(payload),))
+
+
+def seed_catalog(root: Path):
+    """Place a real manual-order tail beyond the bounded shell page before launch."""
+    db = sqlite3.connect(root / "data/state.sqlite")
+    try:
+        with db:
+            for index in range(107):
+                db.execute("""
+                    INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention,
+                        can_resume_with_config, presentation_mode, created_at, updated_at, sort_order)
+                    SELECT ?,project_id,?,agent_kind,config,'inactive','none',1,'gui',created_at,updated_at,?
+                    FROM threads WHERE id='smoke-fork-source'""",
+                    (f"ordered-{index}", f"Manual {index}", index + 10))
+            if db.execute("SELECT COUNT(*) FROM threads WHERE id LIKE 'ordered-%'").fetchone()[0] != 107:
+                raise RuntimeError("The isolated source thread is missing")
+    finally:
+        db.close()

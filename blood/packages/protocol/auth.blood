@@ -12,6 +12,8 @@ pub struct Environment {
     pub scopes: Vec<str>
     pub uploads:UploadSupport=UploadSupport {}
     pub bounded: bool = false
+    pub catalog_mutations:bool=false
+    pub flat_thread_reorder:bool=false
     pub automation_options:bool=false
     pub runtime_selection: bool = false
     pub thread_forks: bool = false
@@ -64,6 +66,8 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
         (!ws.starts_with("wss://") && !ws.starts_with("ws://")) { fail .Invalid }
     let scopes = narrow(auth.field("scopes")?.decode<Vec<str>>()?)?
     let bounded = false
+    let catalog_mutations=false
+    let flat_thread_reorder=false
     let sync = 0u64
     let forks = false
     let notices = false
@@ -75,6 +79,12 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
         uploads=upload_support(caps)?
         if caps.opt_field("automationOptions")? is .Some(options) {
             automation_options=options.field("versions")?.decode<Vec<u64>>()?.contains(1)
+        }
+        if caps.opt_field("catalogMutations")? is .Some(mutations) {
+            catalog_mutations=mutations.field("versions")?.decode<Vec<u64>>()?.contains(1)
+        }
+        if caps.opt_field("flatThreadReorder")? is .Some(flat) {
+            flat_thread_reorder=flat.field("versions")?.decode<Vec<u64>>()?.contains(1)
         }
         if caps.opt_field("boundedReads")? is .Some(reads) {
             bounded = reads.field("versions")?.decode<Vec<u64>>()?.contains(1)
@@ -100,7 +110,7 @@ pub fn environment(text: str) -> Environment fails { Rejection, std.json.Bad } {
     Environment {
         id: required(row, "desktopId")?, label: required(row, "label")?
         version: required(row, "appVersion")?, platform: row.str_or("platform", "")?
-        uploads,bounded,automation_options, thread_forks: forks, runtime_selection: selection, runtime_notices: notices, mode: row.str_or("hostMode", "")?, scopes: move scopes, terminal_sync: sync, terminal_input: input
+        uploads,bounded,catalog_mutations,flat_thread_reorder,automation_options, thread_forks: forks, runtime_selection: selection, runtime_notices: notices, mode: row.str_or("hostMode", "")?, scopes: move scopes, terminal_sync: sync, terminal_input: input
         tool_presentation: field_json(row, "toolPresentation")?
     }
 }

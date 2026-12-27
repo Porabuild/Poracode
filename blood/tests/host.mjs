@@ -90,13 +90,13 @@ export async function standalone(exercise, options = {}) {
         }),
       );
     }
-    if (options.seedTools || options.seedWorkflow) {
+    if (options.seedTools || options.seedWorkflow || options.seedCatalog) {
       execFileSync(
         "python3",
         [
           "-c",
           [
-            "from blood.scripts.visual_fixture import seed",
+            "from blood.scripts.visual_fixture import seed, seed_catalog",
             "from pathlib import Path",
             "import os,sys",
             "fixture=Path(sys.argv[1])/'sample'",
@@ -105,6 +105,7 @@ export async function standalone(exercise, options = {}) {
               "," +
               (options.seedWorkflow ? "True" : "False") +
               ")",
+            ...(options.seedCatalog ? ["seed_catalog(fixture)"] : []),
             "(fixture/'data').rename(sys.argv[2])",
           ].join("\n"),
           dir,

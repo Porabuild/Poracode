@@ -1,0 +1,148 @@
+namespace state
+
+/// Per-connection consumer ownership and manual-order generation fence.
+/// Consumers are registered explicitly; each connection captures its owner
+/// when created and a later registration never repoints an existing state.
+pub struct CatalogWalkConsumer {
+    pub id: str
+    pub keys: Set<str> = Set.new<str>()
+    pub manual_order: bool = false
+}
+
+@derive(Copy)
+pub struct CatalogWalkOrderFence {
+    pub generation: u64 = 0
+    pub in_flight: u64 = 0
+}
+
+pub struct CatalogWalkFenceEntry {
+    pub key: str
+    pub threads: CatalogWalkOrderFence = CatalogWalkOrderFence {}
+    pub projects: CatalogWalkOrderFence = CatalogWalkOrderFence {}
+}
+
+pub struct CatalogWalkOrderIntent {
+    pub key: str
+    pub kind: CatalogWalkKind = .Threads
+    pub settled: bool = false
+}
+
+pub struct CatalogWalkAppliedOrder {
+    pub connection: str
+    pub owner: str
+    pub kind: CatalogWalkKind = .Threads
+    pub ids: Vec<str> = []
+    pub generation: u64 = 0
+}
+
+pub fn CatalogWalk.configure_consumer(mut w: CatalogWalk, id: str, keys: Vec<str>, manual_order: bool) {
+    let consumer = CatalogWalkConsumer { id: id.clone(), manual_order }
+    for i in 0..keys.len() { let _ = consumer.keys.insert(keys[i].clone()) }
+    for i in 0..w.consumers.len() {
+        if w.consumers[i].id == id {
+            w.consumers[i] = move consumer
+            return
+        }
+    }
+    w.consumers.push(move consumer)
+}
+
+pub fn CatalogWalk.is_configured(w: CatalogWalk) -> bool { !w.consumers.is_empty() }
+
+fn catalog_walk_resolve_consumer(w: CatalogWalk, key: str) -> Option<u64> {
+    let found = false
+    let chosen = 0u64
+    for i in 0..w.consumers.len() {
+        if !w.consumers[i].keys.contains(key) { continue }
+        if !found || w.consumers[i].id < w.consumers[chosen].id {
+            found = true
+            chosen = i
+        }
+    }
+    if found { .Some(chosen) } else { .None }
+}
+
+fn catalog_walk_state_consumer(w: CatalogWalk, owner_id: str, key: str) -> Option<u64> {
+    for i in 0..w.consumers.len() {
+        if w.consumers[i].id == owner_id && w.consumers[i].keys.contains(key) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn CatalogWalk.has_consumer_for(w: CatalogWalk, key: str) -> bool {
+    !w.retired.contains(key) && catalog_walk_resolve_consumer(w, key).is_some()
+}
+
+pub fn CatalogWalk.consumer_manual_order(w: CatalogWalk, key: str) -> bool {
+    let .Some(index) = catalog_walk_resolve_consumer(w, key) else { return false }
+    w.consumers[index].manual_order
+}
+
+fn catalog_walk_fence_index(mut w: CatalogWalk, key: str) -> u64 {
+    for i in 0..w.fences.len() {
+        if w.fences[i].key == key { return i }
+    }
+    let index = w.fences.len()
+    w.fences.push(CatalogWalkFenceEntry { key: key.clone() })
+    index
+}
+
+fn catalog_walk_fence_lookup(w: CatalogWalk, key: str) -> Option<u64> {
+    for i in 0..w.fences.len() {
+        if w.fences[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn CatalogWalk.order_generation(w: CatalogWalk, key: str, kind: CatalogWalkKind) -> u64 {
+    let .Some(index) = catalog_walk_fence_lookup(w, key) else { return 0 }
+    if kind == .Threads { w.fences[index].threads.generation } else { w.fences[index].projects.generation }
+}
+
+pub fn CatalogWalk.bump_order_generation(mut w: CatalogWalk, key: str, kind: CatalogWalkKind) -> u64 {
+    let index = catalog_walk_fence_index(mut w, key)
+    if kind == .Threads {
+        w.fences[index].threads.generation += 1
+        return w.fences[index].threads.generation
+    }
+    w.fences[index].projects.generation += 1
+    w.fences[index].projects.generation
+}
+
+pub fn CatalogWalk.bump_order_generations(mut w: CatalogWalk, key: str) {
+    let _ = w.bump_order_generation(key, .Threads)
+    let _ = w.bump_order_generation(key, .Projects)
+}
+
+pub fn CatalogWalk.order_intent_in_flight(w: CatalogWalk, key: str, kind: CatalogWalkKind) -> bool {
+    let .Some(index) = catalog_walk_fence_lookup(w, key) else { return false }
+    if kind == .Threads { w.fences[index].threads.in_flight > 0 } else { w.fences[index].projects.in_flight > 0 }
+}
+
+pub fn CatalogWalk.begin_order_intent(mut w: CatalogWalk, key: str, kind: CatalogWalkKind) -> CatalogWalkOrderIntent {
+    let index = catalog_walk_fence_index(mut w, key)
+    if kind == .Threads { w.fences[index].threads.in_flight += 1 }
+    else { w.fences[index].projects.in_flight += 1 }
+    let _ = w.bump_order_generation(key, kind)
+    CatalogWalkOrderIntent { key: key.clone(), kind }
+}
+
+/// Idempotent settle handle; the second settle of the same intent is a no-op.
+pub fn CatalogWalk.settle_order_intent(mut w: CatalogWalk, mut intent: CatalogWalkOrderIntent) {
+    if intent.settled { return }
+    intent.settled = true
+    let .Some(index) = catalog_walk_fence_lookup(w, intent.key) else { return }
+    if intent.kind == .Threads {
+        if w.fences[index].threads.in_flight > 0 { w.fences[index].threads.in_flight -= 1 }
+    } else if w.fences[index].projects.in_flight > 0 { w.fences[index].projects.in_flight -= 1 }
+    let _ = w.bump_order_generation(intent.key, intent.kind)
+}
+
+pub fn CatalogWalk.forget_order_fence(mut w: CatalogWalk, key: str) {
+    for i in 0..w.fences.len() {
+        if w.fences[i].key == key {
+            let _ = w.fences.try_remove(i)
+            return
+        }
+    }
+}

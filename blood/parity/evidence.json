@@ -5781,5 +5781,326 @@
         "cases": [1, 2, 3]
       }
     }
+  },
+  "catalog-walk-boundedcatalogalgorithm-1": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/state/catalog_walk_algorithm.blood"],
+    "checks": [
+      "packages/state/catalog_walk_tests.blood#advances a walk, records the page-1 frontier, and completes on a null cursor",
+      "packages/state/catalog_walk_tests.blood#yields a segment at the page bound without completing the pass",
+      "packages/state/catalog_walk_tests.blood#reports a repeated cursor as an anomaly instead of looping",
+      "packages/state/catalog_walk_tests.blood#deletion candidates exclude seen, protected and live-seq-newer rows",
+      "packages/state/catalog_walk_tests.blood#empty catalog removal batches do not emit requests",
+      "packages/state/catalog_walk_tests.blood#catalog membership chunks retain the final short batch and reject a zero bound"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/catalog/boundedCatalogAlgorithm.test.ts": {
+        "digest": "576cfc588e519941d81b5f8a3a305539b4227341a611c7b5ac44381a0be5fc55",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "catalog-walk-boundedcatalogcontroller-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/catalog_walk_adapter.blood",
+      "packages/protocol/catalog_walk.blood",
+      "packages/state/catalog_walk.blood",
+      "packages/state/catalog_walk_algorithm.blood",
+      "packages/state/catalog_walk_commands.blood",
+      "packages/state/catalog_walk_connections.blood",
+      "packages/state/catalog_walk_install.blood",
+      "packages/state/catalog_walk_inventory.blood",
+      "packages/state/catalog_walk_lifecycle.blood",
+      "packages/state/catalog_walk_merges.blood",
+      "packages/state/catalog_walk_owner.blood",
+      "packages/state/catalog_walk_paint.blood",
+      "packages/state/catalog_walk_requests.blood",
+      "packages/state/catalog_walk_responses.blood"
+    ],
+    "checks": [
+      "packages/state/catalog_walk_adapter_tests.blood#adapter sends scoped v3 bounded requests and consumes projected receipts",
+      "packages/state/catalog_walk_adapter_tests.blood#adapter maps a malformed contract response to the localized protocol error",
+      "packages/state/catalog_walk_adapter_tests.blood#adapter keeps a receipt across bearer rotation during a bounded continuation"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/catalog/boundedCatalogController.test.ts": {
+        "digest": "4c2d91977d8c596dd0ebac7bc5df7aeb89e03d15a573b592e9f02d6712d0e683",
+        "cases": [1, 4]
+      }
+    }
+  },
+  "catalog-walk-boundedcatalogcontroller-2": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/catalog_walk.blood",
+      "packages/state/catalog_walk_algorithm.blood",
+      "packages/state/catalog_walk_owner.blood",
+      "packages/protocol/catalog_walk.blood",
+      "packages/state/catalog_walk_adapter.blood",
+      "packages/state/catalog_walk_commands.blood",
+      "packages/state/catalog_walk_connections.blood",
+      "packages/state/catalog_walk_install.blood",
+      "packages/state/catalog_walk_inventory.blood",
+      "packages/state/catalog_walk_lifecycle.blood",
+      "packages/state/catalog_walk_merges.blood",
+      "packages/state/catalog_walk_paint.blood",
+      "packages/state/catalog_walk_requests.blood",
+      "packages/state/catalog_walk_responses.blood"
+    ],
+    "checks": [
+      "packages/state/catalog_walk_tests.blood#paints the first bounded page without assembling the catalog",
+      "packages/state/catalog_walk_tests.blood#renders nothing when rows arrive as an empty bounded shell",
+      "packages/state/catalog_walk_tests.blood#surfaces a protocol error from a malformed bounded first page",
+      "packages/state/catalog_walk_tests.blood#confirms absence before deleting, and keeps pinned and restored rows",
+      "packages/state/catalog_walk_tests.blood#drops a delayed continuation page after a host switch (generation fence)",
+      "packages/state/catalog_walk_tests.blood#does not resurrect a confirmed-deleted row from an older paint response",
+      "packages/state/catalog_walk_tests.blood#reconciles project membership events into thread and project passes",
+      "packages/state/catalog_walk_tests.blood#yields an inventory segment after the page bound and resumes",
+      "packages/state/catalog_walk_tests.blood#runs the periodic online foreground reconciliation after the interval",
+      "packages/state/catalog_walk_tests.blood#runs a follow-up pass when a membership event lands during a walk",
+      "packages/state/catalog_walk_tests.blood#falls back to the assembled legacy snapshot only on an absent echoes",
+      "packages/state/catalog_walk_tests.blood#restarts a fresh pass after a reconnect",
+      "packages/state/catalog_walk_tests.blood#routes bounded reads through the current connection authority after a re-pair",
+      "packages/state/catalog_walk_tests.blood#starts a single inventory walk when a reconcile tick races a queued event pass",
+      "packages/state/catalog_walk_tests.blood#hands over a fresh paint continuation without a second concurrent loop",
+      "packages/state/catalog_walk_tests.blood#repairs one missing row when compact inventory finishes before a short paint pass",
+      "packages/state/catalog_walk_tests.blood#resumes a failed paint walk on the next shell install",
+      "packages/state/catalog_walk_tests.blood#observes an eager agent-status rejection when the bounded probe fails",
+      "packages/state/catalog_walk_tests.blood#observes the status rejection when a superseded shell probe returns",
+      "packages/state/catalog_walk_tests.blood#keeps an agent-status failure visible after the first page paints",
+      "packages/state/catalog_walk_tests.blood#localizes a protocol error from a background continuation",
+      "packages/state/catalog_walk_tests.blood#preserves root rows updated after a shell read began",
+      "packages/state/catalog_walk_tests.blood#preserves live root rows when a paint continuation resolves",
+      "packages/state/catalog_walk_tests.blood#drops a superseded thread inventory page before its rows paint",
+      "packages/state/catalog_walk_tests.blood#drops a superseded project inventory page before its rows paint",
+      "packages/state/catalog_walk_tests.blood#drops a superseded %s inventory error instead of reporting it",
+      "packages/state/catalog_walk_tests.blood#reports a current %s inventory error and keeps the retry owning the attempt",
+      "packages/state/catalog_walk_tests.blood#commits a current thread inventory page and a current project inventory page",
+      "packages/state/catalog_walk_tests.blood#does not re-commit the confirmed-removed row from a shell read that started before it",
+      "packages/state/catalog_walk_tests.blood#commits a shell page whose read started after the confirmed removal",
+      "packages/state/catalog_walk_tests.blood#does not overwrite a live row outside page 1 when a later bounded shell page omits it"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/catalog/boundedCatalogController.test.ts": {
+        "digest": "4c2d91977d8c596dd0ebac7bc5df7aeb89e03d15a573b592e9f02d6712d0e683",
+        "cases": [
+          2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 23, 25, 26, 27, 28, 29, 30, 31, 32,
+          33, 34
+        ]
+      }
+    }
+  },
+  "catalog-walk-boundedcatalogcontroller-5": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/catalog_walk.blood",
+      "packages/state/catalog_walk_algorithm.blood",
+      "packages/state/catalog_walk_owner.blood",
+      "packages/protocol/catalog_walk.blood",
+      "packages/state/catalog_walk_adapter.blood",
+      "packages/state/catalog_walk_commands.blood",
+      "packages/state/catalog_walk_connections.blood",
+      "packages/state/catalog_walk_install.blood",
+      "packages/state/catalog_walk_inventory.blood",
+      "packages/state/catalog_walk_lifecycle.blood",
+      "packages/state/catalog_walk_merges.blood",
+      "packages/state/catalog_walk_paint.blood",
+      "packages/state/catalog_walk_requests.blood",
+      "packages/state/catalog_walk_responses.blood"
+    ],
+    "checks": [
+      "packages/state/catalog_walk_tests.blood#paints the first bounded page without assembling the catalog",
+      "packages/state/catalog_walk_tests.blood#renders nothing when rows arrive as an empty bounded shell",
+      "packages/state/catalog_walk_tests.blood#surfaces a protocol error from a malformed bounded first page",
+      "packages/state/catalog_walk_tests.blood#confirms absence before deleting, and keeps pinned and restored rows",
+      "packages/state/catalog_walk_tests.blood#drops a delayed continuation page after a host switch (generation fence)",
+      "packages/state/catalog_walk_tests.blood#does not resurrect a confirmed-deleted row from an older paint response",
+      "packages/state/catalog_walk_tests.blood#reconciles project membership events into thread and project passes",
+      "packages/state/catalog_walk_tests.blood#yields an inventory segment after the page bound and resumes",
+      "packages/state/catalog_walk_tests.blood#runs the periodic online foreground reconciliation after the interval",
+      "packages/state/catalog_walk_tests.blood#runs a follow-up pass when a membership event lands during a walk",
+      "packages/state/catalog_walk_tests.blood#falls back to the assembled legacy snapshot only on an absent echoes",
+      "packages/state/catalog_walk_tests.blood#restarts a fresh pass after a reconnect",
+      "packages/state/catalog_walk_tests.blood#routes bounded reads through the current connection authority after a re-pair",
+      "packages/state/catalog_walk_tests.blood#starts a single inventory walk when a reconcile tick races a queued event pass",
+      "packages/state/catalog_walk_tests.blood#hands over a fresh paint continuation without a second concurrent loop",
+      "packages/state/catalog_walk_tests.blood#repairs one missing row when compact inventory finishes before a short paint pass",
+      "packages/state/catalog_walk_tests.blood#resumes a failed paint walk on the next shell install",
+      "packages/state/catalog_walk_tests.blood#observes an eager agent-status rejection when the bounded probe fails",
+      "packages/state/catalog_walk_tests.blood#observes the status rejection when a superseded shell probe returns",
+      "packages/state/catalog_walk_tests.blood#keeps an agent-status failure visible after the first page paints",
+      "packages/state/catalog_walk_tests.blood#localizes a protocol error from a background continuation",
+      "packages/state/catalog_walk_tests.blood#preserves root rows updated after a shell read began",
+      "packages/state/catalog_walk_tests.blood#preserves live root rows when a paint continuation resolves",
+      "packages/state/catalog_walk_tests.blood#drops a superseded thread inventory page before its rows paint",
+      "packages/state/catalog_walk_tests.blood#drops a superseded project inventory page before its rows paint",
+      "packages/state/catalog_walk_tests.blood#drops a superseded %s inventory error instead of reporting it",
+      "packages/state/catalog_walk_tests.blood#reports a current %s inventory error and keeps the retry owning the attempt",
+      "packages/state/catalog_walk_tests.blood#commits a current thread inventory page and a current project inventory page",
+      "packages/state/catalog_walk_tests.blood#does not re-commit the confirmed-removed row from a shell read that started before it",
+      "packages/state/catalog_walk_tests.blood#commits a shell page whose read started after the confirmed removal",
+      "packages/state/catalog_walk_tests.blood#does not overwrite a live row outside page 1 when a later bounded shell page omits it"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/catalog/boundedCatalogController.test.ts": {
+        "digest": "4c2d91977d8c596dd0ebac7bc5df7aeb89e03d15a573b592e9f02d6712d0e683",
+        "cases": [5, 20, 21, 22]
+      }
+    }
+  },
+  "catalog-walk-boundedcatalogmanualorder-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/catalog_walk.blood",
+      "packages/state/catalog_walk_owner.blood",
+      "packages/protocol/catalog_walk.blood",
+      "packages/state/catalog_walk_adapter.blood",
+      "packages/state/catalog_walk_algorithm.blood",
+      "packages/state/catalog_walk_commands.blood",
+      "packages/state/catalog_walk_connections.blood",
+      "packages/state/catalog_walk_install.blood",
+      "packages/state/catalog_walk_inventory.blood",
+      "packages/state/catalog_walk_lifecycle.blood",
+      "packages/state/catalog_walk_merges.blood",
+      "packages/state/catalog_walk_paint.blood",
+      "packages/state/catalog_walk_requests.blood",
+      "packages/state/catalog_walk_responses.blood"
+    ],
+    "checks": [
+      "packages/state/catalog_walk_tests.blood#applies the accumulated manual order of completed thread and project passes",
+      "packages/state/catalog_walk_tests.blood#refreshes page 1 on a membership event so an external reorder and a prepended row converge",
+      "packages/state/catalog_walk_tests.blood#does not refresh or apply order when the connection did not declare convergence",
+      "packages/state/catalog_walk_tests.blood#keeps both kinds' generations independent: completed multi-page passes of BOTH kinds apply",
+      "packages/state/catalog_walk_tests.blood#runs a refresh requested while the walk awaited its final page (no unrelated event needed)",
+      "packages/state/catalog_walk_tests.blood#re-walks a pass whose captured generation was superseded instead of dropping its order"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/catalog/boundedCatalogManualOrder.test.ts": {
+        "digest": "d6c6776caf1365eed9c387079df3da6f10c7a860eac258506641004302b03e28",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "catalog-walk-boundedcatalogownership-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/catalog_walk_owner.blood",
+      "packages/state/catalog_walk.blood",
+      "packages/state/catalog_walk_commands.blood"
+    ],
+    "checks": [
+      "packages/state/catalog_walk_tests.blood#commits each key into its own consumer when installed in every order",
+      "packages/state/catalog_walk_tests.blood#applies each connection's authoritative order to its own runtime and app slots only",
+      "packages/state/catalog_walk_tests.blood#drops a retired connection's late read and never touches a sibling key",
+      "packages/state/catalog_walk_commands_tests.blood#keeps a paired reorder local while the host has not advertised catalog mutations",
+      "packages/state/catalog_walk_tests.blood#defers an authoritative pass while a local order intent is in flight"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/catalog/boundedCatalogOwnership.test.ts": {
+        "digest": "d374a1442e166aedb001da056cbfba9defe2fc848129df55d27b3f4bea597383",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "catalog-walk-clientcatalogcommands-1": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/catalog_walk_commands.blood",
+      "packages/state/catalog_walk_adapter.blood",
+      "packages/protocol/catalog_walk.blood"
+    ],
+    "checks": [
+      "packages/state/catalog_walk_commands_tests.blood#shares removal capacity across environment endpoints on the same HTTP origin",
+      "packages/state/catalog_walk_commands_tests.blood#keeps foreground commands available during queued %s requests and continues after failure",
+      "packages/state/catalog_walk_adapter_tests.blood#adapter enforces connection scopes before sending catalog commands",
+      "packages/state/catalog_walk_commands_tests.blood#catalog command ids follow narrow mutation, bounded result and stable retry rules"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/catalog/clientCatalogCommands.test.ts": {
+        "digest": "4c8c40d9c32882c5163ac8d6c76161c91eef1f7423d02f21f5748a60e3dbccc3",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "catalog-walk-pairedcatalogorder-integration-1": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/state/catalog_walk.blood",
+      "packages/state/catalog_walk_commands.blood",
+      "packages/state/catalog_walk_adapter.blood",
+      "packages/protocol/catalog_walk.blood",
+      "packages/state/catalog_walk_algorithm.blood",
+      "packages/state/catalog_walk_connections.blood",
+      "packages/state/catalog_walk_install.blood",
+      "packages/state/catalog_walk_inventory.blood",
+      "packages/state/catalog_walk_lifecycle.blood",
+      "packages/state/catalog_walk_merges.blood",
+      "packages/state/catalog_walk_owner.blood",
+      "packages/state/catalog_walk_paint.blood",
+      "packages/state/catalog_walk_requests.blood",
+      "packages/state/catalog_walk_responses.blood"
+    ],
+    "checks": [
+      "packages/state/catalog_walk_tests.blood#converges App Controls reorders, prepended rows, and real drag dispatches",
+      "packages/state/catalog_walk_tests.blood#keeps last-updated sidebar order aligned after live thread-state on threads beyond manual page 1 without 1s revert",
+      "packages/state/catalog_walk_adapter_tests.blood#adapter applies a v3 project paint continuation through the contract"
+    ],
+    "suites": {
+      "src/renderer/state/remoteServers/catalog/pairedCatalogOrder.integration.test.ts": {
+        "digest": "822966408e22748e38b06c5742b99683b75bed4faf94610805b7eae8783f5f14",
+        "cases": [1, 2]
+      }
+    }
+  },
+  "catalog-bounded-wire": {
+    "complete": true,
+    "features": ["http:catalog-membership", "http:thread-list", "http:project-list"],
+    "implementation": [
+      "packages/protocol/catalog_walk.blood",
+      "packages/state/catalog_walk.blood",
+      "packages/state/catalog_walk_adapter.blood",
+      "packages/state/catalog_walk_algorithm.blood",
+      "packages/state/catalog_walk_commands.blood",
+      "packages/state/catalog_walk_connections.blood",
+      "packages/state/catalog_walk_install.blood",
+      "packages/state/catalog_walk_inventory.blood",
+      "packages/state/catalog_walk_lifecycle.blood",
+      "packages/state/catalog_walk_merges.blood",
+      "packages/state/catalog_walk_owner.blood",
+      "packages/state/catalog_walk_paint.blood",
+      "packages/state/catalog_walk_requests.blood",
+      "packages/state/catalog_walk_responses.blood",
+      "packages/state/calls.blood",
+      "packages/protocol/auth.blood",
+      "packages/state/pages.blood"
+    ],
+    "checks": [
+      "packages/protocol/catalog_walk_tests.blood#bounded catalog wire builders mirror the declared v3 paths and membership envelope",
+      "packages/protocol/catalog_walk_tests.blood#bounded catalog cursors validate exact prefixes and inventory frontier",
+      "packages/protocol/catalog_walk_tests.blood#bounded catalog envelopes require strict echoes, valid cursors and matching inventory frontier",
+      "packages/protocol/catalog_walk_tests.blood#membership responses reject unrequested, duplicate and missing-kind ids",
+      "packages/state/catalog_walk_adapter_tests.blood#adapter sends scoped v3 bounded requests and consumes projected receipts",
+      "packages/state/catalog_walk_adapter_tests.blood#adapter maps a malformed contract response to the localized protocol error",
+      "packages/state/catalog_walk_adapter_tests.blood#adapter keeps a receipt across bearer rotation during a bounded continuation",
+      "packages/state/catalog_walk_adapter_tests.blood#adapter releases cancelled receipts and refuses stale epoch reads",
+      "packages/state/catalog_walk_adapter_tests.blood#adapter drives the v3 membership gate through POST receipt and removes confirmed rows",
+      "packages/state/catalog_walk_adapter_tests.blood#adapter enforces connection scopes before sending catalog commands",
+      "packages/state/catalog_walk_adapter_tests.blood#adapter applies a v3 project paint continuation through the contract",
+      "packages/state/catalog_walk_adapter_tests.blood#polling the wrong catalog owner cannot leak a shell request or consume a collision in its receipt table",
+      "packages/state/catalog_walk_adapter_tests.blood#mutations queued on a peer cannot be issued against a different environment on the same origin",
+      "packages/state/catalog_walk_adapter_tests.blood#catalog command identities differ by client and expired grants cannot reuse queued mutations",
+      "packages/state/catalog_walk_adapter_tests.blood#flat ordering needs its own host declaration before a command or optimistic paint",
+      "tests/catalog-live.test.mjs#native catalog reads the manual-order tail",
+      "tests/live/catalog.blood#catalog(input:"
+    ]
   }
 }

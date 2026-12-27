@@ -1079,8 +1079,8 @@
       "id": "http:catalog-membership",
       "method": "POST",
       "path": "/api/catalog/membership",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["catalog-bounded-wire"]
     },
     {
       "id": "http:conversation-search",
@@ -1597,8 +1597,8 @@
       "id": "http:project-list",
       "method": "GET",
       "path": "/api/projects",
-      "status": "partial",
-      "proofs": ["catalog-pages"]
+      "status": "verified",
+      "proofs": ["catalog-bounded-wire", "catalog-pages"]
     },
     {
       "id": "http:project-notes-read",
@@ -1842,8 +1842,8 @@
       "id": "http:thread-list",
       "method": "GET",
       "path": "/api/threads",
-      "status": "partial",
-      "proofs": ["catalog-pages"]
+      "status": "verified",
+      "proofs": ["catalog-bounded-wire", "catalog-pages"]
     },
     {
       "id": "http:thread-runtime-command",

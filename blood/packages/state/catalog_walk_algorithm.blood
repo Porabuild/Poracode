@@ -1,0 +1,264 @@
+namespace state
+
+/// Pure bounded-catalog walk and row-merge algorithm. No transport, timer or
+/// store access lives here; the controller and adapter supply observations.
+@derive(Copy, Eq)
+pub enum CatalogWalkKind { Threads, Projects }
+
+pub const CATALOG_WALK_SEGMENT_PAGES: u64 = 128
+pub const CATALOG_WALK_PAGE_LIMIT: u64 = 100
+pub const CATALOG_WALK_INVENTORY_LIMIT: u64 = 200
+pub const CATALOG_WALK_MEMBERSHIP_BATCH: u64 = 200
+pub const CATALOG_WALK_RECONCILE_INTERVAL_MS: u64 = 300000
+
+@derive(Copy, Eq)
+pub enum CatalogWalkStatus { Advanced, SegmentEnd, Complete, CursorRepeat }
+
+pub struct CatalogInventoryWalk {
+    pub kind: CatalogWalkKind = .Threads
+    pub attempt: u64 = 0
+    pub known_before: Set<str> = Set.new<str>()
+    pub seen: Set<str> = Set.new<str>()
+    pub cursor: str = ""
+    pub frontier: str = ""
+    pub pages_in_segment: u64 = 0
+    pub started_seq: u64 = 0
+    pub total_pages: u64 = 0
+}
+
+pub struct CatalogWalkReconciledThreads {
+    pub rows: Vec<Thread> = []
+    pub stale_ids: Vec<str> = []
+}
+
+pub fn catalog_walk_begin(kind: CatalogWalkKind, attempt: u64, known_before: Vec<str>, started_seq: u64) -> CatalogInventoryWalk {
+    let walk = CatalogInventoryWalk { kind, attempt, started_seq }
+    for i in 0..known_before.len() { let _ = walk.known_before.insert(known_before[i].clone()) }
+    move walk
+}
+
+/// Fold one inventory page into the walk. A repeated cursor is an anomaly,
+/// not a loop. The page-1 frontier is recorded only once.
+pub fn CatalogInventoryWalk.advance(mut walk: CatalogInventoryWalk, ids: Vec<str>, next: str, frontier: Option<str>, segment_pages: u64) -> CatalogWalkStatus {
+    if !walk.cursor.is_empty() && next == walk.cursor { return .CursorRepeat }
+    for i in 0..ids.len() { let _ = walk.seen.insert(ids[i].clone()) }
+    if walk.frontier.is_empty() && frontier is .Some(value) && !value.is_empty() { walk.frontier = value.clone() }
+    walk.cursor = next.clone()
+    walk.pages_in_segment += 1
+    walk.total_pages += 1
+    if next.is_empty() { return .Complete }
+    if walk.pages_in_segment >= segment_pages { return .SegmentEnd }
+    .Advanced
+}
+
+/// `knownBefore - seen`, minus protected rows and rows whose live applied seq
+/// is newer than the pass start. Confirmation is still required before delete.
+pub fn CatalogInventoryWalk.deletion_candidates(walk: CatalogInventoryWalk, local_ids: Vec<str>, protected_ids: Vec<str>, live_seq_newer_ids: Vec<str>) -> Vec<str> {
+    let protected = Set.new<str>()
+    for i in 0..protected_ids.len() { let _ = protected.insert(protected_ids[i].clone()) }
+    let live_newer = Set.new<str>()
+    for i in 0..live_seq_newer_ids.len() { let _ = live_newer.insert(live_seq_newer_ids[i].clone()) }
+    let candidates: Vec<str> = []
+    for i in 0..local_ids.len() {
+        let id = local_ids[i]
+        if !walk.known_before.contains(id) || walk.seen.contains(id) ||
+            protected.contains(id) || live_newer.contains(id) { continue }
+        candidates.push(id.clone())
+    }
+    move candidates
+}
+
+pub fn catalog_walk_chunk_ids(ids: Vec<str>, size: u64) -> Vec<Vec<str>> fails { protocol.CatalogWalkFault } {
+    if size < 1 { fail protocol.CatalogWalkFault {} }
+    let chunks: Vec<Vec<str>> = []
+    if ids.is_empty() { return move chunks }
+    let start = 0u64
+    while start < ids.len() {
+        let end = std.num.min(start + size, ids.len())
+        let chunk: Vec<str> = []
+        for i in start..end { chunk.push(ids[i].clone()) }
+        chunks.push(move chunk)
+        start = end
+    }
+    move chunks
+}
+
+/// Authoritative id sequence first, unknown/duplicate ids ignored, unnamed
+/// rows trailing in their previous order. Fewer than two named rows is a no-op.
+pub fn catalog_walk_order_threads(rows: Vec<Thread>, ordered_ids: Vec<str>) -> Vec<Thread> {
+    if ordered_ids.is_empty() || rows.len() < 2 { return rows.clone() }
+    let positions = std.OrderedMap.new<str, u64>()
+    for i in 0..rows.len() { positions.insert(rows[i].id.clone(), i) }
+    let named = Set.new<str>()
+    let order: Vec<u64> = []
+    for i in 0..ordered_ids.len() {
+        let id = ordered_ids[i]
+        let .Some(index) = positions.get_view(id) else { continue }
+        if named.contains(id) { continue }
+        let _ = named.insert(id.clone())
+        order.push(index.to_owned())
+    }
+    if named.len() < 2 { return rows.clone() }
+    for i in 0..rows.len() {
+        if !named.contains(rows[i].id) { order.push(i) }
+    }
+    let same = for i in 0..rows.len() { if order[i] != i { break false } } else { true }
+    if same { return rows.clone() }
+    let next: Vec<Thread> = []
+    for i in 0..order.len() { next.push(rows[order[i]].clone()) }
+    move next
+}
+
+pub fn catalog_walk_order_projects(rows: Vec<Project>, ordered_ids: Vec<str>) -> Vec<Project> {
+    if ordered_ids.is_empty() || rows.len() < 2 { return rows.clone() }
+    let positions = std.OrderedMap.new<str, u64>()
+    for i in 0..rows.len() { positions.insert(rows[i].id.clone(), i) }
+    let named = Set.new<str>()
+    let order: Vec<u64> = []
+    for i in 0..ordered_ids.len() {
+        let id = ordered_ids[i]
+        let .Some(index) = positions.get_view(id) else { continue }
+        if named.contains(id) { continue }
+        let _ = named.insert(id.clone())
+        order.push(index.to_owned())
+    }
+    if named.len() < 2 { return rows.clone() }
+    for i in 0..rows.len() {
+        if !named.contains(rows[i].id) { order.push(i) }
+    }
+    let same = for i in 0..rows.len() { if order[i] != i { break false } } else { true }
+    if same { return rows.clone() }
+    let next: Vec<Project> = []
+    for i in 0..order.len() { next.push(rows[order[i]].clone()) }
+    move next
+}
+
+pub fn catalog_walk_thread_ids(rows: Vec<Thread>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for row in rows { ids.push(row.id.clone()) }
+    move ids
+}
+
+pub fn catalog_walk_project_ids(rows: Vec<Project>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for row in rows { ids.push(row.id.clone()) }
+    move ids
+}
+
+fn same_thread(a: Thread, b: Thread) -> bool {
+    a.id == b.id && a.project == b.project && a.title == b.title && a.provider == b.provider &&
+        a.status == b.status && a.attention == b.attention && a.done == b.done &&
+        a.archived == b.archived && a.starred == b.starred && a.updated == b.updated &&
+        a.config == b.config && a.raw == b.raw
+}
+
+pub fn catalog_walk_merge_threads(current: Vec<Thread>, incoming: Vec<Thread>) -> Vec<Thread> {
+    if incoming.is_empty() { return current.clone() }
+    let replacements = std.OrderedMap.new<str, u64>()
+    for i in 0..incoming.len() { replacements.insert(incoming[i].id.clone(), i) }
+    let present = Set.new<str>()
+    let next: Vec<Thread> = []
+    for i in 0..current.len() {
+        let row = current[i]
+        let _ = present.insert(row.id.clone())
+        let .Some(index) = replacements.get_view(row.id) else { next.push(row.clone()); continue }
+        let replacement = incoming[index.to_owned()]
+        if same_thread(row, replacement) { next.push(row.clone()) } else { next.push(replacement.clone()) }
+    }
+    for i in 0..incoming.len() {
+        if !present.contains(incoming[i].id) { next.push(incoming[i].clone()) }
+    }
+    move next
+}
+
+pub fn catalog_walk_merge_projects(current: Vec<Project>, incoming: Vec<Project>) -> Vec<Project> {
+    if incoming.is_empty() { return current.clone() }
+    let replacements = std.OrderedMap.new<str, u64>()
+    for i in 0..incoming.len() { replacements.insert(incoming[i].id.clone(), i) }
+    let present = Set.new<str>()
+    let next: Vec<Project> = []
+    for i in 0..current.len() {
+        let row = current[i]
+        let _ = present.insert(row.id.clone())
+        let .Some(index) = replacements.get_view(row.id) else { next.push(row.clone()); continue }
+        let replacement = incoming[index.to_owned()]
+        if row.raw == replacement.raw && row.name == replacement.name && row.path == replacement.path {
+            next.push(row.clone())
+        } else { next.push(replacement.clone()) }
+    }
+    for i in 0..incoming.len() {
+        if !present.contains(incoming[i].id) { next.push(incoming[i].clone()) }
+    }
+    move next
+}
+
+/// Keep current rows whose live applied seq is newer than the read guard, and
+/// re-append rows an older page omitted. `stale_ids` are exactly those rows.
+pub fn catalog_walk_reconcile_threads(current: Vec<Thread>, incoming: Vec<Thread>, applied_newer: Vec<str>) -> CatalogWalkReconciledThreads {
+    let newer = Set.new<str>()
+    for i in 0..applied_newer.len() { let _ = newer.insert(applied_newer[i].clone()) }
+    let result = CatalogWalkReconciledThreads {}
+    if newer.is_empty() {
+        result.rows = incoming.clone()
+        return move result
+    }
+    let current_by_id = std.OrderedMap.new<str, u64>()
+    for i in 0..current.len() { current_by_id.insert(current[i].id.clone(), i) }
+    let stale = Set.new<str>()
+    for i in 0..incoming.len() {
+        let row = incoming[i]
+        if newer.contains(row.id) && current_by_id.get_view(row.id) is .Some(index) {
+            let existing = current[index.to_owned()]
+            result.rows.push(existing.clone())
+            if stale.insert(row.id.clone()) { result.stale_ids.push(row.id.clone()) }
+            continue
+        }
+        result.rows.push(row.clone())
+    }
+    for i in 0..current.len() {
+        let row = current[i]
+        if !newer.contains(row.id) || stale.contains(row.id) { continue }
+        let _ = stale.insert(row.id.clone())
+        result.stale_ids.push(row.id.clone())
+        result.rows.push(row.clone())
+    }
+    move result
+}
+
+/// Project membership confirmation: keep only ids the host proved absent,
+/// never a protected or live-newer row, and only rows still resident.
+pub fn catalog_walk_absent_ids(requested: Vec<str>, existing: Vec<str>, protected_ids: Vec<str>, live_newer_ids: Vec<str>, resident: Vec<str>) -> Vec<str> {
+    let exists = Set.new<str>()
+    for i in 0..existing.len() { let _ = exists.insert(existing[i].clone()) }
+    let protected = Set.new<str>()
+    for i in 0..protected_ids.len() { let _ = protected.insert(protected_ids[i].clone()) }
+    let live_newer = Set.new<str>()
+    for i in 0..live_newer_ids.len() { let _ = live_newer.insert(live_newer_ids[i].clone()) }
+    let present = Set.new<str>()
+    for i in 0..resident.len() { let _ = present.insert(resident[i].clone()) }
+    let absent: Vec<str> = []
+    for i in 0..requested.len() {
+        let id = requested[i]
+        if exists.contains(id) || protected.contains(id) || live_newer.contains(id) || !present.contains(id) { continue }
+        absent.push(id.clone())
+    }
+    move absent
+}
+
+/// Move one row before/after a target in a plain id list, returning the new
+/// order for optimistic local paints (source/target unknown or equal => no-op).
+pub fn catalog_walk_reorder_ids(ids: Vec<str>, source: str, target: str, placement: str) -> Vec<str> {
+    if source == target || (placement != "before" && placement != "after") { return ids.clone() }
+    let source_at = ids.find_index { id => id == source }
+    let target_at = ids.find_index { id => id == target }
+    let .Some(from) = source_at else { return ids.clone() }
+    let .Some(to) = target_at else { return ids.clone() }
+    let result: Vec<str> = []
+    for i in 0..ids.len() {
+        if i == from { continue }
+        if i == to && placement == "before" { result.push(source.clone()) }
+        result.push(ids[i].clone())
+        if i == to && placement == "after" { result.push(source.clone()) }
+    }
+    move result
+}
