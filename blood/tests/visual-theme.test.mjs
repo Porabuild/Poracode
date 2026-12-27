@@ -24,3 +24,29 @@ await test("the modal theme probe rejects the wrong foreground even under a majo
     for (const mode of ["light", "dark"]) assert.throws(() => probe(mode), /did not render/u);
   }
 });
+
+await test("a light or dark right drawer owns the foreground while a modal scrim covers the center", () => {
+  for (const scale of [1, 2, 3]) {
+    const width = 1280 * scale,
+      height = 800 * scale;
+    const pixels = Buffer.alloc(width * height * 3, 55);
+    const probe = (mode) =>
+      assertCaptureTheme(pixels, { width, height }, mode, "Drawer", scale, true);
+    assert.throws(() => probe("light"), /did not render light/u);
+    for (let y = 0; y < height; y++)
+      pixels.fill(240, 3 * (y * width + 800 * scale), 3 * ((y + 1) * width));
+    probe("light");
+    assert.throws(() => probe("dark"), /did not render dark/u);
+    assert.throws(
+      () => assertCaptureTheme(pixels, { width, height }, "light", "Page"),
+      /did not render light/u,
+    );
+    assert.throws(
+      () => assertCaptureTheme(pixels, { width, height }, "light", "Dialog", scale),
+      /did not render light/u,
+    );
+    for (let y = 0; y < height; y++)
+      pixels.fill(15, 3 * (y * width + 800 * scale), 3 * ((y + 1) * width));
+    probe("dark");
+  }
+});

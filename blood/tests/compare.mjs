@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import sharp from "sharp";
 import { join } from "node:path";
-import { inspectPair } from "./ui-diff.mjs";
+import { inspectPair, inspectRegions } from "./ui-diff.mjs";
 import { writeFile } from "node:fs/promises";
 
 sharp.concurrency(2);
@@ -10,7 +10,18 @@ sharp.cache(false);
 // A modal's scrim can cover most of a light viewport. Require the
 // indicated theme on the dialog itself, before comparing the entire PNG.
 // Normal pages keep the original full-screen majority check.
-export function assertCaptureTheme(data, { width, height }, mode, label, dialogScale = 0) {
+export function assertCaptureTheme(
+  data,
+  { width, height },
+  mode,
+  label,
+  dialogScale = 0,
+  rightPanel = false,
+) {
+  // A right drawer is 480 CSS px wide on desktop. Probe the actual
+  // foreground surface at the stricter dialog threshold. The pixel diff
+  // and semantic comparisons still cover the entire image.
+  const center = rightPanel ? width - 240 * dialogScale : width / 2;
   let bright = 0,
     sampled = 0;
   assert.equal(data.length, width * height * 3);
@@ -19,10 +30,7 @@ export function assertCaptureTheme(data, { width, height }, mode, label, dialogS
     if (dialogScale) {
       const x = (px / 3) % width,
         y = Math.floor(px / (3 * width));
-      if (
-        Math.abs(x - width / 2) >= 120 * dialogScale ||
-        Math.abs(y - height / 2) >= 60 * dialogScale
-      )
+      if (Math.abs(x - center) >= 120 * dialogScale || Math.abs(y - height / 2) >= 60 * dialogScale)
         continue;
     }
     if (data[px] + data[px + 1] + data[px + 2] > 3 * 124) bright++;
@@ -100,7 +108,15 @@ export async function sheet(dir, title, captures, mode, viewport) {
     const input = await sharp(c.file).removeAlpha().raw().toBuffer({ resolveWithObject: true });
     assert.equal(input.info.width, width, c.label + " capture width");
     assert.equal(input.info.height, height, c.label + " capture height");
-    assertCaptureTheme(input.data, raw, mode, c.label, viewport.centeredDialog ? scale : 0);
+    const drawer = viewport.rightDrawer && viewport.width >= 768 && viewport.width < 1370;
+    assertCaptureTheme(
+      input.data,
+      raw,
+      mode,
+      c.label,
+      viewport.centeredDialog || drawer ? scale : 0,
+      drawer,
+    );
     const caption = c.label + (browser ? " · " + kind : "");
     const layer = (left) => [
       { input: heading(width, caption, title + " · " + scale + "×"), left, top: 0 },
@@ -137,12 +153,32 @@ export async function sheet(dir, title, captures, mode, viewport) {
     );
     console.log(name, "exit=" + status, report.split("\n", 2).join(" "));
     if (status) process.exitCode = status;
+    const panels = await inspectRegions([reference.file, c.file], join(dir, name), scale, summary);
+    for (const { name: region, status: exit, summary: detail } of panels) {
+      console.log(
+        name + "/" + region,
+        "exit=" + exit,
+        "pixels=" + detail.active_diff_px,
+        detail.tree_findings.map((row) => row.kind + " " + JSON.stringify(row.name)).join(", "),
+      );
+      if (exit) process.exitCode = exit;
+    }
     result[c.label] = {
       source,
       scale,
       changed,
       meanAbsolute,
       visualExit: status,
+      ...(panels.length
+        ? {
+            regions: Object.fromEntries(
+              panels.map(({ name: region, status: exit, rect, summary: detail }) => [
+                region,
+                { rect, visualExit: exit, changedPixels: detail.active_diff_px },
+              ]),
+            ),
+          }
+        : {}),
       missingControls: summary.missing_ctrl_count,
       extraControls: summary.extra_ctrl_count,
     };

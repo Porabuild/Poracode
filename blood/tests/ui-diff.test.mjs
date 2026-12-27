@@ -1,10 +1,10 @@
 import { strict as assert } from "node:assert";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import sharp from "sharp";
 import { sheet, webScale } from "./compare.mjs";
-import { inspectPair } from "./ui-diff.mjs";
+import { inspectPair, inspectRegions } from "./ui-diff.mjs";
 
 sharp.concurrency(1);
 
@@ -41,7 +41,13 @@ async function pair(t, width = 380, height = 160) {
       await writeFile(files[i].replace(/\.png$/u, ".json"), JSON.stringify(tree));
     return inspectPair(files, join(dir, "out"), scale);
   };
-  return { ref, after, check, dir: join(dir, "out") };
+  return {
+    ref,
+    after,
+    check,
+    dir: join(dir, "out"),
+    files: [join(dir, "ref.png"), join(dir, "after.png")],
+  };
 }
 
 await test("native visual gate retains the strict masks, shift, box extent, noise floor and artifacts", async (t) => {
@@ -178,4 +184,53 @@ await test("phone sheets preserve 3x PWA pixels and 2x desktop pixels without re
       assert.ok(samples.get(scale).equals(raw));
     }
   }
+});
+
+await test("a full-height change cannot bury the commit footer or replace the full-screen diff history", async (t) => {
+  const { ref, after, files, dir, check } = await pair(t, 780, 1688);
+  ref.paint(0, 0, 780, 1688, 0xebebef);
+  after.paint(0, 0, 780, 1688, 0xf6f6f9);
+  ref.paint(0, 1490, 748, 80, 0xdddddf);
+  ref.paint(0, 1578, 748, 80, 0xd1d1d4);
+  ref.paint(698, 1510, 16, 16, 0x222222);
+  after.paint(98, 1474, 648, 96, 0xffffff);
+  const title = { role: "button", label: "Unrelated", x: 12, y: 12, w: 32, h: 32 };
+  const field = { role: "textbox", label: "Commit message", x: 0, y: 745, w: 374, h: 40 };
+  const button = { role: "button", label: "Commit", x: 0, y: 789, w: 374, h: 40 };
+  const generate = {
+    role: "button",
+    label: "Generate commit message",
+    x: 346,
+    y: 751,
+    w: 24,
+    h: 24,
+  };
+  const left = [title, field, generate, button];
+  const right = [title, { ...field, x: 49, y: 737, w: 324, h: 48 }, { ...button, x: 49, w: 324 }];
+  const first = await check(left, right, 2);
+  assert.equal(first.status, 2);
+  assert.equal(first.summary.boxes.length, 1);
+  assert.equal(first.summary.boxes[0].h, 1688);
+  const before = await readFile(join(dir, "summary.json"), "utf8");
+  const [detail] = await inspectRegions(files, dir, 2, first.summary);
+  assert.equal(detail.status, 2);
+  assert.deepEqual(detail.rect, [0, 1442, 780, 246]);
+  assert.equal(detail.summary.ref_h, 246);
+  assert.equal(detail.summary.missing_ctrl_count, 1);
+  const shifted = detail.summary.tree_findings.find((r) => r.name === field.label);
+  assert.deepEqual([shifted.dx, shifted.dy, shifted.dw, shifted.dh], [49, -8, -50, 8]);
+  const missing = detail.summary.tree_findings.find((r) => r.name === generate.label);
+  assert.equal(missing.kind, "MISSING_CONTROL");
+  assert.equal(missing.y, 30);
+  assert.ok(detail.summary.boxes[0].controls_ref.includes(generate.label));
+  assert.ok(!detail.summary.boxes[0].controls_ref.includes(title.label));
+  assert.equal(await readFile(join(dir, "summary.json"), "utf8"), before);
+  const next = await check(left, right, 2);
+  const [again] = await inspectRegions(files, dir, 2, next.summary);
+  assert.equal(again.summary.trend.comparable, true);
+  assert.equal(next.summary.trend.comparable, true);
+  const unrelated = await check([title], [title], 2);
+  assert.deepEqual(await inspectRegions(files, dir, 2, unrelated.summary), []);
+  assert.equal((await readdir(join(dir, "regions"))).includes("commit"), false);
+  assert.equal(unrelated.summary.active_diff_px, first.summary.active_diff_px);
 });
