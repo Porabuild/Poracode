@@ -45,35 +45,35 @@ pub fn side_chat_start_payload(options:SideChatLaunchOptions,launch:SideChatLaun
     let location = side_chat_resolve_project_location(options.project_location_json, options.worktree_path)
     let out = "{\"projectLocation\":$location,\"agentKind\":${std.json.encode(options.agent_kind)},\"config\":${options.config_json},\"presentationMode\":\"gui\",\"initialSize\":{\"cols\":120,\"rows\":30},\"prompt\":${std.json.encode(launch.prompt)}"
     side_chat_optional_string_field(mut out, "threadId", options.thread_id)
-    if options.has_segments { out.push(",\"segments\":${side_chat_segments_json(launch.segments)}") }
+    if options.has_segments { out.push(",\"segments\":${encode_prompt_segments(launch.segments)}") }
     if !launch.client_context.is_empty() { out.push(",\"clientContext\":${launch.client_context}") }
     side_chat_optional_string_field(mut out, "userMessageItemId", options.user_message_item_id)
     out.push("}")
     move out
 }
 
-pub fn side_chat_queue_payload(thread_id: str, config_json: str, prompt: str, segments: Vec<SideChatSegment>,
+pub fn side_chat_queue_payload(thread_id: str, config_json: str, prompt: str, segments: Vec<PromptSegment>,
     has_segments: bool, client_context_json: str) -> str {
     let out = "{\"threadId\":${std.json.encode(thread_id)},\"config\":$config_json,\"prompt\":${std.json.encode(prompt)}"
-    if has_segments { out.push(",\"segments\":${side_chat_segments_json(segments)}") }
+    if has_segments { out.push(",\"segments\":${encode_prompt_segments(segments)}") }
     if !client_context_json.is_empty() { out.push(",\"clientContext\":$client_context_json") }
     out.push("}")
     move out
 }
 
-pub fn side_chat_steer_payload(config_json: str, prompt: str, segments: Vec<SideChatSegment>,
+pub fn side_chat_steer_payload(config_json: str, prompt: str, segments: Vec<PromptSegment>,
     has_segments: bool, client_context_json: str) -> str {
     let out = "{\"config\":$config_json,\"prompt\":${std.json.encode(prompt)}"
-    if has_segments { out.push(",\"segments\":${side_chat_segments_json(segments)}") }
+    if has_segments { out.push(",\"segments\":${encode_prompt_segments(segments)}") }
     if !client_context_json.is_empty() { out.push(",\"clientContext\":$client_context_json") }
     out.push("}")
     move out
 }
 
-pub fn side_chat_send_payload(config_json: str, prompt: str, segments: Vec<SideChatSegment>,
+pub fn side_chat_send_payload(config_json: str, prompt: str, segments: Vec<PromptSegment>,
     has_segments: bool, client_context_json: str, user_message_item_id: str) -> str {
     let out = "{\"config\":$config_json,\"prompt\":${std.json.encode(prompt)}"
-    if has_segments { out.push(",\"segments\":${side_chat_segments_json(segments)}") }
+    if has_segments { out.push(",\"segments\":${encode_prompt_segments(segments)}") }
     if !client_context_json.is_empty() { out.push(",\"clientContext\":$client_context_json") }
     side_chat_optional_string_field(mut out, "userMessageItemId", user_message_item_id)
     out.push("}")

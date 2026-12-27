@@ -27,11 +27,11 @@ test "side chat slash commands exist without provider registration and preserve 
 }
 
 test "side chat launch input paints only the question and bounds transcript snapshots" {
-    let segments: Vec<SideChatSegment> = [side_chat_text("Why?"), side_chat_attachment("/fixture/image.png", "")]
+    let segments: Vec<PromptSegment> = [prompt_text("Why?"), side_chat_attachment("/fixture/image.png", "")]
     let launch = side_chat_launch_input("Why?", segments, "private parent marker")
     assert launch.prompt == "Why?"
-    assert side_chat_segments_json(launch.segments) == side_chat_segments_json(segments)
-    assert !side_chat_segments_json(launch.segments).contains("private parent marker")
+    assert encode_prompt_segments(launch.segments) == encode_prompt_segments(segments)
+    assert !encode_prompt_segments(launch.segments).contains("private parent marker")
     assert launch.has_context && launch.client_context.contains("private parent marker")
     assert launch.client_context == "{\"conversationSnapshot\":{\"text\":\"private parent marker\"}}"
     let huge = "original request ${std.text.repeat("x", 100000)} recent result"
@@ -121,7 +121,7 @@ test "side chat payloads preserve project location, segments and capability chec
     assert sel.field("agentKind")?.as_str()? == "neutral-gui"
     assert sel.field("config")?.field("model")?.as_str()? == "default"
     assert sel.field("config")?.field("mode")?.as_str()? == "agent"
-    let segments: Vec<SideChatSegment> = [side_chat_attachment("/fixture/image.png", "image/png"), side_chat_selection("quoted")]
+    let segments: Vec<PromptSegment> = [side_chat_attachment("/fixture/image.png", "image/png"), side_chat_selection("quoted")]
     let launch = side_chat_launch_input("Why?", segments, "context")
     let payload=side_chat_start_payload(SideChatLaunchOptions {
         project_location_json:project.clone(),worktree_path:"/tree",thread_id:"child",agent_kind:"neutral-gui",

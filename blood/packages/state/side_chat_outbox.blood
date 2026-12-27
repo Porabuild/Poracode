@@ -8,8 +8,8 @@ pub struct SideChatSubmission {
     pub thread: str
     pub intent: str = "send"
     pub state: str = "prepared"
-    pub segments: Vec<protocol.SideChatSegment> = []
-    pub draft_segments: Vec<protocol.SideChatSegment> = []
+    pub segments: Vec<protocol.PromptSegment> = []
+    pub draft_segments: Vec<protocol.PromptSegment> = []
     pub attachments: Vec<protocol.SideChatAttachment> = []
     pub config: str = ""
     pub revision: u64 = 1
@@ -31,7 +31,7 @@ priv fn side_chat_outbox_index(o: SideChatOutbox, id: str) -> Option<u64> {
 }
 
 pub fn side_chat_outbox_preserve(mut o: SideChatOutbox, thread: str, intent: str,
-    segments: Vec<protocol.SideChatSegment>, draft_segments: Vec<protocol.SideChatSegment>,
+    segments: Vec<protocol.PromptSegment>, draft_segments: Vec<protocol.PromptSegment>,
     attachments: Vec<protocol.SideChatAttachment>, config: str) -> str {
     let id = "side-sub-${o.next_id}"
     o.next_id += 1

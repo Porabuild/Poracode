@@ -133,7 +133,7 @@ priv fn side_chat_pending_index(a: SideChatActions, source_id: str) -> Option<u6
     .None
 }
 
-priv fn side_chat_open_payload(row: Thread, prompt: str, segments: Vec<protocol.SideChatSegment>,
+priv fn side_chat_open_payload(row: Thread, prompt: str, segments: Vec<protocol.PromptSegment>,
     has_segments: bool, auto_start: bool, submission_id: str, title_override: str) -> str {
     let source = side_chat_source_from_row(row)
     let title = if title_override.is_empty() { "Side chat: ${row.title}" } else { title_override.clone() }
@@ -149,7 +149,7 @@ priv fn side_chat_open_payload(row: Thread, prompt: str, segments: Vec<protocol.
 /// caller resolves host capability with side_chat_open_capability when the
 /// returned pending entry is in the capability stage, then settles the surface.
 pub fn side_chat_open_begin(mut a: SideChatActions, c: Connection, source_thread_id: str,
-    prompt: str, segments: Vec<protocol.SideChatSegment>, has_segments: bool,
+    prompt: str, segments: Vec<protocol.PromptSegment>, has_segments: bool,
     options: SideChatOpenOptions) -> bool {
     if !side_chat_bind(mut a,c) {return false}
     a.last_error = ""
@@ -219,7 +219,7 @@ pub fn side_chat_open_settle(mut a:SideChatActions,c:Connection,ticket:u64,opene
 }
 
 pub fn side_chat_open(mut a: SideChatActions, mut c: Connection, source_thread_id: str,
-    prompt: str, segments: Vec<protocol.SideChatSegment>, has_segments: bool,
+    prompt: str, segments: Vec<protocol.PromptSegment>, has_segments: bool,
     options: SideChatOpenOptions, capability_json: str) -> bool {
     if !side_chat_open_begin(mut a, c, source_thread_id, prompt, segments, has_segments, options) { return false }
     if side_chat_open_pending_stage(a, source_thread_id) == "capability" {
@@ -254,7 +254,7 @@ pub fn side_chat_show(mut a: SideChatActions, mut c: Connection, source_thread_i
             return true
         }
     }
-    let empty: Vec<protocol.SideChatSegment> = []
+    let empty: Vec<protocol.PromptSegment> = []
     side_chat_open(mut a, mut c, source_thread_id, "", empty, false, SideChatOpenOptions {}, capability_json)
 }
 
@@ -266,7 +266,7 @@ pub fn side_chat_add_selection(mut a: SideChatActions, mut c: Connection, source
     let quote = protocol.trim_js(text)
     if quote.is_empty() || !side_chat_can_open(a, source_thread_id) { return false }
     if side_chat_find_entry(a.panels, source_thread_id) is .None {
-        let segments: Vec<protocol.SideChatSegment> = []
+        let segments: Vec<protocol.PromptSegment> = []
         segments.push(protocol.side_chat_selection(quote))
         let options = SideChatOpenOptions { auto_start: .Some(false) }
         return side_chat_open(mut a, mut c, source_thread_id, quote, segments, true, options, capability_json)

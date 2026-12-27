@@ -1,0 +1,143 @@
+namespace ui_app
+
+pub enum NoteAction {
+    Open {epoch:u64,revision:u64,version:u64,index:u64,side:poradiff.Side}
+    Edit {generation:u64,change:ui.FieldChange}
+    Submit {generation:u64}
+    Cancel {generation:u64}
+    Remove {generation:u64,revision:u64,index:u64}
+}
+
+pub struct NoteEditor {
+    pub active:bool=false
+    pub epoch:u64=0
+    pub file:u64=0
+    pub unified:u64=0
+    pub split:u64=0
+    pub reveal:bool=false
+    pub generation:u64=0
+    pub revision:u64=0
+    pub version:u64=0
+    pub index:u64=0
+    pub position:poradiff.Position=poradiff.Position {side:.Additions,line:0}
+    pub target:state.ReviewTarget=state.ReviewTarget {project:""}
+    pub path:str=""
+    pub staged:bool=false
+    pub doc:hero.TextAreaState=hero.TextAreaState.new("")
+}
+
+priv fn composer_id(key:str)->view str from {key} {
+    if key.starts_with("thread:") {return key[7..key.len()]}
+    key
+}
+
+pub fn GitPanel.end_note(mut panel:GitPanel) {
+    if panel.note.active {panel.note=NoteEditor {generation:panel.note.generation+1}}
+}
+
+priv fn matches_note(editor:NoteEditor,repo:state.Repository)->bool {
+    editor.active && editor.target.project==repo.project && editor.target.worktree==repo.worktree &&
+        editor.path==repo.patch.path && editor.staged==repo.patch.staged &&
+        editor.version==repo.patch.doc.revision && editor.revision==repo.revision
+}
+
+/// Drain worktree-only notes before thread-specific notes, preserving
+/// focus. An in-flight submit must acknowledge before the next batch
+/// joins the editor, or its acknowledgement would clear newer notes.
+pub fn Model.drain_review_notes(mut s:Model) {
+    let c=s.composer
+    if c.current.key.is_empty() || c.host!=s.connection.host_id || s.media.transfer.busy() ||
+        c.pending.is_some() || c.inbox.empty() || s.connection.phase!=.Live {return}
+    let id=composer_id(c.current.key).to_owned()
+    let keys:Vec<str>=[]
+    if s.page==.Conversation {
+        let .Some(i)=s.connection.workspace.threads.find_index {row=>row.id==id} else {return}
+        let row=s.connection.workspace.threads[i]
+        if row.project!=s.selected_project || row.id!=s.connection.timeline.thread {return}
+        if !row.worktree.is_empty() {keys.push(state.worktree_inbox(row.project,row.worktree))}
+    } else if s.page!=.Draft && s.page!=.Start {return}
+    keys.push(id)
+    if c.inbox.count(keys)+c.current.files.notes.len()>4096 {return}
+    let existing=!c.current.doc.value().is_empty() || !c.current.files.empty()
+    let parts=s.composer.inbox.take(keys,existing)
+    for batch in parts {
+        // Blank-line separators are encoded from the current text and
+        // surviving notes at send time so deleting a chip leaves no gap.
+        for note in batch.segments {
+            if note.kind=="diff_comment" {let _=s.composer.current.files.append_note(note.clone())}
+        }
+    }
+}
+
+pub fn Model.review_action(mut s:Model,action:NoteAction) {
+    let panel=s.git
+    let current=panel.note
+    let repo=panel.repo
+    match action {
+        .Remove {generation,revision,index}=>{
+            if s.can_edit() && generation==s.composer.generation {
+                let _=s.composer.current.files.remove_note(revision,index)
+            }
+        }
+        .Open {epoch,revision,version,index,side}=>{
+            if epoch!=s.connection.epoch {return}
+            if !panel.visible || panel.files || panel.dialog!=.Closed || s.connection.phase!=.Live ||
+                repo.host!=s.connection.host_id || repo.project.is_empty() || revision!=repo.revision ||
+                version!=repo.patch.doc.revision || repo.patch.path.is_empty() || repo.dirty || repo.loading {return}
+            let .Some(position)=repo.patch.position(index,side) else {return}
+            if current.active && !current.doc.value().trim_view().is_empty() {return}
+            let .Some(unified)=repo.patch.doc.index_of(.Unified,position) else {return}
+            let .Some(split)=repo.patch.doc.index_of(.Split,position) else {return}
+            let files=if repo.patch.staged {repo.snapshot.status.staged} else {repo.snapshot.status.unstaged}
+            let .Some(file)=files.find_index {entry=>entry.path==repo.patch.path} else {return}
+            let target=state.ReviewTarget {project:repo.project.clone(),worktree:repo.worktree.clone(),
+                origin:panel.origin.clone()}
+            s.git.note=NoteEditor {
+                active:true,generation:current.generation+1,epoch,file,revision,version,index,position,target:move target,
+                unified,split,reveal:true,
+                path:repo.patch.path.clone(),staged:repo.patch.staged
+            }
+        }
+        .Cancel(generation)=>{if current.generation==generation {s.git.end_note()}}
+        .Edit {generation,change}=>{
+            if generation==current.generation && current.epoch==s.connection.epoch && matches_note(current,repo) {let _=s.git.note.doc.apply(change)}
+        }
+        .Submit(generation)=>{
+            if generation!=current.generation || current.epoch!=s.connection.epoch || !matches_note(current,repo) || !panel.visible || panel.files ||
+                s.composer.host!=s.connection.host_id || repo.host!=s.connection.host_id || repo.dirty ||
+                repo.loading || s.connection.phase!=.Live {return}
+            let side=if current.position.side==.Deletions {"old"} else {"new"}
+            let .Some(note)=protocol.review_note(current.path,current.position.line,side,current.staged,current.doc.value()) else {return}
+            let target=current.target.clone()
+            if s.page==.Conversation {
+                target.focused=s.connection.timeline.thread.clone()
+                target.panes.push(target.focused.clone())
+            } else if s.page==.Draft || s.page==.Start {target.draft=s.selected_project.clone()}
+            let key=target.resolve(s.connection.workspace.threads)
+            if key.is_empty() {return}
+            if s.composer.inbox.count([key.clone()])+s.composer.current.files.notes.len()>=4096 {return}
+            s.composer.inbox.enqueue(key,[move note])
+            s.git.end_note()
+            s.drain_review_notes()
+        }
+    }
+}
+
+/// Bind a browser edit to the current field under the active review. A
+/// recycled position from an earlier file or editor has a different ID.
+pub fn GitPanel.is_note_field(panel:GitPanel,id:ui.Id)->bool {
+    let n=panel.note
+    if !panel.visible || panel.files || !matches_note(n,panel.repo) {return false}
+    let root=ui.Id.root().child("surface")
+    let dock=root.child("workspace")
+    let drawer=root.child("review-panel").child("place").child("panel")
+    let group=if n.staged {"staged"} else {"changes"}
+    let phone_group=if n.staged {"staged"} else {"unstaged"}
+    let phone=workspace_id().child("changes").child("content").child(phone_group).child("file").index(n.file)
+    for file in [phone,dock.child("git").child("review").child("files").child(group).index(n.file).child("patch"),
+        drawer.child("git").child("review").child("files").child(group).index(n.file).child("patch")] {
+        let owner=if panel.repo.patch.doc.view.count(.Unified)>120 {file.child("window")} else {file}
+        if id==owner.child("annotation").index(n.generation).child("field").child("comment") {return true}
+    }
+    false
+}

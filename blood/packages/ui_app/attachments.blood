@@ -155,10 +155,11 @@ priv fn attached_row(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,file:state.Lo
 
 pub fn attachment_rows(s:Model,mut v:ui.View<Msg>,width:f32,t:hero.theme.Theme) {
     let staged=s.composer.current.files
-    if staged.files.is_empty() && !staged.failed {return}
+    if staged.empty() && !staged.failed {return}
     v.col("attachments",ui.Box {w:.Fixed(width),gap:4.0}) {mut v=>
-        if !staged.files.is_empty() {
+        if !staged.empty() {
             v.scroll("chosen",ui.Box {max_h:144.0,gap:4.0}) {mut v=>
+                review_chips(s,mut v,t)
                 for file in staged.files {attached_row(s,mut v,t,file,36.0)}
             }
         }

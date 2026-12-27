@@ -1,0 +1,46 @@
+namespace state
+
+priv fn target_thread(id:str,worktree:str="",updated:str="2026-03-10")->Thread {
+    Thread {id:id.clone(),project:"project-1",worktree:worktree.clone(),title:"Review",provider:"helper",
+        status:"idle",presentation:"gui",updated:updated.clone(),attention:"",raw:"{}"}
+}
+
+test "the opener wins between two visible sibling threads in the same worktree" {
+    let location="C:/work/review"
+    let rows:Vec<Thread>=[target_thread("focused-thread",location),target_thread("origin-thread",location)]
+    let target=ReviewTarget {project:"project-1",worktree:location,origin:"origin-thread",
+        focused:"focused-thread",panes:["focused-thread","origin-thread"]}
+    assert target.resolve(rows)=="origin-thread"
+}
+
+test "an unmatched worktree queues only for its own inbox until a matching pane exists" {
+    let target=ReviewTarget {project:"project-1",worktree:"C:/work/review"}
+    assert target.resolve([])=="worktree:project-1:C:/work/review"
+    assert target.resolve([target_thread("base")])=="worktree:project-1:C:/work/review"
+}
+
+test "a matching visible pane takes priority over a focus from a different worktree" {
+    let rows:Vec<Thread>=[target_thread("other-thread","C:/work/other"),target_thread("review-thread","C:/work/review")]
+    let target=ReviewTarget {project:"project-1",worktree:"C:/work/review",focused:"other-thread",
+        panes:["other-thread","review-thread"]}
+    assert target.resolve(rows)=="review-thread"
+}
+
+test "draft aliases match only root projects and background resolution excludes archived or completed threads" {
+    let target=ReviewTarget {project:"project-1",origin:"draft:project-1#left"}
+    let hidden=target_thread("archived","","2026-05-10")
+    hidden.archived=true
+    let done=target_thread("done","","2026-05-10")
+    done.done=true
+    let rows:Vec<Thread>=[move done,move hidden,target_thread("current"),target_thread("old","","2026-01-10")]
+    assert target.resolve(rows)=="draft:project-1#left"
+    target.origin="draft:other#right"
+    assert target.resolve(rows)=="current"
+    target.draft="project-1"
+    assert target.resolve(rows)=="draft:project-1"
+    target.worktree="/alt"
+    target.origin="draft:project-1"
+    assert target.resolve(rows)=="worktree:project-1:/alt"
+    target.project="project-2"
+    assert target.resolve(rows)=="worktree:project-2:/alt"
+}

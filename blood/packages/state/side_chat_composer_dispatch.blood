@@ -45,11 +45,11 @@ priv fn side_chat_composer_dispatch(mut comp: SideChatComposer, mut c: Connectio
 /// Starts a side-chat side question or an ordinary/queued/steered send.
 /// Host context reads and follow-ups are issued through the Connection.
 pub fn side_chat_composer_submit(mut comp: SideChatComposer, mut a: SideChatActions, mut c: Connection,
-    segments: Vec<protocol.SideChatSegment>, capability_json: str) -> bool {
-    let outgoing: Vec<protocol.SideChatSegment> = []
+    segments: Vec<protocol.PromptSegment>, capability_json: str) -> bool {
+    let outgoing: Vec<protocol.PromptSegment> = []
     for item in comp.attachment_segments.clone() { outgoing.push(item.clone()) }
     for item in segments.clone() { outgoing.push(item.clone()) }
-    let flat = protocol.side_chat_flatten(outgoing)
+    let flat = protocol.flatten_segments(outgoing)
     let route = protocol.side_chat_route_segments(segments, comp.presentation_mode, comp.supports_side_chat)
     if route is .Some(action) {
         if !action.prompt.is_empty() && comp.has_pending_uploads { return false }
@@ -57,7 +57,7 @@ pub fn side_chat_composer_submit(mut comp: SideChatComposer, mut a: SideChatActi
         let attachments_at_submit = comp.draft_attachments.clone()
         if action.prompt.is_empty() {
             let options = SideChatOpenOptions {}
-            if !side_chat_open_begin(mut a, c, comp.thread.clone(), "", Vec.new<protocol.SideChatSegment>(), false, options) { return false }
+            if !side_chat_open_begin(mut a, c, comp.thread.clone(), "", Vec.new<protocol.PromptSegment>(), false, options) { return false }
             if side_chat_open_pending_stage(a, comp.thread.clone()) == "capability" {
                 if !side_chat_open_capability(mut a, c, comp.thread.clone(), capability_json) { return false }
             }
@@ -82,7 +82,7 @@ pub fn side_chat_composer_submit(mut comp: SideChatComposer, mut a: SideChatActi
         let seq = comp.next_seq
         comp.next_seq += 1
         let config = side_chat_composer_config(comp, c)
-        let wire: Vec<protocol.SideChatSegment> = []
+        let wire: Vec<protocol.PromptSegment> = []
         for item in comp.attachment_segments.clone() { wire.push(item.clone()) }
         for item in action.question_segments.clone() { wire.push(item.clone()) }
         let submission_id = side_chat_outbox_preserve(mut comp.outbox, comp.thread.clone(), "side-chat", wire.clone(), segments.clone(), comp.draft_attachments.clone(), config)
@@ -90,7 +90,7 @@ pub fn side_chat_composer_submit(mut comp: SideChatComposer, mut a: SideChatActi
         let options = SideChatOpenOptions { client_submission_id: submission_id.clone() }
         let pending = SideChatPendingSubmit {
             seq, route: "side-chat", thread: comp.thread.clone(), prompt: action.prompt.clone(),
-            flat: protocol.side_chat_flatten(segments), typed_segments: segments.clone(),
+            flat: protocol.flatten_segments(segments), typed_segments: segments.clone(),
             outgoing: wire.clone(), draft_at_submit: draft_at_submit.clone(),
             attachments_at_submit: attachments_at_submit.clone(), submission_id: submission_id.clone(),
             stage: "await-open"

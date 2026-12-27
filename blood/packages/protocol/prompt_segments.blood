@@ -1,0 +1,204 @@
+namespace protocol
+
+/// Shared structured content of a composer submission, including inline
+/// comments and references. All path and provider fields originate in
+/// the bound host or a validated local editor action.
+pub struct PromptSegment {
+    pub kind: str
+    pub content: str = ""
+    pub path: str = ""
+    pub mime_type: str = ""
+    pub has_mime: bool = false
+    pub selection: bool = false
+    pub name: str = ""
+    pub invocation: str = ""
+    pub provider: str = ""
+    pub scope: str = ""
+    pub skill_path: str = ""
+    pub plugin_id: str = ""
+    pub plugin_name: str = ""
+    pub id: str = ""
+    pub thread_id: str = ""
+    pub title: str = ""
+    pub line_number: u64 = 0
+    pub side: str = ""
+    pub staged: bool = false
+    pub body: str = ""
+}
+
+pub fn prompt_text(content: str) -> PromptSegment {
+    PromptSegment { kind: "text", content: content.clone() }
+}
+
+pub fn side_chat_selection(content: str) -> PromptSegment {
+    PromptSegment { kind: "text", content: content.clone(), selection: true }
+}
+
+pub fn side_chat_attachment(path: str, mime: str) -> PromptSegment {
+    PromptSegment { kind: "attachment", path: path.clone(), mime_type: mime.clone(), has_mime: !mime.is_empty() }
+}
+
+pub fn prompt_segment_json(seg: PromptSegment) -> str {
+    match seg.kind {
+        "text" => {
+            let extra = if seg.selection { ",\"selection\":true" } else { "" }
+            "{\"kind\":\"text\",\"content\":${std.json.encode(seg.content)}$extra}"
+        }
+        "attachment" => {
+            let mime = if seg.has_mime || !seg.mime_type.is_empty() { ",\"mimeType\":${std.json.encode(seg.mime_type)}" } else { "" }
+            "{\"kind\":\"attachment\",\"path\":${std.json.encode(seg.path)}$mime}"
+        }
+        "file" => "{\"kind\":\"file\",\"path\":${std.json.encode(seg.path)}}"
+        "skill" => {
+            let out = "{\"kind\":\"skill\",\"name\":${std.json.encode(seg.name)}"
+            if !seg.skill_path.is_empty() { out.push(",\"path\":${std.json.encode(seg.skill_path)}") }
+            out.push(",\"invocation\":${std.json.encode(seg.invocation)},\"provider\":${std.json.encode(seg.provider)},\"scope\":${std.json.encode(seg.scope)}")
+            if !seg.plugin_id.is_empty() { out.push(",\"pluginId\":${std.json.encode(seg.plugin_id)}") }
+            if !seg.plugin_name.is_empty() { out.push(",\"pluginName\":${std.json.encode(seg.plugin_name)}") }
+            out.push("}")
+            move out
+        }
+        "mcp" => "{\"kind\":\"mcp\",\"id\":${std.json.encode(seg.id)},\"name\":${std.json.encode(seg.name)}}"
+        "thread" => "{\"kind\":\"thread\",\"threadId\":${std.json.encode(seg.thread_id)},\"title\":${std.json.encode(seg.title)}}"
+        "diff_comment" => {
+            let staged = if seg.staged { "true" } else { "false" }
+            "{\"kind\":\"diff_comment\",\"path\":${std.json.encode(seg.path)},\"lineNumber\":${seg.line_number},\"side\":${std.json.encode(seg.side)},\"staged\":$staged,\"body\":${std.json.encode(seg.body)}}"
+        }
+        _ => "{\"kind\":${std.json.encode(seg.kind)}}"
+    }
+}
+
+pub fn encode_prompt_segments(segments: Vec<PromptSegment>) -> str {
+    let out = "["
+    let first = true
+    for seg in segments {
+        if !first { out.push(",") }
+        first = false
+        out.push(prompt_segment_json(seg))
+    }
+    out.push("]")
+    move out
+}
+
+pub fn parse_prompt_segment(row: std.json.Cursor) -> PromptSegment fails { std.json.Bad, Rejection } {
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let kind = required(row, "kind")?
+    let seg = PromptSegment { kind: move kind }
+    match seg.kind {
+        "text" => {
+            seg.content = row.field("content")?.as_str()?
+            if row.get_field("selection")? is .Some(flag) {
+                if !(flag.kind()? is .Bool) { fail .Invalid }
+                seg.selection = flag.as_bool()?
+            }
+        }
+        "attachment" => {
+            seg.path = row.field("path")?.as_str()?
+            if row.get_field("mimeType")? is .Some(mime) {
+                seg.mime_type = mime.as_str()?
+                seg.has_mime = true
+            }
+        }
+        "file" => seg.path = row.field("path")?.as_str()?
+        "skill" => {
+            seg.name = required(row, "name")?
+            seg.invocation = required(row, "invocation")?
+            seg.provider = required(row, "provider")?
+            seg.scope = required(row, "scope")?
+            if seg.scope != "global" && seg.scope != "project" { fail .Invalid }
+            if row.get_field("path")? is .Some(value) { seg.skill_path = value.as_str()? }
+            if row.get_field("pluginId")? is .Some(value) { seg.plugin_id = value.as_str()? }
+            if row.get_field("pluginName")? is .Some(value) { seg.plugin_name = value.as_str()? }
+        }
+        "mcp" => {
+            seg.id = required(row, "id")?
+            seg.name = required(row, "name")?
+        }
+        "thread" => {
+            seg.thread_id = required(row, "threadId")?
+            seg.title = row.field("title")?.as_str()?
+        }
+        "diff_comment" => {
+            seg.path = required(row, "path")?
+            seg.line_number = row.field("lineNumber")?.as_u64()?
+            if seg.line_number == 0 || seg.line_number > 9007199254740991 { fail .Invalid }
+            seg.side = row.field("side")?.as_str()?
+            if seg.side != "old" && seg.side != "new" { fail .Invalid }
+            seg.staged = row.field("staged")?.as_bool()?
+            seg.body = required(row, "body")?
+        }
+        _ => fail .Invalid
+    }
+    move seg
+}
+
+pub fn parse_prompt_segments(text: str) -> Vec<PromptSegment> fails { std.json.Bad, Rejection } {
+    let list = std.json.Cursor.new(text)
+    if !(list.kind()? is .Array) { fail .Invalid }
+    let out: Vec<PromptSegment> = []
+    while list.next_elem()? is .Some(row) {
+        if out.len() >= 4096 { fail .Limit }
+        out.push(parse_prompt_segment(row)?)
+    }
+    move out
+}
+
+pub fn diff_comment_target(seg: PromptSegment) -> str {
+    let side = if seg.side == "old" { "-" } else { "+" }
+    "${seg.path}:$side${seg.line_number}"
+}
+
+pub fn inline_prompt_text(seg: PromptSegment) -> str {
+    let kind = seg.kind.clone()
+    match kind {
+        "file" | "attachment" => "@${seg.path}"
+        "skill" => seg.invocation.clone()
+        "diff_comment" => {
+            let state = if seg.staged { "staged" } else { "unstaged" }
+            "Review comment on ${diff_comment_target(seg)} ($state):\n${trim_js(seg.body)}"
+        }
+        "mcp" => "@${seg.name}"
+        "thread" => {
+            let label = if seg.title.is_empty() { seg.thread_id.clone() } else { seg.title.clone() }
+            "@$label"
+        }
+        "text" => seg.content.clone()
+        _ => ""
+    }
+}
+
+/// Flattened text used for command lookup: attachments are display-only.
+pub fn flatten_segments(segments: Vec<PromptSegment>) -> str {
+    let raw = ""
+    for seg in segments {
+        if seg.kind == "attachment" { continue }
+        raw.push(inline_prompt_text(seg))
+    }
+    trim_js(raw)
+}
+
+/// Construct a typed line comment only when it has a valid source side.
+pub fn review_note(path:str,number:u64,side:str,staged:bool,body:str)->Option<PromptSegment> {
+    let note=PromptSegment {
+        kind:"diff_comment",path:path.clone(),line_number:number,side:side.clone(),staged,body:trim_js(body)
+    }
+    if !note.valid_note() {return .None}
+    .Some(move note)
+}
+
+pub fn PromptSegment.valid_note(s:PromptSegment)->bool {
+    s.kind=="diff_comment" && !s.path.is_empty() && s.line_number>0 && s.line_number<=9007199254740991 &&
+        (s.side=="old" || s.side=="new") && !trim_js(s.body).is_empty()
+}
+
+/// Plain text is also sent to the host for display and fallback runtimes.
+/// Keep the original text verbatim for a submission with no review notes.
+pub fn review_prompt(text:str,notes:Vec<PromptSegment>)->str {
+    if notes.is_empty() {return text.clone()}
+    let result=text.clone()
+    for note in notes {
+        if !result.is_empty() {result.push("\n\n")}
+        result.push(inline_prompt_text(note))
+    }
+    trim_js(result)
+}

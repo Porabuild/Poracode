@@ -40,4 +40,6 @@ node libs/poradiff/abi.mjs /tmp
 
 The last command checks a real macOS C caller using each library against the same Wasm viewport, UTF-8 ranges and buffer bounds.
 
+The inline viewport accepts an optional variable-height `InlineSlot`. Pass `before` in viewport-relative source rows and supply a matching-height panel. Set `reveal` while opening the panel to bring it and its source line into view. The window calculations remain constant time. See `core/inline_slot_tests.blood` for scroll boundaries.
+
 The version 1 C ABI takes borrowed pointer and length pairs. `poradiff_stat` and `poradiff_patch_rows` return deletion and addition counts in the upper and lower halves of a 64-bit result. The all-ones value indicates a size rejection. `poradiff_rows` returns the number of bytes required for a UTF-8 JSON viewport. Query with an empty output, then pass a disjoint buffer of at least the returned size. A zero result rejects invalid inputs. Inspect the thread trap record on failure. See `core/rows_api.blood` for option bits and bounds.

@@ -138,3 +138,27 @@ priv fn field_alert(mut v:ui.View<Msg>, key:str, text:str, t:hero.theme.Theme) {
     hero.text(mut v,key,text,t,hero.Text {size:t.font_xs,line_height:16.0,color:.Some(t.danger),width:.Fill})
     v.describe(hero.INVALID,"")
 }
+
+/// Keep the field's accessible name and its editing route while showing a
+/// separate localized hint in the empty document. A value always wins.
+fn secondary_area(mut v:ui.View<Msg>,key:str,title:str,hint:str,doc:hero.TextAreaState,
+    height:f32,t:hero.theme.Theme,send:(move ui.FieldChange)->Msg) {
+    let field=hero.theme.Theme {fill:t.surface,field_radius:4.0,field_placeholder:t.muted,field_foreground:t.foreground,..t}
+    let id=v.scope_id().child(key)
+    hero.text_area(mut v,key,title,doc,height,field,hero.Input {size:.Sm,secondary:true},send)
+    if doc.value().is_empty() && title!=hint {label_control(mut v,id,hint)}
+}
+
+/// Small text actions in inline forms have 12px horizontal padding.
+/// The hit target grows with the phone layout, including disabled actions.
+fn form_action(s:Model,mut v:ui.View<Msg>,key:str,label:str,t:hero.theme.Theme,disabled:bool,move event:Msg) {
+    let touch=compact(s.surface,v.width())
+    let face=ui.Font {size_pt:12.0,face:ui.FACE_MEDIUM,explicit_face:true}
+    let width=std.f32.ceil(advance(s,mut v,label,face)+24.0)
+    let fill=control_tint(t.background,t.foreground,if disabled {0.06} else {0.12})
+    let theme=hero.theme.Theme {default:fill,..t}
+    action(mut v,key,label,label,theme,ActionStyle {
+        height:if touch {44.0} else {36.0},width,size:12.0,face:ui.FACE_MEDIUM,center:true,radius:5.0,
+        inset:0.0,active:true,disabled
+    },move event)
+}

@@ -234,3 +234,37 @@ await test("a full-height change cannot bury the commit footer or replace the fu
   assert.equal((await readdir(join(dir, "regions"))).includes("commit"), false);
   assert.equal(unrelated.summary.active_diff_px, first.summary.active_diff_px);
 });
+
+await test("review editor controls retain their own trend while the commit field is also present", async (t) => {
+  const { ref, after, files, dir, check } = await pair(t, 780, 1688);
+  const title = { role: "textbox", label: "Review comment", x: 19, y: 216, w: 344, h: 80 };
+  const action = { role: "button", label: "Comment", x: 283, y: 309, w: 80, h: 44 };
+  const commit = { role: "textbox", label: "Commit message", x: 8, y: 682, w: 374, h: 40 };
+  const post = { role: "button", label: "Commit", x: 8, y: 726, w: 374, h: 44 };
+  ref.paint(38, 432, 688, 160, 0xeeeeee);
+  after.paint(38, 432, 688, 160, 0xeeeeee);
+  ref.paint(566, 618, 160, 88, 0xcccccc);
+  for (const image of [ref, after]) image.paint(16, 1364, 748, 80, 0xcccccc);
+  for (const prior of [false, true]) {
+    const full = await check([title, action, commit, post], [title, commit, post], 2);
+    const results = await inspectRegions(files, dir, 2, full.summary);
+    assert.deepEqual(
+      results.map((r) => r.name),
+      ["review-comment", "commit"],
+    );
+    const [review, footer] = results;
+    assert.equal(review.status, 2);
+    assert.equal(review.summary.missing_ctrl_count, 1);
+    assert.equal(
+      review.summary.tree_findings.find((r) => r.kind === "MISSING_CONTROL").name,
+      "Comment",
+    );
+    assert.equal(footer.summary.missing_ctrl_count, 0);
+    assert.equal(footer.status, 0);
+    assert.ok(review.rect[1] + review.rect[3] < footer.rect[1]);
+    if (prior) {
+      assert.equal(review.summary.trend.comparable, true);
+      assert.equal(footer.summary.trend.comparable, true);
+    }
+  }
+});

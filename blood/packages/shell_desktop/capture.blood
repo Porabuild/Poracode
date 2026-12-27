@@ -59,9 +59,15 @@ pub fn capture_set(model: ui_app.Model, input: str) -> u8
         let size = hero.capture.Size { width: shot.width, height: shot.height }
         if shot.scene == "editor" || shot.scene=="editor-inline" || shot.scene=="editor-git" {
             if !copy.explorer.session.ready() || !copy.git.visible || copy.git.files==(shot.scene=="editor-git") {fail .Bootstrap}
-        } else if shot.scene == "diff" || shot.scene == "git" {
+        } else if shot.scene == "diff" || shot.scene == "git" || shot.scene=="diff-comment" {
             if !copy.git.visible { fail .Bootstrap }
             if shot.scene == "git" { copy.git.repo.patch = state.Patch {} }
+            if shot.scene=="diff-comment" {
+                let repo=copy.git.repo
+                let .Some(index)=repo.patch.doc.lines.find_index {line=>line.kind==.Add && line.new_line==3} else {fail .Bootstrap}
+                copy.review_action(.Open {epoch:copy.connection.epoch,revision:repo.revision,version:repo.patch.doc.revision,index,side:.Additions})
+                if !copy.git.note.active {fail .Bootstrap}
+            }
         } else {
             copy.git.visible = false
             match shot.scene {

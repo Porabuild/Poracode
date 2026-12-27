@@ -1,0 +1,51 @@
+namespace state
+
+/// Only a matching project and exact worktree may receive an annotation.
+/// Pane IDs use wire thread IDs, including draft:<project>#<pane> aliases.
+pub struct ReviewTarget {
+    pub project:str
+    pub worktree:str=""
+    pub origin:str=""
+    pub draft:str=""
+    pub panes:Vec<str>=[]
+    pub focused:str=""
+}
+
+pub fn worktree_inbox(project:str,worktree:str)->str {
+    "worktree:$project:$worktree"
+}
+
+priv fn matches_target(t:ReviewTarget,row:Thread)->bool {
+    row.project==t.project && row.worktree==t.worktree
+}
+
+pub fn ReviewTarget.matches(t:ReviewTarget,threads:Vec<Thread>,id:str)->bool {
+    if id.is_empty() {return false}
+    if id.starts_with("draft:") {
+        let end=id.find("#")??id.len()
+        return t.worktree.is_empty() && end>6 && id[6..end]==t.project
+    }
+    threads.any {row=>row.id==id && matches_target(t,row)}
+}
+
+/// Resolution follows the review opener, a matching draft or visible pane,
+/// then the most recently updated active thread. Never pick an unrelated
+/// focus just because the user moved between panes during the review.
+pub fn ReviewTarget.resolve(t:ReviewTarget,threads:Vec<Thread>)->str {
+    if t.project.is_empty() {return ""}
+    if t.matches(threads,t.origin) {return t.origin.clone()}
+    if t.draft==t.project && t.worktree.is_empty() {return "draft:${t.project}"}
+    if t.panes.contains(t.focused) && t.matches(threads,t.focused) {return t.focused.clone()}
+    for pane in t.panes {
+        if t.matches(threads,pane) {return pane.clone()}
+    }
+    let best=threads.len()
+    for i in 0..threads.len() {
+        let row=threads[i]
+        if row.archived || row.done || !matches_target(t,row) {continue}
+        if best==threads.len() || row.updated>threads[best].updated {best=i}
+    }
+    if best<threads.len() {return threads[best].id.clone()}
+    if !t.worktree.is_empty() {return worktree_inbox(t.project,t.worktree)}
+    "draft:${t.project}"
+}

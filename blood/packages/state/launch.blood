@@ -42,7 +42,7 @@ pub fn Connection.handoff(mut s: Connection, row: Thread, choice: Selection, pro
     s.handoff_files(row,choice,prompt,[])
 }
 
-pub fn Connection.handoff_files(mut s:Connection,row:Thread,choice:Selection,prompt:str,files:Vec<protocol.AttachedFile>) -> bool {
+pub fn Connection.handoff_files(mut s:Connection,row:Thread,choice:Selection,prompt:str,files:Vec<protocol.AttachedFile>,notes:Vec<protocol.PromptSegment>=[]) -> bool {
     if !s.active_model(choice) || row.presentation != "gui" || choice.presentation != "gui" ||
         row.id != s.timeline.thread || row.provider.is_empty() || row.provider == choice.provider ||
         s.phase != .Live || s.sending || !s.timeline.open_turn.is_empty() ||
@@ -56,6 +56,7 @@ pub fn Connection.handoff_files(mut s:Connection,row:Thread,choice:Selection,pro
     let handoff = s.identity("handoff")
     let draft = choice.draft(choice,row.project,prompt)
     draft.attachments=files.clone()
+    draft.notes=notes.clone()
     let .Some(surface)=s.controls(choice) else {return false}
     let wsl=(std.json.Cursor.new(location).str_or("kind","")??"")=="wsl"
     let .Ok(flags)=try protocol.carried_tools(surface.raw,choice.presentation,wsl,row.config) else {return false}
@@ -63,18 +64,19 @@ pub fn Connection.handoff_files(mut s:Connection,row:Thread,choice:Selection,pro
     let saved:Option<str> = try launch_tools(draft.saved,pinned)
     let .Some(defaults)=saved else {return false}
     draft.saved=move defaults
-    let .Ok(segments)=try protocol.prompt_segments(prompt,files) else {return false}
+    let .Ok(segments)=try protocol.prompt_segments(prompt,files,notes) else {return false}
+    let plain=protocol.review_prompt(prompt,notes)
     let .Ok(start) = try start_body(draft,message) else { return false }
     let config = protocol.field_json(std.json.Cursor.new(start),"config") ?? ""
     if config.is_empty() || (restricted(previous) && !restricted(std.json.Cursor.new(config))) { return false }
     let switch = "{\"fromAgentKind\":${std.json.encode(row.provider)},\"handoffItemId\":${std.json.encode(handoff)},\"contextStrategy\":\"thread-transcript\"}"
-    let body = "{\"threadId\":${std.json.encode(row.id)},\"projectLocation\":$location,\"agentKind\":${std.json.encode(choice.provider)},\"config\":$config,\"presentationMode\":\"gui\",\"initialSize\":{\"cols\":120,\"rows\":30},\"prompt\":${std.json.encode(prompt)},\"segments\":$segments,\"userMessageItemId\":${std.json.encode(message)},\"providerSwitch\":$switch}"
+    let body = "{\"threadId\":${std.json.encode(row.id)},\"projectLocation\":$location,\"agentKind\":${std.json.encode(choice.provider)},\"config\":$config,\"presentationMode\":\"gui\",\"initialSize\":{\"cols\":120,\"rows\":30},\"prompt\":${std.json.encode(plain)},\"segments\":$segments,\"userMessageItemId\":${std.json.encode(message)},\"providerSwitch\":$switch}"
     let op = if explicit_runtime(body) { "thread-runtime-start" } else { "thread-start-existing" }
     if (try s.enqueue(op, Command { body:move body, id:"thread-start-item:$message" })).is_err() { return false }
     s.sending = true
     s.send_failed = false
     s.starting = false
     s.sending_to = row.id.clone()
-    s.pending_prompt = prompt.clone()
+    s.pending_prompt = move plain
     true
 }

@@ -5102,6 +5102,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5125,6 +5126,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5149,6 +5151,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5172,6 +5175,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5196,6 +5200,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5219,6 +5224,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5242,6 +5248,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5264,6 +5271,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5288,6 +5296,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5309,6 +5318,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_launch.blood"
@@ -5333,6 +5343,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5355,6 +5366,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5378,6 +5390,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5400,6 +5413,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -5424,6 +5438,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_composer_dispatch.blood",
@@ -5453,6 +5468,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_composer_dispatch.blood",
@@ -5482,6 +5498,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_composer_dispatch.blood",
@@ -5511,6 +5528,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_composer_dispatch.blood",
@@ -5540,6 +5558,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_composer_dispatch.blood",
@@ -5569,6 +5588,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_composer_dispatch.blood",
@@ -5598,6 +5618,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_composer_dispatch.blood",
@@ -5627,6 +5648,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_actions.blood",
@@ -5656,6 +5678,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_actions.blood",
@@ -5685,6 +5708,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_actions.blood",
@@ -5714,6 +5738,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_actions.blood",
@@ -5743,6 +5768,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood",
       "packages/state/side_chat_composer_dispatch.blood",
@@ -5769,6 +5795,7 @@
       "packages/protocol/side_chat_bootstrap.blood",
       "packages/protocol/side_chat_commands.blood",
       "packages/protocol/side_chat_history.blood",
+      "packages/protocol/prompt_segments.blood",
       "packages/protocol/side_chat_segments.blood",
       "packages/protocol/side_chat_text.blood"
     ],
@@ -10784,6 +10811,168 @@
       "packages/protocol/pr_watch_contract_tests.blood#watch reads distinguish a nullable result from a failed create and guard the request identity",
       "tests/live/review_watch.blood#review_watch",
       "tests/repository.test.mjs#watch-null-save-delete"
+    ]
+  },
+  "review-composer-inbox": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/review_notes.blood",
+      "packages/ui_app/review_note.blood",
+      "packages/ui_app/review_note_view.blood",
+      "packages/state/review_target.blood",
+      "packages/state/composer_inbox.blood",
+      "packages/protocol/prompt_segments.blood",
+      "packages/protocol/uploads.blood",
+      "packages/state/chat.blood",
+      "packages/state/launch.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/patch_view.blood",
+      "packages/ui_app/attachments.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood",
+      "libs/poradiff/core/inline_slot.blood",
+      "libs/poradiff/ui/viewport.blood"
+    ],
+    "checks": [
+      "packages/state/composer_inbox_tests.blood#rapid batches remain ordered and draining one composer preserves its siblings",
+      "packages/state/composer_inbox_tests.blood#an occupied draft drains target queues in order with unfocused separated insertions",
+      "packages/state/composer_inbox_tests.blood#empty composers omit only the initial separator",
+      "packages/state/composer_inbox_tests.blood#a repeated composer ID is drained once"
+    ],
+    "suites": {
+      "src/renderer/state/composerInputInbox.test.ts": {
+        "digest": "c3efa3634b76dba3e7a2ec42f130b6579ef7f285c94b24ada4f671b9c0124ccb",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "review-annotation-target": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/review_notes.blood",
+      "packages/ui_app/review_note.blood",
+      "packages/ui_app/review_note_view.blood",
+      "packages/state/review_target.blood",
+      "packages/state/composer_inbox.blood",
+      "packages/protocol/prompt_segments.blood",
+      "packages/protocol/uploads.blood",
+      "packages/state/chat.blood",
+      "packages/state/launch.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/patch_view.blood",
+      "packages/ui_app/attachments.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood",
+      "libs/poradiff/core/inline_slot.blood",
+      "libs/poradiff/ui/viewport.blood"
+    ],
+    "checks": [
+      "packages/state/review_target_tests.blood#the opener wins between two visible sibling threads in the same worktree",
+      "packages/state/review_target_tests.blood#an unmatched worktree queues only for its own inbox until a matching pane exists",
+      "packages/state/review_target_tests.blood#a matching visible pane takes priority over a focus from a different worktree",
+      "packages/state/review_target_tests.blood#draft aliases match only root projects and background resolution excludes archived or completed threads",
+      "packages/protocol/review_note_tests.blood#serialized comments retain path side staging and whitespace without repeating text or displacing annotated images",
+      "packages/ui_app/review_note_session_tests.blood#the virtual row control preserves both diff sides and queues an annotation on the changed line",
+      "packages/ui_app/review_note_session_tests.blood#an uploaded attachment and note share one acknowledgement and never clear a later queued comment",
+      "packages/ui_app/review_note_session_tests.blood#an editor from a prior host or changed patch cannot place a note in another draft",
+      "packages/ui_app/review_note_tests.blood#commenting on line forty-two queues an exact unstaged segment in the draft and closes the editor once",
+      "packages/ui_app/review_note_tests.blood#the staged addition opens the real row control and sends a chip to its draft without launching",
+      "packages/ui_app/review_note_tests.blood#old and new split targets preserve the side across toggle and ignore a cancelled editor generation",
+      "packages/state/review_send_tests.blood#review-only starts and followups send typed content and preserve the submitted prompt through a rejection",
+      "tests/review-comments.test.mjs#keeps comment chips local through cancel"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/DiffAnnotationView.test.tsx": {
+        "digest": "3b98a44098cdcf88ba9e963124c394299852b2248d6e55c732b944f88fe5c39b",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "review-inline-annotation": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/review_notes.blood",
+      "packages/ui_app/review_note.blood",
+      "packages/ui_app/review_note_view.blood",
+      "packages/state/review_target.blood",
+      "packages/state/composer_inbox.blood",
+      "packages/protocol/prompt_segments.blood",
+      "packages/protocol/uploads.blood",
+      "packages/state/chat.blood",
+      "packages/state/launch.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/patch_view.blood",
+      "packages/ui_app/attachments.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood",
+      "libs/poradiff/core/inline_slot.blood",
+      "libs/poradiff/ui/viewport.blood"
+    ],
+    "checks": [
+      "packages/state/review_target_tests.blood#the opener wins between two visible sibling threads in the same worktree",
+      "packages/state/review_target_tests.blood#an unmatched worktree queues only for its own inbox until a matching pane exists",
+      "packages/state/review_target_tests.blood#a matching visible pane takes priority over a focus from a different worktree",
+      "packages/state/review_target_tests.blood#draft aliases match only root projects and background resolution excludes archived or completed threads",
+      "packages/protocol/review_note_tests.blood#serialized comments retain path side staging and whitespace without repeating text or displacing annotated images",
+      "packages/ui_app/review_note_session_tests.blood#the virtual row control preserves both diff sides and queues an annotation on the changed line",
+      "packages/ui_app/review_note_session_tests.blood#an uploaded attachment and note share one acknowledgement and never clear a later queued comment",
+      "packages/ui_app/review_note_session_tests.blood#an editor from a prior host or changed patch cannot place a note in another draft",
+      "packages/ui_app/review_note_tests.blood#commenting on line forty-two queues an exact unstaged segment in the draft and closes the editor once",
+      "packages/ui_app/review_note_tests.blood#the staged addition opens the real row control and sends a chip to its draft without launching",
+      "packages/ui_app/review_note_tests.blood#old and new split targets preserve the side across toggle and ignore a cancelled editor generation",
+      "packages/state/review_send_tests.blood#review-only starts and followups send typed content and preserve the submitted prompt through a rejection",
+      "tests/review-comments.test.mjs#keeps comment chips local through cancel",
+      "libs/poradiff/core/inline_slot_tests.blood#inline slots are reachable"
+    ],
+    "suites": {
+      "src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.test.tsx": {
+        "digest": "5ef71f4e01b80c4d4ec16d03a4b914f70dfccfeceea97e7fa549ed4f1c35a4cb",
+        "cases": [2]
+      }
+    }
+  },
+  "review-annotation-surface": {
+    "complete": false,
+    "features": ["view:GitReviewOverlay", "http:thread-send", "http:thread-command"],
+    "implementation": [
+      "packages/state/review_notes.blood",
+      "packages/ui_app/review_note.blood",
+      "packages/ui_app/review_note_view.blood",
+      "packages/state/review_target.blood",
+      "packages/state/composer_inbox.blood",
+      "packages/protocol/prompt_segments.blood",
+      "packages/protocol/uploads.blood",
+      "packages/state/chat.blood",
+      "packages/state/launch.blood",
+      "packages/ui_app/documents.blood",
+      "packages/ui_app/drafts.blood",
+      "packages/ui_app/patch_view.blood",
+      "packages/ui_app/attachments.blood",
+      "packages/app_web/edit.blood",
+      "packages/app_web/bridge.blood",
+      "libs/poradiff/core/inline_slot.blood",
+      "libs/poradiff/ui/viewport.blood"
+    ],
+    "checks": [
+      "packages/state/review_target_tests.blood#the opener wins between two visible sibling threads in the same worktree",
+      "packages/state/review_target_tests.blood#an unmatched worktree queues only for its own inbox until a matching pane exists",
+      "packages/state/review_target_tests.blood#a matching visible pane takes priority over a focus from a different worktree",
+      "packages/state/review_target_tests.blood#draft aliases match only root projects and background resolution excludes archived or completed threads",
+      "packages/protocol/review_note_tests.blood#serialized comments retain path side staging and whitespace without repeating text or displacing annotated images",
+      "packages/ui_app/review_note_session_tests.blood#the virtual row control preserves both diff sides and queues an annotation on the changed line",
+      "packages/ui_app/review_note_session_tests.blood#an uploaded attachment and note share one acknowledgement and never clear a later queued comment",
+      "packages/ui_app/review_note_session_tests.blood#an editor from a prior host or changed patch cannot place a note in another draft",
+      "packages/ui_app/review_note_tests.blood#commenting on line forty-two queues an exact unstaged segment in the draft and closes the editor once",
+      "packages/ui_app/review_note_tests.blood#the staged addition opens the real row control and sends a chip to its draft without launching",
+      "packages/ui_app/review_note_tests.blood#old and new split targets preserve the side across toggle and ignore a cancelled editor generation",
+      "packages/state/review_send_tests.blood#review-only starts and followups send typed content and preserve the submitted prompt through a rejection",
+      "tests/review-comments.test.mjs#keeps comment chips local through cancel"
     ]
   }
 }

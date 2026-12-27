@@ -84,7 +84,7 @@ priv fn file_segment(file:AttachedFile) -> str {
 
 /// Preserve the typed command at the front of the text. Canvas annotations
 /// stay adjacent to their own images at the end of the sequence.
-pub fn prompt_segments(prompt:str,files:Vec<AttachedFile>) -> str fails {Rejection} {
+pub fn prompt_segments(prompt:str,files:Vec<AttachedFile>,notes:Vec<PromptSegment>=[]) -> str fails {Rejection} {
     let segments="["
     let areas=0u64
     for file in files {
@@ -93,9 +93,18 @@ pub fn prompt_segments(prompt:str,files:Vec<AttachedFile>) -> str fails {Rejecti
         if segments.len()>1 {segments.push(",")}
         segments.push(file_segment(file))
     }
+    if notes.len()>4096 {fail .Limit}
     if !prompt.is_empty() {
         if segments.len()>1 {segments.push(",")}
-        segments.push("{\"kind\":\"text\",\"content\":${std.json.encode(prompt)}}")
+        let text=if notes.is_empty() {prompt.clone()} else {"$prompt\n\n"}
+        segments.push(prompt_segment_json(prompt_text(text)))
+    }
+    for index in 0..notes.len() {
+        let note=notes[index]
+        if !note.valid_note() {fail .Invalid}
+        if segments.len()>1 {segments.push(",")}
+        if index>0 {segments.push("{\"kind\":\"text\",\"content\":\"\\n\\n\"},")}
+        segments.push(prompt_segment_json(note))
     }
     let i=0u64
     for file in files {

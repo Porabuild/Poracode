@@ -1,0 +1,44 @@
+namespace state
+
+/// An entry belongs to a single composer revision. The structured payload
+/// survives navigation and is cleared by the same acknowledgement as files.
+pub struct ReviewChip {
+    pub label:str
+    pub title:str
+    pub note:protocol.PromptSegment
+}
+
+pub fn Attachments.empty(a:Attachments)->bool {
+    a.notes.is_empty() && a.files.is_empty()
+}
+
+pub fn Attachments.review_notes(a:Attachments)->Vec<protocol.PromptSegment> {
+    let notes:Vec<protocol.PromptSegment>=[]
+    for item in a.notes {notes.push(item.note.clone())}
+    move notes
+}
+
+pub fn Attachments.append_note(mut a:Attachments,move note:protocol.PromptSegment)->bool {
+    if !note.valid_note() || a.notes.len()>=4096 {return false}
+    let path=gallery_items_file_name_from_path(note.path)
+    let side=if note.side=="old" {"-"} else {"+"}
+    let label="$path:$side${note.line_number}"
+    let title="${protocol.diff_comment_target(note)}\n${note.body}"
+    a.notes.push(ReviewChip {label:move label,title:move title,note:move note})
+    a.revision+=1
+    true
+}
+
+pub fn Attachments.remove_note(mut a:Attachments,revision:u64,index:u64)->bool {
+    if a.revision!=revision || a.notes.try_remove(index).is_none() {return false}
+    a.revision+=1
+    true
+}
+
+/// Resolve a rendered annotation by stable file coordinates, with the
+/// original side retained when a split row pairs two different lines.
+pub fn Patch.position(p:Patch,index:u64,side:poradiff.Side)->Option<poradiff.Position> {
+    if index>=p.doc.lines.len() {return .None}
+    let .Some(line)=p.doc.lines[index].number(side) else {return .None}
+    .Some(poradiff.Position {side,line})
+}

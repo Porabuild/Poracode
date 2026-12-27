@@ -100,7 +100,7 @@ pub struct SideChatBootstrap {
     pub source: SideChatSource
     pub context: str = "null"
     pub prompt: str = ""
-    pub segments: Vec<SideChatSegment> = []
+    pub segments: Vec<PromptSegment> = []
     pub has_segments: bool = false
     pub title: str = ""
     pub existing_thread_id: str = ""
@@ -123,7 +123,7 @@ pub fn side_chat_bootstrap_parse_row(row: std.json.Cursor) -> SideChatBootstrap 
     if entry.context.is_empty() { entry.context = "null" }
     if row.get_field("segments")? is .Some(list) {
         entry.has_segments = true
-        entry.segments = side_chat_segments_parse(std.text.from_utf8_slice(list.raw()?) ?? "")?
+        entry.segments = parse_prompt_segments(std.text.from_utf8_slice(list.raw()?) ?? "")?
     }
     if row.get_field("autoStart")? is .Some(flag) {
         if !(flag.kind()? is .Bool) { fail .Invalid }
@@ -146,7 +146,7 @@ pub fn side_chat_bootstrap_json(entry: SideChatBootstrap) -> str {
     out.push("\"source\":${side_chat_source_json(entry.source)}")
     out.push(",\"context\":${entry.context}")
     out.push(",\"prompt\":${std.json.encode(entry.prompt)}")
-    if entry.has_segments { out.push(",\"segments\":${side_chat_segments_json(entry.segments)}") }
+    if entry.has_segments { out.push(",\"segments\":${encode_prompt_segments(entry.segments)}") }
     out.push(",\"title\":${std.json.encode(entry.title)}")
     if !entry.existing_thread_id.is_empty() { out.push(",\"existingThreadId\":${std.json.encode(entry.existing_thread_id)}") }
     if entry.auto_start is .Some(flag) { out.push(",\"autoStart\":$flag") }
@@ -163,7 +163,7 @@ pub fn side_chat_binding_json(entry: SideChatBootstrap) -> str {
     let out = "{"
     if !entry.id.is_empty() { out.push("\"id\":${std.json.encode(entry.id)},") }
     out.push("\"prompt\":${std.json.encode(entry.prompt)}")
-    if entry.has_segments { out.push(",\"segments\":${side_chat_segments_json(entry.segments)}") }
+    if entry.has_segments { out.push(",\"segments\":${encode_prompt_segments(entry.segments)}") }
     if entry.has_selection && !entry.selection.is_empty() { out.push(",\"selection\":${entry.selection}") }
     out.push("}")
     move out

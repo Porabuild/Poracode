@@ -103,7 +103,7 @@ const editorScene = (scene) =>
 const onThread = (scene) =>
   rich(scene) ||
   editorScene(scene) ||
-  ["thread", "thread-open", "workflow", "git", "diff"].includes(scene);
+  ["thread", "thread-open", "workflow", "git", "diff", "diff-comment"].includes(scene);
 const projectScene = (scene) =>
   scene === "project-settings" ||
   scene === "project-mcp" ||
@@ -121,7 +121,8 @@ const utilityScenes = [
   "automations",
   "pull-requests",
 ];
-const gitPane = (scene) => scene === "git" || scene === "diff" || scene === "editor-git";
+const openPatch = (scene) => scene === "diff" || scene === "diff-comment";
+const gitPane = (scene) => scene === "git" || openPatch(scene) || scene === "editor-git";
 let profile;
 const buttons = {
   "model-picker": ["Select model", "card/tools/model"],
@@ -163,7 +164,7 @@ async function nativeCapture(thread, selected) {
   if (section) env.PORACODE_CAPTURE_PANE = section;
   if (selected.includes("workflow")) env.PORACODE_CAPTURE_PANE = "workflow";
   if (!pane && selected.some(gitPane))
-    env.PORACODE_CAPTURE_PANE = selected.includes("diff") ? "diff" : "git";
+    env.PORACODE_CAPTURE_PANE = selected.some(openPatch) ? "diff" : "git";
   for (const theme of themes.split(",")) {
     for (const size of dimensions.split(",")) {
       const [width, height] = size.split("x").map(Number);
@@ -228,6 +229,37 @@ async function press(page, target) {
   const rect = await target.boundingBox();
   assert.ok(rect && rect.width > 0 && rect.height > 0);
   await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+}
+
+async function addReviewNote(page, reference) {
+  if (reference) {
+    // The React widget opens on mousedown. Its hover target can be
+    // clipped by the narrow native panel while the row stays mounted.
+    const add = page
+      .locator("tr.diff-line")
+      .filter({ hasText: "Use the worktree selected in the draft." })
+      .locator("button.diff-add-widget")
+      .last();
+    await add.waitFor({ state: "attached", timeout: 7000 });
+    await add.dispatchEvent("mousedown", { button: 0 });
+  } else {
+    const add = page.getByRole("button", { name: "Leave a comment", exact: true });
+    await add.last().waitFor({ timeout: 7000 });
+    assert.equal(await add.count(), 3);
+    await press(page, add.last());
+  }
+  await page
+    .getByRole("textbox", { name: "Review comment", exact: true })
+    .waitFor({ timeout: 7000 });
+}
+
+async function closeReviewNote(page, reference) {
+  const field = page.getByRole("textbox", { name: "Review comment", exact: true });
+  if (!(await field.isVisible())) return;
+  const cancel = page.getByRole("button", { name: "Cancel", exact: true }).last();
+  if (reference) await cancel.evaluate((node) => node.click());
+  else await press(page, cancel);
+  await field.waitFor({ state: "detached", timeout: 7000 });
 }
 
 function referenceThread(page, title = "Fork smoke source") {
@@ -519,6 +551,7 @@ async function browserCapture(client, dir, scene, resized = false) {
     }
     await page.waitForTimeout(250);
   }
+  if (client.current === "diff-comment") await closeReviewNote(page, reference);
   if (gitPane(client.current) && !gitPane(scene)) {
     const back = compact ? "Return to app" : "Hide panel";
     await select(back);
@@ -678,16 +711,17 @@ async function browserCapture(client, dir, scene, resized = false) {
       const expanded = await page.evaluate(() =>
         document.body.textContent.includes("Use the worktree selected in the draft."),
       );
-      if ((scene === "diff") !== expanded) {
+      if (openPatch(scene) !== expanded) {
         if (reference) await change.click({ timeout: 7000 });
         else await press(page, change);
       }
       await page.waitForFunction(
         (wanted) =>
           document.body.textContent.includes("Use the worktree selected in the draft.") === wanted,
-        scene === "diff",
+        openPatch(scene),
         { timeout: 7000 },
       );
+      if (scene === "diff-comment") await addReviewNote(page, reference);
       if (scene === "editor-git") await fromReview(page, reference, compact, change);
     }
   } else {
@@ -986,14 +1020,15 @@ async function referenceCapture(dir, viewport, mode, scene) {
         const expanded = await electron.evaluate(() =>
           document.body.textContent.includes("Use the worktree selected in the draft."),
         );
-        if ((scene === "diff") !== expanded) await item.evaluate((node) => node.click());
+        if (openPatch(scene) !== expanded) await item.evaluate((node) => node.click());
         await electron.waitForFunction(
           (wanted) =>
             document.body.textContent.includes("Use the worktree selected in the draft.") ===
             wanted,
-          scene === "diff",
+          openPatch(scene),
           { timeout: 7000 },
         );
+        if (scene === "diff-comment") await addReviewNote(electron, true);
         if (scene === "editor-git") await fromReview(electron, true, false, item);
       }
     } else {
@@ -1039,6 +1074,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
       await electron.evaluate(() => {
         window.__poracodeDev.stores.panel.getState().setGitHubActionsContext(null);
       });
+    if (scene === "diff-comment") await closeReviewNote(electron, true);
     if (scene === "settings-mcp-import") {
       const picker = button(electron, "Refresh MCP server sources");
       if (await picker.isVisible()) {

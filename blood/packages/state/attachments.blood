@@ -27,6 +27,7 @@ pub fn LocalFile.valid(file:LocalFile) -> bool {
 }
 
 pub struct Attachments {
+    pub notes:Vec<ReviewChip>=[]
     pub files:Vec<LocalFile> = []
     pub revision:u64=0
     pub failed:bool=false

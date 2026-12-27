@@ -5,7 +5,7 @@ namespace state
 
 pub struct SideChatSavedDraft {
     pub thread: str
-    pub segments: Vec<protocol.SideChatSegment> = []
+    pub segments: Vec<protocol.PromptSegment> = []
     pub attachments: Vec<protocol.SideChatAttachment> = []
 }
 
@@ -31,7 +31,7 @@ pub struct SideChatRemovedItem {
 
 pub struct SideChatRestore {
     pub thread: str
-    pub segments: Vec<protocol.SideChatSegment> = []
+    pub segments: Vec<protocol.PromptSegment> = []
 }
 
 pub struct SideChatComposerEffects {
@@ -52,9 +52,9 @@ pub struct SideChatPendingSubmit {
     pub thread: str = ""
     pub prompt: str = ""
     pub flat: str = ""
-    pub typed_segments: Vec<protocol.SideChatSegment> = []
-    pub outgoing: Vec<protocol.SideChatSegment> = []
-    pub draft_at_submit: Vec<protocol.SideChatSegment> = []
+    pub typed_segments: Vec<protocol.PromptSegment> = []
+    pub outgoing: Vec<protocol.PromptSegment> = []
+    pub draft_at_submit: Vec<protocol.PromptSegment> = []
     pub attachments_at_submit: Vec<protocol.SideChatAttachment> = []
     pub submission_id: str = ""
     pub stage: str = ""
@@ -86,9 +86,9 @@ pub struct SideChatComposer {
     pub active_request: str = ""
     pub approval_deny_option: str = ""
     pub config: str = ""
-    pub draft_segments: Vec<protocol.SideChatSegment> = []
+    pub draft_segments: Vec<protocol.PromptSegment> = []
     pub draft_attachments: Vec<protocol.SideChatAttachment> = []
-    pub attachment_segments: Vec<protocol.SideChatSegment> = []
+    pub attachment_segments: Vec<protocol.PromptSegment> = []
     pub effects: SideChatComposerEffects = SideChatComposerEffects {}
     pub outbox: SideChatOutbox = SideChatOutbox {}
     pub pending: Option<SideChatPendingSubmit> = .None
@@ -101,18 +101,18 @@ pub fn SideChatComposer.new(thread: str) -> SideChatComposer {
     SideChatComposer { thread: thread.clone() }
 }
 
-pub fn side_chat_composer_set_draft(mut comp: SideChatComposer, segments: Vec<protocol.SideChatSegment>) {
+pub fn side_chat_composer_set_draft(mut comp: SideChatComposer, segments: Vec<protocol.PromptSegment>) {
     comp.draft_segments = segments.clone()
 }
 
 pub fn side_chat_composer_set_attachments(mut comp: SideChatComposer,
-    attachments: Vec<protocol.SideChatAttachment>, segments: Vec<protocol.SideChatSegment>) {
+    attachments: Vec<protocol.SideChatAttachment>, segments: Vec<protocol.PromptSegment>) {
     comp.draft_attachments = attachments.clone()
     comp.attachment_segments = segments.clone()
 }
 
-priv fn side_chat_composer_same_segments(a: Vec<protocol.SideChatSegment>, b: Vec<protocol.SideChatSegment>) -> bool {
-    protocol.side_chat_segments_json(a) == protocol.side_chat_segments_json(b)
+priv fn side_chat_composer_same_segments(a: Vec<protocol.PromptSegment>, b: Vec<protocol.PromptSegment>) -> bool {
+    protocol.encode_prompt_segments(a) == protocol.encode_prompt_segments(b)
 }
 
 priv fn side_chat_composer_same_attachments(a: Vec<protocol.SideChatAttachment>, b: Vec<protocol.SideChatAttachment>) -> bool {
@@ -193,7 +193,7 @@ priv fn side_chat_composer_restore(mut comp: SideChatComposer, pending: SideChat
 priv fn side_chat_composer_paint_optimistic(mut comp: SideChatComposer, seq: u64) {
     let .Some(pending) = comp.pending.clone() else { return }
     let item_id = "user-side-$seq"
-    let content = protocol.side_chat_segments_json(pending.outgoing)
+    let content = protocol.encode_prompt_segments(pending.outgoing)
     let payload = "{\"content\":[],\"segments\":$content,\"clientInputDelivery\":\"pending\"}"
     let started = "{\"type\":\"item.started\",\"threadId\":${std.json.encode(pending.thread)},\"itemId\":${std.json.encode(item_id)},\"itemType\":\"user_message\",\"payload\":$payload}"
     let completed = "{\"type\":\"item.completed\",\"threadId\":${std.json.encode(pending.thread)},\"itemId\":${std.json.encode(item_id)}}"

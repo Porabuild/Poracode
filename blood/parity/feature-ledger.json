@@ -1773,7 +1773,7 @@
       "method": "POST",
       "path": "/api/threads/{threadId}/command",
       "status": "partial",
-      "proofs": ["chat", "fork-conversation", "runtime-choice"]
+      "proofs": ["chat", "fork-conversation", "review-annotation-surface", "runtime-choice"]
     },
     {
       "id": "http:thread-goal",
@@ -1892,7 +1892,7 @@
       "method": "POST",
       "path": "/api/threads/{threadId}/send",
       "status": "partial",
-      "proofs": ["chat", "runtime-choice"]
+      "proofs": ["chat", "review-annotation-surface", "runtime-choice"]
     },
     {
       "id": "http:thread-start-existing",
@@ -5420,7 +5420,12 @@
       "id": "view:GitReviewOverlay",
       "source": "src/renderer/views/GitReviewOverlay",
       "status": "partial",
-      "proofs": ["compact-workspace", "git-review", "shared-diff-controls"]
+      "proofs": [
+        "compact-workspace",
+        "git-review",
+        "review-annotation-surface",
+        "shared-diff-controls"
+      ]
     },
     {
       "id": "view:GlobalTerminalPanel",

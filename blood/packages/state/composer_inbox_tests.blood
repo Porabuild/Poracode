@@ -1,0 +1,62 @@
+namespace state
+
+priv fn enqueue_sample(mut inbox:ComposerInbox,key:str,text:str) {
+    inbox.enqueue(key,[protocol.prompt_text(text)])
+}
+
+priv fn check_insertion(item:PromptInsertion,value:str,separated:bool) {
+    assert item.at_end && !item.focus
+    assert item.segments.len()==(if separated {2u64} else {1u64})
+    if separated {assert item.segments[0].kind=="text" && item.segments[0].content=="\n\n"}
+    let last=item.segments[item.segments.len()-1]
+    assert last.kind=="text" && last.content==value
+}
+
+test "rapid batches remain ordered and draining one composer preserves its siblings" {
+    let inbox=ComposerInbox {}
+    inbox.enqueue("thread-3",[])
+    assert !inbox.contains("thread-3")
+    enqueue_sample(mut inbox,"thread-1","first")
+    enqueue_sample(mut inbox,"thread-1","second")
+    enqueue_sample(mut inbox,"thread-2","other")
+    let first=inbox.drain("thread-1")
+    assert first.len()==2 && !inbox.contains("thread-1")
+    assert protocol.encode_prompt_segments(first[0])==r#"[{"kind":"text","content":"first"}]"#
+    assert protocol.encode_prompt_segments(first[1])==r#"[{"kind":"text","content":"second"}]"#
+    let second=inbox.drain("thread-2")
+    assert second.len()==1 && protocol.encode_prompt_segments(second[0])==r#"[{"kind":"text","content":"other"}]"#
+}
+
+test "an occupied draft drains target queues in order with unfocused separated insertions" {
+    let inbox=ComposerInbox {}
+    enqueue_sample(mut inbox,"fallback","one")
+    enqueue_sample(mut inbox,"fallback","two")
+    enqueue_sample(mut inbox,"thread-1","three")
+    enqueue_sample(mut inbox,"thread-2","other")
+    let insertions=inbox.take(["fallback","thread-1"],true)
+    assert insertions.len()==3 && !inbox.contains("fallback") && !inbox.contains("thread-1")
+    check_insertion(insertions[0],"one",true)
+    check_insertion(insertions[1],"two",true)
+    check_insertion(insertions[2],"three",true)
+    assert inbox.contains("thread-2")
+    let rest=inbox.drain("thread-2")
+    assert rest.len()==1 && rest[0].len()==1 && rest[0][0].kind=="text" && rest[0][0].content=="other"
+}
+
+test "empty composers omit only the initial separator" {
+    let inbox=ComposerInbox {}
+    enqueue_sample(mut inbox,"key","one")
+    enqueue_sample(mut inbox,"key","two")
+    let out=inbox.take(["key"],false)
+    assert out.len()==2
+    check_insertion(out[0],"one",false)
+    check_insertion(out[1],"two",true)
+}
+
+test "a repeated composer ID is drained once" {
+    let inbox=ComposerInbox {}
+    enqueue_sample(mut inbox,"k","one")
+    let out=inbox.take(["k","k"],false)
+    assert out.len()==1 && inbox.take(["k"],true).is_empty()
+    check_insertion(out[0],"one",false)
+}

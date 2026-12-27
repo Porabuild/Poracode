@@ -9,7 +9,7 @@ pub struct SideChatRetain {
 
 pub struct SideChatInbox {
     pub composer_id: str
-    pub items: Vec<Vec<protocol.SideChatSegment>>
+    pub items: Vec<Vec<protocol.PromptSegment>>
 }
 
 pub struct SideChatState {
@@ -137,7 +137,7 @@ pub fn side_chat_apply_panel(mut s: SideChatState, entry: Option<protocol.SideCh
 }
 
 pub fn side_chat_update_draft(mut s: SideChatState, id: str, prompt: str,
-    selection: Option<str>, segments: Option<Vec<protocol.SideChatSegment>>, existing_thread_id: str) {
+    selection: Option<str>, segments: Option<Vec<protocol.PromptSegment>>, existing_thread_id: str) {
     let .Some(current) = s.entry.clone() else { return }
     if current.id != id { return }
     if !existing_thread_id.is_empty() && !s.panel_retains.contains(existing_thread_id) {
@@ -185,7 +185,7 @@ pub fn side_chat_set_auxiliary(mut s: SideChatState, ids: Vec<str>, hidden: Opti
     s.native_aux = ids.clone()
 }
 
-pub fn side_chat_enqueue_input(mut s: SideChatState, composer_id: str, segments: Vec<protocol.SideChatSegment>) {
+pub fn side_chat_enqueue_input(mut s: SideChatState, composer_id: str, segments: Vec<protocol.PromptSegment>) {
     if segments.is_empty() { return }
     for i in 0..s.composer_inbox.len() {
         if s.composer_inbox[i].composer_id == composer_id {
@@ -193,12 +193,12 @@ pub fn side_chat_enqueue_input(mut s: SideChatState, composer_id: str, segments:
             return
         }
     }
-    let items: Vec<Vec<protocol.SideChatSegment>> = []
+    let items: Vec<Vec<protocol.PromptSegment>> = []
     items.push(segments.clone())
     s.composer_inbox.push(SideChatInbox { composer_id: composer_id.clone(), items: move items })
 }
 
-pub fn side_chat_drain_input(mut s: SideChatState, composer_id: str) -> Vec<Vec<protocol.SideChatSegment>> {
+pub fn side_chat_drain_input(mut s: SideChatState, composer_id: str) -> Vec<Vec<protocol.PromptSegment>> {
     for i in 0..s.composer_inbox.len() {
         if s.composer_inbox[i].composer_id == composer_id {
             let .Some(entry) = s.composer_inbox.try_remove(i) else { return [] }
@@ -208,7 +208,7 @@ pub fn side_chat_drain_input(mut s: SideChatState, composer_id: str) -> Vec<Vec<
     []
 }
 
-pub fn side_chat_inbox_items(s: SideChatState, composer_id: str) -> Vec<Vec<protocol.SideChatSegment>> {
+pub fn side_chat_inbox_items(s: SideChatState, composer_id: str) -> Vec<Vec<protocol.PromptSegment>> {
     for item in s.composer_inbox {
         if item.composer_id == composer_id { return item.items.clone() }
     }
@@ -217,7 +217,7 @@ pub fn side_chat_inbox_items(s: SideChatState, composer_id: str) -> Vec<Vec<prot
 
 pub fn side_chat_apply_ownership(mut s: SideChatState, event: protocol.SideChatOwnershipEvent, main_window: bool) {
     if event.composer_input is .Some(input) {
-        let segments: Vec<protocol.SideChatSegment> = []
+        let segments: Vec<protocol.PromptSegment> = []
         segments.push(protocol.side_chat_selection(input.text))
         side_chat_enqueue_input(mut s, input.composer_id, segments)
         s.composer_focus = input.composer_id.clone()

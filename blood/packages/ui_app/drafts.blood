@@ -24,6 +24,7 @@ pub struct Submission {
 }
 
 pub struct Composer {
+    pub inbox:state.ComposerInbox=state.ComposerInbox {}
     pub current: Editor = Editor {}
     pub drafts: std.OrderedMap<str, Editor> = std.OrderedMap.new<str, Editor>()
     pub expanded: bool = false
@@ -49,7 +50,7 @@ pub fn Composer.switch(mut c: Composer, move key: str) {
     c.filter = ""
     if c.current.key == key { return }
     let previous = std.mem.replace(mut c.current, Editor {})
-    if !previous.key.is_empty() && (!previous.doc.value().is_empty() || !previous.selection.provider.is_empty() || !previous.files.files.is_empty()) {
+    if !previous.key.is_empty() && (!previous.doc.value().is_empty() || !previous.selection.provider.is_empty() || !previous.files.empty()) {
         let id = previous.key.clone()
         c.drafts.insert(move id, move previous)
     }
@@ -88,6 +89,7 @@ pub fn Model.draft(mut s: Model, project: str) {
     s.title = "New thread"
     s.selected_project = project.clone()
     s.composer.switch("draft:$project")
+    s.drain_review_notes()
     s.restore_draft()
     s.refresh_repository()
     if !s.connection.timeline.thread.is_empty() && (try s.connection.select_thread("")).is_err() {
@@ -110,6 +112,7 @@ pub fn Model.conversation(mut s: Model, index: u64) {
     s.selected_project = move project
     s.title = move title
     s.composer.switch("thread:$id")
+    s.drain_review_notes()
     if s.composer.current.selection.provider.is_empty() { s.composer.current.selection = move selection }
     s.update_hint()
     s.refresh_repository()
@@ -139,7 +142,7 @@ pub fn Model.can_edit(s: Model) -> bool {
 
 pub fn Model.can_submit(s: Model) -> bool {
     if !s.can_edit() || s.composer.current.blocked || s.connection.phase != .Live || s.connection.sending ||
-        (s.composer.current.doc.value().trim_view().is_empty() && s.composer.current.files.files.is_empty() && !s.voice_owner()) { return false }
+        (s.composer.current.doc.value().trim_view().is_empty() && s.composer.current.files.empty() && !s.voice_owner()) { return false }
     if s.page == .Conversation { return s.connection.permits("thread-send") && !s.connection.timeline.loading }
     s.connection.permits("thread-command") && s.project_index().is_some() &&
         s.connection.resolve(s.composer.current.selection).is_some()
@@ -159,6 +162,7 @@ pub fn Model.send(mut s: Model) {
 
 pub fn Model.send_ready(mut s:Model, files:Vec<protocol.AttachedFile>,thread:str) {
     let start = s.page != .Conversation
+    let notes=s.composer.current.files.review_notes()
     let text = s.composer.current.doc.value().to_owned()
     let names:Vec<state.ComposerTool> = []
     let agent=""
@@ -168,17 +172,18 @@ pub fn Model.send_ready(mut s:Model, files:Vec<protocol.AttachedFile>,thread:str
         let selection = s.composer.current.selection
         let launch = selection.draft(resolved,s.selected_project,text)
         launch.attachments=files.clone()
+        launch.notes=notes.clone()
         launch.thread_id=thread.clone()
         agent=launch.provider.clone()
         names=s.servers.launch(s.connection,s.selected_project,launch.saved)
         s.connection.start_thread(launch)
-    } else { s.connection.send_files(text, s.composer.current.selection,files) }
+    } else { s.connection.send_files(text, s.composer.current.selection,files,notes) }
     s.composer.current.invalid = !sent
     if sent {
         s.composer.pending = .Some(Submission {
             agent:move agent,launched:move names
             owner: s.composer.current.key.clone(), revision: s.composer.current.doc.revision()
-            thread: s.connection.sending_to.clone(), title: move text, start,file_revision:s.composer.current.files.revision
+            thread: s.connection.sending_to.clone(), title: protocol.review_prompt(text,notes), start,file_revision:s.composer.current.files.revision
         })
     }
 }
@@ -289,6 +294,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.selected_project = rows[i].id.clone()
         s.composer.switch("draft:${s.selected_project}")
     }
+    s.drain_review_notes()
     if s.page == .Start || s.page == .Draft {
         s.restore_draft()
         if s.servers.project!=s.selected_project && !s.selected_project.is_empty() {

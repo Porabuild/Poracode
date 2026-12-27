@@ -104,6 +104,10 @@ html.light {
     font-size: 14px;
   }
 }
+#surface textarea[data-secondary] {
+  font: 12px/16px var(--blood-ui, Geist, system-ui, sans-serif);
+  padding: 8px 12px;
+}
 #surface textarea[data-commit] {
   padding: 8px 12px;
   font:

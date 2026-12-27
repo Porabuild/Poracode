@@ -192,7 +192,7 @@ pub fn phone_chat(s: Model, mut v: ui.View<Msg>, width: f32) {
         let clear = ui.Color.clear()
         let hit = ui.Style { color: .Some(clear), bg: .Some(clear), pad: ui.Insets.zero() }
         let typed=!s.composer.current.doc.value().is_empty()
-        let submit=typed || s.voice.active() || !s.composer.current.files.files.is_empty()
+        let submit=typed || s.voice.active() || !s.composer.current.files.empty()
         let tools=(if s.voice.enabled {44.0} else {0.0})+(if submit {38.0} else {0.0})
         let w=std.f32.max(1.0,dock-2.0-tools)
         let field=hero.theme.Theme {field:t.default,field_placeholder:hero.core.with_alpha(t.foreground,0.0),

@@ -20008,9 +20008,14 @@
         "omits the separator only for the first insert into an empty composer",
         "drains a repeated composer id only once"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["review-composer-inbox"],
+        "2": ["review-composer-inbox"],
+        "3": ["review-composer-inbox"],
+        "4": ["review-composer-inbox"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/confirmationPreferences.test.ts",
@@ -26368,9 +26373,15 @@
         "queues a comment for the matching composer and closes the editor",
         "opens the real diff line widget and queues its comment"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["review-annotation-target"],
+        "2": ["review-annotation-target"],
+        "3": ["review-annotation-target"],
+        "4": ["review-annotation-target"],
+        "5": ["review-annotation-target"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/GitDiffContent/GitDiffContent.test.tsx",
@@ -26768,10 +26779,11 @@
       ],
       "mapped": {
         "1": ["virtual-diff-span"],
-        "3": ["virtual-diff-span"]
+        "3": ["virtual-diff-span"],
+        "2": ["review-inline-annotation"]
       },
-      "verifiedCases": 2,
-      "status": "partial"
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/GitReviewOverlay/parts/diffBuildClient.test.ts",

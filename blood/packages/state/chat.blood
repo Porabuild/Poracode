@@ -10,6 +10,7 @@ pub struct Draft {
     pub presentation: str
     pub prompt: str
     pub attachments: Vec<protocol.AttachedFile> = []
+    pub notes: Vec<protocol.PromptSegment> = []
     pub mentions:str="{}"
     pub thread_id:str=""
     pub effort: str = ""
@@ -116,7 +117,7 @@ pub fn start_body(d: Draft, message_id: str) -> str fails { protocol.Rejection }
 }
 
 priv fn start_with_preferences(d:Draft,message_id:str,saved:str) -> str fails {protocol.Rejection} {
-    if (d.prompt.trim().is_empty() && d.attachments.is_empty()) || d.project.is_empty() || d.provider.is_empty() || d.model.is_empty() ||
+    if (d.prompt.trim().is_empty() && d.attachments.is_empty() && d.notes.is_empty()) || d.project.is_empty() || d.provider.is_empty() || d.model.is_empty() ||
         (d.presentation != "terminal" && d.presentation != "gui") { fail .Invalid }
     let config = "{\"model\":${std.json.encode(d.model)}"
     if d.environment == "wsl" {
@@ -133,8 +134,8 @@ priv fn start_with_preferences(d:Draft,message_id:str,saved:str) -> str fails {p
         let .Some(restored) = safe else { fail .Invalid }
         config = move restored
     }
-    let prompt = std.json.encode(d.prompt)
-    let segments=protocol.prompt_segments(d.prompt,d.attachments)?
+    let segments=protocol.prompt_segments(d.prompt,d.attachments,d.notes)?
+    let prompt=std.json.encode(protocol.review_prompt(d.prompt,d.notes))
     let project = std.json.encode(d.project)
     let provider = std.json.encode(d.provider)
     let message = std.json.encode(message_id)
@@ -185,7 +186,7 @@ pub fn Connection.start_thread(mut s: Connection, draft: Draft) -> bool {
     s.timeline = Timeline.new(id, s.nonce)
     s.sending_to = id.clone()
     s.starting = true
-    s.pending_prompt = draft.prompt.clone()
+    s.pending_prompt = protocol.review_prompt(draft.prompt,draft.notes)
     s.sending = true
     s.send_failed = false
     true
@@ -199,14 +200,14 @@ pub fn Connection.send_selection(mut s: Connection, prompt: str, choice: Selecti
     s.send_files(prompt,choice,[])
 }
 
-pub fn Connection.send_files(mut s:Connection,prompt:str,choice:Selection,files:Vec<protocol.AttachedFile>) -> bool {
+pub fn Connection.send_files(mut s:Connection,prompt:str,choice:Selection,files:Vec<protocol.AttachedFile>,notes:Vec<protocol.PromptSegment>=[]) -> bool {
     if choice.edits!=0 && !s.active_model(choice) {
         // A running session may outlive its model listing. It still owns
         // its exact saved model. Only a declared mode can change in place.
         let .Some(surface)=s.controls(choice) else {return false}
         if choice.edits!=EDIT_MODE || !surface.installed || !surface.modes.contains(choice.mode) {return false}
     }
-    if (prompt.trim().is_empty() && files.is_empty()) || s.phase != .Live || s.sending || !s.permits("thread-send") { return false }
+    if (prompt.trim().is_empty() && files.is_empty() && notes.is_empty()) || s.phase != .Live || s.sending || !s.permits("thread-send") { return false }
     let id = s.timeline.thread.clone()
     let message = s.identity("message")
     let config = ""
@@ -214,7 +215,7 @@ pub fn Connection.send_files(mut s:Connection,prompt:str,choice:Selection,files:
     for row in s.workspace.threads {
         if row.id == id {
             if choice.edits != 0 && row.provider != choice.provider {
-                return s.handoff_files(row.clone(), choice, prompt,files)
+                return s.handoff_files(row.clone(), choice, prompt,files,notes)
             }
             let checked: Option<str> = try edited_config(row,choice)
             let .Some(data) = checked else { return false }
@@ -226,15 +227,16 @@ pub fn Connection.send_files(mut s:Connection,prompt:str,choice:Selection,files:
         }
     }
     if id.is_empty() || config.is_empty() { return false }
-    let .Ok(segments)=try protocol.prompt_segments(prompt,files) else {return false}
+    let .Ok(segments)=try protocol.prompt_segments(prompt,files,notes) else {return false}
+    let plain=protocol.review_prompt(prompt,notes)
     let body = Command {
         path: "/api/threads/${protocol.encode_param(id)}/send", id: message.clone()
-        body: "{\"config\":$config,\"prompt\":${std.json.encode(prompt)},\"segments\":$segments,\"userMessageItemId\":${std.json.encode(message)}$divider}"
+        body: "{\"config\":$config,\"prompt\":${std.json.encode(plain)},\"segments\":$segments,\"userMessageItemId\":${std.json.encode(message)}$divider}"
     }
     if (try s.enqueue("thread-send", body)).is_err() { return false }
     s.sending_to = id.clone()
     s.starting = false
-    s.pending_prompt = prompt.clone()
+    s.pending_prompt = move plain
     s.sending = true
     s.send_failed = false
     true

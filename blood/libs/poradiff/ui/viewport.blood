@@ -169,12 +169,16 @@ pub fn code_view<Msg>(mut v:ui.View<Msg>,key:str,view:poradiff.CodeView,frame:Vi
 
 /// A virtualized inline diff without file headings or a separate scroll
 /// owner. Give the first visible script row after the parent file header.
-/// The caller stores offsets and can supply a typed slot at a gap.
+/// The caller stores offsets and supplies a typed slot at a gap and a
+/// transparent action layer for each visible, non-folded row.
 pub fn patch_viewport<Msg>(mut v:ui.View<Msg>,key:str,doc:poradiff.FileDiff,layout:poradiff.Layout,
-    frame:Viewport,first:u64,t:hero.theme.Theme,send:(Action)->Msg,gap:(mut ui.View<Msg>,u64)->()) {
-    let count=doc.view.count(layout).saturating_sub(first)
+    frame:Viewport,first:u64,t:hero.theme.Theme,send:(Action)->Msg,
+    tools:(mut ui.View<Msg>,move poradiff.Row)->(),panel:Option<poradiff.InlineSlot>,
+    annotation:(mut ui.View<Msg>)->(),gap:(mut ui.View<Msg>,u64)->()) {
+    let rows=doc.view.count(layout).saturating_sub(first)
     let pitch=frame.metrics.height
-    let window=poradiff.visible_rows(count,pitch,frame.height,frame.top)
+    let window=poradiff.visible_inline(rows,pitch,frame.height,frame.top,panel)
+    let count=window.count
     if window.count==0 || !frame.width.is_finite() || frame.width<=0.0 {return}
     let start=window.first.saturating_sub(15)
     let end=std.num.min(window.end+15,count)
@@ -184,11 +188,19 @@ pub fn patch_viewport<Msg>(mut v:ui.View<Msg>,key:str,doc:poradiff.FileDiff,layo
     v.list(key,ui.Box {h:.Fixed(frame.height),w:.Fixed(frame.width),style:v.style(ui.Style {
         bg:.Some(hero.ink(t.surface)),clip_children:true,snap_children:true
     })},at) {mut v=>
-        for i in start..end {
-            v.row_ix(i,ui.Box {h:.Fixed(pitch)}) {mut v=>
+        for absolute in start..end {
+            let i=absolute
+            if panel is .Some(extra) {
+                if absolute==extra.before {annotation(mut v);continue}
+                if absolute>extra.before {i-=1}
+            }
+            v.stack_ix(i,ui.Box {h:.Fixed(pitch)}) {mut v=>
                 let .Some(row)=doc.view.row(layout,first+i) else {return}
                 if row.gap is .Some(id) {gap(mut v,id)}
-                else {diff_row(mut v,doc,layout,first+i,frame.width,t,frame.metrics)}
+                else {
+                    diff_row(mut v,doc,layout,first+i,frame.width,t,frame.metrics)
+                    tools(mut v,move row)
+                }
             }
         }
     }

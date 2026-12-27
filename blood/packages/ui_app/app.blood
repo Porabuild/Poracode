@@ -8,6 +8,7 @@ pub enum Msg {
     Connect
     Manual
     Git { event: GitMessage }
+    ReviewNote {action:NoteAction}
     Files { action: FileMessage }
     Fork { action: ForkAction }
     Shortcut { index: u64 }
@@ -239,6 +240,7 @@ impl ui.App<Msg> for Model {
                 }
             }
             .Git(event) => s.repository_action(event)
+            .ReviewNote(action)=>s.review_action(action)
             .Files(action) => s.file_action(action)
             .Fork(action) => s.fork_action(action)
             .Manual => s.manual = true

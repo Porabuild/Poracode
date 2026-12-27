@@ -74,6 +74,8 @@ priv fn refresh_review_label(mut s:Model) {
 }
 
 pub struct GitPanel {
+    pub note:NoteEditor=NoteEditor {}
+    pub origin:str=""
     pub review:ReviewLabel=ReviewLabel {}
     pub visible: bool = false
     pub files: bool = false
@@ -130,6 +132,8 @@ pub fn Model.refresh_repository(mut s: Model) {
     if project.id == "__lightcode_home__" && !s.git.visible { return }
     if project.location.is_empty() || project.location == "null" { return }
     if project.id != s.git.repo.project || s.git.repo.worktree != tree || s.git.repo.host != s.connection.host_id {
+        s.git.end_note()
+        s.git.origin=composer_id(s.composer.current.key).to_owned()
         save_message(mut s.git)
         if !s.git.repo.project.is_empty() && s.git.repo.project != project.id {
             let old = s.git.repo.project.clone()
@@ -199,6 +203,7 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
     s.git.invalid = false
     match event {
         .Hide=>{
+            s.git.end_note()
             s.git.visible=false
             s.git.maximized=false
             s.git.dialog=.Closed
@@ -206,6 +211,8 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             if !s.explorer.session.active() {s.connection.watch_editor("","")}
         }
         .OpenReview=>{
+            s.git.end_note()
+            s.git.origin=composer_id(s.composer.current.key).to_owned()
             let mode=std.json.Cursor.new(s.prefs.local).str_or("gitReviewMode","panel")??"panel"
             let same=s.git.visible && !s.git.files && !s.git.maximized
             s.close_navigation()
@@ -217,6 +224,8 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             if s.git.visible {s.refresh_repository()}
         }
         .Toggle => {
+            s.git.end_note()
+            s.git.origin=composer_id(s.composer.current.key).to_owned()
             s.close_navigation()
             s.terminal_open = false
             s.git.visible = !s.git.visible
@@ -226,6 +235,7 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
             if s.git.visible { s.refresh_repository() }
         }
         .Back => {
+            s.git.end_note()
             if s.git.files && s.explorer.session.active() { s.file_action(.Close); return }
             if s.git.files && !s.explorer.data.directory.is_empty() { s.file_action(.Up); return }
             s.git.visible = false
@@ -294,6 +304,7 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
         }
         .Review(choice) => {
             if s.git.file(choice) is .Some(file) {
+                s.git.end_note()
                 s.git.limit = 400
                 if file.path == s.git.repo.patch.path && file.staged == s.git.repo.patch.staged {
                     s.git.repo.patch = state.Patch {}
@@ -303,11 +314,13 @@ pub fn Model.repository_action(mut s: Model, event: GitMessage) {
         .Layout {revision,value}=>{
             if revision==s.git.repo.revision && s.git.visible && !s.git.files {
                 s.git.repo.patch.mode=.Some(value)
+                if s.git.note.active {s.git.note.reveal=true}
             }
         }
         .ScrollPatch {revision,top,column}=>{
             if revision==s.git.repo.revision && s.git.visible && !s.git.files &&
                 top.is_finite() && top>=0.0 && column<=1000000 {
+                s.git.note.reveal=false
                 s.git.repo.patch.top=top
                 s.git.repo.patch.column=column
             }

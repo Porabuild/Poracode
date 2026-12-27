@@ -152,17 +152,20 @@ pub fn catalog(handle: u64, bytes: [u8]) -> bool {
 pub fn key(handle: u64, code: u32, mods: u32, bytes: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    if code==13 && (mods==1 || mods==8) && ui_app.is_commit_field(s.surface.win.focused().bits) &&
-        s.surface.win.field_route(s.surface.win.focused()).is_some() {
-        if ui_app.can_commit(s.model) {
-            s.surface.win.input(mut s.model,.Key {key:.Enter,mods:ui.engine.mac_mods(mods)})
+    if code==13 && (mods==1 || mods==8) {
+        let focused=s.surface.win.focused()
+        if s.surface.win.field_route(focused).is_some() {
+            let commit=ui_app.is_commit_field(focused.bits)
+            let memory=focused==ui_app.memory_editor_id() && s.model.memory_page.state.editor.is_some() &&
+                !s.model.memory_page.state.saving_editor
+            if commit || memory || s.model.git.is_note_field(focused) {
+                if !commit || ui_app.can_commit(s.model) {
+                    s.surface.win.input(mut s.model,.Key {key:.Enter,mods:ui.engine.mac_mods(mods)})
+                    invalidate_frame(mut s)
+                }
+                return true
+            }
         }
-        return true
-    }
-    if code==13 && (mods==1 || mods==8) && s.surface.win.field_route(ui_app.memory_editor_id()).is_some() &&
-        s.model.memory_page.state.editor.is_some() && !s.model.memory_page.state.saving_editor {
-        s.surface.win.input(mut s.model,.Key {key:.Enter,mods:ui.engine.mac_mods(mods)})
-        return true
     }
     if s.model.page==.Settings && (s.model.directory.active=="appearance" || s.model.directory.active=="git") && mods==0 &&
         (code==13 || code==27 || code>=63232 && code<=63235 || code==63273 || code==63275 || code==63276 || code==63277) {

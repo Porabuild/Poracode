@@ -45,10 +45,19 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,p
             std.f32.min(520.0,v.height()*0.62))
         let frame=poradiff.ui.Viewport {width,height,metrics,top:patch.top}
         let revision=s.git.repo.revision
+        let editor=s.git.note
+        let panel:Option<poradiff.InlineSlot>=.None
+        if matches_note(editor,s.git.repo) {
+            let row=if layout==.Unified {editor.unified} else {editor.split}
+            panel=.Some(poradiff.InlineSlot {
+                before:row.saturating_sub(start)+1,height:note_editor_height(phone),reveal:editor.reveal
+            })
+        }
         poradiff.ui.patch_viewport(mut v,"window",doc,layout,frame,start,t,{event=>
             let .Scroll {top,column}=event else {return Msg.Git(.ScrollPatch {revision,top:frame.top,column:metrics.column})}
             Msg.Git(.ScrollPatch {revision,top,column})
-        }) {mut v,gap=>
+        },{mut v,move row=>note_markers(s,mut v,layout,row,width,metrics,t)},
+        panel,{mut v=>note_editor(s,mut v,t)}) {mut v,gap=>
             hero.button(mut v,"expand",s.catalog.text("Expand"),t,
                 hero.Button {variant:.Ghost,size:.Sm,full_width:true},
                 .Git(.ExpandGap {revision,gap,version:doc.revision}))
@@ -72,8 +81,13 @@ priv fn git_patch_body(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,width:f32,p
         if line.kind==.Header || (line.kind==.Meta &&
             (line.text.starts_with("diff --git ") || line.text.starts_with("index "))) {continue}
         if line.kind==.Hunk {hunk+=1;if hunk==1 {continue}}
-        v.row_ix(i,ui.Box {}) {mut v=>
+        v.stack_ix(i,ui.Box {h:.Fixed(metrics.height)}) {mut v=>
             poradiff.ui.diff_row(mut v,doc,layout,i,width,t,metrics)
+            note_markers(s,mut v,layout,row,width,metrics,t)
+        }
+        let editor=s.git.note
+        if editor.active && (row.left==.Some(editor.index) || row.right==.Some(editor.index)) {
+            note_editor(s,mut v,t)
         }
     }
     if n<count {

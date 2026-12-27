@@ -6,6 +6,7 @@ namespace ui_app
 pub fn Model.edit_document(mut s:Model,id:ui.Id,change:ui.FieldChange) -> bool {
     if id==skill_editor_id() {return s.edit_skill_draft(change)}
     if id==memory_editor_id() {return s.edit_memory(change)}
+    if s.git.is_note_field(id) {return s.git.note.epoch==s.connection.epoch && s.git.note.doc.apply(change)}
     if is_commit_field(id.bits) {return s.git.edit_commit(change)}
     if s.explorer.is_document(id) {
         return s.explorer.session.current(s.connection) &&

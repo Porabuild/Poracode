@@ -186,7 +186,7 @@ pub fn composer(s: Model, mut v: ui.View<Msg>, width: f32, draft: bool) {
                 v.spacer("space", .Fill, .Hug)
                 if s.media.available {plus_button(s,mut v,t,small)}
                 if s.voice.enabled {mic_control(s,mut v,t)}
-                if !s.voice.active() && s.composer.current.files.files.is_empty() && s.working() && doc.value().trim_view().is_empty() {
+                if !s.voice.active() && s.composer.current.files.empty() && s.working() && doc.value().trim_view().is_empty() {
                     hero.button(mut v, "stop", s.catalog.text("Stop"), t,
                         hero.Button { variant: .Tertiary, icon_only: true, icon: .Some(.Square), radius: .Lg }, .Interrupt)
                 } else {

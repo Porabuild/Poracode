@@ -73,6 +73,11 @@ export async function inspectPair([ref, after], dir, dpr, region = null) {
 // the same CLI for an independent, magnified view of the affected panel.
 const groups = [
   {
+    id: "review-comment",
+    anchor: "Review comment",
+    labels: ["Review comment", "Comment", "Cancel"],
+  },
+  {
     id: "commit",
     anchor: "Commit message",
     labels: ["Commit message", "Commit", "Generate commit message"],

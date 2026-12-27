@@ -2,6 +2,15 @@
 
 
 def window(source, replace):
+    source = replace(source,"function readControls(buffer, count, nameBytes)","function readControls(buffer, count, nameBytes, textBytes)")
+    source = replace(source,"readControls(buffer, nctrl, nnames)","readControls(buffer, nctrl, nnames, ntext)")
+    source = replace(source,"      if (at + len > nameBytes || vat + vlen > nameBytes) throw Error('Invalid name range')","""
+      const placeholder = !!(d.getUint16(A11Y.reserved,true) & 2048) && d.getUint8(A11Y.role) === 8
+      if (at + len > nameBytes || vat + vlen > (placeholder ? textBytes : nameBytes)) throw Error('Invalid name range')""")
+    source = replace(source,"        value: decoder.decode(new Uint8Array(buffer, planes.names.ptr + vat, vlen)),","""
+        secondary: field && !!(reserved & 1024),
+        placeholder: placeholder ? decoder.decode(new Uint8Array(buffer, planes.text.ptr + vat, vlen)) : '',
+        value: placeholder ? '' : decoder.decode(new Uint8Array(buffer, planes.names.ptr + vat, vlen)),""")
     source = replace(source, "      const padWord = d.getUint32(A11Y.pad, true)", """
       const padWord = d.getUint32(A11Y.pad, true)
       const field = d.getUint8(A11Y.role) === 8""")
@@ -35,7 +44,7 @@ def host(source, replace):
           if (b._fieldHitClip !== hitClip) { b.style.clipPath=hitClip; b._fieldHitClip=hitClip }
           b.placeholder = c.commit && !document.documentElement.hasAttribute('data-compact-layout')
             ? c.name + (/Mac|iPhone|iPad/.test(navigator.platform) ? ' (⌘⏎)' : ' (Ctrl+Enter)')
-            : c.name""")
+            : c.placeholder || c.name""")
     source = replace(source, "        const desc = isPlainButton", """
         if(c.expandable || c.familyInput)b.ariaExpanded=String(!!(c.flags & A11Y_FLAG.expanded))
         if(c.callbackInput){
@@ -75,6 +84,7 @@ def host(source, replace):
         }else b.removeAttribute('aria-selected')
         if(input){
           b.toggleAttribute('data-commit', c.commit)
+          b.toggleAttribute('data-secondary', c.secondary)
           b.toggleAttribute('data-editor', c.editor)
           b.toggleAttribute('data-collapsed', c.collapsed)
           b.toggleAttribute('data-composer', c.composer)
