@@ -1,0 +1,247 @@
+namespace state
+
+/// Each mounted viewer owns one run read and one selected-agent read at
+/// most. Requests use the active project and validated host metadata only.
+pub struct Workflow {
+    pub open:bool = false
+    pub host:str = ""
+    pub owner:str = ""
+    pub project:str = ""
+    pub location:str = ""
+    pub item:str = ""
+    pub digest:str = ""
+    pub source:Option<protocol.WorkflowReference> = .None
+    pub title:str = ""
+    pub plan:Option<protocol.WorkflowPlan> = .None
+    pub run:Option<protocol.WorkflowRun> = .None
+    pub phase:str = ""
+    pub agent:str = ""
+    pub detail:Option<Timeline> = .None
+    pub error:bool = false
+    pub chat_error:bool = false
+    pub settled:bool = false
+    pub counters:str = ""
+    pub labels:Vec<str> = []
+    pub revision:u64 = 0
+    priv manifest:u64 = 0
+    priv transcript:u64 = 0
+    priv run_due:u64 = 0
+    priv agent_due:u64 = 0
+    priv last_finished:bool = false
+    priv epoch:u64 = 0
+}
+
+pub fn Workflow.new() -> Workflow { Workflow {} }
+
+pub fn Workflow.close(mut f:Workflow, mut s:Connection) {
+    if !f.open { return }
+    s.release_read(f.manifest)
+    s.release_read(f.transcript)
+    f = Workflow { revision:f.revision+1 }
+}
+
+pub fn Workflow.show(mut f:Workflow, mut s:Connection, index:u64, revision:u64) -> bool {
+    if index >= s.timeline.items.len() || s.timeline.revision!=revision ||
+        s.phase!=.Live || s.timeline.loading || s.host_id.is_empty() { return false }
+    let item = s.timeline.items[index]
+    let .Some(tool) = item.tool else { return false }
+    let .Some(advice) = tool.workflow() else { return false }
+    let .Some(plan) = advice.workflow else { return false }
+    let .Some(thread) = (s.workspace.threads.find_index { row => row.id==s.timeline.thread }) else { return false }
+    let key = s.workspace.threads[thread].project
+    let .Some(i) = (s.workspace.projects.find_index { row => row.id == key }) else { return false }
+    let location = s.workspace.projects[i].location.clone()
+    let place:Option<protocol.Location> = try protocol.location(std.json.Cursor.new(location))
+    if place.is_none() { return false }
+    let reference = protocol.workflow_reference(plan.id,plan.transcript)
+    let target = Workflow {
+        open:true,host:s.host_id.clone(),owner:s.timeline.thread.clone(),project:key.clone()
+        location:move location,item:item.id.clone(),digest:advice.digest.clone()
+        title:if advice.heading.is_empty() { plan.description.clone() } else { advice.heading.clone() }
+        plan:.Some(plan.clone()),source:move reference,revision:f.revision+1,epoch:s.epoch
+        phase:if plan.phases.is_empty() {""} else {plan.phases[0].title.clone()}
+    }
+    for line in plan.phases { target.labels.push(line.title.clone()) }
+    f.close(mut s)
+    f = move target
+    f.read_run(mut s)
+    true
+}
+
+pub fn Workflow.selected(f:Workflow) -> Option<view protocol.WorkflowAgent> from { f } {
+    if f.agent.is_empty() { return .None }
+    let .Some(run) = f.run else { return .None }
+    for p in 0..run.phases.len() {
+        for i in 0..run.phases[p].agents.len() {
+            if run.phases[p].agents[i].id == f.agent { return .Some(run.phases[p].agents[i]) }
+        }
+    }
+    for i in 0..run.unphased.len() {
+        if run.unphased[i].id == f.agent { return .Some(run.unphased[i]) }
+    }
+    .None
+}
+
+priv fn clear_agent(mut f:Workflow,mut s:Connection) {
+    s.release_read(f.transcript)
+    f.agent = ""
+    f.detail = .None
+    f.agent_due = 0
+    f.transcript = 0
+    f.settled = false
+    f.chat_error = false
+    f.last_finished = false
+}
+
+pub fn Workflow.change_phase(mut f:Workflow,mut s:Connection, index:u64,revision:u64) {
+    if !f.open || revision != f.revision { return }
+    let title = if f.run is .Some(run) && index < run.phases.len() { run.phases[index].title.clone() }
+        else if f.run.is_none() && f.plan is .Some(plan) && index < plan.phases.len() { plan.phases[index].title.clone() }
+        else { return }
+    clear_agent(mut f,mut s)
+    f.phase = move title
+    f.revision += 1
+}
+
+pub fn Workflow.select_agent(mut f:Workflow,mut s:Connection, phase:Option<u64>,index:u64,revision:u64) {
+    if !f.open || f.revision != revision { return }
+    let .Some(run) = f.run else { return }
+    let id = if phase is .Some(p) {
+        if p >= run.phases.len() || run.phases[p].title!=f.phase || index>=run.phases[p].agents.len() { return }
+        run.phases[p].agents[index].id.clone()
+    } else {
+        if index>=run.unphased.len() { return }
+        run.unphased[index].id.clone()
+    }
+    if id == f.agent { return }
+    clear_agent(mut f,mut s)
+    f.agent = move id
+    f.revision += 1
+    f.read_agent(mut s)
+}
+
+priv fn Workflow.bound(f:Workflow,s:Connection) -> bool {
+    if !f.open || f.host!=s.host_id || f.owner!=s.timeline.thread || s.timeline.loading || s.phase!=.Live { return false }
+    if !(s.workspace.threads.any { row => row.id==f.owner && row.project==f.project }) ||
+        !(s.workspace.projects.any { row => row.id==f.project && row.location==f.location }) { return false }
+    let .Some(pos) = s.timeline.index(f.item) else { return false }
+    let .Some(tool) = s.timeline.items[pos].tool else { return false }
+    tool.slots.any { slot => slot.digest == f.digest && (slot.version==3 || slot.version==4) }
+}
+
+priv fn Workflow.read_run(mut f:Workflow, mut s:Connection) {
+    f.run_due = 0
+    if f.source.is_none() || f.manifest!=0 || !f.bound(s) { return }
+    let .Some(source) = f.source else { return }
+    let path = std.json.encode(source.manifest)
+    let dir = std.json.encode(source.transcript)
+    let body = "{\"manifestPath\":$path,\"transcriptDir\":$dir,\"location\":${f.location},\"includeAgentChats\":true}"
+    let ticket:Option<u64> = try s.call("workflowGetRun",body)
+    f.manifest = ticket ?? 0u64
+    f.error = f.manifest == 0
+    if f.error && s.can_call("workflowGetRun") { f.run_due = s.clock()+3000 }
+}
+
+priv fn Workflow.read_agent(mut f:Workflow, mut s:Connection) {
+    f.agent_due = 0
+    if f.transcript!=0 || !f.bound(s) { return }
+    let .Some(agent) = f.selected() else { return }
+    let .Some(source) = f.source else { f.settled = true; return }
+    let id = std.json.encode(agent.id)
+    let thread = std.json.encode("wf-agent-chat:${agent.id}")
+    let finished = agent.finished()
+    let path = std.json.encode(source.transcript)
+    let body = "{\"threadId\":$thread,\"transcriptDir\":$path,\"agentId\":$id,\"agentFinished\":$finished,\"location\":${f.location}}"
+    let ticket:Option<u64> = try s.call("workflowAgentChat",body)
+    f.transcript = ticket ?? 0u64
+    f.last_finished = finished
+    f.chat_error = f.transcript==0
+    if f.chat_error { f.settled = true }
+}
+
+priv fn snapshot_run(data:str, source:protocol.WorkflowReference, plan:protocol.WorkflowPlan) -> Option<protocol.WorkflowRun>
+    fails { std.json.Bad,protocol.Rejection } {
+    let item = std.json.Cursor.new(data).field("run")?
+    if item.kind()? is .Null { return .None }
+    let run = item.decode<protocol.WorkflowRun>()?
+    if run.id != source.id { fail .Stale }
+    .Some(run.project(plan))
+}
+
+priv fn Workflow.publish(mut f:Workflow,mut s:Connection,reply:Receipt) {
+    f.manifest = 0
+    let .Some(source) = f.source else { return }
+    let .Some(plan) = f.plan else { return }
+    let value:Option<Option<protocol.WorkflowRun>> = if reply.ok() { try snapshot_run(reply.data,source,plan) } else { .None }
+    let .Some(parsed) = value else { f.error = true; f.run_due=s.clock()+3000; return }
+    f.error = false
+    f.revision += 1
+    f.labels.clear()
+    let live = if parsed is .Some(run) {
+        if !run.phases.is_empty() && !(run.phases.any { phase => phase.title == f.phase }) {
+            f.phase = run.phases[0].title.clone()
+        }
+        let count = 0u64
+        for phase in run.phases {
+            let done=0u64
+            for agent in phase.agents { if agent.finished() { done+=1 } }
+            count+=done
+            f.labels.push(if phase.agents.is_empty() { phase.title.clone() }
+                else { "${phase.title} $done/${phase.agents.len()}" })
+        }
+        for agent in run.unphased { if agent.finished() { count+=1 } }
+        f.counters = "$count/${run.count}"
+        run.live(s.wall_ms)
+    } else {
+        for phase in plan.phases { f.labels.push(phase.title.clone()) }
+        f.counters = ""
+        true
+    }
+    f.run = move parsed
+    f.run_due = if live { s.clock()+1500 } else { 0u64 }
+    if !f.agent.is_empty() {
+        if f.selected() is .Some(agent) {
+            if agent.finished() != f.last_finished {
+                s.release_read(f.transcript)
+                f.transcript = 0
+                f.read_agent(mut s)
+            }
+        } else { clear_agent(mut f,mut s) }
+    }
+}
+
+priv fn Connection.agent_chat(s:Connection,agent:str,body:str) -> Timeline fails { std.json.Bad,protocol.Rejection } {
+    let .Some(graph) = s.contract else { fail .Invalid }
+    let source = std.json.Cursor.new(body)
+    let id = "wf-agent-chat:$agent"
+    transient_transcript(graph,s.tools,id,source.field("events")?,protocol.field_json(source,"itemPresentations")?)?
+}
+
+pub fn Workflow.update(mut f:Workflow,mut s:Connection) {
+    if !f.open { return }
+    if !f.bound(s) || s.epoch!=f.epoch { f.close(mut s); return }
+    if f.manifest!=0 && s.receipt(f.manifest) is .Some(result) { f.publish(mut s,result) }
+    if f.transcript!=0 && s.receipt(f.transcript) is .Some(reply) {
+        f.transcript=0
+        f.settled=true
+        let parsed:Option<Timeline> = if reply.ok() { try s.agent_chat(f.agent,reply.data) } else { .None }
+        f.chat_error=parsed.is_none()
+        if parsed.is_some() { f.detail=move parsed }
+        if !f.last_finished { f.agent_due=s.clock()+1500 }
+    }
+}
+
+pub fn Workflow.retry(mut f:Workflow,mut s:Connection) {
+    if f.open { f.read_run(mut s) }
+}
+
+pub fn Workflow.deadline(f:Workflow) -> u64 {
+    if f.agent_due==0 { return f.run_due }
+    if f.run_due==0 { return f.agent_due }
+    std.num.min(f.agent_due,f.run_due)
+}
+
+pub fn Workflow.tick(mut f:Workflow,mut s:Connection) {
+    if f.run_due>0 && s.clock()>=f.run_due { f.read_run(mut s) }
+    if f.agent_due>0 && s.clock()>=f.agent_due { f.read_agent(mut s) }
+}

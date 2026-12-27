@@ -19,15 +19,29 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
             let selected = thread.is_empty()
             let open_git = panel == "git" || panel == "diff"
             let open_diff = panel == "diff"
+            let open_workflow = panel == "workflow"
             for _step in 0..1024 {
                 if model.connection.phase != .Live {
                     let event = socket.receive(15000)?
                     if !model.connection.accept(req, 101, event, socket.fingerprint()) { fail .Bootstrap }
                     continue
                 }
+                model.connection.advance(std.sys.Clock.now()/1000000)
+                model.connection.wall_ms = std.sys.Clock.wall().ns/1000000
                 model.reconcile()
                 message_times(mut model)
                 let .Some(next) = model.connection.take() else {
+                    if selected && open_workflow {
+                        let found = model.connection.timeline.items.find_index { item =>
+                            item.tool is .Some(tool) && tool.workflow().is_some()
+                        }
+                        let .Some(index) = found else { fail .Bootstrap }
+                        let revision = model.connection.timeline.revision
+                        model.workflow_action(.Show { index,revision })
+                        if !model.workflow.open { fail .Bootstrap }
+                        open_workflow=false
+                        continue
+                    }
                     if selected && open_git {
                         if !model.git.repo.snapshot.status.repo { std.sys.Stdio.eprintln("No repository snapshot for capture (HTTP ${model.git.repo.status})."); fail .Bootstrap }
                         model.repository_action(.Toggle)
@@ -42,6 +56,7 @@ pub fn synchronize(mut model: ui_app.Model, thread: str, panel: str) -> transpor
                         continue
                     }
                     if selected {
+                        if panel == "workflow" && model.workflow.run.is_none() { fail .Bootstrap }
                         if panel == "diff" && model.git.repo.patch.lines.is_empty() { std.sys.Stdio.eprintln("Empty diff for capture (HTTP ${model.git.repo.status})."); fail .Bootstrap }
                         return move socket
                     }

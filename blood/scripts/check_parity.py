@@ -161,7 +161,9 @@ def proof_index(proofs, entries, suites):
             if not separator or not anchor or anchor not in text:
                 raise ValueError(f"test anchor missing in {target}")
             if file.endswith("_tests.blood"):
-                declared = re.search(r'^test "' + re.escape(anchor) + r'[^"]*"\s*\{(.*?)^\}', text, re.S | re.M)
+                # Guarded property tests declare input parameters after their title.
+                declared = re.search(r'^test "' + re.escape(anchor) + r'[^"\n]*"\s*(?:\([^(){}\n]+\)\s*)?\{(.*?)^\}',
+                                     text, re.S | re.M)
                 if not declared or "assert " not in declared[1]:
                     raise ValueError(f"no guarded assertions at {target}")
             elif not file.startswith("tests/") or ("assert" not in text and "fail Check" not in text):

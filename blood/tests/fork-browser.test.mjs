@@ -12,7 +12,7 @@ async function tap(page, button) {
 }
 
 for (const standaloneDefault of [true, false]) {
-  test(
+  await test(
     "fork through a finished answer preserves the exact title on the first mobile edit in " +
       (standaloneDefault ? "helper" : "cli") +
       " mode",

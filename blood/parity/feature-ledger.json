@@ -653,14 +653,14 @@
     {
       "id": "fixture:client-workflow-liveness",
       "digest": "82e350f836a41a61e9d1de2aec244fbf68da0fbddd6306b1582a59a34898afa0",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:client-workflow-liveness"]
     },
     {
       "id": "fixture:client-workflow-viewer",
       "digest": "7e9eb126bee08ea1eb73ef7bc868e84b89d1161343f9903a67f1106c2f5df818",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:client-workflow-viewer"]
     },
     {
       "id": "fixture:content-delta-replacement",
@@ -3318,14 +3318,14 @@
     {
       "id": "procedure:workflowAgentChat",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["workflow-reader"]
     },
     {
       "id": "procedure:workflowGetRun",
       "scope": "session:read",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["workflow-reader"]
     },
     {
       "id": "procedure:writeExternalFile",

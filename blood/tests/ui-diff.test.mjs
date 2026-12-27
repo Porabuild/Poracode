@@ -43,7 +43,7 @@ async function pair(t, width = 380, height = 160) {
   return { ref, after, check, dir: join(dir, "out") };
 }
 
-test("native visual gate retains the strict masks, shift, box extent, noise floor and artifacts", async (t) => {
+await test("native visual gate retains the strict masks, shift, box extent, noise floor and artifacts", async (t) => {
   const { ref, after, check, dir } = await pair(t);
   ref.paint(20, 32, 10, 10, 0xff0000);
   after.paint(90, 32, 30, 10, 0x008000);
@@ -75,7 +75,7 @@ test("native visual gate retains the strict masks, shift, box extent, noise floo
   assert.ok(tiles.width >= 300 && tiles.height >= 86);
 });
 
-test("dilation clips to the image and keeps distinct clusters more than 16 pixels apart", async (t) => {
+await test("dilation clips to the image and keeps distinct clusters more than 16 pixels apart", async (t) => {
   const { ref, check } = await pair(t, 128, 40);
   for (const x of [0, 20, 41, 124]) ref.paint(x, 1, 4, 5, 0xffffff);
   const { summary: s } = await check();
@@ -89,7 +89,7 @@ test("dilation clips to the image and keeps distinct clusters more than 16 pixel
   );
 });
 
-test("DPR maps controls to visual boxes and a reference change invalidates prior deltas", async (t) => {
+await test("DPR maps controls to visual boxes and a reference change invalidates prior deltas", async (t) => {
   const { ref, after, check } = await pair(t);
   const tree = [{ role: "button", label: "Save", x: 75, y: 10, w: 15, h: 20 }];
   ref.paint(152, 25, 15, 18, 0xff0000);
@@ -106,7 +106,7 @@ test("DPR maps controls to visual boxes and a reference change invalidates prior
   assert.equal((await check(tree, tree, 2)).summary.trend.comparable, false);
 });
 
-test("duplicate names consume the closest exact matches before reporting text changes", async (t) => {
+await test("duplicate names consume the closest exact matches before reporting text changes", async (t) => {
   const { check } = await pair(t);
   const row = (label, text = "", x = 0) => ({ role: "button", label, text, x, y: 0, w: 24, h: 24 });
   const before = [

@@ -23505,9 +23505,13 @@
         "does not reuse a warm summary across remote hosts and ignores an obsolete owner's error",
         "fences an old %s after zero-ref teardown and same-key resubscribe"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "14": ["workflow-reader"],
+        "15": ["workflow-reader"],
+        "18": ["workflow-reader"]
+      },
+      "verifiedCases": 3,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/workspaceSelectors.test.ts",

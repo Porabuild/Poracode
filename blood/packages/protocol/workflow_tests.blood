@@ -1,0 +1,77 @@
+namespace protocol
+
+@derive(std.Json)
+priv struct PhaseRecord { title:str, labels:Vec<str> = [], models:Vec<Option<str>> = [] }
+
+@derive(std.Json)
+priv struct WorkflowRecord { phases:Vec<PhaseRecord> = [], unphased:Vec<str> = [], completed:u64 = 0 }
+
+test "client-workflow-viewer: prefer real observations, fill absent hints and leave both source values unchanged" {
+    let source = provide { std.sys.Host } { fixture("client-workflow-viewer")? }
+    let root = std.json.Cursor.new(source)
+    assert root.field("version")?.as_u64()? == 1
+    let list = root.field("cases")?
+    let count = 0u64
+    while list.next_elem()? is .Some(entry) {
+        let plan = entry.field("plan")?.decode<WorkflowPlan>()?
+        let before = std.json.encode(plan)
+        let run:Option<WorkflowRun> = if entry.opt_field("run")? is .Some(value) { .Some(value.decode<WorkflowRun>()?) } else { Option<WorkflowRun>.None }
+        let prior = std.json.encode(run)
+        let projected = if run is .Some(current) { current.project(plan) }
+            else { WorkflowRun { id:"",status:"unknown",count:0,phases:plan.skeleton(),unphased:[] } }
+        let result = WorkflowRecord {}
+        for phase in projected.phases {
+            let item = PhaseRecord { title:phase.title.clone() }
+            for agent in phase.agents {
+                item.labels.push(agent.label.clone())
+                item.models.push(agent.model.clone())
+                if agent.finished() { result.completed += 1 }
+            }
+            result.phases.push(move item)
+        }
+        for agent in projected.unphased {
+            result.unphased.push(agent.label.clone())
+            if agent.finished() { result.completed += 1 }
+        }
+        let wire = std.json.encode(result)
+        assert same_json(std.json.Cursor.new(wire),entry.field("expected")?)?
+        assert prior == std.json.encode(run) && before == std.json.encode(plan)
+        count += 1
+    }
+    assert count == 5
+}
+
+test "client-workflow-liveness: canonical references and every inclusive progress deadline case" {
+    let source = provide { std.sys.Host } { fixture("client-workflow-liveness")? }
+    let root = std.json.Cursor.new(source)
+    assert root.field("progressDeadlineMs")?.as_i64()? == WORKFLOW_STALE_PROGRESS_MS
+    let list = root.field("references")?
+    let references = 0u64
+    while list.next_elem()? is .Some(entry) {
+        let input = entry.field("metadata")?
+        let ref = workflow_reference(input.str_or("runId","")?,input.str_or("transcriptDir","")?)
+        let actual = std.json.encode(ref)
+        assert same_json(std.json.Cursor.new(actual),entry.field("expected")?)?
+        references += 1
+    }
+    assert references == 12
+    let tests = root.field("liveness")?
+    let runs = 0u64
+    while tests.next_elem()? is .Some(entry) {
+        let run = entry.field("run")?.decode<WorkflowRun>()?
+        assert run.live(entry.field("now")?.as_i64()?) == entry.field("expected")?.as_bool()?
+        runs += 1
+    }
+    assert runs == 12
+}
+
+test "opaque workflow ids cannot swap sessions, traverse directories or claim another run" (seed:u64) {
+    let id = "run-$seed"
+    let path = "/project/source/subagents/workflows/$id"
+    assert workflow_reference(id,path) is .Some(item) && item.manifest == "/project/source/workflows/${id}.json"
+    assert workflow_reference("other-$seed",path).is_none()
+    for prefix in ["../","..\\","/","\\","\x00"] {
+        let other = "$prefix$id"
+        assert workflow_reference(other,"/project/source/subagents/workflows/$other").is_none()
+    }
+}

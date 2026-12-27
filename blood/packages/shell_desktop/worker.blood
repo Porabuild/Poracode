@@ -112,6 +112,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
         for _i in 0..32 {
             let .Ok(reply) = out.try_recv() else { break }
             if reply.epoch == 0 { return 1 }
+            model.connection.wall_ms = std.sys.Clock.wall().ns / 1000000
             model.connection.advance(std.sys.Clock.now() / 1000000)
             let _ = model.connection.receive(reply.epoch, reply.serial, reply.socket, reply.status, reply.data, reply.pin)
             model.reconcile()
@@ -125,6 +126,7 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             model.selection.finish(serial,copied)
             scene.invalidate()
         }
+        model.tick_reads(std.sys.Clock.now()/1000000)
         let frame = scene.step_host(model, mut sh)
         model.fit_terminal(scene)
         model.track_controls(scene)
@@ -137,7 +139,10 @@ priv fn pump(mut sh: ui.Window, mut model: ui_app.Model, watch: transport_native
             let _ = sh.present(mut scene, frame, active)
             armed = active
         }
-        if !sh.poll_inputs(if out.len() > 0 { 0u64 } else { 2147483647u64 }, mut events, mut scene, mut model, ui.OutlineText {}) { break }
+        let due = model.deadline()
+        let wait = if out.len() > 0 { 0u64 } else if due == 0 { 2147483647u64 }
+            else { due.saturating_sub(std.sys.Clock.now()/1000000) }
+        if !sh.poll_inputs(wait, mut events, mut scene, mut model, ui.OutlineText {}) { break }
     }
     0
 }

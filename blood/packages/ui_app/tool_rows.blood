@@ -118,6 +118,13 @@ priv fn tool_contents(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Ite
 pub fn tool_row(s: Model, mut v: ui.View<Msg>, index: u64, item: state.Item, tool: state.ToolView) {
     let t = s.theme
     let small = compact(s.surface, v.width())
+    if tool.workflow() is .Some(advice) && advice.workflow is .Some(plan) {
+        let label = if plan.description.is_empty() { "Workflow" } else { plan.description }
+        action(mut v,"workflow",s.catalog.text("Workflow"),label,t,ActionStyle {
+            icon:.Some(.GitBranch),height:if small {44.0} else {28.0},trailing:.Some(.ChevronRight)
+        },.Workflow(.Show { index,revision:s.connection.timeline.revision }))
+        return
+    }
     let open = tool.expanded
     let title = tool_title(s, item, tool)
     let top = if small { 44.0 } else { 28.0 }

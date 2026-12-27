@@ -1,0 +1,172 @@
+namespace protocol
+
+pub const WORKFLOW_STALE_PROGRESS_MS: i64 = 10800000
+
+@derive(std.Json)
+pub struct WorkflowReference {
+    @std.Json(rename:"runId") pub id:str
+    @std.Json(rename:"transcriptDir") pub transcript:str
+    @std.Json(rename:"manifestPath") pub manifest:str
+}
+
+/// Only normalized host metadata can supply a reference. Resolve its final
+/// identity independently of client OS, without opening any local path.
+pub fn workflow_reference(run_id:str, directory:str) -> Option<WorkflowReference> {
+    let id = trim_js(run_id)
+    if id.is_empty() || id == "." || id == ".." || id.contains("/") || id.contains("\\") || id.contains("\x00") { return .None }
+    let raw = trim_js(directory)
+    if raw.contains("\x00") { return .None }
+    let end = raw.len()
+    while end > 0 && (raw.byte(end-1) == 47 || raw.byte(end-1) == 92) { end -= 1 }
+    let transcript = raw[0..end].clone()
+    let suffix = "/subagents/workflows/$id"
+    if transcript.len() <= suffix.len() || !transcript.replace("\\","/").ends_with(suffix) { return .None }
+    let n = transcript.len() - suffix.len()
+    let owner = transcript[0..n].clone()
+    if owner.contains("\n") || owner.contains("\r") || owner.contains(" ") || owner.contains(" ") { return .None }
+    let sep = if transcript.byte(n) == 47 { "/" } else { "\\" }
+    let manifest = "${owner}${sep}workflows${sep}${id}.json"
+    .Some(WorkflowReference { id:move id, transcript:move transcript, manifest:move manifest })
+}
+
+@derive(std.Json)
+pub struct WorkflowHint {
+    pub label:str
+    @std.Json(rename:"phaseTitle") pub phase:str = ""
+    pub model:str = ""
+}
+
+@derive(std.Json)
+pub struct PhaseHint {
+    pub title:str
+    pub detail:str = ""
+}
+
+@derive(std.Json)
+pub struct WorkflowPlan {
+    pub description:str = ""
+    pub phases:Vec<PhaseHint>
+    @std.Json(rename:"plannedAgents") pub planned:Vec<WorkflowHint>
+    @std.Json(rename:"liveAgents") pub observed:Vec<WorkflowHint>
+    @std.Json(rename:"runId") pub id:str = ""
+    @std.Json(rename:"transcriptDir") pub transcript:str = ""
+}
+
+@derive(std.Json)
+pub struct WorkflowLine {
+    pub role:str
+    pub title:str = ""
+    pub text:str = ""
+    pub timestamp:str = ""
+}
+
+@derive(std.Json)
+pub struct WorkflowAgent {
+    @std.Json(rename:"agentId") pub id:str
+    pub label:str
+    @std.Json(rename:"phaseIndex") pub index:Option<u64> = .None
+    @std.Json(rename:"phaseTitle") pub phase:str = ""
+    pub model:Option<str> = .None
+    pub state:str = ""
+    @std.Json(rename:"startedAt") pub started:Option<i64> = .None
+    @std.Json(rename:"queuedAt") pub queued:Option<i64> = .None
+    @std.Json(rename:"lastProgressAt") pub progress:Option<i64> = .None
+    @std.Json(rename:"durationMs") pub duration:Option<u64> = .None
+    pub tokens:Option<u64> = .None
+    @std.Json(rename:"toolCalls") pub calls:Option<u64> = .None
+    @std.Json(rename:"lastToolName") pub last_tool:str = ""
+    @std.Json(rename:"promptPreview") pub prompt:str = ""
+    @std.Json(rename:"resultPreview") pub result:str = ""
+    pub chat:Vec<WorkflowLine> = []
+    pub attempt:Option<u64> = .None
+}
+
+@derive(std.Json)
+pub struct WorkflowPhase {
+    pub title:str
+    pub detail:str = ""
+    pub agents:Vec<WorkflowAgent> = []
+}
+
+@derive(std.Json)
+pub struct WorkflowRun {
+    @std.Json(rename:"runId") pub id:str
+    @std.Json(rename:"taskId") pub task:str = ""
+    @std.Json(rename:"workflowName") pub name:str = ""
+    pub summary:str = ""
+    pub status:str
+    @std.Json(rename:"startTime") pub started:Option<i64> = .None
+    @std.Json(rename:"durationMs") pub duration:Option<u64> = .None
+    @std.Json(rename:"totalTokens") pub tokens:Option<u64> = .None
+    @std.Json(rename:"totalToolCalls") pub calls:Option<u64> = .None
+    @std.Json(rename:"agentCount") pub count:u64
+    @std.Json(rename:"defaultModel") pub model:str = ""
+    @std.Json(rename:"scriptPath") pub script:str = ""
+    pub phases:Vec<WorkflowPhase>
+    @std.Json(rename:"unphasedAgents") pub unphased:Vec<WorkflowAgent>
+}
+
+pub fn WorkflowAgent.finished(agent:WorkflowAgent) -> bool {
+    agent.state == "done" || agent.state == "failed" || agent.state == "cancelled"
+}
+
+priv fn latest_work(mut last:Option<i64>, value:Option<i64>) {
+    if value is .Some(time) && (last.is_none() || time > (last ?? 0i64)) { last = .Some(time) }
+}
+
+priv fn recent_work(mut last:Option<i64>, agents:Vec<WorkflowAgent>) {
+    for agent in agents {
+        latest_work(mut last,agent.queued)
+        latest_work(mut last,agent.started)
+        latest_work(mut last,agent.progress)
+    }
+}
+
+pub fn WorkflowRun.live(run:WorkflowRun, now:i64) -> bool {
+    if run.status != "running" && run.status != "unknown" { return false }
+    let last = run.started
+    if run.started is .Some(start) && run.duration is .Some(duration) {
+        latest_work(mut last,.Some(start.saturating_add(duration.to_i64())))
+    }
+    for phase in run.phases { recent_work(mut last,phase.agents) }
+    recent_work(mut last,run.unphased)
+    let .Some(time) = last else { return true }
+    now.saturating_sub(time) <= WORKFLOW_STALE_PROGRESS_MS
+}
+
+pub fn WorkflowPlan.skeleton(plan:WorkflowPlan) -> Vec<WorkflowPhase> {
+    let phases:Vec<WorkflowPhase> = []
+    for item in plan.phases {
+        phases.push(WorkflowPhase { title:item.title.clone(), detail:item.detail.clone() })
+    }
+    move phases
+}
+
+/// Manifest phases win. For an ungrouped manifest, fill only missing
+/// identity hints by ordinal, preserving unmatched rows and observations.
+pub fn WorkflowRun.project(run:WorkflowRun,plan:WorkflowPlan) -> WorkflowRun {
+    let hints = if plan.planned.is_empty() { plan.observed } else { plan.planned }
+    let view = run.clone()
+    if !view.phases.is_empty() || hints.is_empty() { return move view }
+    view.phases = plan.skeleton()
+    let places = std.OrderedMap.new<str,u64>()
+    for i in 0..view.phases.len() { places.insert(view.phases[i].title.clone(),i) }
+    let agents = std.mem.replace(mut view.unphased,[])
+    for i in 0..agents.len() {
+        let agent = std.mem.replace(mut agents[i],WorkflowAgent { id:"",label:"" })
+        if i < hints.len() {
+            let hint = hints[i]
+            if agent.label == agent.id { agent.label = hint.label.clone() }
+            if agent.phase.is_empty() { agent.phase = hint.phase.clone() }
+            if !hint.model.is_empty() && (agent.model.is_none() || (agent.model is .Some(current) && current.is_empty())) {
+                agent.model = .Some(hint.model.clone())
+            }
+            if !agent.phase.is_empty() && places.get_view(agent.phase) is .Some(target) {
+                view.phases[target.to_owned()].agents.push(move agent)
+                continue
+            }
+        }
+        view.unphased.push(move agent)
+    }
+    move view
+}

@@ -90,7 +90,7 @@ export async function standalone(exercise, options = {}) {
         }),
       );
     }
-    if (options.seedTools) {
+    if (options.seedTools || options.seedWorkflow) {
       execFileSync(
         "python3",
         [
@@ -100,7 +100,11 @@ export async function standalone(exercise, options = {}) {
             "from pathlib import Path",
             "import os,sys",
             "fixture=Path(sys.argv[1])/'sample'",
-            "seed(fixture,os.environ,True)",
+            "seed(fixture,os.environ," +
+              (options.seedTools ? "True" : "False") +
+              "," +
+              (options.seedWorkflow ? "True" : "False") +
+              ")",
             "(fixture/'data').rename(sys.argv[2])",
           ].join("\n"),
           dir,

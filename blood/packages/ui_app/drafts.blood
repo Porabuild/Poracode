@@ -121,7 +121,7 @@ pub fn Model.working(s: Model) -> bool {
 
 pub fn Model.can_edit(s: Model) -> bool {
     (s.page == .Draft || s.page == .Conversation || s.page == .Start) &&
-        !s.meter.detail && s.fork.stage == .Closed && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
+        !s.workflow.open && !s.meter.detail && s.fork.stage == .Closed && s.git.dialog == .Closed && !s.git.maximized && s.navigation.menu == .Closed && !s.navigation.expanded_overlay && !s.add_project && !s.terminal_open && s.composer.menu == .Closed &&
         !(s.connection.sending && s.composer.pending is .Some(pending) && pending.owner == s.composer.current.key)
 }
 
@@ -188,10 +188,17 @@ pub fn Model.reconcile(mut s: Model) {
         s.explorer = Explorer {}
         s.fork = state.Fork {}
         s.meter = Meter {}
+        s.workflow = state.Workflow.new()
+        s.phases = WorkflowTabs {}
         s.composer = Composer { host: s.connection.host_id.clone() }
         s.selected_project = ""
         s.page = .Start
         s.terminal_open = false
+    }
+    if s.workflow.open {
+        if s.page != .Conversation { s.workflow.close(mut s.connection) }
+        else { s.workflow.update(mut s.connection) }
+        s.flow_tabs()
     }
     if s.connection.phase != .Live { return }
     if s.page == .Conversation || s.connection.usage.token != 0 { s.connection.hydrate_usage(false) }

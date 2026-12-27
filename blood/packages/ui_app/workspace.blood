@@ -96,7 +96,9 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme
     let small = compact(s.surface, v.width())
     install_keys(s, mut v)
-    if small && s.git.visible { mobile_workspace(s, mut v) }
+    let width = v.width()
+    if small && s.workflow.open { workflow_view(s,mut v,width) }
+    else if small && s.git.visible { mobile_workspace(s, mut v) }
     else if s.git.visible && s.git.files && s.explorer.data.file.is_some() {
         v.col("workspace-page", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)) }) }) { mut v =>
             file_editor(s, mut v, t)
@@ -111,7 +113,7 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
         let browser_home = desktop_web && (s.page == .Start || s.page == .Home) && !s.terminal_open
         let draft = !s.terminal_open && (s.page == .Draft || (s.page == .Start && !desktop_web && !small))
         let sidebar = if !small { sidebar_width(v.width(), s.sidebar) } else { 0.0 }
-        let panel = panel_width(s, v.width(), sidebar)
+        let panel = if s.workflow.open { std.f32.min(v.width()-sidebar,480.0) } else { panel_width(s, v.width(), sidebar) }
         let content = v.width() - sidebar - panel
         let mobile = small && !s.terminal_open && (s.page == .Draft || s.page == .Home || s.page == .Start)
         let bg = if small { mobile_theme(t).background } else { t.background }
@@ -133,11 +135,12 @@ pub fn workspace(s: Model, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            if panel > 0.0 { git_panel(s, mut v, panel) }
+            if s.workflow.open { workflow_view(s,mut v,panel) }
+            else if panel > 0.0 { git_panel(s, mut v, panel) }
         }
         if panel == 0.0 && s.git.visible { git_overlay(s, mut v) }
     }
-    if small && !s.git.visible && !s.terminal_open && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
+    if small && !s.workflow.open && !s.git.visible && !s.terminal_open && (s.page == .Draft || (s.page == .Conversation && s.composer.expanded)) {
         v.key(.Escape, ui.Mods {}, .CloseComposer)
         if !s.error_expanded {
             let outer: f32 = if s.page == .Draft { 184.0 } else { 92.0 }

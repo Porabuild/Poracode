@@ -3,6 +3,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import check_parity as parity
@@ -51,6 +52,15 @@ class InventoryTest(unittest.TestCase):
         proof["checks"] = ["packages/protocol/lengths_tests.blood#does not exist"]
         with self.assertRaisesRegex(ValueError, "test anchor missing"):
             parity.proof_index({"missing": proof}, self.inventory, self.suites)
+
+    def test_parameterized_proofs_require_assertions_inside_the_named_test(self):
+        proof = {"implementation": ["packages/protocol/workflow.blood"],
+                 "checks": ["packages/protocol/workflow_tests.blood#opaque workflow ids"]}
+        parity.proof_index({"property": proof}, self.inventory, self.suites)
+        body = 'test "opaque workflow ids" (seed: u64) {\n    let _ = seed\n}\n'
+        with patch.object(parity,"proof_file",return_value=body+'test "another" {\n    assert true\n}\n'):
+            with self.assertRaisesRegex(ValueError, "no guarded assertions"):
+                parity.proof_index({"empty": proof}, self.inventory, self.suites)
 
     def test_registration_is_not_feature_coverage(self):
         features, tests = parity.proof_index({}, self.inventory, self.suites)

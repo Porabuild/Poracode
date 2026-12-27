@@ -17,8 +17,10 @@ assert.equal(await realpath(session.root), await realpath(dirname(manifest)));
 assert.equal(await realpath(session.repoRoot), await realpath(repo));
 const root = join(repo, "tmp/pr-shots/blood");
 const rich = (scene) => scene === "tools";
-const threadName = (scene) => (rich(scene) ? "Workspace review" : "Fork smoke source");
-const onThread = (scene) => rich(scene) || ["thread", "thread-open", "git", "diff"].includes(scene);
+const threadName = (scene) =>
+  scene === "workflow" ? "Draft workflow" : rich(scene) ? "Workspace review" : "Fork smoke source";
+const onThread = (scene) =>
+  rich(scene) || ["thread", "thread-open", "workflow", "git", "diff"].includes(scene);
 const gitPane = (scene) => scene === "git" || scene === "diff";
 let profile;
 const buttons = {
@@ -53,6 +55,7 @@ async function nativeCapture(thread, selected) {
   const env = isolated(profile);
   const plans = [];
   if (selected.some(onThread)) env.PORACODE_CAPTURE_THREAD_ID = thread;
+  if (selected.includes("workflow")) env.PORACODE_CAPTURE_PANE = "workflow";
   if (selected.some(gitPane))
     env.PORACODE_CAPTURE_PANE = selected.includes("diff") ? "diff" : "git";
   for (const theme of themes.split(",")) {
@@ -205,6 +208,9 @@ async function browserCapture(client, dir, scene) {
     if (reference) await target.click({ timeout: 7000 });
     else await press(page, target);
   };
+  if (client.current === "workflow") {
+    await page.keyboard.press("Escape");
+  }
   if (buttons[client.current]) {
     await page.keyboard.press("Escape");
     if (reference) {
@@ -223,7 +229,7 @@ async function browserCapture(client, dir, scene) {
       await page.mouse.click(viewport.width / 2, 80);
       await button(page, "Collapse composer").waitFor({ state: "hidden", timeout: 7000 });
     }
-    if (!onThread(client.current) || rich(client.current) !== rich(scene)) {
+    if (!onThread(client.current) || threadName(client.current) !== threadName(scene)) {
       if (onThread(client.current) && compact) await select("Return to app");
       if (await button(page, "Collapse composer").isVisible()) await select("Collapse composer");
       const row = reference
@@ -287,6 +293,7 @@ async function browserCapture(client, dir, scene) {
           .waitFor({ timeout: 7000 });
     }
   }
+  if (scene === "workflow") await openWorkflow(page, reference);
   if (rich(scene)) {
     if (reference)
       await page
@@ -347,6 +354,22 @@ async function browserCapture(client, dir, scene) {
   return { file, label: reference ? "React PWA" : "Blood Wasm" };
 }
 
+async function openWorkflow(page, reference) {
+  const row = reference
+    ? page.getByRole("button", { name: /^Open subagent: Workflow/ }).first()
+    : page.locator('button[aria-label="Workflow"][aria-description="Check the draft"]').first();
+  await row.waitFor({ timeout: 7500 });
+  if (reference) await row.evaluate((el) => el.click());
+  else await press(page, row);
+  if (reference)
+    await page
+      .getByText("Builder", { exact: true })
+      .filter({ visible: true })
+      .first()
+      .waitFor({ timeout: 7500 });
+  else await button(page, "Builder").waitFor({ timeout: 7500 });
+}
+
 async function referenceCapture(dir, viewport, mode, scene) {
   const cdp = await electron.context().newCDPSession(electron);
   try {
@@ -379,6 +402,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
         await navigation.openThread(thread.id);
       }, threadName(scene));
       await launch.waitFor({ state: "detached", timeout: 7000 });
+      if (scene === "workflow") await openWorkflow(electron, true);
       if (gitPane(scene)) {
         await electron.evaluate(() => {
           const panel = window.__poracodeDev.stores.panel.getState();
@@ -449,7 +473,8 @@ async function main() {
   try {
     if (seed) await writeFile(hello, original + "\n" + marker + "\n");
     const selected = scenes.split(",");
-    const regular = selected.filter((x) => !rich(x));
+    const regular = selected.filter((x) => !rich(x) && x !== "workflow");
+    if (selected.includes("workflow")) await nativeCapture("sample-workflow", ["workflow"]);
     if (regular.length) await nativeCapture(thread, regular);
     if (selected.some(rich)) {
       const sample = await electron.evaluate(

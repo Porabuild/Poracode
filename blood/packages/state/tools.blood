@@ -33,6 +33,12 @@ priv fn tool_candidate(kind: str) -> bool {
     }
 }
 
+pub fn ToolView.workflow(tool:ToolView) -> Option<view protocol.Advisory> from { tool } {
+    if tool.advice(4) is .Some(viewer) && viewer.workflow.is_some() { return .Some(viewer) }
+    if tool.advice(3) is .Some(metadata) && metadata.workflow.is_some() { return .Some(metadata) }
+    .None
+}
+
 pub fn ToolView.advice(v: ToolView, version: u64) -> Option<view protocol.Advisory> from { v } {
     for i in 0..v.slots.len() {
         if v.slots[i].version == version && v.slots[i].value is .Some(entry) { return .Some(entry) }
@@ -79,10 +85,10 @@ priv fn render_tool(item: Item, layout: str, open: bool) -> ToolView fails { std
         }
     }
     for version in [1u64, 2, 3, 5, 4] {
-        if version == 4 && !open { continue }
         let digest: Option<str> = try protocol.item_digest(layout, version, item.kind, item.status, doc)
         let .Some(hash) = digest else { continue }
         if hash.is_empty() { continue }
+        if version == 3 || version == 4 { view_data.info.groupable = false }
         let found = if item.tool is .Some(old) {
             for entry in old.slots {
                 if entry.version == version && entry.digest == hash { break Option.Some(entry.clone()) }

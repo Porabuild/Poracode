@@ -147,6 +147,12 @@ export function bridge(exports, handle, guard, reserve) {
         }
       });
     },
+    deadline() {
+      return guard(() => Number(exports.poracode_deadline(handle)));
+    },
+    tick() {
+      guard(() => exports.poracode_tick_reads(handle, BigInt(Math.floor(performance.now()))));
+    },
     receive(req, code, body) {
       const accepted = transfer(body, (ptr, n) =>
         exports.poracode_receive(
@@ -156,6 +162,7 @@ export function bridge(exports, handle, guard, reserve) {
           req.method === "WS",
           code,
           BigInt(Math.floor(performance.now())),
+          BigInt(Date.now()),
           ptr,
           n,
         ),
@@ -430,7 +437,26 @@ export async function transport(port, redraw, options) {
     port.pair(options.link);
     options.link = "";
   }
+  let pendingRead = 0;
+  let wake;
+  function scheduleRead() {
+    const due = closed || document.visibilityState === "hidden" ? 0 : port.deadline();
+    if (pendingRead === due) return;
+    clearTimeout(wake);
+    pendingRead = due;
+    if (!due) return;
+    wake = setTimeout(
+      () => {
+        if (closed) return;
+        pendingRead = 0;
+        port.tick();
+        redraw();
+      },
+      Math.max(1, Math.ceil(due - performance.now())),
+    );
+  }
   function visibility() {
+    scheduleRead();
     if (!closed && port.visible(document.visibilityState === "visible")) redraw();
   }
   options.system.addEventListener("change", appearance);
@@ -456,6 +482,7 @@ export async function transport(port, redraw, options) {
   return {
     frame() {
       if (closed) return;
+      scheduleRead();
       const offer = port.copy();
       if (offer) void copy(offer);
       if (scheduled) return;
@@ -470,6 +497,7 @@ export async function transport(port, redraw, options) {
     },
     close() {
       closed = true;
+      clearTimeout(wake);
       options.system.removeEventListener("change", appearance);
       pointer.removeEventListener("change", appearance);
       window.removeEventListener("storage", appearance);

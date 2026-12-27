@@ -4,6 +4,7 @@ namespace state
 /// pending transport callbacks but does not rename the waiting consumer.
 pub struct Receipt {
     pub http: bool = false
+    pub discarded: bool = false
     pub token: u64
     pub serial: u64
     pub name: str
@@ -46,10 +47,20 @@ pub fn Connection.receipt(mut s: Connection, token: u64) -> Option<Receipt> {
     .None
 }
 
+/// Cancel the consumer without invalidating the in-flight response route.
+/// The transport may still be rotating credentials for this request.
+pub fn Connection.release_read(mut s:Connection, token:u64) {
+    if token == 0 || s.receipt(token).is_some() { return }
+    for job in mut s.jobs {
+        if job.token == token { job.discarded = true; break }
+    }
+}
+
 pub fn Connection.complete_call(mut s: Connection, serial: u64, code: u64, data: str)
     fails { protocol.Rejection } {
     for job in mut s.jobs {
         if job.serial != serial || job.completed { continue }
+        if job.discarded { job.completed = true; return }
         job.code = code
         job.completed = true
         if code != 200 {

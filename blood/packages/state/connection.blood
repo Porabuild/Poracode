@@ -9,6 +9,7 @@ pub struct Connection {
     priv contract: Option<protocol.Schema> = .None
     pub phase: Phase = .Disconnected
     pub epoch: u64 = 0
+    pub wall_ms: i64 = 0
     pub endpoint: str = ""
     pub scopes: u64 = 0
     pub cursor: u64 = 0
@@ -70,6 +71,8 @@ pub struct Connection {
     priv replay_through: u64 = 0
     priv recovering: bool = false
 }
+
+pub fn Connection.clock(s:Connection) -> u64 { s.backlog.clock }
 
 pub fn Connection.advance(mut s: Connection, now_ms: u64) {
     s.backlog.advance(now_ms)
@@ -219,13 +222,14 @@ pub fn Connection.answer(mut s: Connection, epoch: u64, serial: u64, code: u64, 
         return
     }
     s.active = .None
-    if s.complete_json(serial,code,data) { return }
+    if s.complete_json(serial,code,data) { s.jobs.retain { job => !job.discarded || !job.completed }; return }
     if op == "thread-item-presentations" {
         s.finish_advice(code, data)
         return
     }
     if op == "procedure-call" || op == "thread-runtime-procedure" {
         s.complete_call(serial, code, data)?
+        s.jobs.retain { job => !job.discarded || !job.completed }
         return
     }
     if op == "environment" && code == 404 {

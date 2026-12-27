@@ -26,9 +26,10 @@ priv fn controls(scene: ui.Scene<ui_app.Msg>, w: f32, h: f32) -> Vec<Control> {
         let at = hit.at
         if at.x >= w || at.y >= h || at.w <= 0.0 || at.h <= 0.0 ||
             at.x + at.w <= 0.0 || at.y + at.h <= 0.0 { continue }
-        let role = match node.role { .TextField => "textbox", .Switch => "switch", _ => "button" }
-        let first = node.label_at.to_u64()
-        let end = first + node.label_len.to_u64()
+        let tab = node.role is .Button && node.label_len==0 && node.value_len>0 && (node.flags & ui.SELECTABLE)!=0
+        let role = if tab { "tab" } else { match node.role { .TextField => "textbox", .Switch => "switch", _ => "button" } }
+        let first = if tab { node.value_at.to_u64() } else { node.label_at.to_u64() }
+        let end = first + (if tab { node.value_len.to_u64() } else { node.label_len.to_u64() })
         if end > bytes.len() { continue }
         let label = std.text.from_utf8_slice(bytes[first..end]) ?? ""
         list.push(Control { role, label:move label, x:at.x, y:at.y, w:at.w, h:at.h })

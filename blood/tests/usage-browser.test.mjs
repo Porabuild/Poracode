@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { standalone } from "./host.mjs";
 
-test("the compact thread obtains its named usage ring from the active host and previews it without a model change", async () => {
+await test("the compact thread obtains its named usage ring from the active host and previews it without a model change", async () => {
   await standalone(
     async ({ link }) => {
       const browser = await chromium.launch();

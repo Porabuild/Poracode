@@ -12,7 +12,7 @@ SCRIPTS = REPO / ".agents/skills/interactive-testing/scripts"
 FIXTURES = REPO / "protocol/remote/v3/fixtures"
 
 
-def seed(root: Path, env: dict[str, str], rich: bool):
+def seed(root: Path, env: dict[str, str], rich: bool, workflow=False):
     # This function only operates on a fresh directory made by this run.
     root.mkdir(exist_ok=False)
     for name in ("project", "home", "local-app-data", "roaming-app-data", "artifacts"):
@@ -39,6 +39,8 @@ def seed(root: Path, env: dict[str, str], rich: bool):
             db.execute("UPDATE projects SET created_at=?", (date,))
             if rich:
                 seed_tools(db, date)
+            if workflow:
+                seed_workflow(db, project, date)
     finally:
         db.close()
 
@@ -91,3 +93,37 @@ def ready(owner: subprocess.Popen, session: Path):
                 break
         time.sleep(0.25)
     raise RuntimeError("The managed mock app did not become ready. See tmp/blood/visual-launch.log")
+
+def seed_workflow(db: sqlite3.Connection, project: Path, date: str):
+    """Persist an authorized, already-finished run. Never start a provider."""
+    session = project / ".test-runtime"
+    run_id = "run-1"
+    directory = session / "subagents/workflows" / run_id
+    directory.mkdir(parents=True)
+    (session / "workflows").mkdir()
+    phases = [{"title": "Build"}, {"title": "Verify"}]
+    progress = []
+    for key, name, phase, prompt, answer in [
+        ("a1", "Builder", "Build", "Inspect the draft", "The draft is intact."),
+        ("a2", "Reviewer", "Verify", "Check the result", "All checks passed."),
+    ]:
+        progress.append({"type": "workflow_agent", "agentId": key, "phaseTitle": phase,
+                         "state": "done", "label": name})
+        lines = [
+            {"type": "user", "message": {"content": prompt}},
+            {"type": "assistant", "message": {"model": "sample", "content": [{"type": "text", "text": answer}]}},
+        ]
+        (directory / f"agent-{key}.jsonl").write_text("\n".join(map(json.dumps, lines))+"\n")
+    manifest = {"runId": run_id, "status": "completed", "phases": phases, "workflowProgress": progress}
+    (session / f"workflows/{run_id}.json").write_text(json.dumps(manifest))
+    metadata = {"runId": run_id, "transcriptDir": str(directory), "summary": "Check the draft"}
+    payload = {"name": "Workflow", "status": "success", "isSubAgent": True, "workflow": metadata,
+               "args": {"description": "Check the draft"}, "result": "Review finished."}
+    db.execute("""INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention,
+                can_resume_with_config, presentation_mode, created_at, updated_at, sort_order)
+                SELECT 'sample-workflow', project_id, 'Draft workflow', agent_kind, config,
+                'inactive', 'none', 1, 'gui', ?, ?, 2 FROM threads WHERE id='smoke-fork-source'""",
+               (date, date))
+    db.execute("""INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload, streams)
+                  VALUES ('sample-workflow','workflow-call',0,'tool_call','completed',?,'{}')""",
+               (json.dumps(payload),))

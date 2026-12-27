@@ -69,6 +69,7 @@ pub struct Advisory {
     pub failed: bool = false
     pub duration: Option<f64> = .None
     pub body: Option<DisplayBody> = .None
+    pub workflow: Option<WorkflowPlan> = .None
     pub raw: str
 }
 
@@ -134,7 +135,18 @@ pub fn Advisory.decode(version: u64, row: std.json.Cursor) -> Advisory fails { s
         let tool = header.field("tool")?
         item.category = required(tool,"kind")?
         item.heading = required(tool,"title")?
-    } else if version != 3 && version != 4 { fail .Version }
+    } else if version == 3 {
+        let registration = header.field("workflow")?
+        let id = required(registration,"runId")?
+        let directory = required(registration,"transcriptDir")?
+        item.heading = registration.str_or("name","")?
+        item.workflow = .Some(WorkflowPlan {
+            id:move id, transcript:move directory,description:registration.str_or("summary","")?
+            phases:[],planned:[],observed:[]
+        })
+    } else if version == 4 {
+        item.workflow = .Some(header.field("workflowView")?.decode<WorkflowPlan>()?)
+    } else { fail .Version }
     move item
 }
 

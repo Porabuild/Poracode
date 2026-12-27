@@ -1,0 +1,163 @@
+namespace state
+
+priv fn workflow_source() -> Connection needs { std.sys.Fs }
+    fails { std.sys.IoError,std.Malformed,std.json.Bad,protocol.Rejection,protocol.InvalidLink } {
+    let c = selection_connection()?
+    let input = r#"{"status":"ready","inputDigest":"input","itemId":"item","header":{"workflowView":{"phases":[{"title":"Build"}],"plannedAgents":[],"liveAgents":[],"runId":"run-1","transcriptDir":"/srv/advanced/subagents/workflows/run-1"}}}"#
+    let meta = protocol.Advisory.decode(4,std.json.Cursor.new(input))?
+    c.timeline.append(Item { id:"item",kind:"tool_call",status:"completed",
+        tool:.Some(ToolView { slots:[AdviceSlot {version:4,digest:"input",requested:true,value:.Some(move meta)}] }) })?
+    c.advance(1000)
+    c.wall_ms = 1770000000000
+    move c
+}
+
+priv fn manifest() -> str {
+    r#"{"result":{"run":{"runId":"run-1","status":"running","agentCount":2,"phases":[{"title":"Build","agents":[{"agentId":"a","label":"A","state":"running"},{"agentId":"b","label":"B","state":"done"}]},{"title":"Test","agents":[]}],"unphasedAgents":[]}}}"#
+}
+
+test "workflow mount coalesces reads, handles lazy manifests and backs off before retrying until terminal" {
+    let s = provide { std.sys.Host } { workflow_source()? }
+    let f = Workflow {}
+    assert !f.show(mut s,0,0)
+    assert f.show(mut s,0,1)
+    assert f.phase=="Build" && f.open && f.deadline()==0
+    let .Some(first) = s.take() else { assert false; return }
+    assert protocol.call_name(first.body)? == "workflowGetRun"
+    let payload = std.json.Cursor.new(first.body).field("payload")?
+    assert payload.field("manifestPath")?.as_str()?=="/srv/advanced/workflows/run-1.json"
+    assert payload.field("transcriptDir")?.as_str()?=="/srv/advanced/subagents/workflows/run-1"
+    assert payload.field("includeAgentChats")?.as_bool()?
+    assert payload.field("location")?.field("path")?.as_str()? == "/Users/fixture/project"
+    f.retry(mut s)
+    assert s.accept(first,200,"{\"result\":{\"run\":null}}","")
+    f.update(mut s)
+    assert !f.error && f.run.is_none() && f.deadline()==2500 && s.take().is_none()
+    s.advance(2499)
+    f.tick(mut s)
+    assert s.take().is_none()
+    s.advance(2500)
+    f.tick(mut s)
+    let .Some(second) = s.take() else { assert false; return }
+    assert s.accept(second,502,"{}","")
+    f.update(mut s)
+    assert f.error && f.deadline()==5500
+    s.advance(5500)
+    f.tick(mut s)
+    let .Some(third) = s.take() else { assert false; return }
+    assert s.accept(third,200,manifest(),"")
+    f.update(mut s)
+    assert f.run.is_some() && !f.error && f.counters=="1/2" && f.deadline()==7000
+    s.advance(7000)
+    f.tick(mut s)
+    let .Some(last) = s.take() else { assert false; return }
+    assert s.accept(last,200,manifest().replace("running","completed").replace("\"state\":\"completed\"","\"state\":\"done\""),"")
+    f.update(mut s)
+    assert f.counters=="2/2" && !f.error && f.deadline()==0
+    s.advance(10000000)
+    f.tick(mut s)
+    assert s.take().is_none() && s.jobs.is_empty() && s.retained==0
+}
+
+test "agent detail isolates synthetic transcript events, does not poll finished agents and discards late results" {
+    let s = provide { std.sys.Host } { workflow_source()? }
+    let f = Workflow {}
+    assert f.show(mut s,0,1)
+    let .Some(read) = s.take() else { assert false; return }
+    assert s.accept(read,200,manifest(),"")
+    f.update(mut s)
+    f.select_agent(mut s,.Some(0),0,f.revision)
+    let .Some(first) = s.take() else { assert false; return }
+    assert protocol.call_name(first.body)?=="workflowAgentChat"
+    let request = std.json.Cursor.new(first.body).field("payload")?
+    assert request.field("threadId")?.as_str()?=="wf-agent-chat:a" && !request.field("agentFinished")?.as_bool()?
+    f.select_agent(mut s,.Some(0),1,f.revision)
+    assert f.agent=="b" && f.detail.is_none()
+    assert s.accept(first,200,"{\"result\":{\"events\":[]}}","")
+    f.update(mut s)
+    assert !f.settled && s.jobs.len()==1
+    let .Some(chat) = s.take() else { assert false; return }
+    assert std.json.Cursor.new(chat.body).field("payload")?.field("agentFinished")?.as_bool()?
+    let result = r#"{"result":{"events":[{"type":"item.started","threadId":"wf-agent-chat:b","itemId":"line","itemType":"assistant_message"},{"type":"content.delta","threadId":"wf-agent-chat:b","itemId":"line","stream":"assistant_text","delta":"Ready"},{"type":"item.completed","threadId":"wf-agent-chat:b","itemId":"line"}]}}"#
+    assert s.accept(chat,200,result,"")
+    f.update(mut s)
+    assert f.settled && !f.chat_error
+    assert f.detail is .Some(history) && history.items.len()==1 && history.items[0].body()=="Ready"
+    assert s.timeline.items.len()==1 && s.timeline.items[0].id=="item" && s.jobs.is_empty()
+    f.change_phase(mut s,1,f.revision)
+    assert f.phase=="Test" && f.agent.is_empty() && f.detail.is_none()
+    f.retry(mut s)
+    let .Some(inflight) = s.take() else { assert false; return }
+    f.close(mut s)
+    assert s.accept(inflight,200,manifest(),"") && f.deadline()==0 && s.jobs.is_empty() && s.retained==0
+}
+
+test "an unrelated manifest, changed host, stale binding or deleted item cannot publish a workflow" {
+    let s = provide { std.sys.Host } { workflow_source()? }
+    let f = Workflow {}
+    assert f.show(mut s,0,1)
+    let .Some(read) = s.take() else { assert false; return }
+    assert s.accept(read,200,manifest().replace("run-1","another"),"")
+    f.update(mut s)
+    assert f.error && f.run.is_none() && f.deadline()==4000
+    f.retry(mut s)
+    let .Some(late) = s.take() else { assert false; return }
+    s.workspace.projects[0].location = "{\"kind\":\"posix\",\"path\":\"/other\"}"
+    assert s.accept(late,200,manifest(),"")
+    f.update(mut s)
+    assert !f.open && s.jobs.is_empty()
+    assert f.show(mut s,0,1)
+    let .Some(queued) = s.take() else { assert false; return }
+    s.host_id = "next"
+    f.update(mut s)
+    assert !f.open && f.deadline()==0
+    assert s.accept(queued,200,manifest(),"") && s.jobs.is_empty()
+    assert f.show(mut s,0,1)
+    s.timeline = Timeline.new(s.timeline.thread,"")
+    f.update(mut s)
+    assert !f.open
+}
+
+test "closing a pending workflow consumes both successes and errors without rearming or altering a same-key resubscription" {
+    let s = provide { std.sys.Host } { workflow_source()? }
+    let f = Workflow {}
+    for code in [200u64,500] {
+        assert f.show(mut s,0,1)
+        let .Some(before) = s.take() else { assert false; return }
+        f.close(mut s)
+        assert !f.open && f.run.is_none() && f.deadline()==0
+        assert s.accept(before,code,manifest(),"")
+        f.update(mut s)
+        assert !f.open && f.run.is_none() && f.deadline()==0 && s.jobs.is_empty()
+        assert f.show(mut s,0,1)
+        let .Some(pending) = s.take() else { assert false; return }
+        f.close(mut s)
+        assert f.show(mut s,0,1)
+        let revision = f.revision
+        assert s.accept(pending,code,manifest(),"")
+        f.update(mut s)
+        assert f.revision==revision && f.open && !f.error && f.run.is_none() && f.deadline()==0
+        let .Some(actual) = s.take() else { assert false; return }
+        assert s.accept(actual,200,manifest(),"")
+        f.update(mut s)
+        assert !f.error && f.run.is_some() && s.jobs.is_empty()
+        f.close(mut s)
+    }
+}
+
+test "all terminal workflow states keep active chats without a timer or repeat read" {
+    let s = provide { std.sys.Host } { workflow_source()? }
+    let f = Workflow {}
+    for status in ["completed","failed","cancelled"] {
+        assert f.show(mut s,0,1)
+        let .Some(read) = s.take() else { assert false; return }
+        let doc = "{\"result\":{\"run\":{\"runId\":\"run-1\",\"status\":\"$status\",\"agentCount\":1,\"phases\":[{\"title\":\"Build\",\"agents\":[{\"agentId\":\"entry\",\"label\":\"Build\",\"chat\":[{\"role\":\"assistant\",\"text\":\"Ready\"}]}]}],\"unphasedAgents\":[]}}}"
+        assert s.accept(read,200,doc,"")
+        f.update(mut s)
+        s.advance(s.clock()+10000)
+        f.tick(mut s)
+        assert s.take().is_none() && f.deadline()==0 && s.jobs.is_empty()
+        assert f.run is .Some(run) && run.status==status && run.phases[0].agents[0].chat[0].text=="Ready"
+        f.close(mut s)
+    }
+}

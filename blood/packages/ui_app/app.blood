@@ -29,6 +29,7 @@ pub enum Msg {
     ExpandSegment { index: u64, revision: u64, part: u64 }
     ExpandTool { position: u64, revision: u64 }
     ToolRows { position: u64, revision: u64, row: Option<u64> }
+    Workflow { event:WorkflowAction }
     Meter { action:MeterAction }
     ExpandError
     HideError
@@ -78,6 +79,8 @@ pub struct Model {
     pub sidebar: bool = true
     pub title: str = "Home"
     pub meter: Meter = Meter {}
+    pub workflow:state.Workflow = state.Workflow.new()
+    pub phases:WorkflowTabs = WorkflowTabs {}
     pub error_expanded: bool = false
     pub add_project: bool = false
     pub composer: Composer = Composer {}
@@ -145,6 +148,10 @@ impl ui.App<Msg> for Model {
     }
 
     fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        if s.workflow.open && !(msg is .Workflow { .. }) &&
+            (msg is .Thread { .. } | .Home | .Settings | .NewThread | .ToggleTerminal | .ToggleFiles | .Git { .. }) {
+            s.workflow_action(.Close)
+        }
         match msg {
             .Shortcut(index) => s.shortcut(index, mut cmds)
             .CycleOption(kind) => s.cycle(kind)
@@ -219,6 +226,7 @@ impl ui.App<Msg> for Model {
             }
             .ExpandTool { position, revision } => s.connection.expand_tool(position,revision)
             .ToolRows { position, revision, row } => s.connection.timeline.reveal(position,revision,row)
+            .Workflow(event) => s.workflow_action(event)
             .Meter(action) => s.meter_action(action)
             .ExpandError => {
                 s.meter.preview = false
