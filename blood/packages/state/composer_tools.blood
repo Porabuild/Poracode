@@ -42,6 +42,7 @@ pub struct ToolMenu {
     pub thread:str=""
     pub model:u64=0
     pub plugins:Vec<ComposerTool> = []
+    pub server_revision:u64=0
     pub servers:Vec<ComposerTool> = []
     pub plugins_badge:str=""
     pub servers_badge:str=""
@@ -97,7 +98,6 @@ pub fn ToolMenu.bind(mut m:ToolMenu,c:Connection,choice:Selection,project:str,th
         m.plugins.push(ComposerTool {id:id.clone(),name:locale.text(title).to_owned(),enabled})
     }
     m.plugins_badge=option_count(m.plugins)
-    m.servers_badge=option_count(m.servers)
 }
 
 priv fn project_kind(c:Connection,project:str) -> str {

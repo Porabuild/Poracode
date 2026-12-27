@@ -22,6 +22,8 @@ priv fn draw_selected(s:Model,mut v:ui.View<Msg>,handle:u32,width:f32,height:f32
 pub enum MediaAction {
     Pane {target:state.AddPane}
     Plugin {index:u64,generation:u64}
+    Server {index:u64,revision:u64}
+    ReloadServers
     EnableMemory,Train,Learn,Manage
     Show,Close,File,Cancel,Plan,Preview {handle:u32},Remove {handle:u32},Retry
 }
@@ -32,6 +34,7 @@ pub fn Model.media_action(mut s:Model,event:MediaAction) {
         .Show=>{
             if s.can_edit() && s.media.available && s.connection.phase==.Live {
                 s.media.menu=true
+                if s.page!=.Conversation {s.servers.open(mut s.connection,s.selected_project)}
                 s.refresh_additions()
                 s.additions.pane=.Root
             }
@@ -64,6 +67,14 @@ pub fn Model.media_action(mut s:Model,event:MediaAction) {
         }
         .Plugin {index,generation}=>{
             if s.media.menu {let _=s.additions.toggle(mut s.connection,mut s.prefs,index,generation)}
+        }
+        .Server {index,revision}=>{
+            if s.media.menu {let _=s.additions.change_server(mut s.servers,mut s.connection,index,revision)}
+        }
+        .ReloadServers=>{
+            if s.media.menu && s.additions.pane==.Servers && !s.additions.active {
+                s.servers.open(mut s.connection,s.selected_project)
+            }
         }
         .Manage=>{
             if s.surface==.ChatSidebar || !s.media.menu {return}

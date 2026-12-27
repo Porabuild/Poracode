@@ -81,7 +81,14 @@ for (const width of [390, 1280]) {
         await tap("Back");
         await tap("MCP Servers");
         await named("Manage MCP servers").waitFor();
-        await tap("Back");
+        if (width < 768) {
+          await tap("Back");
+        } else {
+          await named("File Attach").waitFor();
+          await page.keyboard.press("Escape");
+          await named("Manage MCP servers").waitFor({ state: "detached" });
+          await named("File Attach").waitFor();
+        }
         await tap(before);
         const checked = () => named("Use memory", "switch").getAttribute("aria-checked");
         assert.equal(await checked(), String(active));

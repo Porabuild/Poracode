@@ -17,6 +17,8 @@ pub struct Submission {
     pub thread: str
     pub revision: u64
     pub file_revision:u64=0
+    pub launched:Vec<state.ComposerTool> = []
+    pub agent:str=""
     pub start: bool
     pub title: str
 }
@@ -152,6 +154,8 @@ pub fn Model.send(mut s: Model) {
 pub fn Model.send_ready(mut s:Model, files:Vec<protocol.AttachedFile>,thread:str) {
     let start = s.page != .Conversation
     let text = s.composer.current.doc.value().to_owned()
+    let names:Vec<state.ComposerTool> = []
+    let agent=""
     let sent = if start {
         let .Some(slot) = s.connection.resolve(s.composer.current.selection) else { return }
         let .Some(resolved) = s.connection.selection(slot) else { return }
@@ -159,11 +163,14 @@ pub fn Model.send_ready(mut s:Model, files:Vec<protocol.AttachedFile>,thread:str
         let launch = selection.draft(resolved,s.selected_project,text)
         launch.attachments=files.clone()
         launch.thread_id=thread.clone()
+        agent=launch.provider.clone()
+        names=s.servers.launch(s.connection,s.selected_project,launch.saved)
         s.connection.start_thread(launch)
     } else { s.connection.send_files(text, s.composer.current.selection,files) }
     s.composer.current.invalid = !sent
     if sent {
         s.composer.pending = .Some(Submission {
+            agent:move agent,launched:move names
             owner: s.composer.current.key.clone(), revision: s.composer.current.doc.revision()
             thread: s.connection.sending_to.clone(), title: move text, start,file_revision:s.composer.current.files.revision
         })
@@ -174,6 +181,9 @@ pub fn Model.send_ready(mut s:Model, files:Vec<protocol.AttachedFile>,thread:str
 /// after navigation can clear only the exact submitted revision of its owner.
 priv fn complete(mut s: Model, move sent: Submission) {
     let current = s.composer.current.key == sent.owner
+    if sent.start && !s.connection.send_failed {
+        s.servers.remember(s.connection,sent.thread,sent.agent,sent.launched.clone())
+    }
     if !current {
         if s.composer.drafts.remove(sent.owner) is .Some(old) {
             let saved = move old
@@ -220,6 +230,7 @@ pub fn Model.reconcile(mut s: Model) {
         s.terminal_open = false
     }
     s.transfer_tick()
+    s.servers.update(mut s.connection)
     if s.connection.phase == .Live {
         s.directory.refresh(s.connection,s.catalog,s.surface==.Desktop && s.managed)
         s.prefs.complete(mut s.connection)
@@ -247,7 +258,12 @@ pub fn Model.reconcile(mut s: Model) {
         s.selected_project = rows[i].id.clone()
         s.composer.switch("draft:${s.selected_project}")
     }
-    if s.page == .Start || s.page == .Draft { s.restore_draft() }
+    if s.page == .Start || s.page == .Draft {
+        s.restore_draft()
+        if s.servers.project!=s.selected_project && !s.selected_project.is_empty() {
+            s.servers.open(mut s.connection,s.selected_project)
+        }
+    }
     if s.page == .Conversation || s.page == .Draft || s.page == .Start || s.git.visible { s.refresh_repository() }
     if s.page == .Conversation {
         s.update_hint()

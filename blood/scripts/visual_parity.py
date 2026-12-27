@@ -18,7 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 CDP = REPO / ".agents/skills/interactive-testing/scripts/poracode-cdp.mjs"
 OUT = REPO / "tmp/pr-shots/blood"
 TMP = REPO / "tmp/blood"
-SCENES = ("draft", "model-picker", "effort", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "settings", "settings-appearance", "tools-add")
+SCENES = ("draft", "model-picker", "effort", "project-picker", "thread", "thread-open", "tools", "workflow", "git", "diff", "settings", "settings-appearance", "tools-add", "tools-servers", "draft-servers")
 SIZES = ("1440x900", "1280x800", "390x844")
 BREAKPOINTS = ("767x844", "768x844", "889x844", "890x844")
 
@@ -92,7 +92,7 @@ def main():
                PORACODE_BASE_DIR=str(base / "tmp/data"))
     owner = None
     try:
-        visual_fixture.seed(profile,env,any(scene in args.scene for scene in ("tools","tools-add")),"workflow" in args.scene)
+        visual_fixture.seed(profile,env,any(scene in args.scene for scene in ("tools","tools-add","tools-servers")),"workflow" in args.scene,"draft-servers" in args.scene)
         owner = visual_fixture.launch(profile, env, TMP / "visual-launch.log")
         visual_fixture.ready(owner, session)
         compare(args, env, session)

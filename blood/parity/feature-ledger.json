@@ -195,7 +195,7 @@
       "id": "component:composer",
       "source": "src/renderer/components/composer",
       "status": "partial",
-      "proofs": ["composer-tool-workflows", "dictation", "ui-chat"]
+      "proofs": ["composer-server-scope", "composer-tool-workflows", "dictation", "ui-chat"]
     },
     {
       "id": "component:crew",
@@ -243,7 +243,7 @@
       "id": "component:mcp",
       "source": "src/renderer/components/mcp",
       "status": "partial",
-      "proofs": ["composer-tool-workflows"]
+      "proofs": ["composer-server-scope", "composer-tool-workflows"]
     },
     {
       "id": "component:media",
@@ -1443,8 +1443,8 @@
       "id": "http:mcp-settings-command",
       "method": "POST",
       "path": "/api/settings/mcp-servers/command",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["composer-server-scope"]
     },
     {
       "id": "http:mcp-settings-operation",
@@ -1457,8 +1457,8 @@
       "id": "http:mcp-settings-read",
       "method": "GET",
       "path": "/api/settings/mcp-servers",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["composer-server-scope"]
     },
     {
       "id": "http:memory-catalog",
@@ -1618,8 +1618,8 @@
       "id": "http:project-settings",
       "method": "GET",
       "path": "/api/projects/{projectId}/settings",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["composer-server-scope"]
     },
     {
       "id": "http:provider-usage",

@@ -4,6 +4,7 @@ pub fn Model.refresh_additions(mut s:Model) {
     let thread=if s.page==.Conversation {s.connection.timeline.thread} else {""}
     s.additions.project_settings=s.surface==.Browser || s.managed
     s.additions.bind(s.connection,s.composer.current.selection,s.selected_project,thread,s.surface==.Desktop && s.managed,s.catalog)
+    s.additions.project_servers(s.servers,s.connection)
 }
 
 priv fn row_style(small:bool) -> ActionStyle {
@@ -67,9 +68,32 @@ priv fn submenu_back(s:Model,mut v:ui.View<Msg>,title:str,small:bool) {
 }
 
 priv fn add_switch(mut v:ui.View<Msg>,key:str,title:str,t:hero.theme.Theme,row:ActionStyle,on:bool,move event:MediaAction) {
-    v.row(key,ui.Box {h:.Fixed(row.height),align:.Center,gap:8.0,pad:ui.Insets.xy(row.inset,0.0)}) {mut v=>
-        hero.text(mut v,"title",title,t,hero.Text {size:row.size,width:.Fill,muted:row.disabled})
-        hero.switch(mut v,"flag",title,on,t,hero.Choice {size:.Sm,compact:true,disabled:row.disabled},.Media(move event))
+    v.stack(key,ui.Box {h:.Fixed(row.height)}) {mut v=>
+        // The entire row owns one native switch hit target, including
+        // the name and the empty space before its visual indicator.
+        v.row("content",ui.Box {h:.Fill,align:.Center,gap:8.0,pad:ui.Insets.xy(row.inset,0.0)}) {mut v=>
+            v.decorative()
+            if row.icon is .Some(icon) {hero.hero_icon(mut v,"icon",icon,row.glyph,t.muted,"")}
+            hero.text(mut v,"title",title,t,hero.Text {size:row.size,width:.Fill,face:row.face})
+            hero.switch(mut v,"switch",title,on,t,hero.Choice {
+                size:.Sm,color:.Success,compact:true,disabled:row.disabled
+            },.Media(event))
+        }
+        v.stack("flag",ui.Box {h:.Fill}) {mut v=>
+            let clear=ui.Color.clear()
+            let hover=if row.disabled {clear} else {hero.ink(hero.core.with_alpha(t.foreground,0.05))}
+            v.button_box("action",title,.Fill,.Fill,v.style(ui.Style {
+                color:.Some(clear),bg:.Some(clear),hover_bg:.Some(hover),pressed_bg:.Some(hover),radius:6.0
+                pad:ui.Insets.zero()
+            }),Msg.Media(move event))
+            let flags=if row.disabled {ui.DISABLED} else {0u8}
+            if event is .Server {..} && row.height==44.0 {
+                v.describe(flags | ui.SELECTABLE | (if on {ui.SELECTED} else {0u8}),"")
+            } else {
+                v.describe_switch(on)
+                v.describe(flags | (if on {ui.CHECKED} else {0u8}),if on {"On"} else {"Off"})
+            }
+        }
     }
 }
 
@@ -82,7 +106,7 @@ priv fn menu_note(mut v:ui.View<Msg>,key:str,value:str,t:hero.theme.Theme) {
 priv fn manage_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,title:str,small:bool) {
     if s.surface==.ChatSidebar {return}
     let label=s.catalog.text(title)
-    action(mut v,"manage",label,label,t,ActionStyle {icon:.Some(.Settings2),..row_style(small)},.Media(.Manage))
+    action(mut v,"manage",label,label,t,ActionStyle {icon:.Some(.SlidersHorizontal),..row_style(small)},.Media(.Manage))
 }
 
 priv fn learning_actions(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
@@ -106,22 +130,35 @@ priv fn learning_actions(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:boo
     manage_tools(s,mut v,t,"Memory settings",small)
 }
 
-priv fn run_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
+priv fn visible_tools(menu:state.ToolMenu) -> view Vec<state.ComposerTool> from {menu} {
+    if menu.pane==.Plugins {return menu.plugins}
+    menu.servers
+}
+
+priv fn run_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLayout) {
+    let small=layout==.Phone
     let m=s.additions
     let plugins=m.pane==.Plugins
     let row=row_style(small)
     let fixed=m.active || m.owner
-    submenu_back(s,mut v,if plugins {"Plugins"} else {"MCP Servers"},small)
-    let items=if plugins {m.plugins} else {m.servers}
+    if layout!=.Flyout {submenu_back(s,mut v,if plugins {"Plugins"} else {"MCP Servers"},small)}
+    let items=visible_tools(m)
     for i in 0..items.len() {
         v.col_ix(i,ui.Box {}) {mut v=>
             let target=items[i]
-            add_switch(mut v,"toggle",target.name,t,
-                ActionStyle {disabled:fixed || !plugins || s.prefs.pending || !s.connection.permits("settings-write"),..row},
-                target.enabled,.Plugin {index:i,generation:m.generation})
+            let readonly=if plugins {s.prefs.pending || !s.connection.permits("settings-write")}
+                else {!s.connection.permits("mcp-settings-command")}
+            let change=if plugins {MediaAction.Plugin {index:i,generation:m.generation}}
+                else {MediaAction.Server {index:i,revision:m.server_revision}}
+            add_switch(mut v,"toggle",target.name,t,ActionStyle {disabled:fixed || readonly,icon:.Some(if plugins {.Server} else {.Settings2}),..row},target.enabled,move change)
         }
     }
-    if items.is_empty() {
+    if !plugins && !m.active && s.servers.failed {
+        hero.field_error(mut v,"error",s.catalog.text("Couldn't load this project's MCP server settings, so the change was not saved."),t)
+        hero.button(mut v,"retry",s.catalog.text("Retry"),t,hero.Button {variant:.Tertiary,size:.Sm},.Media(.ReloadServers))
+    } else if !plugins && !m.active && s.servers.busy() && items.is_empty() {
+        menu_note(mut v,"loading",s.catalog.text("Loading…"),t)
+    } else if items.is_empty() {
         let text=if plugins {"No plugins are enabled for this run"} else if fixed {"No MCP servers are enabled for this run"}
             else {"No MCP servers configured"}
         menu_note(mut v,"empty",s.catalog.text(text),t)
@@ -131,15 +168,24 @@ priv fn run_tools(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool) {
     } else {
         if fixed {"Set when this session started — start a new thread to change MCP servers"} else {"Enabled MCP servers stay on for new threads"}
     }
-    menu_note(mut v,"caption",s.catalog.text(hint),t)
-    if !plugins {manage_tools(s,mut v,t,"Manage MCP servers",small)}
+    if !plugins {
+        if !small {v.spacer("between-groups",.Fill,.Fixed(5.0))}
+        manage_tools(s,mut v,t,"Manage MCP servers",small)
+    }
+    v.col("caption",ui.Box {pad:ui.Insets {left:8.0,right:8.0,top:if small {2.0} else {6.0}}}) {mut v=>
+        hero.text(mut v,"value",s.catalog.text(hint),t,hero.Text {size:11.0,line_height:15.0,muted:true,width:.Fill})
+    }
 }
 
-priv fn tool_height(s:Model,small:bool) -> f32 {
+@derive(Copy,Eq)
+priv enum ToolLayout { Phone, Panel, Flyout }
+
+priv fn tool_height(s:Model,layout:ToolLayout,pane:state.AddPane) -> f32 {
+    let small=layout==.Phone
     let m=s.additions
     let rows=0u64
     let notes=0.0f32
-    match m.pane {
+    match pane {
         .Root=>{
             rows=1
             if m.available {rows+=1}
@@ -153,22 +199,26 @@ priv fn tool_height(s:Model,small:bool) -> f32 {
             notes=if m.learning.failed || s.prefs.failed {104.0} else {36.0}
         }
         .Servers | .Plugins=>{
-            let count=if m.pane==.Plugins {m.plugins.len()} else {m.servers.len()}
-            rows=count+1
-            if m.pane==.Servers && s.surface!=.ChatSidebar {rows+=1}
-            notes=if count==0 {92.0} else {54.0}
+            let count=if pane==.Plugins {m.plugins.len()} else {m.servers.len()}
+            rows=count+(if layout==.Flyout {0u64} else {1u64})
+            if pane==.Servers && s.surface!=.ChatSidebar {rows+=1}
+            notes=if pane==.Servers && !m.active && s.servers.failed {152.0}
+                else if count==0 {if small {64.0} else if layout==.Flyout {75.0} else {96.0}}
+                else if small {if m.active || m.owner {34.0} else {19.0}}
+                else {if m.active || m.owner {63.0} else {53.0}}
         }
     }
-    if !small && m.pane==.Root && (m.available || s.connection.can_plan(s.composer.current.selection)) {notes+=3.0}
+    if !small && pane==.Root && (m.available || s.connection.can_plan(s.composer.current.selection)) {notes+=3.0}
     (if small {66.0f32} else {14.0f32})+rows.to_f32()*(if small {46.0f32} else {30.0f32})+notes
 }
 
-priv fn add_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,height:f32) {
+priv fn add_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,layout:ToolLayout,height:f32) {
+    let small=layout==.Phone
     v.scroll("list",ui.Box {max_h:height,gap:2.0}) {mut v=>
         match s.additions.pane {
             .Root=>root_actions(s,mut v,t,small)
             .Memory=>learning_actions(s,mut v,t,small)
-            .Plugins | .Servers=>run_tools(s,mut v,t,small)
+            .Plugins | .Servers=>run_tools(s,mut v,t,layout)
         }
     }
 }
@@ -176,17 +226,42 @@ priv fn add_content(s:Model,mut v:ui.View<Msg>,t:hero.theme.Theme,small:bool,hei
 pub fn tool_menu(s:Model,mut v:ui.View<Msg>) {
     let small=compact(s.surface,v.width())
     let t=s.theme
-    let desired=tool_height(s,small)
+    let pane=s.additions.pane
+    let viewport=ui.Size {w:v.width(),h:v.height()}
+    let root=hero.Popover {
+        width:228.0,height:tool_height(s,.Panel,.Root),padding:8.0,
+        anchor:s.composer.attachment_anchor,placement:.TopStart,offset:3.0
+    }
+    let menu=root.resolve(viewport,v.rtl())
+    let side=std.f32.max(menu.x,viewport.w-menu.x-menu.w)
+    let flyout=!small && pane==.Servers && side>=270.0
+    let layout=if small {ToolLayout.Phone} else if flyout {ToolLayout.Flyout} else {ToolLayout.Panel}
+    let desired=tool_height(s,layout,pane)
     let h=std.f32.max(86.0,std.f32.min(v.height()-24.0,desired))
     if small {
         compact_layer(s,mut v,"add-menu",s.catalog.text("Add to composer"),t,
             hero.Panel {width:320.0,height:h,gap:8.0,dismiss_outside:true},true,.Media(.Close)) {mut v=>
-            add_content(s,mut v,t,true,h-68.0)
+            add_content(s,mut v,t,layout,h-68.0)
+        }
+    } else if flyout {
+        // Keep the parent menu mounted. The last row is the submenu trigger.
+        // On a very narrow desktop window neither side fits. The single
+        // panel with a Back action keeps that case fully reachable.
+        hero.popover(mut v,"add-parent",t,root,Msg.Media(.Pane(.Root))) {mut v=>
+            v.scroll("list",ui.Box {max_h:menu.h-16.0,gap:2.0}) {mut v=>root_actions(s,mut v,t,false)}
+        }
+        let width=std.f32.min(side-8.0,if s.additions.active {408.0f32} else {261.0f32})
+        let row=ui.Rect.new(menu.x,menu.y+menu.h-32.0,menu.w,28.0)
+        hero.popover(mut v,"add-menu",t,hero.Popover {
+            width,height:h,padding:8.0,anchor:row,placement:.EndTop,offset:0.0,dismiss_outside:false
+        },Msg.Media(.Pane(.Root))) {mut v=>
+            v.key(.Left,ui.Mods {},Msg.Media(.Pane(.Root)))
+            add_content(s,mut v,t,layout,h-16.0)
         }
     } else {
         hero.popover(mut v,"add-menu",t,hero.Popover {
             width:if s.additions.pane==.Root {228.0} else {280.0},height:h,padding:8.0,
             anchor:s.composer.attachment_anchor,placement:.TopStart,offset:3.0
-        },Msg.Media(.Close)) {mut v=>add_content(s,mut v,t,false,h-16.0)}
+        },Msg.Media(.Close)) {mut v=>add_content(s,mut v,t,layout,h-16.0)}
     }
 }

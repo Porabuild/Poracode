@@ -12,7 +12,7 @@ SCRIPTS = REPO / ".agents/skills/interactive-testing/scripts"
 FIXTURES = REPO / "protocol/remote/v3/fixtures"
 
 
-def seed(root: Path, env: dict[str, str], rich: bool, workflow=False):
+def seed(root: Path, env: dict[str, str], rich: bool, workflow=False, servers=False):
     # This function only operates on a fresh directory made by this run.
     root.mkdir(exist_ok=False)
     for name in ("project", "home", "local-app-data", "roaming-app-data", "artifacts"):
@@ -37,6 +37,20 @@ def seed(root: Path, env: dict[str, str], rich: bool, workflow=False):
             date = "2026-10-20T10:02:02.000Z"
             db.execute("UPDATE threads SET created_at=?, updated_at=?", (date, date))
             db.execute("UPDATE projects SET created_at=?", (date,))
+            if servers:
+                # The smoke seeder intentionally creates a legacy database.
+                # Match migration 24 before writing the isolated project rows.
+                if "mcp_servers" not in {row[1] for row in db.execute("PRAGMA table_info(projects)")}:
+                    db.execute("ALTER TABLE projects ADD COLUMN mcp_servers TEXT")
+                bindings=[{
+                    "id": "sample-"+name.lower(), "name": name, "description": "",
+                    "enabled": enabled, "timeoutMs": 30000,
+                    "transport": {"type":"stdio","command":"fixture-only","args":[],"env":{}},
+                } for name,enabled in (("Documents",True),("Issues",False))]
+                changed=db.execute("UPDATE projects SET mcp_servers=? WHERE id='smoke-project'",
+                                   (json.dumps(bindings),)).rowcount
+                if changed!=1:
+                    raise ValueError("Missing server fixture project")
             if rich:
                 seed_tools(db, date)
             if workflow:

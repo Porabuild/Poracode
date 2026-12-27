@@ -6477,9 +6477,12 @@
         "toggles a Global server through shared settings and reports a refused save",
         "renders provider-owned rows without toggles or sign-in"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["composer-server-queue"],
+        "4": ["composer-server-queue"]
+      },
+      "verifiedCases": 2,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/composer/composerImageTargets.test.tsx",

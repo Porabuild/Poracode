@@ -2449,5 +2449,53 @@
         "cases": [5, 6, 7, 8, 9]
       }
     }
+  },
+  "composer-server-queue": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/state/composer_servers.blood",
+      "packages/state/composer_tools.blood",
+      "packages/ui_app/composer_add.blood",
+      "packages/ui_app/attachments.blood",
+      "packages/ui_app/drafts.blood"
+    ],
+    "checks": [
+      "packages/state/composer_servers_tests.blood#overlapping project switches",
+      "packages/state/composer_servers_tests.blood#adapter-owned custom servers filter",
+      "packages/state/composer_servers_tests.blood#a pending button from one project",
+      "packages/state/composer_servers_tests.blood#launch bindings freeze names"
+    ],
+    "suites": {
+      "src/renderer/components/composer/composerCustomMcpServers.test.ts": {
+        "digest": "d8ce06e924db05d833efbe90c88f5b758073cc8cd56870510465c304c1af8e8a",
+        "cases": [2, 4]
+      }
+    }
+  },
+  "composer-server-scope": {
+    "complete": false,
+    "features": [
+      "component:composer",
+      "component:mcp",
+      "http:mcp-settings-read",
+      "http:mcp-settings-command",
+      "http:project-settings"
+    ],
+    "implementation": [
+      "packages/state/composer_servers.blood",
+      "packages/state/composer_tools.blood",
+      "packages/ui_app/composer_add.blood",
+      "packages/ui_app/attachments.blood",
+      "packages/ui_app/drafts.blood"
+    ],
+    "checks": [
+      "packages/state/composer_servers_tests.blood#composer switches a project server",
+      "packages/state/composer_servers_tests.blood#composer toggles a global row",
+      "packages/state/composer_servers_tests.blood#the composer never mutates",
+      "packages/ui_app/composer_add_tests.blood#the entire custom-server row",
+      "tests/composer-servers.test.mjs#the phone draft reads current project bindings",
+      "tests/composer-servers.test.mjs#the desktop PWA switches a global server"
+    ]
   }
 }

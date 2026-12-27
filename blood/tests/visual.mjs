@@ -17,7 +17,9 @@ assert.equal(await realpath(session.root), await realpath(dirname(manifest)));
 assert.equal(await realpath(session.repoRoot), await realpath(repo));
 const root = join(repo, "tmp/pr-shots/blood");
 const settingsScene = (scene) => scene === "settings" || scene === "settings-appearance";
-const rich = (scene) => scene === "tools" || scene === "tools-add";
+const serverMenu = (scene) => scene === "tools-servers" || scene === "draft-servers";
+const addMenu = (scene) => scene === "tools-add" || serverMenu(scene);
+const rich = (scene) => scene === "tools" || scene === "tools-add" || scene === "tools-servers";
 const threadName = (scene) =>
   scene === "workflow" ? "Draft workflow" : rich(scene) ? "Workspace review" : "Fork smoke source";
 const onThread = (scene) =>
@@ -67,7 +69,7 @@ async function nativeCapture(thread, selected) {
         await mkdir(dir, { recursive: true });
         const file = join(dir, "desktop.png");
         const plan = { width, height, scene, theme, file, tree: join(dir, "desktop.json") };
-        if (buttons[scene] || scene === "tools-add") {
+        if (buttons[scene] || addMenu(scene)) {
           plan.script = join(profile, scene + ".json");
           await writeFile(
             plan.script,
@@ -78,9 +80,18 @@ async function nativeCapture(thread, selected) {
                   type: "activate",
                   key:
                     "surface/workspace/body/stage/compose/" +
-                    (scene === "tools-add" ? "card/tools/add-file/add" : buttons[scene][1]) +
+                    (addMenu(scene) ? "card/tools/add-file/add" : buttons[scene][1]) +
                     "/action",
                 },
+                ...(serverMenu(scene)
+                  ? [
+                      {
+                        t: 0.035,
+                        type: "activate",
+                        key: "surface/add-menu/place/panel/list/servers/item/action",
+                      },
+                    ]
+                  : []),
               ],
             }),
           );
@@ -217,7 +228,15 @@ async function browserCapture(client, dir, scene) {
     await select("Return to app");
     client.current = "home";
   }
-  if (client.current === "workflow" || client.current === "tools-add") {
+  if (serverMenu(client.current) && !compact) {
+    // Desktop menus contain a second popover. Closing its child restores
+    // the parent. A compact sheet only has one dismissal level.
+    await page.keyboard.press("Escape");
+    await (
+      reference ? referenceThread(page, "Manage MCP servers") : button(page, "Manage MCP servers")
+    ).waitFor({ state: "hidden", timeout: 7000 });
+  }
+  if (client.current === "workflow" || addMenu(client.current)) {
     await page.keyboard.press("Escape");
   }
   if (buttons[client.current]) {
@@ -362,10 +381,11 @@ async function browserCapture(client, dir, scene) {
         .waitFor({ state: "hidden", timeout: 7500 });
     }
   }
-  if (scene === "tools-add") {
+  if (addMenu(scene)) {
     await select("Add attachment or capability");
     const fileAction = reference ? referenceThread(page, "File") : button(page, "File Attach");
     await fileAction.waitFor({ timeout: 7000 });
+    if (serverMenu(scene)) await openServers(page, reference, scene);
   }
   client.current = scene;
   await page.mouse.move(viewport.width - 2, 2);
@@ -395,6 +415,33 @@ async function browserCapture(client, dir, scene) {
     ]);
   }
   return { file, label: reference ? "React PWA" : "Blood Wasm" };
+}
+
+async function openServers(page, reference, scene) {
+  if (reference) {
+    const action = page
+      .getByRole("menuitem", { name: /^MCP Servers/u })
+      .or(page.getByRole("button", { name: /^MCP Servers/u }))
+      .filter({ visible: true })
+      .first();
+    await action.waitFor({ timeout: 7000 });
+    await action.click({ timeout: 7000 });
+    await referenceThread(page, "Manage MCP servers").waitFor({ timeout: 7000 });
+  } else {
+    await press(page, button(page, "MCP Servers"));
+    await button(page, "Manage MCP servers").waitFor({ timeout: 7000 });
+  }
+  if (scene === "draft-servers") {
+    for (const name of ["Documents", "Issues"]) {
+      const target = reference
+        ? referenceThread(page, name)
+        : page.getByRole(page.viewportSize().width < 768 ? "button" : "switch", {
+            name,
+            exact: true,
+          });
+      await target.waitFor({ timeout: 7000 });
+    }
+  }
 }
 
 async function openWorkflow(page, reference) {
@@ -455,9 +502,10 @@ async function referenceCapture(dir, viewport, mode, scene) {
       }, threadName(scene));
       await launch.waitFor({ state: "detached", timeout: 7000 });
       if (scene === "workflow") await openWorkflow(electron, true);
-      if (scene === "tools-add") {
+      if (addMenu(scene)) {
         await button(electron, "Add attachment or capability").click({ timeout: 7000 });
         await referenceThread(electron, "File").waitFor({ timeout: 7000 });
+        if (serverMenu(scene)) await openServers(electron, true, scene);
       }
       if (gitPane(scene)) {
         await electron.evaluate(() => {
@@ -493,6 +541,10 @@ async function referenceCapture(dir, viewport, mode, scene) {
         });
       await launch.waitFor({ timeout: 7000 });
       if (buttons[scene]) await button(electron, buttons[scene][0]).click({ timeout: 7000 });
+      if (scene === "draft-servers") {
+        await button(electron, "Add attachment or capability").click({ timeout: 7000 });
+        await openServers(electron, true, scene);
+      }
     }
     await electron.mouse.move(viewport.width - 2, 2);
     await electron.evaluate(() => document.fonts.ready.then(() => true));
@@ -502,6 +554,7 @@ async function referenceCapture(dir, viewport, mode, scene) {
     await captureControls(electron, file, true);
     return { file, label: "Electron" };
   } finally {
+    if (serverMenu(scene)) await electron.keyboard.press("Escape");
     await electron.keyboard.press("Escape");
     await cdp.send("Emulation.clearDeviceMetricsOverride");
     await cdp.detach();
