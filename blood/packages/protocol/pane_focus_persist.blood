@@ -1,0 +1,200 @@
+// Cross-launch panel slice whitelist, parse/encode and one-time follow-lock
+// migration. Saved layout preferences only; session and host state never enter.
+namespace protocol
+
+pub const PANE_FOCUS_PERSIST_KEY: str = "poracode-panel"
+pub const PANE_FOCUS_PERSIST_VERSION: u64 = 1
+pub const PANE_FOCUS_LEGACY_GIT_CONTEXT_KEY: str = "poracode-git-panel-context"
+pub const PANE_FOCUS_LEGACY_DRAWER_WIDTH_KEY: str = "poracode-browser-drawer-width"
+
+pub struct PaneFocusPersistedGitContext {
+    pub project_id: str = ""
+    pub worktree_path: Option<str> = .None
+    pub origin_composer_id: Option<str> = .None
+}
+
+pub struct PaneFocusPersistedSlice {
+    pub version: Option<u64> = .None
+    pub git_review_context: Option<PaneFocusPersistedGitContext> = .None
+    pub browser_overlay_drawer_width: Option<f64> = .None
+    pub right_panel_follows_thread: Option<bool> = .None
+    pub thread_tool_rail_offset: Option<f64> = .None
+    pub thread_sort_mode: Option<str> = .None
+    pub thread_list_layout: Option<str> = .None
+}
+
+pub struct PaneFocusPersistMigration {
+    pub follows_thread: bool = true
+    pub rewrite: bool = false
+    pub json: str = ""
+}
+
+/// The exact seven keys a persisted panel slice may write.
+pub fn pane_focus_persisted_keys() -> Vec<str> {
+    [
+        "version", "gitReviewContext", "browserOverlayDrawerWidth", "rightPanelFollowsThread",
+        "threadToolRailOffset", "threadSortMode", "threadListLayout"
+    ]
+}
+
+fn pane_focus_push_field(mut out: str, mut first: bool, key: str, value_json: str) {
+    if !first { out.push(",") }
+    out.push("${std.json.encode(key)}:$value_json")
+    first = false
+}
+
+priv fn pane_focus_git_context_json(ctx: PaneFocusPersistedGitContext) -> str {
+    let out = "{\"projectId\":${std.json.encode(ctx.project_id)}"
+    if ctx.worktree_path is .Some(path) { out.push(",\"worktreePath\":${std.json.encode(path)}") }
+    out.push("}")
+    move out
+}
+
+/// Canonical persisted slice for the store's selector. Every whitelisted key is
+/// written, with `gitReviewContext` null when absent; device context and tabs
+/// are deliberately not part of this shape.
+pub fn pane_focus_persisted_slice_json(slice: PaneFocusPersistedSlice) -> str {
+    let out = "{"
+    let first = true
+    pane_focus_push_field(mut out, mut first, "version", "${slice.version ?? PANE_FOCUS_PERSIST_VERSION}")
+    let git_json = if slice.git_review_context is .Some(ctx) { pane_focus_git_context_json(ctx) } else { "null" }
+    pane_focus_push_field(mut out, mut first, "gitReviewContext", git_json)
+    pane_focus_push_field(mut out, mut first, "browserOverlayDrawerWidth", std.json.encode(slice.browser_overlay_drawer_width ?? 640.0))
+    pane_focus_push_field(mut out, mut first, "rightPanelFollowsThread", std.json.encode(slice.right_panel_follows_thread ?? true))
+    pane_focus_push_field(mut out, mut first, "threadToolRailOffset", std.json.encode(slice.thread_tool_rail_offset ?? 56.0))
+    pane_focus_push_field(mut out, mut first, "threadSortMode", std.json.encode(slice.thread_sort_mode ?? "updated"))
+    pane_focus_push_field(mut out, mut first, "threadListLayout", std.json.encode(slice.thread_list_layout ?? "flat"))
+    out.push("}")
+    move out
+}
+
+/// Migration rewrite preserves the keys the input actually carried, then
+/// writes the v1 version and the locked-default decision.
+pub fn pane_focus_persisted_migration_json(slice: PaneFocusPersistedSlice, follows_thread: bool) -> str {
+    let out = "{"
+    let first = true
+    pane_focus_push_field(mut out, mut first, "version", "${PANE_FOCUS_PERSIST_VERSION}")
+    if slice.git_review_context is .Some(ctx) {
+        pane_focus_push_field(mut out, mut first, "gitReviewContext", pane_focus_git_context_json(ctx))
+    }
+    if slice.browser_overlay_drawer_width is .Some(width) {
+        pane_focus_push_field(mut out, mut first, "browserOverlayDrawerWidth", std.json.encode(width))
+    }
+    pane_focus_push_field(mut out, mut first, "rightPanelFollowsThread", std.json.encode(follows_thread))
+    if slice.thread_tool_rail_offset is .Some(offset) {
+        pane_focus_push_field(mut out, mut first, "threadToolRailOffset", std.json.encode(offset))
+    }
+    if slice.thread_sort_mode is .Some(mode) {
+        pane_focus_push_field(mut out, mut first, "threadSortMode", std.json.encode(mode))
+    }
+    if slice.thread_list_layout is .Some(layout) {
+        pane_focus_push_field(mut out, mut first, "threadListLayout", std.json.encode(layout))
+    }
+    out.push("}")
+    move out
+}
+
+priv fn pane_focus_parse_git_context(value: std.json.Value) -> Option<PaneFocusPersistedGitContext> {
+    if !value.is_object() { return .None }
+    let .Some(project_view) = value.get_view("projectId") else { return .None }
+    let .Some(project_id) = project_view.as_str() else { return .None }
+    let worktree: Option<str> = match value.get_view("worktreePath") {
+        .Some(item) => item.as_str(),
+        .None => .None
+    }
+    let origin: Option<str> = match value.get_view("originComposerId") {
+        .Some(item) => item.as_str(),
+        .None => .None
+    }
+    .Some(PaneFocusPersistedGitContext { project_id, worktree_path: worktree, origin_composer_id: origin })
+}
+
+/// Parse a legacy single-key JSON context (`null` or malformed values are absent).
+pub fn pane_focus_legacy_git_context(raw: str) -> Option<PaneFocusPersistedGitContext> {
+    let parsed = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return .None }
+    pane_focus_parse_git_context(parsed)
+}
+
+pub fn pane_focus_persisted_parse(raw: str) -> Option<PaneFocusPersistedSlice> {
+    let parsed = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return .None }
+    if !parsed.is_object() { return .None }
+    let version: Option<u64> = match parsed.get_view("version") {
+        .Some(item) => item.as_u64(),
+        .None => .None
+    }
+    let git_review_context: Option<PaneFocusPersistedGitContext> = match parsed.get_view("gitReviewContext") {
+        .Some(item) => if item.is_object() { pane_focus_parse_git_context(item.to_owned()) } else { .None },
+        .None => .None
+    }
+    let browser_overlay_drawer_width: Option<f64> = match parsed.get_view("browserOverlayDrawerWidth") {
+        .Some(item) => item.as_f64(),
+        .None => .None
+    }
+    let right_panel_follows_thread: Option<bool> = match parsed.get_view("rightPanelFollowsThread") {
+        .Some(item) => item.as_bool(),
+        .None => .None
+    }
+    let thread_tool_rail_offset: Option<f64> = match parsed.get_view("threadToolRailOffset") {
+        .Some(item) => item.as_f64(),
+        .None => .None
+    }
+    let thread_sort_mode: Option<str> = match parsed.get_view("threadSortMode") {
+        .Some(item) => item.as_str(),
+        .None => .None
+    }
+    let thread_list_layout: Option<str> = match parsed.get_view("threadListLayout") {
+        .Some(item) => item.as_str(),
+        .None => .None
+    }
+    .Some(PaneFocusPersistedSlice {
+        version, git_review_context, browser_overlay_drawer_width, right_panel_follows_thread,
+        thread_tool_rail_offset, thread_sort_mode, thread_list_layout
+    })
+}
+
+/// A clean profile and every pre-v1 slice are locked (follow the focused
+/// thread); only an explicit v1 preference can unlock.
+pub fn pane_focus_resolve_follows_thread(persisted: Option<PaneFocusPersistedSlice>) -> bool {
+    if persisted is .Some(slice) {
+        if slice.version is .Some(version) && version >= PANE_FOCUS_PERSIST_VERSION {
+            return slice.right_panel_follows_thread ?? true
+        }
+    }
+    true
+}
+
+/// Decide whether the persisted slice needs the one-time v1 rewrite. When
+/// `rewrite` is false the caller must leave storage untouched.
+pub fn pane_focus_commit_persist_migration(persisted: Option<PaneFocusPersistedSlice>) -> PaneFocusPersistMigration {
+    let follows = pane_focus_resolve_follows_thread(persisted)
+    if persisted is .Some(slice) {
+        if slice.version is .Some(version) && version == PANE_FOCUS_PERSIST_VERSION &&
+            slice.right_panel_follows_thread is .Some(stored) && stored == follows {
+            return PaneFocusPersistMigration { follows_thread: follows, rewrite: false, json: "" }
+        }
+        return PaneFocusPersistMigration {
+            follows_thread: follows,
+            rewrite: true,
+            json: pane_focus_persisted_migration_json(slice, follows)
+        }
+    }
+    PaneFocusPersistMigration { follows_thread: follows, rewrite: false, json: "" }
+}
+
+/// Legacy drawer width parser: base-10 leading integer prefix (parseInt semantics).
+pub fn pane_focus_parse_int_prefix(raw: str) -> Option<f64> {
+    let trimmed = raw.trim_start()
+    if trimmed.is_empty() { return .None }
+    let sign = if trimmed.starts_with("-") { -1.0 } else { 1.0 }
+    let digits_start = if trimmed.starts_with("-") || trimmed.starts_with("+") { 1u64 } else { 0u64 }
+    let digits_end = digits_start
+    while digits_end < trimmed.len() {
+        let byte = trimmed.byte(digits_end)
+        if byte < '0' || byte > '9' { break }
+        digits_end += 1
+    }
+    if digits_end == digits_start { return .None }
+    let digits = trimmed[digits_start..digits_end].clone()
+    let value = std.num.parse_f64(digits) catch { std.Malformed { .. } => return .None }
+    .Some(value * sign)
+}

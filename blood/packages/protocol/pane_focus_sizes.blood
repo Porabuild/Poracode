@@ -1,0 +1,244 @@
+namespace protocol
+
+priv fn pane_focus_map_size_key(key: str, first: str, second: str, swap: bool) -> Option<str> {
+    let prefix = "${PANE_FOCUS_SPLIT_SIZE_PREFIX}:"
+    if !key.starts_with(prefix) { return .None }
+    let axis_separator = key.find_from(":", prefix.len() + 1) catch { NotFound { .. } => return .None }
+    let ids_part = key[axis_separator + 1..].clone()
+    let ids = ids_part.split("\0")
+    let next_ids: Vec<str> = []
+    let changed = false
+    for id in ids {
+        if swap {
+            if id == first { next_ids.push(second.clone()); changed = true; continue }
+            if id == second { next_ids.push(first.clone()); changed = true; continue }
+        } else if id == first {
+            next_ids.push(second.clone())
+            changed = true
+            continue
+        }
+        next_ids.push(id.clone())
+    }
+    if !changed { return .None }
+    let next_key = "${key[0..axis_separator + 1]}${std.text.join(next_ids, "\0")}"
+    if next_key == key { return .None }
+    .Some(move next_key)
+}
+
+priv fn pane_focus_remap_size_keys(mut store: PaneFocusSizeStore, first: str, second: str, swap: bool) {
+    let keys: Vec<str> = []
+    for key in store.entries.keys() { keys.push(key.clone()) }
+    for key in keys {
+        let .Some(next_key) = pane_focus_map_size_key(key, first, second, swap) else { continue }
+        let .Some(value) = store.entries.remove(key) else { continue }
+        store.entries.insert(next_key, value)
+    }
+}
+
+pub fn pane_focus_migrate_pane_size_storage(mut store: PaneFocusSizeStore, old_pane_id: str, new_pane_id: str) {
+    if old_pane_id == new_pane_id { return }
+    pane_focus_remap_size_keys(mut store, old_pane_id, new_pane_id, false)
+}
+
+pub fn pane_focus_swap_pane_ids_in_storage(mut store: PaneFocusSizeStore, first_pane_id: str, second_pane_id: str) {
+    if first_pane_id == second_pane_id { return }
+    pane_focus_remap_size_keys(mut store, first_pane_id, second_pane_id, true)
+}
+
+priv struct PaneFocusSplitEntry {
+    layout: PaneFocusLayout
+    path: Vec<u64> = []
+    pane_ids: Vec<str> = []
+    child_pane_ids: Vec<Vec<str>> = []
+}
+
+priv fn pane_focus_collect_split_entries(layout: PaneFocusLayout, path: Vec<u64>, mut out: Vec<PaneFocusSplitEntry>) {
+    if layout.kind == .Leaf { return }
+    let child_ids: Vec<Vec<str>> = []
+    for child in layout.children { child_ids.push(pane_focus_collect_pane_ids(child)) }
+    out.push(PaneFocusSplitEntry {
+        layout: layout.clone(), path: path.clone(), pane_ids: pane_focus_collect_pane_ids(layout), child_pane_ids: child_ids
+    })
+    for i in 0..layout.children.len() {
+        let child_path = path.clone()
+        child_path.push(i)
+        pane_focus_collect_split_entries(layout.children[i], child_path, mut out)
+    }
+}
+
+priv fn pane_focus_overlap(left: Vec<str>, right: Vec<str>) -> u64 {
+    let count = 0u64
+    for id in left { if right.contains(id) { count += 1 } }
+    count
+}
+
+priv fn pane_focus_best_previous_split(next: PaneFocusSplitEntry, previous: Vec<PaneFocusSplitEntry>) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_score = 0i64
+    for i in 0..previous.len() {
+        let candidate = previous[i].clone()
+        if candidate.layout.axis != next.layout.axis { continue }
+        let overlap = pane_focus_overlap(candidate.pane_ids, next.pane_ids)
+        if overlap == 0 { continue }
+        let score = overlap.to_i64() * 10 + (if pane_focus_path_equal(candidate.path, next.path) { 1000 } else { 0 }) +
+            (if candidate.layout.children.len() == next.layout.children.len() { 500 } else { 0 })
+        if best.is_none() || score > best_score {
+            best = .Some(i)
+            best_score = score
+        }
+    }
+    move best
+}
+
+priv fn pane_focus_project_sizes(store: PaneFocusSizeStore, previous: PaneFocusSplitEntry, next: PaneFocusSplitEntry) -> Vec<f64> {
+    let previous_key = pane_focus_split_storage_key(previous.layout, previous.layout.axis)
+    let previous_sizes = pane_focus_size_store_read(store, previous_key, previous.layout.children.len())
+    let next_count = next.layout.children.len()
+    if previous.layout.children.len() == next_count { return previous_sizes }
+    let used: Vec<bool> = []
+    for _i in 0..previous.layout.children.len() { used.push(false) }
+    let matched: Vec<Option<f64>> = []
+    for next_child in next.child_pane_ids {
+        let best_index = -1i64
+        let best_overlap = 0u64
+        for i in 0..previous.child_pane_ids.len() {
+            if used[i] { continue }
+            let overlap = pane_focus_overlap(previous.child_pane_ids[i], next_child)
+            if overlap > best_overlap {
+                best_index = i.to_i64()
+                best_overlap = overlap
+            }
+        }
+        if best_index < 0 {
+            matched.push(.None)
+            continue
+        }
+        let chosen = best_index.to_u64()
+        used[chosen] = true
+        if chosen < previous_sizes.len() { matched.push(.Some(previous_sizes[chosen])) }
+        else { matched.push(.None) }
+    }
+    let equal_new = 100.0 / next_count.to_f64()
+    let inserted_count = 0u64
+    let surviving_total = 0.0
+    for value in matched {
+        if value is .Some(size) { surviving_total += size }
+        else { inserted_count += 1 }
+    }
+    if surviving_total <= 0.0 { return pane_focus_equal_sizes(next_count) }
+    let remaining = 100.0 - inserted_count.to_f64() * equal_new
+    if remaining <= 0.0 { return pane_focus_equal_sizes(next_count) }
+    let scale = remaining / surviving_total
+    let projected: Vec<f64> = []
+    for value in matched {
+        if value is .Some(size) { projected.push(size * scale) }
+        else { projected.push(equal_new) }
+    }
+    move projected
+}
+
+pub fn pane_focus_preserve_pane_size_storage(mut store: PaneFocusSizeStore, previous_layout: PaneFocusLayout, next_layout: PaneFocusLayout) {
+    let previous_entries: Vec<PaneFocusSplitEntry> = []
+    let root_path: Vec<u64> = []
+    pane_focus_collect_split_entries(previous_layout, root_path, mut previous_entries)
+    if previous_entries.is_empty() { return }
+    let next_entries: Vec<PaneFocusSplitEntry> = []
+    let next_root: Vec<u64> = []
+    pane_focus_collect_split_entries(next_layout, next_root, mut next_entries)
+    for entry in next_entries {
+        let .Some(index) = pane_focus_best_previous_split(entry, previous_entries) else { continue }
+        let previous = previous_entries[index].clone()
+        let sizes = pane_focus_project_sizes(store, previous, entry)
+        let next_key = pane_focus_split_storage_key(entry.layout, entry.layout.axis)
+        pane_focus_size_store_write(mut store, next_key, sizes)
+    }
+}
+
+@derive(Copy, Eq)
+pub struct PaneFocusRect {
+    pub left: f64 = 0.0
+    pub top: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+pub struct PaneFocusComputedPane {
+    pub pane_id: str = ""
+    pub rect: PaneFocusRect = PaneFocusRect {}
+}
+
+pub struct PaneFocusComputedDivider {
+    pub zone_id: str = ""
+    pub path: Vec<u64> = []
+    pub parent_axis: PaneFocusAxis = .Vertical
+    pub insert_index: u64 = 0
+    pub rect: PaneFocusRect = PaneFocusRect {}
+    pub storage_key: str = ""
+    pub divider_index: u64 = 0
+    pub parent_dim: f64 = 0.0
+    pub child_count: u64 = 0
+}
+
+pub struct PaneFocusComputedLayout {
+    pub panes: Vec<PaneFocusComputedPane> = []
+    pub dividers: Vec<PaneFocusComputedDivider> = []
+}
+
+priv fn pane_focus_compute_walk(layout: PaneFocusLayout, rect: PaneFocusRect, path: Vec<u64>, store: PaneFocusSizeStore, mut computed: PaneFocusComputedLayout) {
+    if layout.kind == .Leaf {
+        computed.panes.push(PaneFocusComputedPane { pane_id: layout.pane_id.clone(), rect })
+        return
+    }
+    if layout.children.is_empty() { return }
+    let storage_key = pane_focus_split_storage_key(layout, layout.axis)
+    let sizes = pane_focus_size_store_read(store, storage_key, layout.children.len())
+    let vertical = layout.axis == .Vertical
+    let total_dim = if vertical { rect.width } else { rect.height }
+    let divider_count = layout.children.len() - 1
+    let available = std.num.max(0.0, total_dim - PANE_FOCUS_DIVIDER_SIZE * divider_count.to_f64())
+    let offset = 0.0
+    for i in 0..layout.children.len() {
+        let share = if i < sizes.len() { sizes[i] } else { 100.0 / layout.children.len().to_f64() }
+        let child_dim = (share / 100.0) * available
+        let child_rect = if vertical {
+            PaneFocusRect { left: rect.left + offset, top: rect.top, width: child_dim, height: rect.height }
+        } else {
+            PaneFocusRect { left: rect.left, top: rect.top + offset, width: rect.width, height: child_dim }
+        }
+        let child_path = path.clone()
+        child_path.push(i)
+        pane_focus_compute_walk(layout.children[i], child_rect, child_path, store, mut computed)
+        offset += child_dim
+        if i < divider_count {
+            let divider_rect = if vertical {
+                PaneFocusRect { left: rect.left + offset, top: rect.top, width: PANE_FOCUS_DIVIDER_SIZE, height: rect.height }
+            } else {
+                PaneFocusRect { left: rect.left, top: rect.top + offset, width: rect.width, height: PANE_FOCUS_DIVIDER_SIZE }
+            }
+            computed.dividers.push(PaneFocusComputedDivider {
+                zone_id: pane_focus_insert_zone_id(layout.axis, path, i + 1),
+                path: path.clone(), parent_axis: layout.axis, insert_index: i + 1, rect: divider_rect,
+                storage_key: storage_key.clone(), divider_index: i + 1, parent_dim: total_dim, child_count: layout.children.len()
+            })
+            offset += PANE_FOCUS_DIVIDER_SIZE
+        }
+    }
+}
+
+pub fn pane_focus_compute_layout(layout: PaneFocusLayout, container: PaneFocusRect, store: PaneFocusSizeStore) -> PaneFocusComputedLayout {
+    let computed = PaneFocusComputedLayout {}
+    let start: Vec<u64> = []
+    pane_focus_compute_walk(layout, container, start, store, mut computed)
+    move computed
+}
+
+pub fn pane_focus_layout_signature(layout: PaneFocusLayout) -> str {
+    if layout.kind == .Leaf { return "leaf:${layout.pane_id}" }
+    let out = "${layout.axis.id()}("
+    for i in 0..layout.children.len() {
+        if i > 0 { out.push(",") }
+        out.push(pane_focus_layout_signature(layout.children[i]))
+    }
+    out.push(")")
+    move out
+}

@@ -1,0 +1,214 @@
+// Panel focus scoping: resolve the focused view/pane into one focus record and
+// decide which tabs belong to another checkout, draft visit or thread. Host
+// content stays visible; foreign content stays remembered but hidden.
+namespace state
+
+pub fn pane_focus_is_home_project_id(project_id: Option<str>) -> bool {
+    if project_id is .Some(id) {
+        if id == "__lightcode_home__" { return true }
+        if id.starts_with("remote:") && id.ends_with(":project:__lightcode_home__") { return true }
+    }
+    false
+}
+
+pub fn pane_focus_is_draft_pane_id(pane_id: str) -> bool {
+    pane_id.starts_with("draft:")
+}
+
+pub fn pane_focus_resolve_active_pane_id(panes: Vec<str>, focused_pane_id: Option<str>) -> Option<str> {
+    if focused_pane_id is .Some(focused) && panes.contains(focused) { return .Some(focused.clone()) }
+    if panes.is_empty() { return .None }
+    .Some(panes[0].clone())
+}
+
+/// Focus derived from a thread pane (including draft panes such as `draft:<project>#visit`).
+pub fn pane_focus_focus_thread(pane_id: str, project_id: Option<str>) -> PaneFocusFocus {
+    let is_draft = pane_focus_is_draft_pane_id(pane_id)
+    PaneFocusFocus {
+        key: pane_id.clone(),
+        is_draft,
+        thread_id: if is_draft { .None } else { .Some(pane_id.clone()) },
+        project_id: project_id.clone(),
+        followable: !is_draft && !pane_focus_is_home_project_id(project_id) && project_id.is_some()
+    }
+}
+
+/// Focus for a project draft view; `visit` is the draft visit counter so a
+/// reopened draft is a new visit and previous reveals do not carry over.
+pub fn pane_focus_focus_draft(project_id: Option<str>, visit: u64) -> PaneFocusFocus {
+    let suffix = project_id ?? ""
+    PaneFocusFocus {
+        key: "draft:$visit:$suffix", is_draft: true, thread_id: .None,
+        project_id: project_id.clone(), followable: false
+    }
+}
+
+/// Focus for non-thread pages (home, pull requests, schedules, ...).
+pub fn pane_focus_focus_page(kind: str, project_id: Option<str>) -> PaneFocusFocus {
+    let suffix = project_id ?? ""
+    PaneFocusFocus {
+        key: "$kind:$suffix", is_draft: false, thread_id: .None,
+        project_id: project_id.clone(), followable: false
+    }
+}
+
+@derive(Copy, Eq)
+pub struct PaneFocusForeignPanelContent {
+    pub files: bool = false
+    pub git: bool = false
+    pub terminal: bool = false
+    pub hidden: bool = false
+}
+
+priv fn pane_focus_revealed_has(revealed: Option<PaneFocusRightPanelRevealed>, focus_key: str, tab: PaneFocusScopedTab) -> bool {
+    if revealed is .Some(value) {
+        if value.focus_key != focus_key { return false }
+        for item in value.tabs { if item == tab { return true } }
+    }
+    false
+}
+
+priv fn pane_focus_foreign_scope(focus: PaneFocusFocus, revealed: Option<PaneFocusRightPanelRevealed>, scoped: PaneFocusScopedTab, project_id: Option<str>, worktree_path: Option<str>) -> bool {
+    if focus.followable { return false }
+    if pane_focus_revealed_has(revealed, focus.key, scoped) { return false }
+    let draft_git = scoped == .Git && focus.is_draft
+    let project_differs = if focus.project_id is .Some(focus_project) {
+        if project_id is .Some(ctx_project) { focus_project != ctx_project } else { true }
+    } else { project_id.is_some() }
+    draft_git || project_differs || pane_focus_worktree_present(worktree_path)
+}
+
+pub fn pane_focus_resolve_foreign_panel_content(focus: PaneFocusFocus, panel: PaneFocusPanelState, terminal: PaneFocusTerminalScope, side_chat_thread_id: Option<str>, terminal_position: PaneFocusTerminalPosition) -> PaneFocusForeignPanelContent {
+    let is_bottom = terminal_position == .Bottom
+    let tab: PaneFocusTab = if is_bottom && panel.right_panel_tab == .Terminal { .Git } else { panel.right_panel_tab }
+    let docked = is_bottom && ((panel.bottom_panel_docks.left is .Some(left) && left == tab) ||
+        (panel.bottom_panel_docks.right is .Some(right) && right == tab))
+    let empty_draft_git = focus.is_draft && tab == .Git &&
+        (panel.git_review_context.is_none() || !panel.git_review_as_panel)
+    if !panel.right_panel_follows_thread {
+        return PaneFocusForeignPanelContent { files: false, git: false, terminal: false, hidden: empty_draft_git && !docked }
+    }
+    let revealed = panel.right_panel_revealed
+    let files = if panel.files_panel_context is .Some(ctx) {
+        pane_focus_foreign_scope(focus, revealed, .Files, .Some(ctx.project_id.clone()), ctx.worktree_path)
+    } else { false }
+    let git = if panel.git_review_context is .Some(ctx) && panel.git_review_as_panel {
+        pane_focus_foreign_scope(focus, revealed, .Git, .Some(ctx.project_id.clone()), ctx.worktree_path)
+    } else { false }
+    let terminal_foreign = terminal.is_open && terminal.source == .Project &&
+        pane_focus_foreign_scope(focus, revealed, .Terminal, terminal.active_project_id, terminal.active_worktree_path)
+    if docked {
+        return PaneFocusForeignPanelContent { files, git, terminal: terminal_foreign, hidden: false }
+    }
+    let hidden = false
+    if tab == .Files { hidden = files }
+    else if tab == .Git { hidden = git || empty_draft_git }
+    else if tab == .Terminal { hidden = terminal_foreign }
+    else if tab == .Docks { hidden = panel.thread_docks_panel_open && focus.thread_id.is_none() }
+    else if focus.thread_id.is_none() || !panel.thread_docks_panel_open {
+        if tab == .Subagent {
+            if panel.sub_agent_panel_open && panel.sub_agent_panel_context is .Some(ctx) {
+                let matches = focus.thread_id is .Some(focus_thread) && focus_thread == ctx.thread_id
+                hidden = !matches
+            }
+        } else if tab == .SideChat {
+            if panel.side_chat_panel_open && side_chat_thread_id is .Some(side_thread) {
+                let matches = focus.thread_id is .Some(focus_thread) && focus_thread == side_thread
+                hidden = !matches
+            }
+        }
+    }
+    PaneFocusForeignPanelContent { files, git, terminal: terminal_foreign, hidden }
+}
+
+pub fn pane_focus_is_right_panel_hidden_for_focus(panel: PaneFocusPanelState, focus: PaneFocusFocus, terminal: PaneFocusTerminalScope, side_chat_thread_id: Option<str>, terminal_position: PaneFocusTerminalPosition) -> bool {
+    pane_focus_resolve_foreign_panel_content(focus, panel, terminal, side_chat_thread_id, terminal_position).hidden
+}
+
+pub fn pane_focus_is_panel_tab_foreign(panel: PaneFocusPanelState, focus: PaneFocusFocus, terminal: PaneFocusTerminalScope, side_chat_thread_id: Option<str>, terminal_position: PaneFocusTerminalPosition, tab: PaneFocusScopedTab) -> bool {
+    let content = pane_focus_resolve_foreign_panel_content(focus, panel, terminal, side_chat_thread_id, terminal_position)
+    match tab { .Files => content.files, .Git => content.git, .Terminal => content.terminal }
+}
+
+/// Record an explicit open for the current focus visit, then show the tab if
+/// the panel was hidden. A bottom terminal has its own row and never brings
+/// the side panel back.
+pub fn pane_focus_reveal_right_panel_tab(mut panel: PaneFocusPanelState, focus: PaneFocusFocus, tab: PaneFocusScopedTab, terminal: PaneFocusTerminalScope, side_chat_thread_id: Option<str>, terminal_position: PaneFocusTerminalPosition) -> bool {
+    let changed = false
+    let previous = panel.right_panel_revealed
+    let tabs: Vec<PaneFocusScopedTab> = if previous is .Some(value) && value.focus_key == focus.key {
+        value.tabs.clone()
+    } else { [] }
+    if !tabs.contains(tab) {
+        tabs.push(tab)
+        if pane_focus_set_right_panel_revealed(mut panel, .Some(PaneFocusRightPanelRevealed { focus_key: focus.key.clone(), tabs })) {
+            changed = true
+        }
+    }
+    if tab == .Terminal && terminal_position == .Bottom { return changed }
+    if pane_focus_is_right_panel_hidden_for_focus(panel, focus, terminal, side_chat_thread_id, terminal_position) {
+        if pane_focus_set_right_panel_tab(mut panel, tab.as_tab()) { changed = true }
+    }
+    changed
+}
+
+/// Reveals last for one visit: changing focus drops the previous visit's list.
+pub fn pane_focus_reset_reveal_on_focus_change(mut panel: PaneFocusPanelState, focus: PaneFocusFocus) -> bool {
+    if panel.right_panel_revealed is .Some(value) && value.focus_key != focus.key {
+        return pane_focus_set_right_panel_revealed(mut panel, .None)
+    }
+    false
+}
+
+@derive(Copy, Eq)
+pub struct PaneFocusVisibilityAuthority {
+    pub thread_docks_panel_available: bool = false
+    pub has_media_or_artifacts: bool = false
+    pub sub_agent_item_exists: bool = false
+    pub side_chat_scoped: bool = false
+    pub bottom_terminal_open: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct PaneFocusPanelVisibility {
+    pub right_panel_open: bool = false
+    pub git_panel_open: bool = false
+    pub side_panel_open: bool = false
+}
+
+/// Right/side panel open flags with host/runtime availability supplied by the
+/// caller: thread dock summary, gallery/video/artifact presence, whether the
+/// subagent item still exists, side-chat scoping and bottom-terminal visibility.
+pub fn pane_focus_panel_visibility(panel: PaneFocusPanelState, focus: PaneFocusFocus, terminal: PaneFocusTerminalScope, side_chat_thread_id: Option<str>, terminal_position: PaneFocusTerminalPosition, authority: PaneFocusVisibilityAuthority) -> PaneFocusPanelVisibility {
+    let docks = if terminal_position == .Bottom { panel.bottom_panel_docks } else { PaneFocusBottomDocks {} }
+    let foreign = pane_focus_resolve_foreign_panel_content(focus, panel, terminal, side_chat_thread_id, terminal_position)
+    let git_panel_open = panel.git_review_context.is_some() && panel.git_review_as_panel && !foreign.git
+    let files_panel_open = panel.files_panel_context.is_some() && !foreign.files
+    let sub_agent_in_current = if panel.sub_agent_panel_context is .Some(ctx) {
+        focus.thread_id is .Some(focus_thread) && focus_thread == ctx.thread_id && authority.sub_agent_item_exists
+    } else { false }
+    let scoped_sub_agent_panel_open = panel.sub_agent_panel_open && panel.sub_agent_panel_context.is_some() && sub_agent_in_current
+    let side_chat_panel_open = panel.side_chat_panel_open && authority.side_chat_scoped
+    let docks_panel_open = authority.thread_docks_panel_available || (panel.thread_docks_panel_open && authority.has_media_or_artifacts)
+    let devices_panel_open = panel.device_workspace_thread_id.is_some() && !panel.device_workspace_detached
+    let has_bottom_docks = docks.left.is_some() || docks.right.is_some()
+    let is_terminal_right = terminal_position == .Right
+    let right_panel_open = if is_terminal_right {
+        !foreign.hidden && ((terminal.is_open && !foreign.terminal) || git_panel_open || files_panel_open ||
+            docks_panel_open || scoped_sub_agent_panel_open || side_chat_panel_open || panel.browser_panel_open ||
+            panel.usage_panel_open || panel.notes_panel_open || devices_panel_open || panel.ports_panel_open)
+    } else {
+        authority.bottom_terminal_open || has_bottom_docks
+    }
+    let side_git_panel_open = !is_terminal_right && !foreign.hidden && ((git_panel_open && !pane_focus_docks_have(docks, .Git)) ||
+        (files_panel_open && !pane_focus_docks_have(docks, .Files)) || docks_panel_open || scoped_sub_agent_panel_open ||
+        side_chat_panel_open || (panel.browser_panel_open && !pane_focus_docks_have(docks, .Browser)) ||
+        (panel.usage_panel_open && !pane_focus_docks_have(docks, .Usage)) ||
+        (panel.notes_panel_open && !pane_focus_docks_have(docks, .Notes)) || devices_panel_open || panel.ports_panel_open)
+    let side_panel_open = if is_terminal_right { right_panel_open } else { side_git_panel_open }
+    PaneFocusPanelVisibility { right_panel_open, git_panel_open: side_git_panel_open, side_panel_open }
+}
+
+priv fn pane_focus_docks_have(docks: PaneFocusBottomDocks, tab: PaneFocusTab) -> bool {
+    (docks.left is .Some(left) && left == tab) || (docks.right is .Some(right) && right == tab)
+}

@@ -1,0 +1,237 @@
+// Overlay, settings deep-link, modal, browser overlay and compact utility page
+// actions for the panel store. Pure functions over PaneFocusPanelState.
+namespace state
+
+pub fn pane_focus_select_pull_requests_overlay_visible(s: PaneFocusPanelState) -> bool {
+    s.pull_requests_overlay_open || s.pr_review_context.is_some()
+}
+
+/// Any full-window surface that covers the right panel. The docked panel-mode
+/// review and the standalone browser overlay are not obstructing overlays.
+pub fn pane_focus_any_obstructing_overlay_open(s: PaneFocusPanelState, command_palette_open: bool, file_editor_overlay: Option<PaneFocusOverlayMode>) -> bool {
+    if s.settings_open || s.project_settings_id.is_some() || s.git_overlay_open ||
+        pane_focus_select_pull_requests_overlay_visible(s) || s.automations_overlay_open ||
+        s.github_actions_context.is_some() || command_palette_open { return true }
+    file_editor_overlay.is_some()
+}
+
+pub fn pane_focus_set_pr_review_context(mut s: PaneFocusPanelState, ctx: Option<PaneFocusPrReviewContext>) -> bool {
+    let same = if s.pr_review_context is .Some(prev) && ctx is .Some(next) {
+        pane_focus_pr_review_context_equal(prev, next)
+    } else { s.pr_review_context.is_none() && ctx.is_none() }
+    if same { return false }
+    s.pr_review_context = ctx.clone()
+    true
+}
+
+pub fn pane_focus_open_pull_requests_overlay(mut s: PaneFocusPanelState) -> bool {
+    if s.pull_requests_overlay_open { return false }
+    s.pull_requests_overlay_open = true
+    true
+}
+
+pub fn pane_focus_close_pull_requests_overlay(mut s: PaneFocusPanelState) -> bool {
+    if !s.pull_requests_overlay_open && s.pr_review_context.is_none() { return false }
+    s.pull_requests_overlay_open = false
+    s.pr_review_context = .None
+    true
+}
+
+pub fn pane_focus_set_automations_overlay_open(mut s: PaneFocusPanelState, value: bool) -> bool {
+    if s.automations_overlay_open == value { return false }
+    s.automations_overlay_open = value
+    true
+}
+
+pub fn pane_focus_set_github_actions_context(mut s: PaneFocusPanelState, ctx: Option<PaneFocusGithubActionsContext>) -> bool {
+    let same = if s.github_actions_context is .Some(prev) && ctx is .Some(next) {
+        pane_focus_github_actions_context_equal(prev, next)
+    } else { s.github_actions_context.is_none() && ctx.is_none() }
+    if same { return false }
+    s.github_actions_context = ctx.clone()
+    if s.compact_layout && ctx.is_some() { s.mobile_utility_page = .Some(.GithubActions) }
+    if s.compact_layout && ctx.is_none() && s.mobile_utility_page is .Some(page) && page == .GithubActions {
+        s.mobile_utility_page = .None
+    }
+    true
+}
+
+pub fn pane_focus_open_settings(mut s: PaneFocusPanelState) -> bool {
+    let compact = s.compact_layout
+    let already = s.settings_section.is_none() && s.settings_anchor.is_none() &&
+        (if compact { s.mobile_utility_page is .Some(page) && page == .Settings } else { s.settings_open })
+    if already { return false }
+    s.settings_open = !compact
+    s.settings_section = .None
+    s.active_settings_section = .Some("general")
+    s.settings_anchor = .None
+    s.settings_machine_id = .None
+    if compact { s.mobile_utility_page = .Some(.Settings) }
+    true
+}
+
+pub fn pane_focus_open_settings_section(mut s: PaneFocusPanelState, section: str, anchor: Option<str>, machine_id: Option<str>) -> bool {
+    let compact = s.compact_layout
+    let same_section = s.settings_section is .Some(current) && current == section
+    let same_anchor = pane_focus_opt_str_equal(s.settings_anchor, anchor)
+    let same_machine = pane_focus_opt_str_equal(s.settings_machine_id, machine_id)
+    let same_surface = if compact { s.mobile_utility_page is .Some(page) && page == .Settings } else { s.settings_open }
+    if same_section && same_anchor && same_machine && same_surface { return false }
+    s.settings_open = !compact
+    s.settings_section = .Some(section.clone())
+    s.active_settings_section = .Some(section.clone())
+    s.settings_anchor = anchor.clone()
+    s.settings_machine_id = machine_id.clone()
+    if compact { s.mobile_utility_page = .Some(.Settings) }
+    true
+}
+
+pub fn pane_focus_clear_settings_section(mut s: PaneFocusPanelState) -> bool {
+    if s.settings_section.is_none() && s.settings_anchor.is_none() && s.settings_machine_id.is_none() { return false }
+    s.settings_section = .None
+    s.settings_anchor = .None
+    s.settings_machine_id = .None
+    true
+}
+
+pub fn pane_focus_set_active_settings_section(mut s: PaneFocusPanelState, section: str) -> bool {
+    if s.active_settings_section is .Some(current) {
+        if current == section { return false }
+    }
+    s.active_settings_section = .Some(section.clone())
+    true
+}
+
+pub fn pane_focus_close_settings(mut s: PaneFocusPanelState) -> bool {
+    let changed = false
+    if s.settings_open {
+        s.settings_open = false
+        changed = true
+    }
+    if s.mobile_utility_page is .Some(page) && page == .Settings {
+        s.mobile_utility_page = .None
+        changed = true
+    }
+    changed
+}
+
+pub fn pane_focus_open_project_settings(mut s: PaneFocusPanelState, project_id: str, section: Option<PaneFocusProjectSettingsSection>) -> bool {
+    let compact = s.compact_layout
+    let same_project = s.project_settings_id is .Some(current) && current == project_id
+    if same_project && s.project_settings_section == section &&
+        (!compact || (s.mobile_utility_page is .Some(page) && page == .ProjectSettings)) {
+        return false
+    }
+    s.project_settings_id = .Some(project_id.clone())
+    s.project_settings_section = section
+    if compact { s.mobile_utility_page = .Some(.ProjectSettings) }
+    true
+}
+
+pub fn pane_focus_close_project_settings(mut s: PaneFocusPanelState) -> bool {
+    let changed = false
+    if s.project_settings_id.is_some() {
+        s.project_settings_id = .None
+        changed = true
+    }
+    if s.project_settings_section.is_some() {
+        s.project_settings_section = .None
+        changed = true
+    }
+    if s.mobile_utility_page is .Some(page) && page == .ProjectSettings {
+        s.mobile_utility_page = .None
+        changed = true
+    }
+    changed
+}
+
+pub fn pane_focus_open_create_project_modal(mut s: PaneFocusPanelState) -> bool {
+    if s.create_project_modal_open { return false }
+    s.create_project_modal_open = true
+    true
+}
+
+pub fn pane_focus_close_create_project_modal(mut s: PaneFocusPanelState) -> bool {
+    if !s.create_project_modal_open { return false }
+    s.create_project_modal_open = false
+    true
+}
+
+pub fn pane_focus_open_clone_project_modal(mut s: PaneFocusPanelState) -> bool {
+    if s.clone_project_modal_open { return false }
+    s.clone_project_modal_open = true
+    true
+}
+
+pub fn pane_focus_close_clone_project_modal(mut s: PaneFocusPanelState) -> bool {
+    if !s.clone_project_modal_open { return false }
+    s.clone_project_modal_open = false
+    true
+}
+
+pub fn pane_focus_open_remote_folder_picker(mut s: PaneFocusPanelState, connection_key: str) -> bool {
+    if s.remote_folder_picker_connection_key is .Some(current) {
+        if current == connection_key { return false }
+    }
+    s.remote_folder_picker_connection_key = .Some(connection_key.clone())
+    true
+}
+
+pub fn pane_focus_close_remote_folder_picker(mut s: PaneFocusPanelState) -> bool {
+    if s.remote_folder_picker_connection_key.is_none() { return false }
+    s.remote_folder_picker_connection_key = .None
+    true
+}
+
+pub fn pane_focus_set_browser_overlay_open(mut s: PaneFocusPanelState, value: bool) -> bool {
+    if s.browser_overlay_open == value { return false }
+    s.browser_overlay_open = value
+    if !value { s.browser_overlay_maximized = false }
+    true
+}
+
+pub fn pane_focus_set_browser_overlay_maximized(mut s: PaneFocusPanelState, value: bool) -> bool {
+    if s.browser_overlay_maximized == value { return false }
+    s.browser_overlay_maximized = value
+    true
+}
+
+pub fn pane_focus_set_browser_overlay_drawer_width(mut s: PaneFocusPanelState, value: f64) -> bool {
+    let clamped = pane_focus_clamp_drawer_width(value)
+    if s.browser_overlay_drawer_width == clamped { return false }
+    s.browser_overlay_drawer_width = clamped
+    true
+}
+
+pub fn pane_focus_open_mobile_utility_page(mut s: PaneFocusPanelState, page: PaneFocusMobileUtilityPage) -> bool {
+    let changed = false
+    if s.mobile_utility_page is .Some(current) && current == page { } else {
+        s.mobile_utility_page = .Some(page)
+        changed = true
+    }
+    if page != .ProjectSettings && s.project_settings_id.is_some() {
+        s.project_settings_id = .None
+        s.project_settings_section = .None
+        changed = true
+    }
+    if page != .Subagent && !s.sub_agent_history_stack.is_empty() {
+        s.sub_agent_history_stack.clear()
+        changed = true
+    }
+    changed
+}
+
+pub fn pane_focus_close_mobile_utility_page(mut s: PaneFocusPanelState) -> bool {
+    let .Some(page) = s.mobile_utility_page else { return false }
+    s.mobile_utility_page = .None
+    if page == .ProjectSettings && s.project_settings_id.is_some() {
+        s.project_settings_id = .None
+        s.project_settings_section = .None
+    }
+    if page == .Subagent {
+        s.sub_agent_panel_context = .None
+        s.sub_agent_history_stack.clear()
+        s.sub_agent_panel_open = false
+    }
+    true
+}

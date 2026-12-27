@@ -1,0 +1,210 @@
+namespace state
+
+test "panelFocusScope: limits an explicit Git open to the current draft visit" {
+    let s = pfa_scope_panel()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    let visit_one = pane_focus_focus_draft(.Some("project-1"), 1)
+    let visit_two = pane_focus_focus_draft(.Some("project-1"), 2)
+    let review = env
+    review.focus = visit_one.clone()
+    review.terminal_position = .Right
+    review.scope.project_id = "project-1"
+    pane_focus_open_git_review(mut s, mut t, review.scope, .None, .None, review)
+    assert !pane_focus_is_right_panel_hidden_for_focus(s, visit_one, pfa_scope_terminal(), .None, .Right)
+    assert pane_focus_is_right_panel_hidden_for_focus(s, visit_two, pfa_scope_terminal(), .None, .Right)
+}
+
+test "panelFocusScope: does not show an empty Git tab on a draft when a background tab is open" {
+    let s = pfa_state()
+    s.right_panel_follows_thread = true
+    s.right_panel_tab = .Git
+    s.usage_panel_open = true
+    s.git_review_context = .None
+    let t = pfa_scope_terminal()
+    let draft = pane_focus_focus_draft(.Some("project-1"), 1)
+    let first = pane_focus_panel_visibility(s, draft, t, .None, .Bottom, PaneFocusVisibilityAuthority {})
+    assert !first.side_panel_open
+    pane_focus_set_right_panel_follows_thread(mut s, false)
+    let second = pane_focus_panel_visibility(s, draft, t, .None, .Bottom, PaneFocusVisibilityAuthority {})
+    assert !second.side_panel_open
+    pane_focus_open_usage_panel(mut s)
+    let third = pane_focus_panel_visibility(s, draft, t, .None, .Bottom, PaneFocusVisibilityAuthority {})
+    assert third.side_panel_open
+}
+
+test "panelFocusScope: hides a foreign subagent on another thread unless Thread info is open" {
+    let s = pfa_state()
+    let t = pfa_scope_terminal()
+    s.right_panel_tab = .Subagent
+    s.sub_agent_panel_open = true
+    s.sub_agent_panel_context = .Some(PaneFocusSubAgentPanelContext { thread_id: "thread-1", parent_item_id: "agent" })
+    let one = pane_focus_focus_thread("thread-1", .Some("project-1"))
+    let two = pane_focus_focus_thread("thread-2", .Some("project-1"))
+    assert !pane_focus_is_right_panel_hidden_for_focus(s, one, t, .None, .Right)
+    assert pane_focus_is_right_panel_hidden_for_focus(s, two, t, .None, .Right)
+    s.thread_docks_panel_open = true
+    assert !pane_focus_is_right_panel_hidden_for_focus(s, two, t, .None, .Right)
+}
+
+test "panelFocusScope: does not hide the side panel for a tab docked at the bottom" {
+    let s = pfa_scope_panel()
+    let t = pfa_scope_terminal()
+    let draft = pane_focus_focus_draft(.Some("project-1"), 1)
+    assert pane_focus_is_right_panel_hidden_for_focus(s, draft, t, .None, .Bottom)
+    pane_focus_set_bottom_panel_dock(mut s, .Left, .Some(.Files))
+    assert !pane_focus_is_right_panel_hidden_for_focus(s, draft, t, .None, .Bottom)
+}
+
+test "panelFocusScope: reveals only the opened tab for one visit" {
+    let s = pfa_scope_panel()
+    let t = pfa_scope_terminal()
+    let draft = pane_focus_focus_draft(.Some("project-1"), 1)
+    let thread = pane_focus_focus_thread("thread-1", .Some("project-1"))
+    assert pane_focus_reveal_right_panel_tab(mut s, draft, .Terminal, t, .None, .Right)
+    assert s.right_panel_tab == .Terminal
+    assert s.right_panel_revealed is .Some(revealed) && revealed.focus_key == draft.key && revealed.tabs.len() == 1 && revealed.tabs[0] == .Terminal
+    assert !pane_focus_is_right_panel_hidden_for_focus(s, draft, t, .None, .Right)
+    assert pane_focus_is_panel_tab_foreign(s, draft, t, .None, .Right, .Files)
+    assert pane_focus_is_panel_tab_foreign(s, draft, t, .None, .Right, .Git)
+    assert pane_focus_reset_reveal_on_focus_change(mut s, thread)
+    assert s.right_panel_revealed.is_none()
+    assert pane_focus_is_right_panel_hidden_for_focus(s, draft, t, .None, .Right)
+}
+
+test "panelFocusScope: does not bring the side panel back for a bottom terminal" {
+    let s = pfa_scope_panel()
+    let t = pfa_scope_terminal()
+    let draft = pane_focus_focus_draft(.Some("project-1"), 1)
+    pane_focus_reveal_right_panel_tab(mut s, draft, .Terminal, t, .None, .Bottom)
+    assert s.right_panel_tab == .Files
+    assert pane_focus_is_right_panel_hidden_for_focus(s, draft, t, .None, .Bottom)
+}
+
+test "panelFocusScope: opening hidden git, git worktree and terminal shows it instead of closing it" {
+    let t = pfa_scope_terminal()
+    let draft = pane_focus_focus_draft(.Some("project-1"), 1)
+    let base_env = pfa_env()
+    let env = base_env
+    env.focus = draft.clone()
+    env.terminal_position = .Right
+    env.scope.project_id = "project-1"
+    env.scope.worktree_path = .Some("/repo-worktree")
+    env.scope.thread_id = .Some("thread-1")
+    // openGitReview(project, worktree)
+    let s1 = pfa_scope_panel()
+    let t1 = t.clone()
+    s1.right_panel_tab = .Git
+    assert pane_focus_is_right_panel_hidden_for_focus(s1, draft, t1, .None, .Right)
+    pane_focus_open_git_review(mut s1, mut t1, env.scope, .Some("/repo-worktree"), .None, env)
+    assert !pane_focus_is_right_panel_hidden_for_focus(s1, draft, t1, .None, .Right)
+    assert s1.git_review_context.is_some() && t1.is_open
+    // openGitReviewForWorktree(project, worktree)
+    let s2 = pfa_scope_panel()
+    s2.right_panel_tab = .Git
+    assert pane_focus_is_right_panel_hidden_for_focus(s2, draft, t, .None, .Right)
+    pane_focus_open_git_review_for_worktree(mut s2, t, "project-1", "/repo-worktree", env)
+    assert !pane_focus_is_right_panel_hidden_for_focus(s2, draft, t, .None, .Right)
+    assert s2.git_review_context.is_some() && t.is_open
+    // openWorktreeTerminal(project, worktree)
+    let s3 = pfa_scope_panel()
+    let t3 = t.clone()
+    s3.right_panel_tab = .Terminal
+    assert pane_focus_is_right_panel_hidden_for_focus(s3, draft, t3, .None, .Right)
+    pane_focus_open_worktree_terminal(mut s3, mut t3, env, "project-1", "/repo-worktree")
+    assert !pane_focus_is_right_panel_hidden_for_focus(s3, draft, t3, .None, .Right)
+    assert s3.git_review_context.is_some() && t3.is_open
+}
+
+test "panelFocusScope: shows a global terminal that was split behind a hidden tab" {
+    let s = pfa_scope_panel()
+    let draft = pane_focus_focus_draft(.Some("project-1"), 1)
+    s.right_panel_tab = .Files
+    s.right_panel_split = .Some(PaneFocusRightPanelSplit { tab: .Terminal, placement: .Bottom })
+    let t = PaneFocusTerminalScope {
+        is_open: true, source: .Global, active_project_id: .None, active_worktree_path: .None
+    }
+    let env = pfa_env()
+    env.focus = draft.clone()
+    env.terminal_position = .Right
+    pane_focus_toggle_global_terminal(mut s, mut t, env)
+    assert t.is_open && s.right_panel_tab == .Terminal
+}
+
+test "panelFocusScope: splits the draft's own files when a foreign tab is dragged" {
+    let s = pfa_scope_panel()
+    let draft = pane_focus_focus_draft(.Some("project-1"), 1)
+    s.usage_panel_open = true
+    s.right_panel_tab = .Usage
+    let t = pfa_terminal()
+    let env = pfa_env()
+    env.focus = draft.clone()
+    env.scope = PaneFocusActionScope {
+        project_id: "project-1", project_name: "Project", worktree_path: .None,
+        root_label: "feature", thread_id: .None
+    }
+    pane_focus_dock_panel_tab(mut s, mut t, .Files, .RightPanel { placement: .Bottom }, env)
+    assert s.right_panel_tab == .Usage
+    assert s.right_panel_split is .Some(split) && split.tab == .Files
+    assert s.files_panel_context is .Some(ctx) && ctx.project_id == "project-1" && ctx.worktree_path.is_none()
+    assert !pane_focus_is_panel_tab_foreign(s, draft, t, .None, .Bottom, .Files)
+}
+
+// suite 1126 responsivePaneLayout
+
+test "responsivePaneLayout: keeps a selected second pane through compact and desktop resizing" {
+    let desktop = protocol.pane_focus_layout_split(.Vertical, [
+        protocol.pane_focus_leaf("gui-a", .Some("slot-a")),
+        protocol.pane_focus_leaf("draft:project-b", .Some("slot-b"))
+    ])
+    let panes: Vec<str> = ["gui-a", "draft:project-b"]
+    for compact in [true, false, true] {
+        let .Some(result) = pane_focus_resolve_responsive_pane_layout(desktop, panes, .Some("draft:project-b"), compact) else { assert false; return }
+        if compact {
+            assert protocol.pane_focus_layout_equal(result.pane_layout, protocol.pane_focus_leaf("draft:project-b", .Some("slot-b")))
+            assert result.visible_pane_ids == ["draft:project-b"]
+        } else {
+            assert protocol.pane_focus_layout_equal(result.pane_layout, desktop)
+            assert result.visible_pane_ids == ["gui-a", "draft:project-b"]
+        }
+    }
+}
+
+test "responsivePaneLayout: uses a valid pane when focus is null or removed" {
+    let desktop = protocol.pane_focus_layout_split(.Vertical, [
+        protocol.pane_focus_leaf("gui-a", .Some("slot-a")),
+        protocol.pane_focus_leaf("draft:project-b", .Some("slot-b"))
+    ])
+    let panes: Vec<str> = ["gui-a", "draft:project-b"]
+    for focus in [Option<str>.None, .Some("removed-pane")] {
+        let .Some(result) = pane_focus_resolve_responsive_pane_layout(desktop, panes, focus, true) else { assert false; return }
+        assert result.visible_pane_ids == ["gui-a"]
+        assert result.hidden_current_pane_ids == ["draft:project-b"]
+    }
+}
+
+test "responsivePaneLayout: preserves the focused pane slot and keeps sibling panes mounted in compact layout" {
+    let desktop = protocol.pane_focus_layout_split(.Vertical, [
+        protocol.pane_focus_leaf("gui-a", .Some("slot-a")),
+        protocol.pane_focus_leaf("draft:project-b", .Some("slot-b"))
+    ])
+    let panes: Vec<str> = ["gui-a", "draft:project-b"]
+    let .Some(compact) = pane_focus_resolve_responsive_pane_layout(desktop, panes, .Some("gui-a"), true) else { assert false; return }
+    assert protocol.pane_focus_layout_equal(compact.pane_layout, protocol.pane_focus_leaf("gui-a", .Some("slot-a")))
+    assert compact.visible_pane_ids == ["gui-a"]
+    assert compact.hidden_current_pane_ids == ["draft:project-b"]
+}
+
+test "responsivePaneLayout: returns the original layout unchanged after leaving compact mode" {
+    let desktop = protocol.pane_focus_layout_split(.Vertical, [
+        protocol.pane_focus_leaf("gui-a", .Some("slot-a")),
+        protocol.pane_focus_leaf("draft:project-b", .Some("slot-b"))
+    ])
+    let panes: Vec<str> = ["gui-a", "draft:project-b"]
+    let .Some(result) = pane_focus_resolve_responsive_pane_layout(desktop, panes, .Some("gui-a"), false) else { assert false; return }
+    assert protocol.pane_focus_layout_equal(result.pane_layout, desktop)
+    assert result.visible_pane_ids == ["gui-a", "draft:project-b"]
+    assert result.hidden_current_pane_ids.is_empty()
+}
+
+// suite 61 adaptiveLayout

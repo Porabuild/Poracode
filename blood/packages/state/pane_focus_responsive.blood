@@ -1,0 +1,233 @@
+// Client responsive policy: Electron/native windows and sidebar surfaces stay
+// desktop at narrow widths; only web/PWA viewports under 768px enter compact
+// presentation. Also resolves the compact single-pane view while keeping
+// sibling panes mounted.
+namespace state
+
+@derive(Copy, Eq)
+pub enum PaneFocusHostKind { Electron, Web, Sidebar }
+
+pub fn PaneFocusHostKind.supports_compact(host: PaneFocusHostKind) -> bool {
+    host == .Web
+}
+
+@derive(Copy, Eq)
+pub struct PaneFocusHostFacts {
+    pub electron_bridge: bool = false
+    pub sidebar_surface: bool = false
+}
+
+/// Map host/client surface facts into the presentation policy. Electron host
+/// bridges and embedded sidebar surfaces never take the phone presentation.
+pub fn pane_focus_host_kind(facts: PaneFocusHostFacts) -> PaneFocusHostKind {
+    if facts.electron_bridge { return .Electron }
+    if facts.sidebar_surface { return .Sidebar }
+    .Web
+}
+
+@derive(Copy, Eq)
+pub struct PaneFocusAdaptiveEnvironment {
+    pub compact_query: bool = false
+    pub coarse_query: bool = false
+    pub visible: bool = true
+    pub window_inner_height: f64 = 0.0
+    pub root_client_height: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct PaneFocusVisualViewport {
+    pub height: f64 = 0.0
+    pub offset_top: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct PaneFocusAdaptiveRoot {
+    pub compact_layout: bool = false
+    pub coarse_input: bool = false
+    pub visual_keyboard_open: bool = false
+    pub visual_viewport_height: Option<i64> = .None
+    pub visual_viewport_top: Option<i64> = .None
+}
+
+pub struct PaneFocusAdaptiveEffects {
+    pub changed: bool = false
+    pub compact_changed: bool = false
+    pub writes: Vec<str> = []
+}
+
+pub struct PaneFocusAdaptive {
+    pub host: PaneFocusHostKind = .Web
+    pub initialized: bool = false
+    pub compact_query: bool = false
+    pub coarse_query: bool = false
+    pub compact: bool = false
+    pub coarse: bool = false
+    pub visible: bool = true
+    pub window_inner_height: f64 = 0.0
+    pub root_client_height: f64 = 0.0
+    pub visual_viewport: Option<PaneFocusVisualViewport> = .None
+    pub root: PaneFocusAdaptiveRoot = PaneFocusAdaptiveRoot {}
+}
+
+/// Initial environment read. Compact is sampled only for web/PWA surfaces.
+pub fn pane_focus_adaptive_create(host: PaneFocusHostKind, env: PaneFocusAdaptiveEnvironment) -> PaneFocusAdaptive {
+    PaneFocusAdaptive {
+        host, initialized: false, compact_query: env.compact_query, coarse_query: env.coarse_query,
+        compact: host.supports_compact() && env.compact_query, coarse: env.coarse_query, visible: env.visible,
+        window_inner_height: env.window_inner_height, root_client_height: env.root_client_height,
+        visual_viewport: .None, root: PaneFocusAdaptiveRoot {}
+    }
+}
+
+priv fn pane_focus_adaptive_sync_viewport(mut a: PaneFocusAdaptive, mut effects: PaneFocusAdaptiveEffects) {
+    if !a.root.compact_layout || a.visual_viewport.is_none() {
+        if a.root.visual_keyboard_open {
+            a.root.visual_keyboard_open = false
+            effects.writes.push("attr:data-visual-keyboard-open=false")
+            effects.changed = true
+        }
+        if a.root.visual_viewport_height.is_some() {
+            a.root.visual_viewport_height = .None
+            effects.writes.push("style:--m-visual-viewport-height=remove")
+            effects.changed = true
+        }
+        if a.root.visual_viewport_top.is_some() {
+            a.root.visual_viewport_top = .None
+            effects.writes.push("style:--m-visual-viewport-top=remove")
+            effects.changed = true
+        }
+        return
+    }
+    let .Some(viewport) = a.visual_viewport else { return }
+    let visual_top = std.num.max(0.0, std.f64.round(viewport.offset_top)).to_i64()
+    let visual_height = std.num.max(0.0, std.f64.round(viewport.height)).to_i64()
+    let vertical_shrink = a.window_inner_height - visual_height.to_f64() > 80.0
+    let tall = std.num.max(a.window_inner_height, a.root_client_height)
+    let keyboard_open = vertical_shrink || tall - (visual_height.to_f64() + visual_top.to_f64()) > 80.0
+    if a.root.visual_keyboard_open != keyboard_open {
+        a.root.visual_keyboard_open = keyboard_open
+        effects.writes.push(if keyboard_open { "attr:data-visual-keyboard-open=true" } else { "attr:data-visual-keyboard-open=false" })
+        effects.changed = true
+    }
+    if !keyboard_open {
+        if a.root.visual_viewport_height.is_some() {
+            a.root.visual_viewport_height = .None
+            effects.writes.push("style:--m-visual-viewport-height=remove")
+            effects.changed = true
+        }
+        if a.root.visual_viewport_top.is_some() {
+            a.root.visual_viewport_top = .None
+            effects.writes.push("style:--m-visual-viewport-top=remove")
+            effects.changed = true
+        }
+        return
+    }
+    if a.root.visual_viewport_height != .Some(visual_height) {
+        a.root.visual_viewport_height = .Some(visual_height)
+        effects.writes.push("style:--m-visual-viewport-height=${visual_height}px")
+        effects.changed = true
+    }
+    if a.root.visual_viewport_top != .Some(visual_top) {
+        a.root.visual_viewport_top = .Some(visual_top)
+        effects.writes.push("style:--m-visual-viewport-top=${visual_top}px")
+        effects.changed = true
+    }
+}
+
+/// Recompute presentation and publish only changed root attributes and visual
+/// viewport CSS variables. Returns whether compact changed (subscriber notify).
+pub fn pane_focus_adaptive_refresh(mut a: PaneFocusAdaptive) -> PaneFocusAdaptiveEffects {
+    let effects = PaneFocusAdaptiveEffects {}
+    let compact = a.host.supports_compact() && a.compact_query
+    let coarse = a.coarse_query
+    let compact_changed = compact != a.compact
+    a.compact = compact
+    a.coarse = coarse
+    if a.root.compact_layout != compact {
+        a.root.compact_layout = compact
+        effects.writes.push(if compact { "attr:data-compact-layout=true" } else { "attr:data-compact-layout=false" })
+        effects.changed = true
+    }
+    if a.root.coarse_input != coarse {
+        a.root.coarse_input = coarse
+        effects.writes.push(if coarse { "attr:data-coarse-input=true" } else { "attr:data-coarse-input=false" })
+        effects.changed = true
+    }
+    pane_focus_adaptive_sync_viewport(mut a, mut effects)
+    effects.compact_changed = compact_changed
+    move effects
+}
+
+pub fn pane_focus_adaptive_initialize(mut a: PaneFocusAdaptive) -> PaneFocusAdaptiveEffects {
+    if !a.initialized { a.initialized = true }
+    pane_focus_adaptive_refresh(mut a)
+}
+
+pub fn pane_focus_adaptive_set_compact_query(mut a: PaneFocusAdaptive, matches: bool) -> PaneFocusAdaptiveEffects {
+    a.compact_query = matches
+    pane_focus_adaptive_refresh(mut a)
+}
+
+pub fn pane_focus_adaptive_set_coarse_query(mut a: PaneFocusAdaptive, matches: bool) -> PaneFocusAdaptiveEffects {
+    a.coarse_query = matches
+    pane_focus_adaptive_refresh(mut a)
+}
+
+pub fn pane_focus_adaptive_set_visible(mut a: PaneFocusAdaptive, visible: bool) {
+    a.visible = visible
+}
+
+/// Visibility-change events sample only while the document/app is visible.
+pub fn pane_focus_adaptive_visibility_change(mut a: PaneFocusAdaptive) -> PaneFocusAdaptiveEffects {
+    if !a.visible { return PaneFocusAdaptiveEffects {} }
+    pane_focus_adaptive_refresh(mut a)
+}
+
+/// pageshow always recovers the shared layout even after a missed media event.
+pub fn pane_focus_adaptive_pageshow(mut a: PaneFocusAdaptive) -> PaneFocusAdaptiveEffects {
+    pane_focus_adaptive_refresh(mut a)
+}
+
+pub fn pane_focus_adaptive_set_visual_metrics(mut a: PaneFocusAdaptive, window_inner_height: f64, root_client_height: f64) {
+    a.window_inner_height = window_inner_height
+    a.root_client_height = root_client_height
+}
+
+/// Visual viewport resize/scroll updates keyboard state; unchanged metrics emit zero writes.
+pub fn pane_focus_adaptive_set_visual_viewport(mut a: PaneFocusAdaptive, viewport: Option<PaneFocusVisualViewport>) -> PaneFocusAdaptiveEffects {
+    a.visual_viewport = viewport
+    let effects = PaneFocusAdaptiveEffects {}
+    pane_focus_adaptive_sync_viewport(mut a, mut effects)
+    move effects
+}
+
+pub struct PaneFocusResponsiveLayout {
+    pub pane_layout: protocol.PaneFocusLayout = protocol.PaneFocusLayout {}
+    pub visible_pane_ids: Vec<str> = []
+    pub hidden_current_pane_ids: Vec<str> = []
+}
+
+/// Compact keeps only the focused (or first valid) pane visible; desktop keeps
+/// every pane and the full layout untouched. Siblings stay represented as
+/// hidden-current ids so callers can keep them mounted.
+pub fn pane_focus_resolve_responsive_pane_layout(full_layout: protocol.PaneFocusLayout, panes: Vec<str>, focused_pane_id: Option<str>, compact_layout: bool) -> Option<PaneFocusResponsiveLayout> {
+    if !compact_layout {
+        let visible: Vec<str> = []
+        for pane in panes { visible.push(pane.clone()) }
+        return .Some(PaneFocusResponsiveLayout {
+            pane_layout: full_layout.clone(), visible_pane_ids: visible, hidden_current_pane_ids: []
+        })
+    }
+    let chosen: Option<str> = if focused_pane_id is .Some(focused) && panes.contains(focused) {
+        .Some(focused.clone())
+    } else if !panes.is_empty() { .Some(panes[0].clone()) } else { .None }
+    let .Some(pane_id) = chosen else { return .None }
+    let slot_id = protocol.pane_focus_find_slot_id(full_layout, pane_id)
+    let leaf = protocol.pane_focus_leaf(pane_id, slot_id)
+    let hidden: Vec<str> = []
+    for pane in panes {
+        if pane != pane_id { hidden.push(pane.clone()) }
+    }
+    let visible: Vec<str> = [pane_id]
+    .Some(PaneFocusResponsiveLayout { pane_layout: leaf, visible_pane_ids: visible, hidden_current_pane_ids: hidden })
+}

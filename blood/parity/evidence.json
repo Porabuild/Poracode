@@ -8805,5 +8805,468 @@
         "cases": [3]
       }
     }
+  },
+  "pane-focus-panelayoutgeometry": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/protocol/pane_focus_layout_tests.blood#paneLayoutGeometry: handles a single leaf pane",
+      "packages/protocol/pane_focus_layout_tests.blood#paneLayoutGeometry: identifies top-right pane across horizontal and nested splits",
+      "packages/protocol/pane_focus_layout_tests.blood#paneLayoutGeometry: identifies top-right pane across vertical splits",
+      "packages/protocol/pane_focus_layout_tests.blood#paneLayoutGeometry: walks horizontal root split to top row before vertical right child"
+    ],
+    "suites": {
+      "src/renderer/components/layout/paneLayoutGeometry.test.ts": {
+        "digest": "62ee40a8624cc1387599aa73d669b0a7f68cee6066e9de7c55a72faac5a14dbb",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "pane-focus-paneinsertzone": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/protocol/pane_focus_layout_tests.blood#paneInsertZone: has no sibling divider on the outer edges or across axes",
+      "packages/protocol/pane_focus_layout_tests.blood#paneInsertZone: matches the divider zone id when hovering the pane edge after it",
+      "packages/protocol/pane_focus_layout_tests.blood#paneInsertZone: matches the divider zone id when hovering the pane edge before it"
+    ],
+    "suites": {
+      "src/renderer/components/layout/paneInsertZone.test.ts": {
+        "digest": "18e7ec9a324d314282ac9993434f4dabe7f7e639492731a2c87756b54e15549c",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "pane-focus-panesizestorage": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: a missing or corrupt stored entry",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: does not borrow sizes across axes when a nested split flips axis",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: gives an inserted sibling an equal share and shrinks the others proportionally",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: is a no-op when old and new ids are equal",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: is a no-op when the two ids are equal",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: keeps ancestor split sizes when a pane is inserted inside one child",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: keeps ancestor split sizes when a pane is removed inside one child",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: keeps the existing panes' relative proportions when a sibling is inserted",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: leaves keys that contain neither id untouched",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: leaves unrelated keys untouched",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: renames a single pane id in the storage key while preserving sizes",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: swaps pane ids across two different splits, preserving each slot's size",
+      "packages/protocol/pane_focus_layout_tests.blood#paneSizeStorage: swaps two pane ids in a single split, preserving slot sizes"
+    ],
+    "suites": {
+      "src/renderer/components/layout/paneSizeStorage.test.ts": {
+        "digest": "671e10ec15ee8111b52e51877959879b419873b0548ada37128d0957d1f78e58",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "pane-focus-splitpanecontainer": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/protocol/pane_focus_layout_tests.blood#SplitPaneContainer: emits a single full-rect pane for a leaf layout",
+      "packages/protocol/pane_focus_layout_tests.blood#SplitPaneContainer: recurses through nested splits with paths and zone IDs reflecting depth",
+      "packages/protocol/pane_focus_layout_tests.blood#SplitPaneContainer: returns an empty layout when the container has zero area is handled by caller",
+      "packages/protocol/pane_focus_layout_tests.blood#SplitPaneContainer: splits a horizontal layout into stacked panes",
+      "packages/protocol/pane_focus_layout_tests.blood#SplitPaneContainer: splits a vertical layout into adjacent panes separated by dividers",
+      "packages/protocol/pane_focus_layout_tests.blood#SplitPaneContainer: uses caller-provided sizes to weight the split",
+      "packages/state/pane_focus_responsive_tests.blood#SplitPaneContainer: rereads projected sizes when returning to a previously cached layout key"
+    ],
+    "suites": {
+      "src/renderer/components/layout/SplitPaneContainer.test.ts": {
+        "digest": "00cc2726947494cd8c492778e34d8d72efb2bd974dee71a0eac3ac8a90291f24",
+        "cases": [1, 2, 3, 4, 5, 6, 15]
+      }
+    }
+  },
+  "pane-focus-splitpanecontainer-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/protocol/pane_focus_layout_tests.blood#SplitPaneContainer: does not render outer drop zones as resize handles or reserve space for them",
+      "packages/protocol/pane_focus_layout_tests.blood#SplitPaneContainer: renders and reorders a restored colliding layout with stable slots",
+      "packages/protocol/pane_focus_layout_tests.blood#SplitPaneContainer: updates an existing divider position when panes are added at the same container size",
+      "packages/state/pane_focus_responsive_tests.blood#SplitPaneContainer: renders hidden keep-alive panes invisible and keeps them mounted",
+      "packages/state/pane_focus_responsive_tests.blood#SplitPaneContainer: reuses the same DOM key when a hidden pane becomes visible",
+      "packages/state/pane_focus_responsive_tests.blood#SplitPaneContainer: uses each GUI pane's stable slot key"
+    ],
+    "suites": {
+      "src/renderer/components/layout/SplitPaneContainer.test.ts": {
+        "digest": "00cc2726947494cd8c492778e34d8d72efb2bd974dee71a0eac3ac8a90291f24",
+        "cases": [8, 9, 10, 12, 13, 14]
+      }
+    }
+  },
+  "pane-focus-panelpersist": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/protocol/pane_focus_persist_tests.blood#panelPersist: defaults a clean profile to locked",
+      "packages/protocol/pane_focus_persist_tests.blood#panelPersist: does not rewrite a current v1 slice",
+      "packages/protocol/pane_focus_persist_tests.blood#panelPersist: flips an unversioned 1.8.x unlocked slice to locked",
+      "packages/protocol/pane_focus_persist_tests.blood#panelPersist: keeps a v1 locked preference",
+      "packages/protocol/pane_focus_persist_tests.blood#panelPersist: keeps a v1 unlock after the one-time flip",
+      "packages/protocol/pane_focus_persist_tests.blood#panelPersist: rewrites the released unlocked slice to locked v1 once"
+    ],
+    "suites": {
+      "src/renderer/state/panelPersist.test.ts": {
+        "digest": "62acad6c5a5f72072523a8dccc9447ca83599e9080c029e084c87fdc736faedd",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
+  },
+  "pane-focus-panelstore": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/state/pane_focus_store_tests.blood#panelStore: browser overlay defaults to false so the overlay opens in drawer mode",
+      "packages/state/pane_focus_store_tests.blood#panelStore: browser overlay is reset to false when the overlay is closed",
+      "packages/state/pane_focus_store_tests.blood#panelStore: browser overlay survives closeAllPanels for narrow right-panel auto-hide",
+      "packages/state/pane_focus_store_tests.blood#panelStore: browser overlay survives hiding the right-panel browser",
+      "packages/state/pane_focus_store_tests.blood#panelStore: carries a machine hint and clears it with the consumed request",
+      "packages/state/pane_focus_store_tests.blood#panelStore: clears a docked tab from whichever slot holds it",
+      "packages/state/pane_focus_store_tests.blood#panelStore: clears both the page and project identity when navigating back",
+      "packages/state/pane_focus_store_tests.blood#panelStore: closing clears the list and the selected review together",
+      "packages/state/pane_focus_store_tests.blood#panelStore: create project modal is closed by default",
+      "packages/state/pane_focus_store_tests.blood#panelStore: create project modal opens and closes the scratch modal",
+      "packages/state/pane_focus_store_tests.blood#panelStore: deep-links project settings to a section and forgets it on close",
+      "packages/state/pane_focus_store_tests.blood#panelStore: defaults the right panel to follow the focused thread",
+      "packages/state/pane_focus_store_tests.blood#panelStore: defaults the thread list to the flat layout",
+      "packages/state/pane_focus_store_tests.blood#panelStore: does not treat gitReviewAsPanel as obstructing on its own",
+      "packages/state/pane_focus_store_tests.blood#panelStore: does not treat the browser overlay itself as obstructing",
+      "packages/state/pane_focus_store_tests.blood#panelStore: fills and clears the two bottom slots independently",
+      "packages/state/pane_focus_store_tests.blood#panelStore: hides a side chat when it is the only open right panel and reopens its tab",
+      "packages/state/pane_focus_store_tests.blood#panelStore: hides the temporary target without forgetting it, then closes it explicitly",
+      "packages/state/pane_focus_store_tests.blood#panelStore: is visible for the list alone, a selected review alone, or both",
+      "packages/state/pane_focus_store_tests.blood#panelStore: keeps a detached preview independent of panel closing and docks the same exact context",
+      "packages/state/pane_focus_store_tests.blood#panelStore: keeps a docked tab's content open when the right panel is hidden",
+      "packages/state/pane_focus_store_tests.blood#panelStore: keeps the desktop project settings overlay route unchanged",
+      "packages/state/pane_focus_store_tests.blood#panelStore: keeps the exact pre-upgrade v1 persisted whitelist and never writes device context or tab",
+      "packages/state/pane_focus_store_tests.blood#panelStore: moves a tab rather than rendering it in both slots",
+      "packages/state/pane_focus_store_tests.blood#panelStore: opens project settings as a top-level mobile page",
+      "packages/state/pane_focus_store_tests.blood#panelStore: opens the remote folder picker for one paired machine at a time",
+      "packages/state/pane_focus_store_tests.blood#panelStore: releases a dock slot when the docked panel closes its own content",
+      "packages/state/pane_focus_store_tests.blood#panelStore: releases the right-panel split when its content closes",
+      "packages/state/pane_focus_store_tests.blood#panelStore: reopens the same section when only the machine hint changes",
+      "packages/state/pane_focus_store_tests.blood#panelStore: retains one context across tab switches and clears it when the panel closes",
+      "packages/state/pane_focus_store_tests.blood#panelStore: returns false when no overlays are open",
+      "packages/state/pane_focus_store_tests.blood#panelStore: returns true when GitHub Actions is open",
+      "packages/state/pane_focus_store_tests.blood#panelStore: returns true when a PR review context is set",
+      "packages/state/pane_focus_store_tests.blood#panelStore: returns true when a project settings overlay is open",
+      "packages/state/pane_focus_store_tests.blood#panelStore: returns true when the file editor overlay is fullscreen",
+      "packages/state/pane_focus_store_tests.blood#panelStore: returns true when the file editor overlay is modal",
+      "packages/state/pane_focus_store_tests.blood#panelStore: returns true when the git review overlay is open",
+      "packages/state/pane_focus_store_tests.blood#panelStore: returns true when the search palette is open",
+      "packages/state/pane_focus_store_tests.blood#panelStore: returns true when the settings overlay is open",
+      "packages/state/pane_focus_store_tests.blood#panelStore: selecting a review keeps the list open",
+      "packages/state/pane_focus_store_tests.blood#panelStore: stores and clears the right-panel split",
+      "packages/state/pane_focus_store_tests.blood#panelStore: updates local sync safety when reopening the same pull request"
+    ],
+    "suites": {
+      "src/renderer/state/panelStore.test.ts": {
+        "digest": "bb662420a22d442099392124d1e1563559e181e3e305df69d58762bbf904752b",
+        "cases": [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27, 28, 29, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43
+        ]
+      }
+    }
+  },
+  "pane-focus-panelstore-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/state/pane_focus_store_tests.blood#panelStore: bails out when setting an identical split"
+    ],
+    "suites": {
+      "src/renderer/state/panelStore.test.ts": {
+        "digest": "bb662420a22d442099392124d1e1563559e181e3e305df69d58762bbf904752b",
+        "cases": [30]
+      }
+    }
+  },
+  "pane-focus-panelactions": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/state/pane_focus_actions_tests.blood#panelActions: brings a docked Git back into the right panel",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: brings a docked Usage back into the right panel",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: clears only the exact unloaded thread including when Devices is hidden behind Notes",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: closes the panel from any dock bubble while the Docks tab is showing",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: closes the terminal when a panel fills the remaining free slot on the right",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: closes the terminal when a panel is dropped into the free slot beside an existing dock",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: docks a tab into a bottom slot and opens its content",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: does not dock Devices or create a second device surface",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: does not split the active tab with itself",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: fills both bottom slots with different tabs",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: ignores non-dockable tabs",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: ignores the terminal in the bottom row because it already owns the middle",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: keeps the terminal on the free side when a panel is dropped into the left slot",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: keeps the terminal when a panel is dropped into the right slot",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: moves a bottom-docked tab back into the right panel as a split",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: moves a right-panel split tab into the bottom dock",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: opens a full-page review even when the saved desktop preference is panel",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: opens the Docks tab focused on the clicked dock",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: opens the compact subagent page instead of the desktop side panel",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: opens the subagent page inside the Thread Info slot",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: pulls a tab out of the split half and the bottom row",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: replaces the context when another subagent opens",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: splits the right panel without switching the active tab",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: still closes the panel when the tab is not docked",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: switches back to the Docks tab when another tab is in front",
+      "packages/state/pane_focus_actions_tests.blood#panelActions: undock leaves other placements untouched"
+    ],
+    "suites": {
+      "src/renderer/actions/panelActions.test.ts": {
+        "digest": "147dd9daedbfcc49577876e61f3a7c7fb500389e67abd26c9455c58ed2ee0cfa",
+        "cases": [
+          2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+          26, 27
+        ]
+      }
+    }
+  },
+  "pane-focus-panelactions-mobile": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/state/pane_focus_actions_tests.blood#panelActions mobile: opens a Git badge target on the dedicated Git and Files page",
+      "packages/state/pane_focus_actions_tests.blood#panelActions mobile: pushes nested compact subagents onto subAgentHistoryStack instead of dropping parent",
+      "packages/state/pane_focus_actions_tests.blood#panelActions mobile: routes showGitReviewPage and openFilesPanel to the compact workspace page"
+    ],
+    "suites": {
+      "src/renderer/actions/panelActions.mobile.test.ts": {
+        "digest": "140a0750c8e99a222c25ca1346b3be653a393fe2d85f419fba1d09e730511bc4",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "pane-focus-panelfocusscope": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/state/pane_focus_actions_tests.blood#panelFocusScope: hides the same project's Git review when entering a draft in both draft kinds",
+      "packages/state/pane_focus_actions_tests.blood#panelFocusScope: on each view hides another checkout's tabs only when not followable",
+      "packages/state/pane_focus_scope_tests.blood#panelFocusScope: does not bring the side panel back for a bottom terminal",
+      "packages/state/pane_focus_scope_tests.blood#panelFocusScope: does not hide the side panel for a tab docked at the bottom",
+      "packages/state/pane_focus_scope_tests.blood#panelFocusScope: does not show an empty Git tab on a draft when a background tab is open",
+      "packages/state/pane_focus_scope_tests.blood#panelFocusScope: hides a foreign subagent on another thread unless Thread info is open",
+      "packages/state/pane_focus_scope_tests.blood#panelFocusScope: limits an explicit Git open to the current draft visit",
+      "packages/state/pane_focus_scope_tests.blood#panelFocusScope: opening hidden git, git worktree and terminal shows it instead of closing it",
+      "packages/state/pane_focus_scope_tests.blood#panelFocusScope: reveals only the opened tab for one visit",
+      "packages/state/pane_focus_scope_tests.blood#panelFocusScope: shows a global terminal that was split behind a hidden tab",
+      "packages/state/pane_focus_scope_tests.blood#panelFocusScope: splits the draft's own files when a foreign tab is dragged"
+    ],
+    "suites": {
+      "src/renderer/state/panelFocusScope.test.ts": {
+        "digest": "610e46a019faf5427c18cab9874dbf93c32c949c193ff6a1745e54b03b441ab9",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+      }
+    }
+  },
+  "pane-focus-responsivepanelayout": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/state/pane_focus_scope_tests.blood#responsivePaneLayout: keeps a selected second pane through compact and desktop resizing",
+      "packages/state/pane_focus_scope_tests.blood#responsivePaneLayout: preserves the focused pane slot and keeps sibling panes mounted in compact layout",
+      "packages/state/pane_focus_scope_tests.blood#responsivePaneLayout: returns the original layout unchanged after leaving compact mode",
+      "packages/state/pane_focus_scope_tests.blood#responsivePaneLayout: uses a valid pane when focus is null or removed"
+    ],
+    "suites": {
+      "src/renderer/views/MainView/parts/AppContent/responsivePaneLayout.test.ts": {
+        "digest": "f1b19cace64f22839f2d0485aa974a277d78e27f74c4d0a930cfbcd0ec5eae9b",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "pane-focus-adaptivelayout-partial": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/pane_focus_layout.blood",
+      "packages/protocol/pane_focus_persist.blood",
+      "packages/protocol/pane_focus_sizes.blood",
+      "packages/protocol/pane_focus_transforms.blood",
+      "packages/state/pane_focus_dock.blood",
+      "packages/state/pane_focus_overlays.blood",
+      "packages/state/pane_focus_panes.blood",
+      "packages/state/pane_focus_responsive.blood",
+      "packages/state/pane_focus_scope.blood",
+      "packages/state/pane_focus_store.blood",
+      "packages/state/pane_focus_types.blood"
+    ],
+    "checks": [
+      "packages/state/pane_focus_responsive_tests.blood#adaptiveLayout: keeps extension-build and sidebar-preview surfaces desktop at narrow widths and after resizing",
+      "packages/state/pane_focus_responsive_tests.blood#adaptiveLayout: keeps narrow Electron windows on the desktop presentation",
+      "packages/state/pane_focus_responsive_tests.blood#adaptiveLayout: recovers the shared document and layout after a missed viewport event",
+      "packages/state/pane_focus_responsive_tests.blood#adaptiveLayout: skips redundant visualViewport DOM writes and clears keyboard variables when closed",
+      "packages/state/pane_focus_responsive_tests.blood#adaptiveLayout: switches between desktop and compact presentation without remounting",
+      "packages/state/pane_focus_responsive_tests.blood#adaptiveLayout: waits until a backgrounded PWA is visible before sampling its viewport"
+    ],
+    "suites": {
+      "src/renderer/adaptiveLayout.test.tsx": {
+        "digest": "ec29aea465ccd8606610815e27b0729ee3f64dab3114e66c3a2b2f1ee9b7a61b",
+        "cases": [1, 2, 3, 4, 5, 6]
+      }
+    }
   }
 }

@@ -1,0 +1,400 @@
+namespace state
+
+priv fn pfa_env() -> PaneFocusActionEnv {
+    PaneFocusActionEnv {
+        git_review_mode: .Panel,
+        terminal_position: .Bottom,
+        focus: PaneFocusFocus {
+            key: "thread-1", is_draft: false, thread_id: .Some("thread-1"),
+            project_id: .Some("project-1"), followable: true
+        },
+        side_chat_thread_id: .None,
+        scope: PaneFocusActionScope {
+            project_id: "project-1", project_name: "Project", worktree_path: .None,
+            root_label: "main", thread_id: .Some("thread-1")
+        }
+    }
+}
+
+priv fn pfa_state() -> PaneFocusPanelState { PaneFocusPanelState.new() }
+
+priv fn pfa_adaptive(host: PaneFocusHostKind, compact: bool, coarse: bool, visible: bool, inner: f64, client: f64) -> PaneFocusAdaptive {
+    pane_focus_adaptive_create(host, PaneFocusAdaptiveEnvironment {
+        compact_query: compact, coarse_query: coarse, visible,
+        window_inner_height: inner, root_client_height: client
+    })
+}
+
+
+priv fn pfa_close(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.001 }
+
+priv fn pfa_terminal() -> PaneFocusTerminalScope { PaneFocusTerminalScope {} }
+
+priv fn pfa_scope_panel() -> PaneFocusPanelState {
+    let s = PaneFocusPanelState.new()
+    s.right_panel_follows_thread = true
+    s.right_panel_tab = .Files
+    s.files_panel_context = .Some(PaneFocusFilesPanelContext {
+        project_id: "project-1", project_name: "Project", worktree_path: .Some("/repo-worktree"), root_label: "feature"
+    })
+    s.git_review_context = .Some(PaneFocusGitReviewContext {
+        project_id: "project-1", worktree_path: .Some("/repo-worktree")
+    })
+    s.git_review_as_panel = true
+    move s
+}
+
+priv fn pfa_scope_terminal() -> PaneFocusTerminalScope {
+    PaneFocusTerminalScope {
+        is_open: true, source: .Project, explicitly_opened: false,
+        active_project_id: .Some("project-1"), active_worktree_path: .Some("/repo-worktree")
+    }
+}
+
+// suite 25 panelActions
+
+test "panelActions: does not dock Devices or create a second device surface" {
+    let s = pfa_state()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    pane_focus_set_device_workspace_thread_id(mut s, .Some("device-thread"))
+    assert !pane_focus_dock_panel_tab(mut s, mut t, .Devices, .BottomPanel { placement: .Left }, env)
+    assert !pane_focus_dock_panel_tab(mut s, mut t, .Devices, .RightPanel { placement: .Top }, env)
+    assert s.device_workspace_thread_id == .Some("device-thread") && s.right_panel_tab == .Devices
+    assert s.right_panel_split.is_none() && s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right.is_none()
+}
+
+test "panelActions: docks a tab into a bottom slot and opens its content" {
+    let s = pfa_state()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    assert pane_focus_dock_panel_tab(mut s, mut t, .Usage, .BottomPanel { placement: .Right }, env)
+    assert s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right == .Some(.Usage)
+    assert s.usage_panel_open == true
+}
+
+test "panelActions: fills both bottom slots with different tabs" {
+    let s = pfa_state()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    pane_focus_dock_panel_tab(mut s, mut t, .Usage, .BottomPanel { placement: .Left }, env)
+    pane_focus_dock_panel_tab(mut s, mut t, .Notes, .BottomPanel { placement: .Right }, env)
+    assert s.bottom_panel_docks.left == .Some(.Usage) && s.bottom_panel_docks.right == .Some(.Notes)
+    assert s.usage_panel_open && s.notes_panel_open
+}
+
+test "panelActions: moves a right-panel split tab into the bottom dock" {
+    let s = pfa_state()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    pane_focus_set_right_panel_split(mut s, .Some(PaneFocusRightPanelSplit { tab: .Usage, placement: .Bottom }))
+    pane_focus_dock_panel_tab(mut s, mut t, .Usage, .BottomPanel { placement: .Left }, env)
+    assert s.right_panel_split.is_none()
+    assert s.bottom_panel_docks.left == .Some(.Usage) && s.bottom_panel_docks.right.is_none()
+}
+
+test "panelActions: splits the right panel without switching the active tab" {
+    let s = pfa_state()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    pane_focus_dock_panel_tab(mut s, mut t, .Usage, .RightPanel { placement: .Bottom }, env)
+    assert s.right_panel_tab == .Git
+    assert s.right_panel_split is .Some(split) && split.tab == .Usage && split.placement == .Bottom
+    assert s.usage_panel_open == true
+}
+
+test "panelActions: moves a bottom-docked tab back into the right panel as a split" {
+    let s = pfa_state()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    pane_focus_set_bottom_panel_dock(mut s, .Right, .Some(.Usage))
+    pane_focus_dock_panel_tab(mut s, mut t, .Usage, .RightPanel { placement: .Top }, env)
+    assert s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right.is_none()
+    assert s.right_panel_split is .Some(split) && split.tab == .Usage && split.placement == .Top
+}
+
+test "panelActions: does not split the active tab with itself" {
+    let s = pfa_state()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    pane_focus_set_right_panel_tab(mut s, .Usage)
+    pane_focus_set_usage_panel_open(mut s, true)
+    pane_focus_dock_panel_tab(mut s, mut t, .Usage, .RightPanel { placement: .Bottom }, env)
+    assert s.right_panel_split.is_none()
+}
+
+test "panelActions: ignores the terminal in the bottom row because it already owns the middle" {
+    let s = pfa_state()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    assert !pane_focus_dock_panel_tab(mut s, mut t, .Terminal, .BottomPanel { placement: .Right }, env)
+    assert s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right.is_none()
+}
+
+test "panelActions: keeps the terminal on the free side when a panel is dropped into the left slot" {
+    let s = pfa_state()
+    let t = PaneFocusTerminalScope { is_open: true, explicitly_opened: true, active_project_id: .Some("project-1") }
+    let env = pfa_env()
+    pane_focus_dock_panel_tab(mut s, mut t, .Usage, .BottomPanel { placement: .Left }, env)
+    assert t.is_open && s.bottom_panel_docks.left == .Some(.Usage) && s.bottom_panel_docks.right.is_none()
+}
+
+test "panelActions: keeps the terminal when a panel is dropped into the right slot" {
+    let s = pfa_state()
+    let t = PaneFocusTerminalScope { is_open: true, explicitly_opened: true, active_project_id: .Some("project-1") }
+    let env = pfa_env()
+    pane_focus_dock_panel_tab(mut s, mut t, .Usage, .BottomPanel { placement: .Right }, env)
+    assert t.is_open && s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right == .Some(.Usage)
+}
+
+test "panelActions: closes the terminal when a panel is dropped into the free slot beside an existing dock" {
+    let s = pfa_state()
+    let t = PaneFocusTerminalScope { is_open: true, explicitly_opened: true, active_project_id: .Some("project-1") }
+    let env = pfa_env()
+    pane_focus_set_bottom_panel_dock(mut s, .Right, .Some(.Notes))
+    pane_focus_dock_panel_tab(mut s, mut t, .Usage, .BottomPanel { placement: .Left }, env)
+    assert !t.is_open && s.bottom_panel_docks.left == .Some(.Usage) && s.bottom_panel_docks.right == .Some(.Notes)
+}
+
+test "panelActions: closes the terminal when a panel fills the remaining free slot on the right" {
+    let s = pfa_state()
+    let t = PaneFocusTerminalScope { is_open: true, explicitly_opened: true, active_project_id: .Some("project-1") }
+    let env = pfa_env()
+    pane_focus_set_bottom_panel_dock(mut s, .Left, .Some(.Notes))
+    pane_focus_dock_panel_tab(mut s, mut t, .Usage, .BottomPanel { placement: .Right }, env)
+    assert !t.is_open && s.bottom_panel_docks.left == .Some(.Notes) && s.bottom_panel_docks.right == .Some(.Usage)
+}
+
+test "panelActions: ignores non-dockable tabs" {
+    let s = pfa_state()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    assert !pane_focus_dock_panel_tab(mut s, mut t, .Docks, .RightPanel { placement: .Bottom }, env)
+    assert s.right_panel_split.is_none()
+}
+
+test "panelActions: opens the subagent page inside the Thread Info slot" {
+    let s = pfa_state()
+    pane_focus_open_thread_docks_panel(mut s, .Some(.Agents), .None)
+    pane_focus_show_sub_agent_panel(mut s, "thread-1", "agent-1", .None)
+    assert s.right_panel_tab == .Subagent && s.thread_docks_panel_open && s.thread_docks_focus == .Some(.Agents)
+    assert s.sub_agent_panel_context is .Some(ctx) && ctx.thread_id == "thread-1" && ctx.parent_item_id == "agent-1"
+}
+
+test "panelActions: replaces the context when another subagent opens" {
+    let s = pfa_state()
+    pane_focus_show_sub_agent_panel(mut s, "thread-1", "agent-1", .None)
+    pane_focus_show_sub_agent_panel(mut s, "thread-2", "agent-2", .None)
+    assert s.sub_agent_panel_context is .Some(ctx) && ctx.thread_id == "thread-2" && ctx.parent_item_id == "agent-2"
+}
+
+test "panelActions: opens the compact subagent page instead of the desktop side panel" {
+    let s = pfa_state()
+    s.compact_layout = true
+    s.right_panel_tab = .Git
+    let location = pane_focus_location_posix("/work")
+    pane_focus_show_sub_agent_panel(mut s, "thread-1", "agent-1", .Some(location.clone()))
+    assert s.mobile_utility_page == .Some(.Subagent) && s.right_panel_tab == .Git
+    assert s.sub_agent_panel_context is .Some(ctx) && ctx.thread_id == "thread-1" && ctx.parent_item_id == "agent-1"
+    let .Some(ctx_location) = s.sub_agent_panel_context else { assert false; return }
+    assert pane_focus_opt_location_equal(ctx_location.project_location, .Some(location))
+}
+
+test "panelActions: brings a docked Usage back into the right panel" {
+    let s = pfa_state()
+    pane_focus_set_usage_panel_open(mut s, true)
+    pane_focus_set_bottom_panel_dock(mut s, .Right, .Some(.Usage))
+    pane_focus_set_right_panel_tab(mut s, .Usage)
+    pane_focus_open_usage_panel_surface(mut s, true, .Bottom)
+    assert s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right.is_none()
+    assert s.usage_panel_open && s.right_panel_tab == .Usage
+}
+
+test "panelActions: brings a docked Git back into the right panel" {
+    let s = pfa_state()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    env.scope.project_id = "p1"
+    pane_focus_set_git_review_context(mut s, .Some(PaneFocusGitReviewContext { project_id: "p1" }))
+    pane_focus_set_git_review_as_panel(mut s, true)
+    pane_focus_set_bottom_panel_dock(mut s, .Left, .Some(.Git))
+    pane_focus_set_right_panel_tab(mut s, .Git)
+    pane_focus_open_git_review(mut s, mut t, env.scope, .None, .None, env)
+    assert s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right.is_none()
+    assert s.git_review_context.is_some() && s.right_panel_tab == .Git
+}
+
+test "panelActions: still closes the panel when the tab is not docked" {
+    let s = pfa_state()
+    pane_focus_set_usage_panel_open(mut s, true)
+    pane_focus_set_right_panel_tab(mut s, .Usage)
+    pane_focus_open_usage_panel_surface(mut s, true, .Bottom)
+    assert !s.usage_panel_open
+}
+
+test "panelActions: pulls a tab out of the split half and the bottom row" {
+    let s = pfa_state()
+    pane_focus_set_right_panel_split(mut s, .Some(PaneFocusRightPanelSplit { tab: .Notes, placement: .Top }))
+    pane_focus_set_bottom_panel_dock(mut s, .Left, .Some(.Usage))
+    pane_focus_undock_panel_tab(mut s, .Notes)
+    pane_focus_undock_panel_tab(mut s, .Usage)
+    assert s.right_panel_split.is_none()
+    assert s.bottom_panel_docks.left.is_none() && s.bottom_panel_docks.right.is_none()
+}
+
+test "panelActions: undock leaves other placements untouched" {
+    let s = pfa_state()
+    pane_focus_set_right_panel_split(mut s, .Some(PaneFocusRightPanelSplit { tab: .Notes, placement: .Top }))
+    pane_focus_set_bottom_panel_dock(mut s, .Left, .Some(.Usage))
+    pane_focus_undock_panel_tab(mut s, .Notes)
+    assert s.right_panel_split.is_none() && s.bottom_panel_docks.left == .Some(.Usage) && s.bottom_panel_docks.right.is_none()
+}
+
+test "panelActions: clears only the exact unloaded thread including when Devices is hidden behind Notes" {
+    let s = pfa_state()
+    pane_focus_set_device_workspace_thread_id(mut s, .Some("device-thread"))
+    pane_focus_set_right_panel_tab(mut s, .Notes)
+    pane_focus_close_panels_for_unloaded_thread(mut s, "other-thread", "project", .None)
+    assert s.device_workspace_thread_id == .Some("device-thread")
+    pane_focus_close_panels_for_unloaded_thread(mut s, "device-thread", "project", .None)
+    assert s.device_workspace_thread_id.is_none() && s.right_panel_tab == .Notes
+}
+
+test "panelActions: opens a full-page review even when the saved desktop preference is panel" {
+    let s = pfa_state()
+    let t = pfa_terminal()
+    let env = pfa_env()
+    let scope = env.scope
+    scope.project_id = "p1"
+    pane_focus_show_git_review_page(mut s, t, scope, .Some("/repo/worktree"), .None, env)
+    assert s.git_review_context is .Some(ctx) && ctx.project_id == "p1" && ctx.worktree_path == .Some("/repo/worktree")
+    assert !s.git_review_as_panel && s.git_overlay_open
+}
+
+test "panelActions: opens the Docks tab focused on the clicked dock" {
+    let s = pfa_state()
+    pane_focus_toggle_thread_docks_panel(mut s, .Agents, .None, .Bottom)
+    assert s.thread_docks_panel_open && s.right_panel_tab == .Docks && s.thread_docks_focus == .Some(.Agents)
+}
+
+test "panelActions: closes the panel from any dock bubble while the Docks tab is showing" {
+    let s = pfa_state()
+    pane_focus_toggle_thread_docks_panel(mut s, .Agents, .None, .Bottom)
+    pane_focus_toggle_thread_docks_panel(mut s, .Plan, .None, .Bottom)
+    assert !s.thread_docks_panel_open && s.thread_docks_focus.is_none()
+}
+
+test "panelActions: switches back to the Docks tab when another tab is in front" {
+    let s = pfa_state()
+    pane_focus_toggle_thread_docks_panel(mut s, .Agents, .None, .Bottom)
+    pane_focus_set_right_panel_tab(mut s, .Git)
+    pane_focus_toggle_thread_docks_panel(mut s, .Plan, .None, .Bottom)
+    assert s.thread_docks_panel_open && s.right_panel_tab == .Docks && s.thread_docks_focus == .Some(.Plan)
+}
+
+// suite 24 panelActions.mobile
+
+test "panelActions mobile: opens a Git badge target on the dedicated Git and Files page" {
+    let s = pfa_state()
+    s.compact_layout = true
+    let t = pfa_terminal()
+    let env = pfa_env()
+    let scope = PaneFocusActionScope {
+        project_id: "project-1", project_name: "Poracode",
+        worktree_path: .Some("/repo/.poracode/worktrees/mobile"), root_label: "mobile", thread_id: .None
+    }
+    pane_focus_open_git_review(mut s, mut t, scope, .Some("/repo/.poracode/worktrees/mobile"), .Some("thread-1"), env)
+    let .Some(ctx) = s.git_review_context else { assert false; return }
+    assert ctx.project_id == "project-1"
+    assert ctx.worktree_path == .Some("/repo/.poracode/worktrees/mobile") && ctx.origin_composer_id == .Some("thread-1")
+    assert s.git_review_as_panel && !s.git_overlay_open && s.right_panel_tab == .Git
+    assert s.mobile_utility_page == .Some(.Workspace)
+}
+
+test "panelActions mobile: routes showGitReviewPage and openFilesPanel to the compact workspace page" {
+    let s = pfa_state()
+    s.compact_layout = true
+    let t = pfa_terminal()
+    let env = pfa_env()
+    let scope = PaneFocusActionScope {
+        project_id: "project-1", project_name: "Poracode",
+        worktree_path: .Some("/repo/.poracode/worktrees/mobile"), root_label: "mobile", thread_id: .None
+    }
+    pane_focus_show_git_review_page(mut s, t, scope, .Some("/repo/.poracode/worktrees/mobile"), .None, env)
+    assert s.git_review_as_panel && !s.git_overlay_open && s.right_panel_tab == .Git
+    assert s.mobile_utility_page == .Some(.Workspace)
+    pane_focus_open_files_panel(mut s, t, scope, .Some("/repo/.poracode/worktrees/mobile"), env)
+    let .Some(ctx) = s.files_panel_context else { assert false; return }
+    assert ctx.project_id == "project-1"
+    assert ctx.worktree_path == .Some("/repo/.poracode/worktrees/mobile")
+    assert s.right_panel_tab == .Files && s.mobile_utility_page == .Some(.Workspace)
+}
+
+test "panelActions mobile: pushes nested compact subagents onto subAgentHistoryStack instead of dropping parent" {
+    let s = pfa_state()
+    s.compact_layout = true
+    pane_focus_show_sub_agent_panel(mut s, "thread-1", "agent-1", .None)
+    pane_focus_show_sub_agent_panel(mut s, "thread-1", "agent-2", .None)
+    assert s.mobile_utility_page == .Some(.Subagent)
+    assert s.sub_agent_panel_context is .Some(ctx) && ctx.parent_item_id == "agent-2"
+    assert s.sub_agent_history_stack.len() == 1
+    assert s.sub_agent_history_stack[0].thread_id == "thread-1" && s.sub_agent_history_stack[0].parent_item_id == "agent-1"
+}
+
+// suite 840 panelFocusScope
+
+test "panelFocusScope: on each view hides another checkout's tabs only when not followable" {
+    let s = pfa_scope_panel()
+    let t = pfa_scope_terminal()
+    let drafts: Vec<PaneFocusFocus> = [
+        pane_focus_focus_thread("thread-2", .Some("project-1")),
+        pane_focus_focus_thread("home-thread", .Some("__lightcode_home__")),
+        pane_focus_focus_draft(.Some("project-1"), 1),
+        pane_focus_focus_thread("draft:project-1#1", .Some("project-1")),
+        pane_focus_focus_page("home", .None),
+        pane_focus_focus_page("pullRequests", .None)
+    ]
+    let expected: Vec<bool> = [false, true, true, true, true, true]
+    for k in 0..drafts.len() {
+        let focus = drafts[k]
+        for tab in [PaneFocusTab.Files, .Git, .Terminal] {
+            s.right_panel_tab = tab
+            let hidden = pane_focus_is_right_panel_hidden_for_focus(s, focus, t, .None, .Right)
+            assert hidden == expected[k]
+        }
+    }
+}
+
+test "panelFocusScope: hides the same project's Git review when entering a draft in both draft kinds" {
+    let s = pfa_scope_panel()
+    let t = pfa_scope_terminal()
+    let env = pfa_env()
+    let review = env
+    review.terminal_position = .Right
+    review.scope.project_id = "project-1"
+    let focused_thread = pane_focus_focus_thread("thread-2", .Some("project-1"))
+    review.focus = focused_thread.clone()
+    let t1 = pfa_terminal()
+    pane_focus_open_git_review(mut s, mut t1, review.scope, .None, .None, review)
+    let visibility = pane_focus_panel_visibility(s, focused_thread, t, .None, .Right, PaneFocusVisibilityAuthority {})
+    assert visibility.side_panel_open
+    let draft_views: Vec<PaneFocusFocus> = [
+        pane_focus_focus_draft(.Some("project-1"), 1),
+        pane_focus_focus_thread("draft:project-1#1", .Some("project-1"))
+    ]
+    for draft_focus in draft_views {
+        // reset hook on focus change from thread-2 clears the previous reveal
+        let _ = pane_focus_reset_reveal_on_focus_change(mut s, draft_focus)
+        let hidden_view = pane_focus_panel_visibility(s, draft_focus, t, .None, .Right, PaneFocusVisibilityAuthority {})
+        assert !hidden_view.side_panel_open
+        let back = pane_focus_panel_visibility(s, focused_thread, t, .None, .Right, PaneFocusVisibilityAuthority {})
+        assert back.side_panel_open
+        let _ = pane_focus_reset_reveal_on_focus_change(mut s, draft_focus)
+        let env_draft = review
+        env_draft.focus = draft_focus.clone()
+        let t2 = pfa_terminal()
+        pane_focus_open_git_review(mut s, mut t2, env_draft.scope, .None, .None, env_draft)
+        let visible_now = pane_focus_panel_visibility(s, draft_focus, t, .None, .Right, PaneFocusVisibilityAuthority {})
+        assert visible_now.side_panel_open
+    }
+}

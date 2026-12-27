@@ -3211,9 +3211,13 @@
         "routes showGitReviewPage and openFilesPanel to the compact workspace page",
         "pushes nested compact subagents onto subAgentHistoryStack instead of dropping parent"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pane-focus-panelactions-mobile"],
+        "2": ["pane-focus-panelactions-mobile"],
+        "3": ["pane-focus-panelactions-mobile"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/actions/panelActions.test.ts",
@@ -3248,9 +3252,36 @@
         "closes the panel from any dock bubble while the Docks tab is showing",
         "switches back to the Docks tab when another tab is in front"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "2": ["pane-focus-panelactions"],
+        "3": ["pane-focus-panelactions"],
+        "4": ["pane-focus-panelactions"],
+        "5": ["pane-focus-panelactions"],
+        "6": ["pane-focus-panelactions"],
+        "7": ["pane-focus-panelactions"],
+        "8": ["pane-focus-panelactions"],
+        "9": ["pane-focus-panelactions"],
+        "10": ["pane-focus-panelactions"],
+        "11": ["pane-focus-panelactions"],
+        "12": ["pane-focus-panelactions"],
+        "13": ["pane-focus-panelactions"],
+        "14": ["pane-focus-panelactions"],
+        "15": ["pane-focus-panelactions"],
+        "16": ["pane-focus-panelactions"],
+        "17": ["pane-focus-panelactions"],
+        "18": ["pane-focus-panelactions"],
+        "19": ["pane-focus-panelactions"],
+        "20": ["pane-focus-panelactions"],
+        "21": ["pane-focus-panelactions"],
+        "22": ["pane-focus-panelactions"],
+        "23": ["pane-focus-panelactions"],
+        "24": ["pane-focus-panelactions"],
+        "25": ["pane-focus-panelactions"],
+        "26": ["pane-focus-panelactions"],
+        "27": ["pane-focus-panelactions"]
+      },
+      "verifiedCases": 26,
+      "status": "partial"
     },
     {
       "source": "src/renderer/actions/prAutomationActions.test.ts",
@@ -4059,12 +4090,12 @@
         "skips redundant visualViewport DOM writes and clears keyboard vars when closed"
       ],
       "mapped": {
-        "1": ["adaptive"],
-        "2": ["adaptive"],
-        "3": ["adaptive"],
-        "4": ["adaptive"],
-        "5": ["adaptive"],
-        "6": ["adaptive"]
+        "1": ["adaptive", "pane-focus-adaptivelayout-partial"],
+        "2": ["adaptive", "pane-focus-adaptivelayout-partial"],
+        "3": ["adaptive", "pane-focus-adaptivelayout-partial"],
+        "4": ["adaptive", "pane-focus-adaptivelayout-partial"],
+        "5": ["adaptive", "pane-focus-adaptivelayout-partial"],
+        "6": ["adaptive", "pane-focus-adaptivelayout-partial"]
       },
       "verifiedCases": 6,
       "status": "verified"
@@ -7552,9 +7583,23 @@
         "reuses the same DOM node when a hidden pane becomes visible (keep-alive)",
         "rereads projected sizes when returning to a previously cached layout key"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pane-focus-splitpanecontainer"],
+        "2": ["pane-focus-splitpanecontainer"],
+        "3": ["pane-focus-splitpanecontainer"],
+        "4": ["pane-focus-splitpanecontainer"],
+        "5": ["pane-focus-splitpanecontainer"],
+        "6": ["pane-focus-splitpanecontainer"],
+        "15": ["pane-focus-splitpanecontainer"],
+        "8": ["pane-focus-splitpanecontainer-partial"],
+        "9": ["pane-focus-splitpanecontainer-partial"],
+        "10": ["pane-focus-splitpanecontainer-partial"],
+        "12": ["pane-focus-splitpanecontainer-partial"],
+        "13": ["pane-focus-splitpanecontainer-partial"],
+        "14": ["pane-focus-splitpanecontainer-partial"]
+      },
+      "verifiedCases": 7,
+      "status": "partial"
     },
     {
       "source": "src/renderer/components/layout/UnifiedRightPanel.test.tsx",
@@ -7608,9 +7653,13 @@
         "matches the divider zone id when hovering the pane edge after it",
         "has no sibling divider on the outer edges or across axes"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pane-focus-paneinsertzone"],
+        "2": ["pane-focus-paneinsertzone"],
+        "3": ["pane-focus-paneinsertzone"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/paneLayoutGeometry.test.ts",
@@ -7622,9 +7671,14 @@
         "identifies top-right pane across horizontal and nested splits",
         "walks horizontal root split to top row before vertical right child"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pane-focus-panelayoutgeometry"],
+        "2": ["pane-focus-panelayoutgeometry"],
+        "3": ["pane-focus-panelayoutgeometry"],
+        "4": ["pane-focus-panelayoutgeometry"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/paneSizeStorage.test.ts",
@@ -7645,9 +7699,23 @@
         "keeps ancestor split sizes when a pane is removed inside one child",
         "does not borrow sizes across axes when a nested split flips axis"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pane-focus-panesizestorage"],
+        "2": ["pane-focus-panesizestorage"],
+        "3": ["pane-focus-panesizestorage"],
+        "4": ["pane-focus-panesizestorage"],
+        "5": ["pane-focus-panesizestorage"],
+        "6": ["pane-focus-panesizestorage"],
+        "7": ["pane-focus-panesizestorage"],
+        "8": ["pane-focus-panesizestorage"],
+        "9": ["pane-focus-panesizestorage"],
+        "10": ["pane-focus-panesizestorage"],
+        "11": ["pane-focus-panesizestorage"],
+        "12": ["pane-focus-panesizestorage"],
+        "13": ["pane-focus-panesizestorage"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/layout/panelMotion.test.tsx",
@@ -20967,9 +21035,21 @@
         "splits the draft's own files when a foreign tab is dragged",
         "clears a row's highlight while hidden without re-rendering unrelated rows"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pane-focus-panelfocusscope"],
+        "2": ["pane-focus-panelfocusscope"],
+        "3": ["pane-focus-panelfocusscope"],
+        "4": ["pane-focus-panelfocusscope"],
+        "5": ["pane-focus-panelfocusscope"],
+        "6": ["pane-focus-panelfocusscope"],
+        "7": ["pane-focus-panelfocusscope"],
+        "8": ["pane-focus-panelfocusscope"],
+        "9": ["pane-focus-panelfocusscope"],
+        "10": ["pane-focus-panelfocusscope"],
+        "11": ["pane-focus-panelfocusscope"]
+      },
+      "verifiedCases": 11,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/panelPersist.test.ts",
@@ -20983,9 +21063,16 @@
         "rewrites the released unlocked slice to locked v1 once",
         "does not rewrite a current v1 slice"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pane-focus-panelpersist"],
+        "2": ["pane-focus-panelpersist"],
+        "3": ["pane-focus-panelpersist"],
+        "4": ["pane-focus-panelpersist"],
+        "5": ["pane-focus-panelpersist"],
+        "6": ["pane-focus-panelpersist"]
+      },
+      "verifiedCases": 6,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/panelStore.test.ts",
@@ -21036,9 +21123,53 @@
         "survives hiding the right-panel browser (overlay is independent)",
         "survives closeAllPanels (e.g. the narrow-viewport right-panel auto-hide)"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pane-focus-panelstore"],
+        "2": ["pane-focus-panelstore"],
+        "3": ["pane-focus-panelstore"],
+        "4": ["pane-focus-panelstore"],
+        "5": ["pane-focus-panelstore"],
+        "6": ["pane-focus-panelstore"],
+        "7": ["pane-focus-panelstore"],
+        "8": ["pane-focus-panelstore"],
+        "9": ["pane-focus-panelstore"],
+        "10": ["pane-focus-panelstore"],
+        "11": ["pane-focus-panelstore"],
+        "12": ["pane-focus-panelstore"],
+        "13": ["pane-focus-panelstore"],
+        "14": ["pane-focus-panelstore"],
+        "15": ["pane-focus-panelstore"],
+        "16": ["pane-focus-panelstore"],
+        "17": ["pane-focus-panelstore"],
+        "18": ["pane-focus-panelstore"],
+        "19": ["pane-focus-panelstore"],
+        "20": ["pane-focus-panelstore"],
+        "21": ["pane-focus-panelstore"],
+        "22": ["pane-focus-panelstore"],
+        "23": ["pane-focus-panelstore"],
+        "24": ["pane-focus-panelstore"],
+        "25": ["pane-focus-panelstore"],
+        "26": ["pane-focus-panelstore"],
+        "27": ["pane-focus-panelstore"],
+        "28": ["pane-focus-panelstore"],
+        "29": ["pane-focus-panelstore"],
+        "31": ["pane-focus-panelstore"],
+        "32": ["pane-focus-panelstore"],
+        "33": ["pane-focus-panelstore"],
+        "34": ["pane-focus-panelstore"],
+        "35": ["pane-focus-panelstore"],
+        "36": ["pane-focus-panelstore"],
+        "37": ["pane-focus-panelstore"],
+        "38": ["pane-focus-panelstore"],
+        "39": ["pane-focus-panelstore"],
+        "40": ["pane-focus-panelstore"],
+        "41": ["pane-focus-panelstore"],
+        "42": ["pane-focus-panelstore"],
+        "43": ["pane-focus-panelstore"],
+        "30": ["pane-focus-panelstore-partial"]
+      },
+      "verifiedCases": 42,
+      "status": "partial"
     },
     {
       "source": "src/renderer/state/pendingCatalogEdits.test.ts",
@@ -26586,9 +26717,14 @@
         "preserves the focused pane slot and keeps sibling panes mounted in compact layout",
         "returns the original layout unchanged after leaving compact mode"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["pane-focus-responsivepanelayout"],
+        "2": ["pane-focus-responsivepanelayout"],
+        "3": ["pane-focus-responsivepanelayout"],
+        "4": ["pane-focus-responsivepanelayout"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/views/MainView/parts/AppShell/AppShell.dragRegion.chromium.test.tsx",

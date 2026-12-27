@@ -1,0 +1,112 @@
+namespace protocol
+
+priv fn pfp_persisted(version: Option<u64>, follows: Option<bool>) -> PaneFocusPersistedSlice {
+    PaneFocusPersistedSlice { version, right_panel_follows_thread: follows }
+}
+
+// suite 841 panelPersist
+
+test "panelPersist: defaults a clean profile to locked" {
+    assert pane_focus_resolve_follows_thread(.None) == true
+}
+
+test "panelPersist: flips an unversioned 1.8.x unlocked slice to locked" {
+    let old = pfp_persisted(.None, .Some(false))
+    assert pane_focus_resolve_follows_thread(.Some(old)) == true
+}
+
+test "panelPersist: keeps a v1 unlock after the one-time flip" {
+    let unlocked = pfp_persisted(.Some(1), .Some(false))
+    assert pane_focus_resolve_follows_thread(.Some(unlocked)) == false
+}
+
+test "panelPersist: keeps a v1 locked preference" {
+    let locked = pfp_persisted(.Some(1), .Some(true))
+    assert pane_focus_resolve_follows_thread(.Some(locked)) == true
+}
+
+test "panelPersist: rewrites the released unlocked slice to locked v1 once" {
+    let released = PaneFocusPersistedSlice {
+        version: .None,
+        git_review_context: .Some(PaneFocusPersistedGitContext { project_id: "proj-a" }),
+        browser_overlay_drawer_width: .Some(640.0),
+        right_panel_follows_thread: .Some(false),
+        thread_sort_mode: .Some("updated"),
+        thread_list_layout: .Some("flat")
+    }
+    let first = pane_focus_commit_persist_migration(.Some(released))
+    assert first.follows_thread == true && first.rewrite && !first.json.is_empty()
+    let migrated = std.json.Value.parse(first.json) catch { std.json.Bad { .. } => return }
+    assert migrated.is_object() && migrated.len() == 6
+    let .Some(version) = migrated.get_view("version") else { assert false; return }
+    assert version.as_u64() == .Some(1)
+    let .Some(follows) = migrated.get_view("rightPanelFollowsThread") else { assert false; return }
+    assert follows.as_bool() == .Some(true)
+    let .Some(git) = migrated.get_view("gitReviewContext") else { assert false; return }
+    let .Some(project) = git.get_view("projectId") else { assert false; return }
+    assert project.as_str() == .Some("proj-a")
+    assert migrated.get_view("threadToolRailOffset").is_none()
+    let .Some(width) = migrated.get_view("browserOverlayDrawerWidth") else { assert false; return }
+    assert width.as_f64() == .Some(640.0)
+    let .Some(sort) = migrated.get_view("threadSortMode") else { assert false; return }
+    assert sort.as_str() == .Some("updated")
+    let .Some(layout) = migrated.get_view("threadListLayout") else { assert false; return }
+    assert layout.as_str() == .Some("flat")
+    let .Some(parsed) = pane_focus_persisted_parse(first.json) else { assert false; return }
+    assert parsed.version == .Some(1) && parsed.right_panel_follows_thread == .Some(true)
+    let second = pane_focus_commit_persist_migration(.Some(parsed))
+    assert second.follows_thread == true && !second.rewrite && second.json.is_empty()
+}
+
+test "panelPersist: does not rewrite a current v1 slice" {
+    let current = PaneFocusPersistedSlice {
+        version: .Some(1), right_panel_follows_thread: .Some(false)
+    }
+    let result = pane_focus_commit_persist_migration(.Some(current))
+    assert result.follows_thread == false && !result.rewrite && result.json.is_empty()
+}
+
+// extra persistence contract tests
+
+test "panel persist slice keeps the exact seven whitelisted keys and round-trips" {
+    let slice = PaneFocusPersistedSlice {
+        version: .Some(1),
+        git_review_context: .Some(PaneFocusPersistedGitContext {
+            project_id: "p1", worktree_path: .Some("/w"), origin_composer_id: .Some("hidden-origin")
+        }),
+        browser_overlay_drawer_width: .Some(900.0),
+        right_panel_follows_thread: .Some(false),
+        thread_tool_rail_offset: .Some(72.0),
+        thread_sort_mode: .Some("manual"),
+        thread_list_layout: .Some("grouped")
+    }
+    let json = pane_focus_persisted_slice_json(slice)
+    let parsed = std.json.Value.parse(json) catch { std.json.Bad { .. } => return }
+    assert parsed.is_object() && parsed.len() == 7
+    let keys = pane_focus_persisted_keys()
+    assert keys.len() == 7
+    for key in keys { assert parsed.get_view(key).is_some() }
+    let .Some(git) = parsed.get_view("gitReviewContext") else { assert false; return }
+    assert git.get_view("worktreePath").is_some() && git.get_view("originComposerId").is_none()
+    let .Some(round) = pane_focus_persisted_parse(json) else { assert false; return }
+    assert round.version == .Some(1) && round.browser_overlay_drawer_width == .Some(900.0)
+    assert round.right_panel_follows_thread == .Some(false) && round.thread_tool_rail_offset == .Some(72.0)
+    assert round.thread_sort_mode == .Some("manual") && round.thread_list_layout == .Some("grouped")
+    let .Some(round_git) = round.git_review_context else { assert false; return }
+    assert round_git.project_id == "p1" && round_git.worktree_path == .Some("/w") && round_git.origin_composer_id.is_none()
+}
+
+test "panel persist parser tolerates malformed or non-object slices and reads legacy context" {
+    assert pane_focus_persisted_parse("").is_none()
+    assert pane_focus_persisted_parse("{bad").is_none()
+    assert pane_focus_persisted_parse("[1,2]").is_none()
+    let .Some(legacy) = pane_focus_legacy_git_context("{\"projectId\":\"p1\",\"worktreePath\":\"/w\",\"originComposerId\":\"t1\"}") else { assert false; return }
+    assert legacy.project_id == "p1" && legacy.worktree_path == .Some("/w") && legacy.origin_composer_id == .Some("t1")
+    assert pane_focus_legacy_git_context("{bad").is_none()
+    assert pane_focus_parse_int_prefix(" 42px").is_some()
+    let .Some(parsed) = pane_focus_parse_int_prefix(" 42px") else { assert false; return }
+    assert parsed == 42.0
+    let .Some(signed) = pane_focus_parse_int_prefix("-7") else { assert false; return }
+    assert signed == -7.0
+    assert pane_focus_parse_int_prefix("   ").is_none()
+}
