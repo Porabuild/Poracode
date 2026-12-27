@@ -105,7 +105,11 @@ export async function captureControls(page, image, reference) {
           points.every(([cx, cy]) => {
             const hits = document.elementsFromPoint(cx, cy);
             const covering = hits.indexOf(above);
-            return covering >= 0 && hits.indexOf(element) > covering;
+            // Rounded buttons do not participate in hit testing in the
+            // corners of their own rectangle. The covering page must still
+            // be present there and precede the button wherever it is hit.
+            const target = hits.indexOf(element);
+            return covering >= 0 && (target < 0 || target > covering);
           })
         )
           return true;

@@ -72,7 +72,7 @@ await test("the reference retains partially exposed controls and raw evidence be
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await page.setContent(`<style>
     *{margin:0;box-sizing:border-box}
-    button{display:block;width:160px;height:40px}
+    button{display:block;width:160px;height:40px;border-radius:20px}
     .page{position:fixed;inset:0 auto auto 0;background:#121217;width:300px;height:70px;z-index:2}
     .float{position:fixed;inset:80px auto auto 0;background:rgba(0,0,0,.2);width:300px;height:40px}
   </style>
