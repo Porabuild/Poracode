@@ -581,8 +581,8 @@
     {
       "id": "fixture:client-custom-themes",
       "digest": "ed1f9a0bed844b88e2ffb2ab4c57f878d7ee335136d722390156fa5e478b95a7",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["fixture:client-custom-themes"]
     },
     {
       "id": "fixture:client-home-shortcuts",

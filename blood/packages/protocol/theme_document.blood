@@ -1,0 +1,151 @@
+namespace protocol
+
+pub const THEME_VERSION:u64=1
+pub const THEME_LIMIT:u64=100
+pub const THEME_BYTES:u64=32768
+
+/// Optional colors remain absent through export. An explicit null is invalid.
+pub struct Palette {
+    pub bg:str
+    pub surface:str
+    pub fg:str
+    pub accent:str
+    pub accent_fg:str
+    pub border:str
+    pub sidebar:str=""
+    pub content:str=""
+    pub composer:str=""
+    pub active:str=""
+    pub fill:Option<bool> = .None
+}
+
+pub struct ThemeFile {
+    pub id:str=""
+    pub name:str
+    pub light:Palette
+    pub dark:Palette
+}
+
+pub fn hex_color(value:str) -> bool {
+    if (value.len()!=4 && value.len()!=7) || value.byte(0)!=35 {return false}
+    for i in 1..value.len() {
+        if std.enc.hex_nibble(value.byte(i)).is_none() {return false}
+    }
+    true
+}
+
+pub fn custom_id(id:str) -> bool {
+    if id.len()<8 || id.len()>87 || !id.starts_with("custom:") {return false}
+    for i in 7..id.len() {
+        let c=id.byte(i)
+        if c!=45 && (c<97 || c>122) && (c<48 || c>57) { return false }
+    }
+    true
+}
+
+priv fn color_key(row:std.json.Cursor,key:str,required:bool) -> str fails { std.json.Bad,Rejection } {
+    let .Some(child)=row.get_field(key)? else {
+        if required {fail .Invalid}
+        return ""
+    }
+    let code=child.as_str()?
+    if !hex_color(code) {fail .Invalid}
+    move code
+}
+
+pub fn Palette.parse(row:std.json.Cursor) -> Palette fails { std.json.Bad,Rejection } {
+    let fill:Option<bool> = if row.get_field("sidebarFill")? is .Some(key) {.Some(key.as_bool()?)} else {.None}
+    Palette {
+        bg:color_key(row,"bg",true)?,surface:color_key(row,"surface",true)?
+        fg:color_key(row,"fg",true)?,accent:color_key(row,"accent",true)?
+        accent_fg:color_key(row,"accentFg",true)?,border:color_key(row,"border",true)?
+        sidebar:color_key(row,"sidebar",false)?,content:color_key(row,"content",false)?
+        composer:color_key(row,"composer",false)?,active:color_key(row,"sidebarRowActive",false)?,fill
+    }
+}
+
+pub fn Palette.get(p:Palette,key:str) -> view str from {p} {
+    match key {
+        "bg"=>p.bg,"surface"=>p.surface,"fg"=>p.fg,"accent"=>p.accent,"accentFg"=>p.accent_fg
+        "border"=>p.border,"sidebar"=>p.sidebar,"content"=>p.content,"composer"=>p.composer
+        "sidebarRowActive"=>p.active,_=>""
+    }
+}
+
+pub fn Palette.json(p:Palette) -> str {
+    let out="{"
+    for key in ["bg","surface","fg","accent","accentFg","border","sidebar","content","composer","sidebarRowActive"] {
+        let value=p.get(key)
+        if value.is_empty() {continue}
+        if out.len()>1 {out.push(",")}
+        out.push("\"$key\":")
+        out.push(std.json.encode(value))
+    }
+    if p.fill is .Some(value) {out.push(",\"sidebarFill\":$value")}
+    out.push("}")
+    move out
+}
+
+priv fn read_theme(root:std.json.Cursor,record:bool) -> ThemeFile fails { std.json.Bad,Rejection } {
+    if root.field("version")?.as_f64()?!=THEME_VERSION.to_f64() {fail .Version}
+    let name=trim_js(root.field("label")?.as_str()?)
+    if !bounded_length(name,1,80) {fail .Invalid}
+    let id=if record {root.field("id")?.as_str()?} else {""}
+    if record && !custom_id(id) {fail .Invalid}
+    ThemeFile {
+        id:move id,name:move name,light:Palette.parse(root.field("light")?)?,dark:Palette.parse(root.field("dark")?)?
+    }
+}
+
+pub fn theme_document(source:str) -> ThemeFile fails { std.json.Bad,Rejection } {
+    if source.len()>THEME_BYTES {fail .Limit}
+    let doc=std.json.Cursor.new(source)
+    doc.skip_value()?
+    if !doc.at_end() {fail .Invalid}
+    read_theme(std.json.Cursor.new(source),false)?
+}
+
+pub fn ThemeFile.json(item:ThemeFile,record:bool) -> str {
+    let tail=if record {",\"id\":${std.json.encode(item.id)}"} else {""}
+    "{\"version\":$THEME_VERSION,\"label\":${std.json.encode(item.name)},\"light\":${item.light.json()},\"dark\":${item.dark.json()}$tail}"
+}
+
+/// Count input slots, including rejected records, before deduplication.
+pub fn custom_themes(source:str) -> Vec<ThemeFile> {
+    let themes:Vec<ThemeFile> = []
+    let rows=std.json.Cursor.new(source)
+    let seen=Set.new<str>()
+    for _i in 0..THEME_LIMIT {
+        let .Some(row)=rows.next_elem()??.None else {break}
+        let parsed:Option<ThemeFile> = try read_theme(row,true)
+        let .Some(theme)=parsed else {continue}
+        if seen.insert(theme.id.clone()) {themes.push(move theme)}
+    }
+    move themes
+}
+
+pub fn serialize_themes(themes:Vec<ThemeFile>) -> str {
+    let json="["
+    for theme in themes {
+        if json.len()>1 {json.push(",")}
+        json.push(theme.json(true))
+    }
+    json.push("]")
+    move json
+}
+
+pub fn theme_presets() -> Vec<ThemeFile> fails { std.json.Bad,Rejection } {
+    let source=std.json.Cursor.new(THEME_SPECS)
+    let presets:Vec<ThemeFile> = []
+    let ids=Set.new<str>()
+    while source.next_elem()? is .Some(row) {
+        let id=row.field("id")?.as_str()?
+        if id.starts_with("custom:") || id.is_empty() || !ids.insert(id.clone()) {fail .Invalid}
+        presets.push(ThemeFile {
+            id:move id,name:row.field("label")?.as_str()?
+            light:Palette.parse(row.field("light")?)?,dark:Palette.parse(row.field("dark")?)?
+        })
+    }
+    if presets.is_empty() || presets[0].id!=DEFAULT_THEME_ID {fail .Invalid}
+    move presets
+}

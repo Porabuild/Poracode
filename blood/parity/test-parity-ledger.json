@@ -23646,9 +23646,14 @@
         "pins per-record rejection and first-valid-ID deduplication",
         "pins native contrast warnings and secondary text derivation to the PWA"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["fixture:client-custom-themes"],
+        "2": ["fixture:client-custom-themes"],
+        "3": ["fixture:client-custom-themes"],
+        "4": ["fixture:client-custom-themes"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/theme/customThemes.test.ts",
@@ -23704,9 +23709,14 @@
         "does not round a failing contrast ratio into a passing result",
         "checks explicit composer and selected-row fills and leaves automatic fills unscored"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["theme-contrast"],
+        "2": ["theme-contrast"],
+        "3": ["theme-contrast"],
+        "4": ["theme-contrast"]
+      },
+      "verifiedCases": 4,
+      "status": "verified"
     },
     {
       "source": "src/renderer/theme/themePresets.test.ts",

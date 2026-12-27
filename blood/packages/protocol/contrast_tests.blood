@@ -1,0 +1,87 @@
+namespace protocol
+
+priv fn contrast_fixture(change:str) -> str {
+    let extra=if change.is_empty() {""} else {",$change"}
+    "{\"bg\":\"#000\",\"surface\":\"#fff\",\"fg\":\"#fff\",\"accent\":\"#fff\",\"accentFg\":\"#000\",\"border\":\"#444\"$extra}"
+}
+
+priv fn check_ratio(raw:str,dark:bool,key:str,expected:Option<f64>) -> bool {
+    let ratios=text_contrast(std.json.Cursor.new(raw),dark)
+    for (name,value) in ratios {
+        if key==name {return value==expected}
+    }
+    false
+}
+
+test "sidebar readability is measured against authored chrome even when the sidebar is transparent" {
+    let base=contrast_fixture("\"content\":\"#000\",\"sidebar\":\"#fff\"")
+    assert check_ratio(base,true,"content",.Some(21.0))
+    assert check_ratio(base,true,"surface",.Some(1.0))
+    assert check_ratio(base,true,"sidebar",.Some(1.0))
+    assert check_ratio(base,true,"accent",.Some(21.0))
+    assert check_ratio(contrast_fixture("\"sidebar\":\"#fff\",\"sidebarFill\":true"),true,"sidebar",.Some(1.0))
+    assert check_ratio(contrast_fixture("\"sidebarFill\":true"),true,"sidebar",.Some(1.0))
+}
+
+test "editing an invalid color clears only the dependent contrast ratios" {
+    let edited=contrast_fixture("").replace("\"surface\":\"#fff\"","\"surface\":\"#xy\"")
+    assert check_ratio(edited,true,"content",.Some(21.0))
+    for key in ["surface","sidebar","muted"] {assert check_ratio(edited,true,key,.None)}
+    assert check_ratio(edited,true,"accent",.Some(21.0))
+}
+
+test "contrast is never rounded into a passing grade" {
+    let current=contrast_fixture("\"content\":\"#fff\"").replace("\"fg\":\"#fff\"","\"fg\":\"#777\"")
+    let ratios=text_contrast(std.json.Cursor.new(current),false)
+    let (label,first)=ratios[0]
+    let .Some(value)=first else {assert false;return}
+    assert label=="content"
+    assert std.f64.round(value*10.0)==45.0 && value<4.5
+}
+
+test "automatic composer and selected row fills remain unscored until explicitly set" {
+    for name in ["composer","sidebarRowActive"] {
+        assert check_ratio(contrast_fixture(""),true,name,.None)
+        assert check_ratio(contrast_fixture("\"composer\":\"#fff\",\"sidebarRowActive\":\"#fff\""),true,name,.Some(1.0))
+    }
+}
+
+test "theme export excludes installation identity and filters a mixed list without discarding valid neighbors" {
+    let palette="{\"bg\":\"#111111\",\"surface\":\"#222222\",\"fg\":\"#ffffff\",\"accent\":\"#346bf1\",\"accentFg\":\"#fff\",\"border\":\"#333\"}"
+    let dark=palette.replace("}",",\"composer\":\"#000\",\"sidebarFill\":true,\"sidebarRowActive\":\"#123\"}")
+    let raw="{\"version\":1,\"id\":\"custom:test\",\"label\":\"My palette\",\"light\":$palette,\"dark\":$dark}"
+    let exported=theme_document(raw)?.json(false)
+    assert !exported.contains("\"id\"")
+    let clean=theme_document(exported)?
+    assert clean.name=="My palette" && clean.id.is_empty()
+    assert same_json(std.json.Cursor.new(clean.light.json()),std.json.Cursor.new(palette))?
+    assert same_json(std.json.Cursor.new(clean.dark.json()),std.json.Cursor.new(dark))?
+    let newer=raw.replace("\"version\":1","\"version\":2").replace("custom:test","custom:future")
+    let builtin=raw.replace("custom:test","github")
+    let kept=custom_themes("[$raw,$newer,$builtin,$raw]")
+    assert kept.len()==1 && same_json(std.json.Cursor.new(kept[0].json(true)),std.json.Cursor.new(raw))?
+    for value in ["red","#12","#ggg","url(https://example.com)","var(--foreground)"] {
+        let invalid=dark.replace("#111111",value)
+        let bad:Option<ThemeFile> = try theme_document(raw.replace(dark,invalid))
+        assert bad.is_none()
+    }
+    for source in ["{",newer,raw.replace("My palette"," "),raw.replace("true","\"yes\"")] {
+        let invalid:Option<ThemeFile> = try theme_document(source)
+        assert invalid.is_none()
+    }
+}
+
+test "all thirteen released presets have two palettes, reversible exports and readable metadata" {
+    let specs=theme_presets()?
+    assert specs.len()==13 && specs[0].id=="default"
+    for spec in specs {
+        let row=theme_document(spec.json(false))?
+        assert row.id.is_empty() && row.name==spec.name && row.json(false)==spec.json(false)
+        for dark in [false,true] {
+            let paint=if dark {inks(spec.dark,true)} else {inks(spec.light,false)}
+            assert contrast(paint.foreground,paint.content)>=4.5
+            assert contrast(paint.muted,paint.content)>=4.5
+            assert contrast(paint.muted,paint.panel)>=4.5
+        }
+    }
+}

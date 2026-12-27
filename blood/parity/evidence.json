@@ -1968,5 +1968,51 @@
       "packages/state/releases_tests.blood#all packaged release notes validate",
       "tests/settings-browser.test.mjs#compact settings drill"
     ]
+  },
+  "fixture:client-custom-themes": {
+    "complete": true,
+    "features": ["fixture:client-custom-themes"],
+    "implementation": [
+      "packages/protocol/theme_color.blood",
+      "packages/protocol/theme_document.blood",
+      "packages/protocol/defaults.blood",
+      "scripts/defaults.mjs"
+    ],
+    "checks": [
+      "packages/protocol/theme_document_tests.blood#client-custom-themes:",
+      "packages/protocol/theme_document_tests.blood#theme parser bounds",
+      "packages/protocol/theme_document_tests.blood#all short hex colors"
+    ],
+    "inputHash": "ed1f9a0bed844b88e2ffb2ab4c57f878d7ee335136d722390156fa5e478b95a7",
+    "suites": {
+      "src/renderer/theme/customThemes.native.test.ts": {
+        "digest": "d91e3153afaa2e9ef7061a9520101e5e364001741cd68fdb0ba67d244f4e686d",
+        "cases": [1, 2, 3, 4]
+      }
+    }
+  },
+  "theme-contrast": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/theme_color.blood",
+      "packages/protocol/theme_document.blood",
+      "packages/protocol/defaults.blood",
+      "scripts/defaults.mjs"
+    ],
+    "checks": [
+      "packages/protocol/contrast_tests.blood#sidebar readability",
+      "packages/protocol/contrast_tests.blood#editing an invalid color",
+      "packages/protocol/contrast_tests.blood#contrast is never rounded",
+      "packages/protocol/contrast_tests.blood#automatic composer and selected row",
+      "packages/protocol/contrast_tests.blood#theme export excludes",
+      "packages/protocol/contrast_tests.blood#all thirteen released presets"
+    ],
+    "suites": {
+      "src/renderer/theme/themeContrast.test.ts": {
+        "digest": "b3bc5999c171bb9f18f2a95ab58cf2fdf3fe0e209c579f9af389a599cb600a94",
+        "cases": [1, 2, 3, 4]
+      }
+    }
   }
 }
