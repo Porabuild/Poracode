@@ -19,8 +19,8 @@
         "1": ["binding"],
         "2": ["binding"]
       },
-      "verifiedCases": 0,
-      "status": "partial"
+      "verifiedCases": 2,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/bounded-recovery-tape.test.ts",
@@ -77,12 +77,15 @@
         "1": ["binding"],
         "2": ["binding"],
         "4": ["binding"],
-        "6": ["terminal-frames"],
-        "7": ["terminal-frames"],
-        "5": ["runtime-core"]
+        "6": ["terminal-frames", "legacy-and-current-v3"],
+        "7": ["terminal-frames", "legacy-and-current-v3"],
+        "5": ["runtime-core", "legacy-and-current-v3"],
+        "3": ["ownership-usage-contract"],
+        "8": ["legacy-and-current-v3"],
+        "9": ["legacy-and-current-v3"]
       },
-      "verifiedCases": 3,
-      "status": "partial"
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/contentDeltaReplacement.test.ts",
@@ -104,9 +107,11 @@
       "domain": "protocol/remote/v3",
       "digest": "c5143e53f04bc97fb8ab45b04ca46b203d593354dc91cfa7c16771e90c6d53f4",
       "cases": ["keeps live architecture docs in lockstep with inventory.json"],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["wire-version-declarations"]
+      },
+      "verifiedCases": 1,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/git-state-stream-fixtures.test.ts",
@@ -158,9 +163,13 @@
         "keeps the Android pre-build guard aligned with the wire protocol",
         "keeps $name compatible with its generated bindings"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["wire-version-declarations"],
+        "2": ["wire-version-declarations"],
+        "3": ["wire-version-declarations"]
+      },
+      "verifiedCases": 3,
+      "status": "verified"
     },
     {
       "source": "protocol/remote/v3/native-settings.test.ts",

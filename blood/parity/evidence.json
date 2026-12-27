@@ -219,18 +219,28 @@
     }
   },
   "binding": {
-    "complete": false,
+    "complete": true,
     "features": [],
-    "implementation": ["packages/protocol/remote.blood"],
-    "checks": ["packages/protocol/contract_tests.blood#the generated binding matches"],
+    "implementation": [
+      "packages/protocol/remote.blood",
+      "packages/protocol/schema.blood",
+      "packages/protocol/auth.blood"
+    ],
+    "checks": [
+      "packages/protocol/contract_tests.blood#the generated binding matches",
+      "tests/protocol-sources.test.mjs#client binding, checked schema",
+      "tests/protocol-sources.test.mjs#both message directions",
+      "tests/protocol-sources.test.mjs#procedure ordering, scope",
+      "tests/protocol-sources.test.mjs#every HTTP route"
+    ],
     "suites": {
-      "protocol/remote/v3/conformance.test.ts": {
-        "digest": "4fc07c6cb933fd3b1577645b5257c9f7eda4c3c6930c87e6f64f7a618ad16952",
-        "cases": [1, 2, 4]
-      },
       "protocol/remote/v3/binding-format.test.ts": {
         "digest": "717daf6f329b144a7325ff2a01b396021ceb0e645359db7469a16db66843cef3",
         "cases": [1, 2]
+      },
+      "protocol/remote/v3/conformance.test.ts": {
+        "digest": "4fc07c6cb933fd3b1577645b5257c9f7eda4c3c6930c87e6f64f7a618ad16952",
+        "cases": [1, 2, 4]
       }
     }
   },
@@ -2366,6 +2376,77 @@
       "src/renderer/components/composer/ComposerAddMenu.test.tsx": {
         "digest": "81011108d0b7ffee79d4cb19fda35ee0365f83d918fc5ade578b8e087e9104ba",
         "cases": [1, 2, 3, 11, 14, 15, 16, 17, 24, 26, 28, 31]
+      }
+    }
+  },
+  "ownership-usage-contract": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/remote.blood", "packages/state/usage.blood"],
+    "checks": [
+      "packages/protocol/contract_tests.blood#usage reads and refreshes share",
+      "tests/protocol-sources.test.mjs#procedure ordering, scope"
+    ],
+    "suites": {
+      "protocol/remote/v3/conformance.test.ts": {
+        "digest": "4fc07c6cb933fd3b1577645b5257c9f7eda4c3c6930c87e6f64f7a618ad16952",
+        "cases": [3]
+      }
+    }
+  },
+  "wire-version-declarations": {
+    "complete": true,
+    "features": [],
+    "implementation": ["packages/protocol/remote.blood", "packages/protocol/auth.blood"],
+    "checks": [
+      "packages/protocol/contract_tests.blood#the wire guard rejects",
+      "tests/protocol-sources.test.mjs#all clients reject old environments",
+      "tests/protocol-sources.test.mjs#architecture and mobile release documentation"
+    ],
+    "suites": {
+      "protocol/remote/v3/native-protocol-version.test.ts": {
+        "digest": "bd2fbb8f9216ed1f92f50e3ce3db679ca9c3687b09d0f7b6a9837ebed4afb9db",
+        "cases": [1, 2, 3]
+      },
+      "protocol/remote/v3/docs-counts.test.ts": {
+        "digest": "c5143e53f04bc97fb8ab45b04ca46b203d593354dc91cfa7c16771e90c6d53f4",
+        "cases": [1]
+      }
+    }
+  },
+  "legacy-and-current-v3": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/remote.blood",
+      "packages/protocol/auth.blood",
+      "packages/protocol/terminal.blood",
+      "packages/protocol/content.blood",
+      "packages/protocol/endpoint.blood",
+      "packages/protocol/runtime.blood",
+      "packages/state/terminal.blood"
+    ],
+    "checks": [
+      "tests/protocol-sources.test.mjs#core goldens still pass",
+      "tests/protocol-sources.test.mjs#cursor opt-in retains",
+      "tests/protocol-sources.test.mjs#cursor v2 keeps resume",
+      "tests/protocol-sources.test.mjs#Rust, TypeScript and Blood agree",
+      "tests/protocol-sources.test.mjs#future fields, path prefixes",
+      "packages/protocol/terminal_tests.blood#ws-server-terminal-watch-result-persisted:",
+      "packages/protocol/terminal_tests.blood#ws-server-terminal-output-cursor-sync-v1:",
+      "packages/protocol/terminal_tests.blood#ws-terminal-cursor-sync-v2:",
+      "packages/state/terminal_tests.blood#terminal-cursor-sequence:",
+      "packages/protocol/auth_tests.blood#environment-terminal-cursor-sync:",
+      "packages/protocol/auth_tests.blood#environment-forward-compatible:",
+      "packages/protocol/content_tests.blood#image-ref:",
+      "packages/protocol/content_tests.blood#omitted-field:",
+      "packages/protocol/runtime_tests.blood#runtime-events:",
+      "packages/protocol/contract_tests.blood#prefixed-endpoint:"
+    ],
+    "suites": {
+      "protocol/remote/v3/conformance.test.ts": {
+        "digest": "4fc07c6cb933fd3b1577645b5257c9f7eda4c3c6930c87e6f64f7a618ad16952",
+        "cases": [5, 6, 7, 8, 9]
       }
     }
   }

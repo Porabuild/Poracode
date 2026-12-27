@@ -101,3 +101,29 @@ test "the generated binding matches every IR route, procedure, message and scope
     assert !client_message("not-known") && !server_message("not-known")
     assert route("not-known").is_none() && procedure("not-known").is_none()
 }
+
+test "the wire guard rejects hosts from before daily usage windows before consuming any usage fields" {
+    let source=provide {std.sys.Host} {fixture("environment")?}
+    let current=environment(source)?
+    assert !current.id.is_empty()
+    let past=source.replace("\"protocolVersion\": $VERSION","\"protocolVersion\": 10")
+    assert past!=source
+    let invalid:Option<Environment> = try environment(past)
+    assert invalid.is_none()
+    let raw=provide {std.sys.Host} {std.sys.Fs.read_text("contracts/v3.schema")?}
+    let graph=Schema.load(raw)?
+    let checked=graph.project("route.environment.response",source)?
+    assert environment(checked)?.id==current.id
+    let rejected:Option<str> = try graph.project("route.environment.response",past)
+    assert rejected.is_none()
+}
+
+test "usage reads and refreshes share the owning host but have distinct scopes and delivery semantics" {
+    for (name,scope,retry) in [
+        ("getProviderUsage","session:read",true),("refreshProviderUsage","session:operate",false)
+    ] {
+        let .Some(spec)=procedure(name) else {assert false;return}
+        assert spec.owner=="desktop" && spec.scope==scope_bit(scope)
+        assert spec.retryable==retry && !spec.omitted && !spec.long
+    }
+}
