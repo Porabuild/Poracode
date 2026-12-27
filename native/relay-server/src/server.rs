@@ -362,6 +362,14 @@ struct State {
     visitors: HashMap<String, Arc<VisitorLink>>,
 }
 
+impl State {
+    fn is_current_host(&self, server_id: &str, outbound: &Arc<Outbound>) -> bool {
+        self.hosts
+            .get(server_id)
+            .is_some_and(|host| Arc::ptr_eq(&host.outbound, outbound))
+    }
+}
+
 struct SecretBinding {
     secret: String,
     last_seen: Instant,
@@ -484,20 +492,13 @@ impl Shared {
     }
 
     fn is_current_host(&self, server_id: &str, outbound: &Arc<Outbound>) -> bool {
-        lock(&self.state)
-            .hosts
-            .get(server_id)
-            .is_some_and(|host| Arc::ptr_eq(&host.outbound, outbound))
+        lock(&self.state).is_current_host(server_id, outbound)
     }
 
     fn retire_host_if_current(&self, server_id: &str, outbound: &Arc<Outbound>) {
         let retired = {
             let mut state = lock(&self.state);
-            if !state
-                .hosts
-                .get(server_id)
-                .is_some_and(|host| Arc::ptr_eq(&host.outbound, outbound))
-            {
+            if !state.is_current_host(server_id, outbound) {
                 return;
             }
             remove_host_locked(&mut state, server_id);
@@ -656,11 +657,7 @@ impl Shared {
         frame: &Value,
     ) -> FrameSend {
         let mut state = lock(&self.state);
-        if !state
-            .hosts
-            .get(&host.server_id)
-            .is_some_and(|current| Arc::ptr_eq(&current.outbound, &host.outbound))
-        {
+        if !state.is_current_host(&host.server_id, &host.outbound) {
             return FrameSend::Closed;
         }
         state.pending.insert(id.to_owned(), Arc::clone(pending));
@@ -679,11 +676,7 @@ impl Shared {
         frame: &Value,
     ) -> FrameSend {
         let mut state = lock(&self.state);
-        if !state
-            .hosts
-            .get(&host.server_id)
-            .is_some_and(|current| Arc::ptr_eq(&current.outbound, &host.outbound))
-        {
+        if !state.is_current_host(&host.server_id, &host.outbound) {
             return FrameSend::Closed;
         }
         state.visitors.insert(id.to_owned(), Arc::clone(visitor));
@@ -725,6 +718,22 @@ impl Shared {
             .get(id)
             .filter(|visitor| visitor.server_id == server_id)
             .cloned()
+    }
+
+    fn take_visitor_for_host(
+        &self,
+        server_id: &str,
+        outbound: &Arc<Outbound>,
+        id: &str,
+    ) -> Option<Arc<VisitorLink>> {
+        let mut state = lock(&self.state);
+        // A reconnect can replace the control socket after the dispatch check.
+        if !state.is_current_host(server_id, outbound)
+            || state.visitors.get(id)?.server_id != server_id
+        {
+            return None;
+        }
+        state.visitors.remove(id)
     }
 
     fn remove_visitor_if_current(&self, id: &str, visitor: &Arc<VisitorLink>) -> bool {
@@ -1476,12 +1485,9 @@ fn dispatch_host_text(shared: &Arc<Shared>, server_id: &str, outbound: &Arc<Outb
             forward_host_ws_data(shared, server_id, outbound, &id, Some(&data), None);
         }
         HostFrame::WsClose { id, reason } => {
-            let Some(visitor) = shared.remove_visitor(&id) else {
+            let Some(visitor) = shared.take_visitor_for_host(server_id, outbound, &id) else {
                 return;
             };
-            if visitor.server_id != server_id {
-                return;
-            }
             if reason.as_deref() == Some(RELAY_WS_PAYLOAD_TOO_LARGE_REASON) {
                 visitor
                     .outbound
@@ -2546,7 +2552,11 @@ mod tests {
 
     #[test]
     fn reconnect_orders_ack_and_preserves_successor_traffic() {
-        let shared = Shared::new(&RelayConfig::default(), "http://127.0.0.1".into(), None);
+        let shared = Arc::new(Shared::new(
+            &RelayConfig::default(),
+            "http://127.0.0.1".into(),
+            None,
+        ));
         let limits = shared.config.limits;
         let outbound = || {
             let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
@@ -2621,6 +2631,26 @@ mod tests {
         assert!(shared.is_current_host("srv", &new));
         assert!(shared.pending_for("srv", "new").is_some());
         assert!(shared.pending_for("srv", "late").is_none());
+
+        // A close already in flight on the old control must not take a
+        // visitor admitted by its replacement under the same server ID.
+        let (socket, _frames, _peer) = outbound();
+        let visitor = Arc::new(VisitorLink {
+            server_id: "srv".into(),
+            client_id: "visitor".into(),
+            outbound: socket,
+        });
+        assert!(matches!(
+            shared.enqueue_visitor(&new_host, "channel", &visitor, &json!({"t":"ws-open"})),
+            FrameSend::Ok
+        ));
+        let close = r#"{"t":"ws-close","id":"channel"}"#;
+        dispatch_host_text(&shared, "srv", &old, close);
+        assert!(shared.visitor_for("srv", "channel").is_some());
+        assert!(!visitor.outbound.is_closed());
+        dispatch_host_text(&shared, "srv", &new, close);
+        assert!(shared.visitor_for("srv", "channel").is_none());
+        assert!(visitor.outbound.is_closed());
 
         // An unacknowledgeable replacement must leave the live host intact.
         let (failed, _failed_frames, _failed_peer) = outbound();
