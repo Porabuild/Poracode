@@ -1527,15 +1527,15 @@
       "id": "http:pr-watch-delete",
       "method": "DELETE",
       "path": "/api/pr-watches",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["pr-watch-read-clear"]
     },
     {
       "id": "http:pr-watch-read",
       "method": "GET",
       "path": "/api/pr-watches",
-      "status": "planned",
-      "proofs": []
+      "status": "verified",
+      "proofs": ["pr-watch-read-clear"]
     },
     {
       "id": "http:pr-watch-scoped-upsert",
@@ -1548,8 +1548,8 @@
       "id": "http:pr-watch-upsert",
       "method": "POST",
       "path": "/api/pr-watches",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["pr-watch-disabled"]
     },
     {
       "id": "http:procedure-call",

@@ -24,7 +24,10 @@ await test("native Git operations round trip through hostd with exact staged and
     child.stdin.end(liveRequest({ link: pair(), repository, worktree }));
     const [exit] = await result;
     assert.equal(exit, 0, reason.slice(0, 200));
-    assert.equal(output.trim(), "PASS diff stage unstage commit worktree checkout");
+    assert.equal(
+      output.trim(),
+      "PASS diff stage unstage commit worktree checkout watch-null-save-delete",
+    );
     assert.equal(git("log", "-1", "--format=%s"), "Update the garden");
     assert.equal(git("rev-parse", "HEAD^"), base);
     assert.equal(git("rev-list", "--count", "HEAD"), "2");

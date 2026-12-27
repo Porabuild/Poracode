@@ -14,7 +14,7 @@ Align the Rust and TypeScript definitions through the shared contract review bef
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      185 of 813 |     121 |     507 |
+| Feature inventory                      |      187 of 813 |     122 |     504 |
 | Reference suites                       |    124 of 1,510 |      72 |   1,314 |
 | Individual test declarations           | 1,550 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
@@ -48,6 +48,8 @@ Other candidates include pane geometry in `protocol/pane_focus_layout`, keyboard
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- PR automation now accepts an absent watch on a real read. Creation still requires a valid result, and enabled automation requires a configured helper. The isolated native test read null, saved a disabled record, verified it, deleted it and read null again. No automation ran. From `blood/`, `blood check --all-errors && blood lint && blood test --guard packages/protocol/pr_watch_contract_tests.blood && blood build live.main -o ../tmp/blood/live` passed with zero findings and two guarded tests. From the repository root, `node --test --test-concurrency=1 blood/tests/repository.test.mjs` passed. The former validator reproduced six failures in the combined watch and contract tests. See `tmp/blood/review-pr-null-red-b.log` and `tmp/blood/watch-live-b.log`.
 
 - The first `poradiff` integration shares diff rows and precomputed highlight ranges between the Git dock, compact Git, PR detail and tool edits. The [Pierre Diffs design](https://diffs.com/docs) intentionally adds a direct unified/split control, side-by-side gutters and inline emphasis. The full view still needs the desktop dock toolbar, old/new line annotations wired into the composer, wrapped long lines and source-change highlights in the center editor. Initial PR captures exercise the empty state. A guarded harness exercises a populated PR. The Git browser test reads a real repository, verifies that layout changes do not refetch, and hydrates only from matching working tree contents.
 - On macOS, `cd blood && blood test --guard libs/poradiff/{core,ui} packages/ui_app/{changes,pullreq_checks,patch_view,commit_panel,editor_placement,terminal_prefs}_tests.blood packages/state/{calls,pullreq}_tests.blood` passed 116 of 116. The commands in `libs/poradiff/README.md` built static C, dynamic C and standalone Wasm exports. All three returned the same UTF-8 viewport and passed bounded output checks. From the repository root, `python3 blood/scripts/build.py all` produced a 17,825,637-byte Mac binary and 12,084,513-byte Wasm. `python3 blood/tests/hero_runtime_test.py` passed four tests. `node blood/tests/hero-gpu.mjs` exercised the GPU and atlas. `node --test --test-concurrency=1 blood/tests/{hero-frames,hero-runtime,backdrop,repository,repository-browser,pull-requests,editor-browser,composer-tools}.test.mjs` passed 20 of 20. See `tmp/blood/pd-main-b.log`.

@@ -115,8 +115,11 @@ priv fn validate_extra(s: Schema, name: str, row: std.json.Cursor) -> bool fails
             key != "__proto__" && key != "prototype" && key != "constructor"
         }
         "plugin.valid-name" => valid_plugin_name(row.as_str()?)
-        "pr-watch.agent-required-when-enabled" => !row.bool_or("watchEnabled", false)? ||
-            (command_has(row, "agentKind")? && row.field("config")?.kind()? is .Object)
+        // The read response wraps a nullable watch. Non-nullable
+        // requests still have to pass their generated object rule first.
+        "pr-watch.agent-required-when-enabled" => row.kind()? is .Null ||
+            !row.bool_or("watchEnabled", false)? ||
+            (row.field("agentKind")?.kind()? is .Str && row.field("config")?.kind()? is .Object)
         "push.registration.platform-fields" => registration(row)?
         "push.routing.identifier-no-controls" => {
             let text = row.as_str()?

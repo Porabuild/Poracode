@@ -1,0 +1,46 @@
+namespace protocol
+
+test "a missing automation is a valid nullable PR watch read but an enabled watch requires a helper and configuration" {
+    let rules = provide { std.sys.Host } { rules_data()? }
+    let schema = Schema.load(rules)?
+    let name = "route.pr-watch-read.response"
+    let none = r#"{"watch":null}"#
+    assert schema.project(name, none)? == none
+    for bad in ["null", "{}", r#"{"watch":false}"#, r#"{"watch":{}}"#, r#"{"watch":"null"}"#] {
+        let projected: Option<str> = try schema.project(name, bad)
+        assert projected.is_none()
+    }
+    let prefix = r#"{"projectId":"project-1","prNumber":42,"headBranch":"feature","autoMerge":false,"watchEnabled":"#
+    let disabled = "${prefix}false}"
+    let enabled = "${prefix}true"
+    let request = "route.pr-watch-upsert.request"
+    let projected: Option<str> = try schema.project(request, disabled)
+    assert projected.is_some()
+    let helper = r#","agentKind":"helper""#
+    let config = r#","config":{"model":"demo"}"#
+    for invalid in ["null", "$enabled}", "$enabled$helper}", "$enabled$config}", "$enabled$helper,\"config\":null}"] {
+        let projected: Option<str> = try schema.project(request, invalid)
+        assert projected.is_none()
+    }
+    let projected: Option<str> = try schema.project(request, "$enabled$helper$config}")
+    assert projected.is_some()
+    let meta = r#","lastCommentCursor":null,"lastReviewCommentCursor":null,"lastReviewCursor":null,"lastCheckKey":null,"activeThreadId":null,"lastError":null,"blockedReason":null"#
+    let valid = "{\"watch\":$enabled$helper$config$meta}}"
+    let projected: Option<str> = try schema.project(name, valid)
+    assert projected.is_some()
+    let projected: Option<str> = try schema.project(name, "{\"watch\":$enabled$meta}}")
+    assert projected.is_none()
+}
+
+test "watch reads distinguish a nullable result from a failed create and guard the request identity" {
+    assert pr_flow_watch_read_path("p/q & x",42)=="/api/pr-watches?projectId=p%2Fq%20%26%20x&prNumber=42"
+    let none=r#"{"watch":null}"#
+    let .Some(reply)=pr_flow_decode_watch_read(none) else {assert false;return}
+    assert reply.watch.is_none() && pr_flow_decode_watch_upsert(none).is_none()
+    assert pr_flow_decode_watch_read("{}").is_none()
+    let no_key=PrFlowWatchInput {project_id:"p",head_branch:"topic"}
+    let invalid:Option<str>=try pr_flow_watch_input_body(no_key)
+    assert invalid.is_none()
+    let missing:Option<str>=try pr_flow_watch_input_body(PrFlowWatchInput {project_id:"p",pr_number:1,head_branch:"topic",watch_enabled:true})
+    assert missing.is_none()
+}

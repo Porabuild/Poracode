@@ -27,6 +27,7 @@ priv fn repository(input: std.json.Cursor)
     let .Some(index) = s.workspace.projects.find_index({ p => p.path == path }) else { fail Check { step: "missing repository" } }
     let repo = state.Repository.new()
     repo.target(s.host_id, s.workspace.projects[index], "")?
+    review_watch(mut s, mut ws, repo.project)?
     let list: Vec<str> = []
     if !s.watch_git(repo.project, .Some(move list)) || !repo.refresh(mut s) { fail Check { step: "repository snapshot" } }
     settle_repo(mut repo, mut s, mut ws)?
@@ -72,5 +73,5 @@ priv fn repository(input: std.json.Cursor)
     if repo.snapshot.status.branch != "garden-side" { fail Check { step: "branch projection" } }
     if !s.watch_git(repo.project, .None) { fail Check { step: "git unwatch" } }
     flush(mut s, mut ws)?
-    std.sys.Stdio.write_out("PASS diff stage unstage commit worktree checkout\n")?
+    std.sys.Stdio.write_out("PASS diff stage unstage commit worktree checkout watch-null-save-delete\n")?
 }

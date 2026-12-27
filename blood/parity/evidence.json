@@ -10755,5 +10755,35 @@
         "cases": [1, 3]
       }
     }
+  },
+  "pr-watch-read-clear": {
+    "complete": true,
+    "features": ["http:pr-watch-read", "http:pr-watch-delete"],
+    "implementation": [
+      "packages/protocol/semantics.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_watch_contract_tests.blood#a missing automation is a valid nullable PR watch read but an enabled watch requires a helper and configuration",
+      "packages/protocol/pr_watch_contract_tests.blood#watch reads distinguish a nullable result from a failed create and guard the request identity",
+      "tests/live/review_watch.blood#review_watch",
+      "tests/repository.test.mjs#watch-null-save-delete"
+    ]
+  },
+  "pr-watch-disabled": {
+    "complete": false,
+    "features": ["http:pr-watch-upsert"],
+    "implementation": [
+      "packages/protocol/semantics.blood",
+      "packages/protocol/pr_flow_watch.blood",
+      "packages/state/json_calls.blood"
+    ],
+    "checks": [
+      "packages/protocol/pr_watch_contract_tests.blood#a missing automation is a valid nullable PR watch read but an enabled watch requires a helper and configuration",
+      "packages/protocol/pr_watch_contract_tests.blood#watch reads distinguish a nullable result from a failed create and guard the request identity",
+      "tests/live/review_watch.blood#review_watch",
+      "tests/repository.test.mjs#watch-null-save-delete"
+    ]
   }
 }
