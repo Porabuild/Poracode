@@ -195,7 +195,13 @@
       "id": "component:composer",
       "source": "src/renderer/components/composer",
       "status": "partial",
-      "proofs": ["composer-server-scope", "composer-tool-workflows", "dictation", "ui-chat"]
+      "proofs": [
+        "composer-server-scope",
+        "composer-tool-workflows",
+        "dictation",
+        "pending-quick-draft",
+        "ui-chat"
+      ]
     },
     {
       "id": "component:crew",
@@ -327,7 +333,7 @@
       "id": "component:thread",
       "source": "src/renderer/components/thread",
       "status": "partial",
-      "proofs": ["fork-conversation", "markdown", "ui-chat"]
+      "proofs": ["fork-conversation", "markdown", "pending-prompt-index", "ui-chat"]
     },
     {
       "id": "component:ui",
@@ -5494,8 +5500,8 @@
     {
       "id": "view:QuickComposerOverlay",
       "source": "src/renderer/views/QuickComposerOverlay",
-      "status": "planned",
-      "proofs": []
+      "status": "partial",
+      "proofs": ["pending-quick-draft"]
     },
     {
       "id": "view:SettingsOverlay",

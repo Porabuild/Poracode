@@ -12884,5 +12884,336 @@
       "packages/state/project_options_tests.blood#project overrides respect host false entries, locked rows and pending project patches",
       "packages/ui_app/project_options_tests.blood#project-options deep link opens the section with compact back to the index"
     ]
+  },
+  "client-prompt-index-994": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/prompt_index.blood",
+      "packages/state/prompt_index.blood",
+      "packages/state/prompt_index_cache.blood",
+      "packages/state/prompt_index_controller.blood",
+      "packages/state/prompt_index_read.blood"
+    ],
+    "checks": [
+      "packages/state/prompt_index_tests.blood#discards a result that arrives after the caller aborted",
+      "packages/state/prompt_index_tests.blood#discards an old connection's response and reads from the new owner",
+      "packages/state/prompt_index_tests.blood#does not admit a response invalidated by rollback",
+      "packages/state/prompt_index_tests.blood#reads a host-owned thread through its owning host's client, by the host's id",
+      "packages/state/prompt_index_tests.blood#reads a thread no host owns through the bridge procedure",
+      "packages/state/prompt_index_tests.blood#reuses the complete index across pane remounts without another host read",
+      "packages/state/prompt_index_tests.blood#shares an in-flight read and retains it when the first pane leaves",
+      "packages/state/prompt_index_tests.blood#treats a main that rejects the unknown procedure name as having no index",
+      "packages/state/prompt_index_tests.blood#treats an older host that answers 404 as having no index"
+    ],
+    "suites": {
+      "src/renderer/state/threadPromptIndex.test.ts": {
+        "digest": "a073739dd65492a1f149afa147d393f2424bdbde09cf3c11c6a750959af7fcde",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9]
+      }
+    }
+  },
+  "client-prompt-index-995": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/prompt_index.blood",
+      "packages/state/prompt_index.blood",
+      "packages/state/prompt_index_cache.blood",
+      "packages/state/prompt_index_controller.blood",
+      "packages/state/prompt_index_read.blood"
+    ],
+    "checks": [
+      "packages/state/prompt_index_cache_tests.blood#is discarded when the connection owner changes while it is pending",
+      "packages/state/prompt_index_cache_tests.blood#is still discarded by a hard reset",
+      "packages/state/prompt_index_cache_tests.blood#is still discarded by an eviction",
+      "packages/state/prompt_index_cache_tests.blood#is still discarded by an explicit forget",
+      "packages/state/prompt_index_cache_tests.blood#keeps recently reopened threads when the entry limit is reached",
+      "packages/state/prompt_index_cache_tests.blood#keeps the outline on a failed refresh but drops it for another connection",
+      "packages/state/prompt_index_cache_tests.blood#reloads prompts omitted by a bounded tail after eviction",
+      "packages/state/prompt_index_cache_tests.blood#reloads prompts omitted by a bounded tail after reset",
+      "packages/state/prompt_index_cache_tests.blood#reloads prompts omitted by a bounded tail after rollback",
+      "packages/state/prompt_index_cache_tests.blood#reloads prompts omitted by a bounded tail after trim",
+      "packages/state/prompt_index_cache_tests.blood#retains the full outline during keepPromptIndex recovery and deduplicates its refresh",
+      "packages/state/prompt_index_cache_tests.blood#retains the full outline during keepTranscript recovery and deduplicates its refresh",
+      "packages/state/prompt_index_cache_tests.blood#shows the completed outline without a retry after the baseline soft-invalidates",
+      "packages/state/prompt_index_cache_tests.blood#survives a same-connection keepPromptIndex soft invalidation",
+      "packages/state/prompt_index_cache_tests.blood#survives a same-connection keepTranscript soft invalidation"
+    ],
+    "suites": {
+      "src/renderer/state/threadPromptIndexCache.test.ts": {
+        "digest": "2483bfcea1c55ebf0c7f6d355cf8732c7be2ac696b86acf4387ddfd95c1f7814",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "client-prompt-index-538": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/prompt_index.blood",
+      "packages/state/prompt_index.blood",
+      "packages/state/prompt_index_cache.blood",
+      "packages/state/prompt_index_controller.blood",
+      "packages/state/prompt_index_read.blood"
+    ],
+    "checks": [
+      "packages/state/prompt_index_controller_tests.blood#abandons a pending retry when the thread changes",
+      "packages/state/prompt_index_controller_tests.blood#does not read the index again when the rail hides and shows",
+      "packages/state/prompt_index_controller_tests.blood#does not retain an earlier successful index after a real history reset",
+      "packages/state/prompt_index_controller_tests.blood#keeps each thread's index when switching away and back",
+      "packages/state/prompt_index_controller_tests.blood#keeps the complete retained outline visible while recovery refreshes it",
+      "packages/state/prompt_index_controller_tests.blood#reads nothing while the rail has no room",
+      "packages/state/prompt_index_controller_tests.blood#refreshes a retained outline once the cache marks it stale for the mounted thread",
+      "packages/state/prompt_index_controller_tests.blood#retries a failed read so one transient error does not cost the visit its history",
+      "packages/state/prompt_index_controller_tests.blood#returns the index once it is read",
+      "packages/state/prompt_index_controller_tests.blood#returns the retained index on the first render after reopening",
+      "packages/state/prompt_index_controller_tests.blood#shows an index that completes after the first render, without a retry",
+      "packages/state/prompt_index_controller_tests.blood#stops after a bounded number of retries when the host has no index",
+      "packages/state/prompt_index_controller_tests.blood#stops serving an outline the cache forgot while the same thread stays mounted"
+    ],
+    "suites": {
+      "src/renderer/components/thread/ChatPane/useThreadPromptIndex.test.tsx": {
+        "digest": "7948182cf22c566789e6d9ac3c746266c29beac8e9f545dfa4165ff99ca623be",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+      }
+    }
+  },
+  "client-quick-draft-1287": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/quick_draft_model.blood",
+      "packages/state/quick_draft_hydration.blood",
+      "packages/state/quick_draft_lifecycle.blood",
+      "packages/state/quick_draft_project.blood",
+      "packages/state/quick_draft_refresh.blood",
+      "packages/state/quick_draft_session.blood"
+    ],
+    "checks": [
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: submission JSON matches the released handoff shape and preserves optional receipts",
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: submission rejects an empty model rather than substituting one",
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: worktree fields and attachment metadata survive the snapshot",
+      "packages/state/quick_draft_session_tests.blood#quick draft client receipt failure does not clear draft and accepted settlement clears it once",
+      "packages/state/quick_draft_session_tests.blood#quick draft failure restores the preserved draft and external replacement resolves another project",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form keeps project selections attachments and choices across reopen and replacement",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form settles every acceptance and external replacement combination",
+      "packages/state/quick_draft_session_tests.blood#quick draft rejects an empty model submission without launch dismiss or draft clear",
+      "packages/state/quick_draft_session_tests.blood#quick draft submit animates sending before dismissal and hands off the exact submission"
+    ],
+    "suites": {
+      "src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.pending.test.tsx": {
+        "digest": "4e5a1920455b5f425c9d50df3e6e9ead51c0093c701ab4c4e2764232ac79ec51",
+        "cases": [1, 2, 3]
+      }
+    }
+  },
+  "client-quick-draft-1288": {
+    "complete": false,
+    "features": [],
+    "implementation": [
+      "packages/protocol/quick_draft_model.blood",
+      "packages/state/quick_draft_hydration.blood",
+      "packages/state/quick_draft_lifecycle.blood",
+      "packages/state/quick_draft_project.blood",
+      "packages/state/quick_draft_refresh.blood",
+      "packages/state/quick_draft_session.blood"
+    ],
+    "checks": [
+      "packages/state/quick_draft_hydration_tests.blood#quick draft window bootstrap hydrates saved servers and connects exactly once",
+      "packages/state/quick_draft_project_tests.blood#quick draft environment uses host location pools, installed-only paired rows and file access",
+      "packages/state/quick_draft_project_tests.blood#quick draft offline reason keeps host text or exact default and Git skips both Home rows",
+      "packages/state/quick_draft_project_tests.blood#quick draft project resolution prefers active pane then explicit selection and hides disabled Home scopes",
+      "packages/state/quick_draft_project_tests.blood#quick draft supervisor events reveal an enabled agent before discovery finishes and apply bulk inventories",
+      "packages/state/quick_draft_session_tests.blood#quick draft close animates before dismissing and a newer show invalidates a pending reveal",
+      "packages/state/quick_draft_session_tests.blood#quick draft local project switches submit to the selected project and remote owner handoff routes selected owner",
+      "packages/state/quick_draft_session_tests.blood#quick draft overlay mount focuses refreshes and shows replay the enter sequence but DOM focus does not",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form keeps project selections attachments and choices across reopen and replacement",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form settles every acceptance and external replacement combination",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form stays mounted when its remote host disconnects",
+      "packages/state/quick_draft_session_tests.blood#quick draft projector exposes mirrored Home detection offline reason file access and Git gating",
+      "packages/state/quick_draft_session_tests.blood#quick draft projector opens the composer as soon as an enabled agent finishes while discovery is pending",
+      "packages/state/quick_draft_session_tests.blood#quick draft refusal surfaces once restores idle and tolerates immediate retry",
+      "packages/state/quick_draft_session_tests.blood#quick draft submit animates sending before dismissal and hands off the exact submission"
+    ],
+    "suites": {
+      "src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.test.tsx": {
+        "digest": "f7165d8350e97bae2ae1ab71beed721f634af4bc14c034d8d648284dece9f683",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+      }
+    }
+  },
+  "client-quick-draft-1360": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/quick_draft_model.blood",
+      "packages/state/quick_draft_hydration.blood",
+      "packages/state/quick_draft_lifecycle.blood",
+      "packages/state/quick_draft_project.blood",
+      "packages/state/quick_draft_refresh.blood",
+      "packages/state/quick_draft_session.blood"
+    ],
+    "checks": [
+      "packages/state/quick_draft_hydration_tests.blood#quick draft hydration does not wait for the catalog outside the managed desktop runtime",
+      "packages/state/quick_draft_hydration_tests.blood#quick draft hydration shows the overlay when the catalog read fails",
+      "packages/state/quick_draft_hydration_tests.blood#quick draft hydration stops waiting for a catalog page that never arrives",
+      "packages/state/quick_draft_hydration_tests.blood#quick draft hydration waits for the persisted store then the first catalog page and stays ready"
+    ],
+    "suites": {
+      "src/renderer/windowApps/useQuickComposerHydration.test.tsx": {
+        "digest": "0eb0c35caeaf41cb78f3d01fad6f05f67f8d8b97226ba25ad56f273b69a0c15e",
+        "cases": [1, 2, 3, 4, 5]
+      }
+    }
+  },
+  "client-quick-draft-1482": {
+    "complete": true,
+    "features": [],
+    "implementation": [
+      "packages/protocol/quick_draft_model.blood",
+      "packages/state/quick_draft_hydration.blood",
+      "packages/state/quick_draft_lifecycle.blood",
+      "packages/state/quick_draft_project.blood",
+      "packages/state/quick_draft_refresh.blood",
+      "packages/state/quick_draft_session.blood"
+    ],
+    "checks": [
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle dismisses gracefully after submit and reveals the recreated main",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle does not reshow a hidden overlay after picking",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle drops pending work on dispose without delivering",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle holds a submit until the ready ping and never duplicates it",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle queues a submit while main is missing and delivers once on ready",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle requests a graceful dismiss on toggle of a visible overlay",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle shows a hidden overlay on toggle and creates one when absent",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle suppresses blur dismiss while the picker is open and refocuses after"
+    ],
+    "suites": {
+      "src/main/window/quickComposerLifecycle.test.ts": {
+        "digest": "56ba811973b42a5bd330164d49b316574ae1faefe6a68be4c2c005fd6a773fcc",
+        "cases": [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+    }
+  },
+  "pending-quick-draft": {
+    "complete": false,
+    "features": ["view:QuickComposerOverlay", "component:composer"],
+    "implementation": [
+      "packages/protocol/quick_draft_model.blood",
+      "packages/state/quick_draft_hydration.blood",
+      "packages/state/quick_draft_lifecycle.blood",
+      "packages/state/quick_draft_project.blood",
+      "packages/state/quick_draft_refresh.blood",
+      "packages/state/quick_draft_session.blood"
+    ],
+    "checks": [
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: home ids cover canonical and mirrored Home only",
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: submission rejects an empty model rather than substituting one",
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: submission requires sendable text or an attachment segment",
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: submission JSON matches the released handoff shape and preserves optional receipts",
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: worktree fields and attachment metadata survive the snapshot",
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: presentation resolution follows remembered supported mode then gui then declared order",
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: presented capabilities use the mode override catalog",
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: permission choice resolves preferred, trusted fallback and read-only fail-closed",
+      "packages/protocol/quick_draft_model_tests.blood#quick draft: empty permission catalogs keep only declared defaults and sandbox falls back",
+      "packages/state/quick_draft_hydration_tests.blood#quick draft hydration waits for the persisted store then the first catalog page and stays ready",
+      "packages/state/quick_draft_hydration_tests.blood#quick draft hydration shows the overlay when the catalog read fails",
+      "packages/state/quick_draft_hydration_tests.blood#quick draft hydration stops waiting for a catalog page that never arrives",
+      "packages/state/quick_draft_hydration_tests.blood#quick draft hydration does not wait for the catalog outside the managed desktop runtime",
+      "packages/state/quick_draft_hydration_tests.blood#quick draft window bootstrap hydrates saved servers and connects exactly once",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle queues a submit while main is missing and delivers once on ready",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle holds a submit until the ready ping and never duplicates it",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle dismisses gracefully after submit and reveals the recreated main",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle requests a graceful dismiss on toggle of a visible overlay",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle shows a hidden overlay on toggle and creates one when absent",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle suppresses blur dismiss while the picker is open and refocuses after",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle does not reshow a hidden overlay after picking",
+      "packages/state/quick_draft_lifecycle_tests.blood#quick draft lifecycle drops pending work on dispose without delivering",
+      "packages/state/quick_draft_project_tests.blood#quick draft project resolution prefers active pane then explicit selection and hides disabled Home scopes",
+      "packages/state/quick_draft_project_tests.blood#quick draft environment uses host location pools, installed-only paired rows and file access",
+      "packages/state/quick_draft_project_tests.blood#quick draft supervisor events reveal an enabled agent before discovery finishes and apply bulk inventories",
+      "packages/state/quick_draft_project_tests.blood#quick draft partial agent refresh preserves rows changed during the read and cache hydrate replaces",
+      "packages/state/quick_draft_project_tests.blood#quick draft offline reason keeps host text or exact default and Git skips both Home rows",
+      "packages/state/quick_draft_refresh_tests.blood#quick draft host refresh issues scoped agent-statuses request consumes receipt and applies pools",
+      "packages/state/quick_draft_refresh_tests.blood#quick draft host refresh merges an unchanged revision response around a live agent update",
+      "packages/state/quick_draft_refresh_tests.blood#quick draft host refresh records failures retries permission denial and invalid responses",
+      "packages/state/quick_draft_refresh_tests.blood#quick draft host refresh fences late replies across cancel reconnect and another client",
+      "packages/state/quick_draft_refresh_tests.blood#quick draft host refresh request replacement retracts the older read before dispatch",
+      "packages/state/quick_draft_refresh_tests.blood#dismissing a quick draft after re-pairing cannot revoke a fresh request with the old serial",
+      "packages/state/quick_draft_session_tests.blood#quick draft overlay mount focuses refreshes and shows replay the enter sequence but DOM focus does not",
+      "packages/state/quick_draft_session_tests.blood#quick draft close animates before dismissing and a newer show invalidates a pending reveal",
+      "packages/state/quick_draft_session_tests.blood#quick draft submit animates sending before dismissal and hands off the exact submission",
+      "packages/state/quick_draft_session_tests.blood#quick draft refusal surfaces once restores idle and tolerates immediate retry",
+      "packages/state/quick_draft_session_tests.blood#quick draft client receipt failure does not clear draft and accepted settlement clears it once",
+      "packages/state/quick_draft_session_tests.blood#quick draft rejects an empty model submission without launch dismiss or draft clear",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form keeps project selections attachments and choices across reopen and replacement",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form settles every acceptance and external replacement combination",
+      "packages/state/quick_draft_session_tests.blood#quick draft failure restores the preserved draft and external replacement resolves another project",
+      "packages/state/quick_draft_session_tests.blood#quick draft local project switches submit to the selected project and remote owner handoff routes selected owner",
+      "packages/state/quick_draft_session_tests.blood#quick draft pending form stays mounted when its remote host disconnects",
+      "packages/state/quick_draft_session_tests.blood#quick draft projector exposes mirrored Home detection offline reason file access and Git gating",
+      "packages/state/quick_draft_session_tests.blood#quick draft projector opens the composer as soon as an enabled agent finishes while discovery is pending"
+    ]
+  },
+  "pending-prompt-index": {
+    "complete": false,
+    "features": ["component:thread"],
+    "implementation": [
+      "packages/protocol/prompt_index.blood",
+      "packages/state/prompt_index.blood",
+      "packages/state/prompt_index_cache.blood",
+      "packages/state/prompt_index_controller.blood",
+      "packages/state/prompt_index_read.blood"
+    ],
+    "checks": [
+      "packages/protocol/prompt_index_tests.blood#prompt index protocol: escapes thread ids and builds the prompts route path",
+      "packages/protocol/prompt_index_tests.blood#prompt index protocol: assembles host-aligned block previews and attachment fallback",
+      "packages/state/prompt_index_cache_tests.blood#retains the full outline during keepTranscript recovery and deduplicates its refresh",
+      "packages/state/prompt_index_cache_tests.blood#retains the full outline during keepPromptIndex recovery and deduplicates its refresh",
+      "packages/state/prompt_index_cache_tests.blood#keeps the outline on a failed refresh but drops it for another connection",
+      "packages/state/prompt_index_cache_tests.blood#reloads prompts omitted by a bounded tail after eviction",
+      "packages/state/prompt_index_cache_tests.blood#reloads prompts omitted by a bounded tail after reset",
+      "packages/state/prompt_index_cache_tests.blood#reloads prompts omitted by a bounded tail after trim",
+      "packages/state/prompt_index_cache_tests.blood#reloads prompts omitted by a bounded tail after rollback",
+      "packages/state/prompt_index_cache_tests.blood#keeps recently reopened threads when the entry limit is reached",
+      "packages/state/prompt_index_cache_tests.blood#survives a same-connection keepPromptIndex soft invalidation",
+      "packages/state/prompt_index_cache_tests.blood#survives a same-connection keepTranscript soft invalidation",
+      "packages/state/prompt_index_cache_tests.blood#is still discarded by an explicit forget",
+      "packages/state/prompt_index_cache_tests.blood#is still discarded by a hard reset",
+      "packages/state/prompt_index_cache_tests.blood#is still discarded by an eviction",
+      "packages/state/prompt_index_cache_tests.blood#is discarded when the connection owner changes while it is pending",
+      "packages/state/prompt_index_cache_tests.blood#shows the completed outline without a retry after the baseline soft-invalidates",
+      "packages/state/prompt_index_controller_tests.blood#reads nothing while the rail has no room",
+      "packages/state/prompt_index_controller_tests.blood#does not read the index again when the rail hides and shows",
+      "packages/state/prompt_index_controller_tests.blood#returns the index once it is read",
+      "packages/state/prompt_index_controller_tests.blood#retries a failed read so one transient error does not cost the visit its history",
+      "packages/state/prompt_index_controller_tests.blood#stops after a bounded number of retries when the host has no index",
+      "packages/state/prompt_index_controller_tests.blood#abandons a pending retry when the thread changes",
+      "packages/state/prompt_index_controller_tests.blood#returns the retained index on the first render after reopening",
+      "packages/state/prompt_index_controller_tests.blood#keeps the complete retained outline visible while recovery refreshes it",
+      "packages/state/prompt_index_controller_tests.blood#does not retain an earlier successful index after a real history reset",
+      "packages/state/prompt_index_controller_tests.blood#keeps each thread's index when switching away and back",
+      "packages/state/prompt_index_controller_tests.blood#shows an index that completes after the first render, without a retry",
+      "packages/state/prompt_index_controller_tests.blood#stops serving an outline the cache forgot while the same thread stays mounted",
+      "packages/state/prompt_index_controller_tests.blood#refreshes a retained outline once the cache marks it stale for the mounted thread",
+      "packages/state/prompt_index_recovery_tests.blood#prompt index parse: validates response bounds and persisted byte estimates",
+      "packages/state/prompt_index_recovery_tests.blood#prompt index incremental: indexes visible prompts and applies updates, truncation and authority fences",
+      "packages/state/prompt_index_recovery_tests.blood#prompt index cache: bounds entry bytes above the exact 4 MiB limit",
+      "packages/state/prompt_index_recovery_tests.blood#prompt index cache: retires in-flight refresh on soft invalidation and clears on stale-owner failure",
+      "packages/state/prompt_index_recovery_tests.blood#prompt index read: selected host, client nonce, endpoint and epoch fence replies",
+      "packages/state/prompt_index_recovery_tests.blood#prompt index read: teardown releases matching reads only and discards stale epochs",
+      "packages/state/prompt_index_recovery_tests.blood#prompt index read: permissions and credential rotation recover the host read",
+      "packages/state/prompt_index_recovery_tests.blood#prompt index hook: unmount abandons retries and leaves shared host reads for remount",
+      "packages/state/prompt_index_recovery_tests.blood#prompt index cache property: seeded loads and touches keep the most recent bounded threads",
+      "packages/state/prompt_index_tests.blood#reads a host-owned thread through its owning host's client, by the host's id",
+      "packages/state/prompt_index_tests.blood#reads a thread no host owns through the bridge procedure",
+      "packages/state/prompt_index_tests.blood#treats an older host that answers 404 as having no index",
+      "packages/state/prompt_index_tests.blood#treats a main that rejects the unknown procedure name as having no index",
+      "packages/state/prompt_index_tests.blood#discards a result that arrives after the caller aborted",
+      "packages/state/prompt_index_tests.blood#reuses the complete index across pane remounts without another host read",
+      "packages/state/prompt_index_tests.blood#shares an in-flight read and retains it when the first pane leaves",
+      "packages/state/prompt_index_tests.blood#discards an old connection's response and reads from the new owner",
+      "packages/state/prompt_index_tests.blood#does not admit a response invalidated by rollback"
+    ]
   }
 }

@@ -16,9 +16,9 @@ The scoped AI Helpers page can only use models, effort options, runtime capabili
 
 | Gate                                   |        Verified | Partial | Planned |
 | -------------------------------------- | --------------: | ------: | ------: |
-| Feature inventory                      |      194 of 813 |     130 |     489 |
-| Reference suites                       |    144 of 1,510 |      91 |   1,275 |
-| Individual test declarations           | 1,678 of 14,739 |         |         |
+| Feature inventory                      |      194 of 813 |     131 |     488 |
+| Reference suites                       |    149 of 1,510 |      93 |   1,268 |
+| Individual test declarations           | 1,721 of 14,739 |         |         |
 | JSON fixtures present in this checkout |        77 of 77 |       0 |       0 |
 | TLS certificate fixtures               |          2 of 2 |       0 |       0 |
 
@@ -50,6 +50,8 @@ Other candidates include pane geometry in `protocol/pane_focus_layout`, keyboard
 ## Verification checkpoints
 
 Each line identifies the scope of the result. A new build needs a fresh platform run.
+
+- The Quick Composer lifecycle and prompt-index reducers passed 94 guarded tests, including eight generated eviction sequences. Run `cd blood && blood test --guard packages/{protocol,state}/{quick_draft,prompt_index}*_tests.blood`. Five source suites now have complete behavior mappings. The native floating window, shortcut registration, persisted submission handoff and visible prompt rail still need live integration.
 
 - Archived Threads and host and project Search use the active Rust owner's catalog and settings. The archive controller rechecks row and worktree ownership at confirmation, dispatch, retry and acknowledgement. Retrying a failed exclusion map edit rereads the owner first. The desktop multi-machine picker has harness coverage. Populating it from multiple live pairings remains open.
 - On macOS, `cd blood && blood check --all-errors && blood lint && blood test --guard packages/{protocol/model_choice,protocol/model_choice_rules,protocol/exclude_prefs,protocol/project_options,state/project_options,ui_app/project_options,state/archive_prefs,state/exclude_prefs,state/time,ui_app/archive_prefs,ui_app/exclude_prefs,ui_app/settings,ui_app/settings_select,ui_app/thread_prefs,ui_app/tree_prefs,ui_app/server_page,ui_app/server_page_sources,shell_desktop/capture}_tests.blood` passed 122 of 122, with zero lint findings. At the repository root, `python3 blood/scripts/build.py all` produced an 18,537,605-byte desktop binary and 13,053,289-byte Wasm module. `node --test --test-concurrency=1 blood/tests/{archive-browser,exclude-browser,settings-browser,scoped-settings-browser,helper-worktree,project-options}.test.mjs` passed 20 of 20, `node --test --test-concurrency=1 blood/tests/visual-controls.test.mjs` passed 5 of 5 and `bun run vitest run --maxWorkers=3 --retry=0 src/shared/searchExclude.test.ts src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.test.tsx src/renderer/views/SettingsOverlay/SettingsOverlay.test.tsx src/renderer/views/SettingsOverlay/parts/ArchivedThreadsSettings.test.tsx` passed 82 of 82.

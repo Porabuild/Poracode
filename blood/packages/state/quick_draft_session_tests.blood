@@ -1,0 +1,621 @@
+namespace state
+
+priv fn qds_project(id: str, name: str) -> Project {
+    let location = "{\"kind\":\"windows\",\"path\":\"C:\\\\repo\"}"
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":${std.json.encode(name)},\"location\":$location}"
+    Project { id: id.clone(), name: name.clone(), path: "C:\\repo", location: location, raw: raw }
+}
+
+priv fn qds_remote_home() -> Project {
+    let id = "remote:studio:project:__lightcode_home__"
+    let location = "{\"kind\":\"windows\",\"path\":\"C:\\\\Users\\\\studio\"}"
+    let raw = "{\"id\":${std.json.encode(id)},\"name\":\"Studio Home\",\"location\":$location,\"remoteServerId\":\"studio\",\"remoteId\":\"__lightcode_home__\",\"disabled\":true}"
+    Project { id: id.clone(), name: "Studio Home", path: "C:\\Users\\studio", location: location, raw: raw }
+}
+
+priv fn qds_canonical_home() -> Project {
+    let location = "{\"kind\":\"windows\",\"path\":\"C:\\\\Users\\\\local\"}"
+    let raw = "{\"id\":\"__lightcode_home__\",\"name\":\"Home\",\"location\":$location,\"disabled\":true}"
+    Project { id: "__lightcode_home__", name: "Home", path: "C:\\Users\\local", location: location, raw: raw }
+}
+
+priv fn qds_agent(kind: str, installed: bool) -> Agent {
+    let raw = "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(kind)},\"installed\":$installed,\"authState\":\"authenticated\",\"capabilities\":{}}"
+    Agent {
+        kind: kind.clone(), name: kind.clone(), installed, auth: "authenticated",
+        environment: "", presentation: "gui", capabilities: "{}", raw: raw
+    }
+}
+
+priv fn qds_agent_json(kind: str, installed: bool) -> str {
+    let flag = if installed { "true" } else { "false" }
+    "{\"kind\":${std.json.encode(kind)},\"label\":${std.json.encode(kind)},\"installed\":$flag,\"authState\":\"authenticated\",\"envKind\":\"windows\",\"capabilities\":{\"models\":[{\"id\":\"fixture-model\",\"label\":\"Fixture\"}],\"efforts\":[],\"modelEfforts\":{\"fixture-model\":[]},\"modes\":[\"agent\"],\"approvalPolicies\":[],\"sandboxModes\":[],\"supportsResume\":true,\"supportsDirectInput\":true,\"liveInputMode\":\"server\",\"presentationMode\":\"gui\",\"presentationModes\":[\"gui\"],\"settingDefs\":[]}}"
+}
+
+priv fn qds_input(text: str, model: str) -> protocol.QuickDraftInput {
+    protocol.QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":${std.json.encode(model)}}", prompt: text.clone()
+    }
+}
+
+priv fn qds_statuses() -> Vec<Agent> { [qds_agent("sample", true)] }
+
+priv fn qds_pools(windows: Vec<Agent>) -> QuickDraftHostAgents {
+    QuickDraftHostAgents { windows: windows.clone(), windows_loaded: true, wsl_loaded: true }
+}
+
+priv fn qds_pair(p1: Project, p2: Project) -> Vec<Project> { [p1.clone(), p2.clone()] }
+priv fn qds_disabled_sample() -> Vec<str> { ["sample"] }
+priv fn qds_overlay(p1: Project) -> QuickDraftOverlayInput {
+    let projects: Vec<Project> = [p1.clone()]
+    let windows: Vec<Agent> = [qds_agent("sample", true)]
+    QuickDraftOverlayInput {
+        projects: projects, view: QuickDraftView { kind: "draft", project_id: p1.id.clone() },
+        local_agents: qds_pools(windows)
+    }
+}
+
+priv fn qds_kinds(effects: Vec<QuickDraftEffect>) -> Vec<QuickDraftEffectKind> {
+    let out: Vec<QuickDraftEffectKind> = []
+    for effect in effects { out.push(effect.kind) }
+    move out
+}
+
+test "quick draft overlay mount focuses refreshes and shows replay the enter sequence but DOM focus does not" {
+    let s = quick_draft_session_new()
+    assert quick_draft_session_mount(mut s)
+    assert s.phase == .Opening
+    let mounted = quick_draft_session_take_effects(mut s)
+    assert qds_kinds(mounted) == [.FocusComposer, .RefreshAgents]
+    assert qds_kinds(mounted) == [.FocusComposer, .RefreshAgents]
+    let timers = quick_draft_session_timers(s)
+    assert timers.open_ms == 220 && timers.open_token == s.open_token
+    assert !quick_draft_session_mount(mut s)
+    let first_token = timers.open_token
+    assert quick_draft_session_open_elapsed(mut s, first_token)
+    assert s.phase == .Idle && quick_draft_session_timers(s).open_ms == 0
+    assert !quick_draft_session_open_elapsed(mut s, first_token)
+    // DOM focus from a file dialog neither animates nor refreshes.
+    assert !quick_draft_session_dom_focus(s)
+    assert s.phase == .Idle && quick_draft_session_take_effects(mut s).is_empty()
+    // Native show is authoritative: new generation, focus, refresh and connection verify.
+    assert quick_draft_session_shown(mut s)
+    assert s.show_generation == 1 && s.phase == .Opening
+    assert qds_kinds(quick_draft_session_take_effects(mut s)) ==
+        [.FocusComposer, .RefreshAgents, .VerifyConnections]
+    let shown_timers = quick_draft_session_timers(s)
+    assert shown_timers.open_ms == 220 && shown_timers.open_token != first_token
+    assert !quick_draft_session_open_elapsed(mut s, first_token)
+    assert quick_draft_session_open_elapsed(mut s, shown_timers.open_token)
+    assert s.phase == .Idle
+    quick_draft_session_unmount(mut s)
+    assert !s.mounted && s.show_generation == 2 && quick_draft_session_timers(s).open_ms == 0
+    assert !quick_draft_session_shown(mut s)
+}
+
+test "quick draft close animates before dismissing and a newer show invalidates a pending reveal" {
+    let s = quick_draft_session_new()
+    assert quick_draft_session_mount(mut s)
+    let token = s.open_token
+    assert quick_draft_session_open_elapsed(mut s, token)
+    let _ = quick_draft_session_take_effects(mut s)
+    assert quick_draft_session_dismiss(mut s, false)
+    assert s.phase == .Closing && quick_draft_session_timers(s).close_ms == 180
+    let close_token = s.close_token
+    assert !quick_draft_session_dismiss(mut s, true)
+    assert !quick_draft_session_close_elapsed(mut s, close_token + 9)
+    assert quick_draft_session_take_effects(mut s).is_empty()
+    assert quick_draft_session_close_elapsed(mut s, close_token)
+    assert qds_kinds(quick_draft_session_take_effects(mut s)) == [.DismissOverlay]
+    assert s.phase == .Closing
+    assert quick_draft_session_shown(mut s)
+    assert s.phase == .Opening && s.show_generation == 1
+    let _ = quick_draft_session_take_effects(mut s)
+    // Reopen after close completes the enter animation.
+    let open_token = s.open_token
+    assert quick_draft_session_open_elapsed(mut s, open_token) && s.phase == .Idle
+    // Add-project reveal pending: a new show in between must prevent the stale hide.
+    let reveal_session = quick_draft_session_new()
+    assert quick_draft_session_mount(mut reveal_session)
+    let _ = reveal_session.open_token
+    let _ = quick_draft_session_take_effects(mut reveal_session)
+    assert quick_draft_session_dismiss(mut reveal_session, true)
+    let reveal_close_token = reveal_session.close_token
+    assert quick_draft_session_close_elapsed(mut reveal_session, reveal_close_token)
+    assert qds_kinds(quick_draft_session_take_effects(mut reveal_session)) == [.RevealMainWindow]
+    assert reveal_session.reveal_pending
+    assert quick_draft_session_shown(mut reveal_session)
+    let shown_effects = quick_draft_session_take_effects(mut reveal_session)
+    assert qds_kinds(shown_effects) == [.FocusComposer, .RefreshAgents, .VerifyConnections]
+    assert reveal_session.phase == .Opening && !reveal_session.reveal_pending
+    assert !quick_draft_session_reveal_complete(mut reveal_session, 0)
+    assert quick_draft_session_take_effects(mut reveal_session).is_empty()
+    // Successful reveal completion dismisses the overlay.
+    let completed = quick_draft_session_new()
+    assert quick_draft_session_mount(mut completed)
+    let _ = quick_draft_session_take_effects(mut completed)
+    assert quick_draft_session_dismiss(mut completed, true)
+    let completed_token = completed.close_token
+    assert quick_draft_session_close_elapsed(mut completed, completed_token)
+    assert qds_kinds(quick_draft_session_take_effects(mut completed)) == [.RevealMainWindow]
+    assert quick_draft_session_reveal_complete(mut completed, 0)
+    assert qds_kinds(quick_draft_session_take_effects(mut completed)) == [.DismissOverlay]
+}
+
+test "quick draft submit animates sending before dismissal and hands off the exact submission" {
+    let p1 = qds_project("project-1", "Repo")
+    let statuses = qds_statuses()
+    let s = quick_draft_session_new()
+    assert quick_draft_session_mount(mut s)
+    let open_token = s.open_token
+    assert quick_draft_session_open_elapsed(mut s, open_token)
+    let _ = quick_draft_session_take_effects(mut s)
+    let input = qds_input("sent from overlay", "fixture-model")
+    assert quick_draft_session_submit_enabled(s, .Some(p1.clone()), input)
+    assert quick_draft_session_submit(mut s, p1, statuses, input)
+    assert s.phase == .Sending && s.pending_form is .Some(_)
+    let effects = quick_draft_session_take_effects(mut s)
+    assert effects.len() == 1 && effects[0].kind == .SubmitHandoff
+    assert effects[0].project_id == "project-1" && effects[0].local_owner
+    assert effects[0].remote_server_id.is_empty() && effects[0].remote_id.is_empty()
+    assert effects[0].payload ==
+        "{\"projectId\":\"project-1\",\"input\":{\"agentKind\":\"sample\",\"config\":{\"model\":\"fixture-model\"},\"prompt\":\"sent from overlay\"}}"
+    let seq = effects[0].seq
+    let projection = quick_draft_session_projection(s, qds_overlay(p1))
+    assert projection.state == .Composer && projection.submission_pending
+    assert projection.inert && projection.aria_busy && projection.form_key == "project-1:0"
+    assert projection.agent_statuses.len() == 1 && projection.agent_statuses[0].kind == "sample"
+    // No dismiss effect and no completion timer until the handoff resolves.
+    assert !quick_draft_session_submit(mut s, p1, statuses, input)
+    assert quick_draft_session_timers(s).submit_ms == 0
+    assert quick_draft_session_handoff_resolved(mut s, seq)
+    let after_resolve = quick_draft_session_timers(s)
+    assert after_resolve.submit_ms == 220 && after_resolve.submit_seq == seq
+    assert quick_draft_session_take_effects(mut s).is_empty()
+    // Before the delay elapses the pending form is still inert and mounted.
+    assert s.pending_form is .Some(_) && s.composer_revision == 0
+    assert quick_draft_session_submit_complete(mut s, seq)
+    assert s.pending_form is .None && s.composer_revision == 1
+    assert qds_kinds(quick_draft_session_take_effects(mut s)) == [.DismissOverlay]
+    let done = quick_draft_session_projection(s, qds_overlay(p1))
+    assert !done.submission_pending && !done.inert && done.form_key == "project-1:1"
+}
+
+test "quick draft refusal surfaces once restores idle and tolerates immediate retry" {
+    let p1 = qds_project("project-1", "Repo")
+    let statuses = qds_statuses()
+    let input = qds_input("sent from overlay", "fixture-model")
+    let s = quick_draft_session_new()
+    assert quick_draft_session_mount(mut s)
+    let _ = quick_draft_session_take_effects(mut s)
+    assert quick_draft_session_submit(mut s, p1, statuses, input)
+    let seq = quick_draft_session_take_effects(mut s)[0].seq
+    assert quick_draft_session_handoff_failed(mut s, seq, "Fixture native handoff refused")
+    assert s.pending_form is .None && s.phase == .Idle && s.composer_revision == 0
+    assert s.last_error == "Fixture native handoff refused"
+    let failed = quick_draft_session_take_effects(mut s)
+    assert failed.len() == 1 && failed[0].kind == .ShowError
+    assert failed[0].message == "Fixture native handoff refused"
+    assert !quick_draft_session_handoff_failed(mut s, seq, "Fixture native handoff refused")
+    assert quick_draft_session_take_effects(mut s).is_empty()
+    // Immediate retry goes through.
+    assert quick_draft_session_submit(mut s, p1, statuses, input)
+    let retry = quick_draft_session_take_effects(mut s)
+    assert retry.len() == 1 && retry[0].seq == seq + 1
+    assert quick_draft_session_handoff_resolved(mut s, retry[0].seq)
+    assert quick_draft_session_submit_complete(mut s, retry[0].seq)
+    assert s.composer_revision == 1
+    assert qds_kinds(quick_draft_session_take_effects(mut s)) == [.DismissOverlay]
+}
+
+test "quick draft client receipt failure does not clear draft and accepted settlement clears it once" {
+    let p1 = qds_project("project-1", "Repo")
+    let statuses = qds_statuses()
+    let input = protocol.QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"fixture-model\"}", prompt: "worker draft",
+        client_submission_id: "receipt-1"
+    }
+    let s = quick_draft_session_new()
+    assert quick_draft_session_mount(mut s)
+    let _ = quick_draft_session_take_effects(mut s)
+    assert quick_draft_session_submit(mut s, p1, statuses, input)
+    let first_seq = quick_draft_session_take_effects(mut s)[0].seq
+    assert quick_draft_session_handoff_resolved(mut s, first_seq)
+    let .Some(form0) = s.pending_form else { assert false; return }
+    assert form0.stage == .AwaitReceipt
+    // Failed worker settlement: caller layer reports refusal, overlay stays quiet.
+    assert quick_draft_session_client_settled(mut s, first_seq, false, "The thread could not be started.")
+    assert s.pending_form is .None && s.phase == .Idle && s.composer_revision == 0
+    assert quick_draft_session_take_effects(mut s).is_empty()
+    assert s.last_error == "The thread could not be started."
+    // Retry accepted: draft clear targets the original project before the 220ms delay.
+    assert quick_draft_session_submit(mut s, p1, statuses, input)
+    let second_seq = quick_draft_session_take_effects(mut s)[0].seq
+    assert quick_draft_session_handoff_resolved(mut s, second_seq)
+    assert quick_draft_session_client_settled(mut s, second_seq, true, "")
+    let cleared = quick_draft_session_take_effects(mut s)
+    assert cleared.len() == 1 && cleared[0].kind == .ClearDraftContent
+    assert cleared[0].project_id == "project-1" && cleared[0].local_owner
+    let .Some(form1) = s.pending_form else { assert false; return }
+    assert form1.stage == .Completing
+    assert quick_draft_session_timers(s).submit_ms == 220
+    assert quick_draft_session_submit_complete(mut s, second_seq)
+    assert s.composer_revision == 1
+    assert qds_kinds(quick_draft_session_take_effects(mut s)) == [.DismissOverlay]
+}
+
+test "quick draft rejects an empty model submission without launch dismiss or draft clear" {
+    let p1 = qds_project("project-1", "Repo")
+    let statuses = qds_statuses()
+    let guarded = qds_input("Guarded draft", "")
+    let s = quick_draft_session_new()
+    assert quick_draft_session_mount(mut s)
+    let open_token = s.open_token
+    assert quick_draft_session_open_elapsed(mut s, open_token)
+    let _ = quick_draft_session_take_effects(mut s)
+    assert !quick_draft_session_submit_enabled(s, .Some(p1.clone()), guarded)
+    assert !quick_draft_session_submit(mut s, p1, statuses, guarded)
+    assert s.phase == .Idle && s.pending_form is .None && s.composer_revision == 0
+    assert quick_draft_session_take_effects(mut s).is_empty()
+    assert quick_draft_session_timers(s).submit_ms == 0
+    assert quick_draft_session_projection(s, qds_overlay(p1)).form_key == "project-1:0"
+    assert guarded.prompt == "Guarded draft" && protocol.quick_draft_config_model(guarded.config).is_empty()
+    // Attachment-only submissions are sendable; an empty model still refuses them.
+    let attachment_only = protocol.QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"fixture-model\"}", prompt: "",
+        segments: [protocol.side_chat_attachment("C:\\shots\\one.png", "image/png")]
+    }
+    assert quick_draft_session_submit_enabled(s, .Some(p1.clone()), attachment_only)
+    let empty_with_attachment = protocol.QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"\"}", prompt: "",
+        segments: [protocol.side_chat_attachment("C:\\shots\\one.png", "image/png")]
+    }
+    assert !quick_draft_session_submit_enabled(s, .Some(p1.clone()), empty_with_attachment)
+    let empty_text = protocol.QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"m\"}", prompt: "",
+        segments: [protocol.prompt_text("")]
+    }
+    assert !quick_draft_session_submit_enabled(s, .Some(p1.clone()), empty_text)
+    assert !quick_draft_session_submit_enabled(s, .None, attachment_only)
+}
+
+test "quick draft pending form keeps project selections attachments and choices across reopen and replacement" {
+    let p1 = qds_project("project-1", "Repo")
+    let p2 = qds_project("project-2", "Other")
+    let statuses = qds_statuses()
+    let config = "{\"model\":\"fixture-model\",\"effort\":\"high\",\"approvalPolicy\":\"read-only\",\"sandboxMode\":\"workspace\",\"mode\":\"plan\",\"fast\":false,\"thinking\":false,\"contextSize\":\"128k\"}"
+    let input = protocol.QuickDraftInput {
+        agent_kind: "sample", config: config, prompt: "Preserve this submitted intent",
+        segments: [
+            protocol.prompt_text("Preserve this submitted intent"),
+            protocol.side_chat_attachment("C:\\shots\\one.png", "image/png")
+        ],
+        attachments: [protocol.side_chat_attachment("C:\\shots\\one.png", "image/png")],
+        presentation_mode: "terminal",
+        client_submission_id: "receipt-1",
+        worktree_branch: "feature/x", worktree_base_branch: "main",
+        worktree_is_new_branch: true
+    }
+    let snapshot = protocol.quick_draft_input_snapshot_json(input)
+    let submission = protocol.quick_draft_submission_json("project-1", input)
+    let s = quick_draft_session_new()
+    assert quick_draft_session_mount(mut s)
+    let _ = quick_draft_session_take_effects(mut s)
+    assert quick_draft_session_submit(mut s, p1, statuses, input)
+    let handoff = quick_draft_session_take_effects(mut s)
+    assert handoff.len() == 1 && handoff[0].payload == submission
+    let seq = handoff[0].seq
+    // Native reopen while submitting: show generation advances, refresh runs,
+    // but the pending form snapshot and editor form key stay identical.
+    assert quick_draft_session_shown(mut s)
+    assert s.show_generation == 1
+    let _ = quick_draft_session_take_effects(mut s)
+    let .Some(pending0) = s.pending_form else { assert false; return }
+    assert pending0.generation == 0 && pending0.stage == .Handoff && pending0.needs_worktree_receipt
+    assert protocol.quick_draft_input_snapshot_json(pending0.input) == snapshot
+    assert pending0.project.id == "project-1" && pending0.agent_statuses.len() == 1
+    let replacement = QuickDraftOverlayInput {
+        projects: qds_pair(p1, p2), view: QuickDraftView { kind: "draft", project_id: "project-2" },
+        disabled_agents: qds_disabled_sample(), local_agents: QuickDraftHostAgents { windows_loaded: true, wsl_loaded: true }
+    }
+    let during = quick_draft_session_projection(s, replacement)
+    assert during.submission_pending && during.inert && during.aria_busy
+    assert during.project_id == "project-1" && during.resolved_project_id == "project-2"
+    assert during.form_key == "project-1:0" && during.state == .Composer
+    assert during.agent_statuses.len() == 1 && during.agent_statuses[0].kind == "sample"
+    // Accepted receipt clears only the original pending project, then the
+    // revision advances even though the show generation no longer matches.
+    assert quick_draft_session_handoff_resolved(mut s, seq)
+    assert quick_draft_session_client_settled(mut s, seq, true, "")
+    let cleared = quick_draft_session_take_effects(mut s)
+    assert cleared.len() == 1 && cleared[0].kind == .ClearDraftContent && cleared[0].project_id == "project-1"
+    assert quick_draft_session_submit_complete(mut s, seq)
+    assert s.pending_form is .None && s.composer_revision == 1
+    assert quick_draft_session_take_effects(mut s).is_empty()
+    let after = quick_draft_session_projection(s, replacement)
+    assert after.project_id == "project-2" && after.form_key == "project-2:1"
+    assert !after.submission_pending && !after.inert && after.state == .NoAgents
+}
+
+test "quick draft pending form settles every acceptance and external replacement combination" {
+    let p1 = qds_project("project-1", "Repo")
+    let p2 = qds_project("project-2", "Other")
+    let statuses = qds_statuses()
+    let input = protocol.QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"fixture-model\"}",
+        prompt: "Preserve this submitted intent", client_submission_id: "receipt-1"
+    }
+    for accepted in [false, true] {
+        for external in [false, true] {
+            let s = quick_draft_session_new()
+            assert quick_draft_session_mount(mut s)
+            let open_token = s.open_token
+            assert quick_draft_session_open_elapsed(mut s, open_token)
+            let _ = quick_draft_session_take_effects(mut s)
+            assert quick_draft_session_submit(mut s, p1, statuses, input)
+            let seq = quick_draft_session_take_effects(mut s)[0].seq
+            assert quick_draft_session_shown(mut s)
+            let _ = quick_draft_session_take_effects(mut s)
+            assert quick_draft_session_handoff_resolved(mut s, seq)
+            let message = if accepted { "" } else { "The thread could not be started." }
+            assert quick_draft_session_client_settled(mut s, seq, accepted, message)
+            if accepted {
+                let cleared = quick_draft_session_take_effects(mut s)
+                assert cleared.len() == 1 && cleared[0].kind == .ClearDraftContent
+                assert cleared[0].project_id == "project-1"
+                assert quick_draft_session_submit_complete(mut s, seq)
+                assert s.composer_revision == 1 && s.pending_form is .None
+                assert quick_draft_session_take_effects(mut s).is_empty()
+            } else {
+                assert quick_draft_session_take_effects(mut s).is_empty()
+                assert s.composer_revision == 0 && s.pending_form is .None
+                assert s.last_error == "The thread could not be started."
+                assert s.phase == .Opening
+            }
+            let view_project = if external { "project-2" } else { "project-1" }
+            let expected_key = if accepted { "${view_project}:1" } else { "${view_project}:0" }
+            let projects = qds_pair(p1, p2)
+            let pool = qds_overlay(p1).local_agents
+            let projected = quick_draft_session_projection(s, QuickDraftOverlayInput {
+                projects: projects, view: QuickDraftView { kind: "draft", project_id: view_project },
+                local_agents: pool
+            })
+            assert projected.project_id == (if external { "project-2" } else { "project-1" }) && projected.form_key == expected_key
+            assert !projected.submission_pending && !projected.inert && projected.state == .Composer
+        }
+    }
+}
+
+test "quick draft failure restores the preserved draft and external replacement resolves another project" {
+    let p1 = qds_project("project-1", "Repo")
+    let p2 = qds_project("project-2", "Other")
+    let statuses = qds_statuses()
+    let input = qds_input("Preserve this submitted intent", "fixture-model")
+    let s = quick_draft_session_new()
+    assert quick_draft_session_mount(mut s)
+    let _ = quick_draft_session_take_effects(mut s)
+    assert quick_draft_session_submit(mut s, p1, statuses, input)
+    let seq = quick_draft_session_take_effects(mut s)[0].seq
+    let replaced_projects = qds_pair(p1, p2)
+    let replaced_local = qds_overlay(p2).local_agents
+    let replaced_input = QuickDraftOverlayInput {
+        projects: replaced_projects, view: QuickDraftView { kind: "draft", project_id: "project-2" },
+        local_agents: replaced_local
+    }
+    let during = quick_draft_session_projection(s, replaced_input)
+    assert during.project_id == "project-1" && during.form_key == "project-1:0"
+    assert quick_draft_session_handoff_failed(mut s, seq, "Fixture native handoff refused")
+    assert s.pending_form is .None && s.phase == .Idle && s.composer_revision == 0
+    let effects = quick_draft_session_take_effects(mut s)
+    assert effects.len() == 1 && effects[0].kind == .ShowError
+    assert !(effects.any { effect => effect.kind == .ClearDraftContent || effect.kind == .DismissOverlay })
+    // Without external replacement the form key is unchanged so the same editor retains its draft.
+    let same = quick_draft_session_projection(s, qds_overlay(p1))
+    assert same.project_id == "project-1" && same.form_key == "project-1:0"
+    // With an external replacement the resolved project takes over after failure.
+    let replaced = quick_draft_session_projection(s, replaced_input)
+    assert replaced.project_id == "project-2" && replaced.form_key == "project-2:0"
+    assert replaced.state == .Composer && !replaced.submission_pending
+    // Retry after failure succeeds with a fresh sequence.
+    assert quick_draft_session_submit(mut s, p2, statuses, input)
+    let retry = quick_draft_session_take_effects(mut s)
+    assert retry.len() == 1 && retry[0].seq == seq + 1 && retry[0].project_id == "project-2"
+    assert quick_draft_session_handoff_resolved(mut s, retry[0].seq)
+    assert quick_draft_session_submit_complete(mut s, retry[0].seq)
+    assert s.composer_revision == 1
+    assert qds_kinds(quick_draft_session_take_effects(mut s)) == [.DismissOverlay]
+}
+
+test "quick draft local project switches submit to the selected project and remote owner handoff routes selected owner" {
+    let p1 = qds_project("project-1", "Repo")
+    let p2 = qds_project("project-2", "Other")
+    let remote_home = qds_remote_home()
+    let statuses = qds_statuses()
+    let input = qds_input("sent from overlay", "fixture-model")
+    let local = quick_draft_session_new()
+    assert quick_draft_session_mount(mut local)
+    let _ = quick_draft_session_take_effects(mut local)
+    assert quick_draft_session_select_project(mut local, "project-2")
+    assert !quick_draft_session_select_project(mut local, "project-2")
+    let view = QuickDraftView { kind: "draft", project_id: "project-1" }
+    let resolved = quick_draft_resolve_project(qds_pair(p1, p2), [], view, false,
+        local.selected_project_id)
+    assert resolved is .Some(project) && project.id == "project-2"
+    assert quick_draft_session_submit(mut local, p2, statuses, input)
+    let local_handoff = quick_draft_session_take_effects(mut local)
+    assert local_handoff[0].project_id == "project-2" && local_handoff[0].local_owner
+    // Paired project hands off the projected id plus its real remote owner.
+    let remote = quick_draft_session_new()
+    assert quick_draft_session_mount(mut remote)
+    let _ = quick_draft_session_take_effects(mut remote)
+    assert quick_draft_session_select_project(mut remote, remote_home.id)
+    let remote_input = protocol.QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"fixture-model\"}", prompt: "remote draft",
+        presentation_mode: "gui"
+    }
+    assert quick_draft_session_submit(mut remote, remote_home, statuses, remote_input)
+    let remote_handoff = quick_draft_session_take_effects(mut remote)
+    assert remote_handoff[0].project_id == "remote:studio:project:__lightcode_home__"
+    assert !remote_handoff[0].local_owner
+    assert remote_handoff[0].remote_server_id == "studio"
+    assert remote_handoff[0].remote_id == "__lightcode_home__"
+    assert std.json.Cursor.new(remote_handoff[0].payload).field("projectId")?.as_str()? ==
+        "remote:studio:project:__lightcode_home__"
+    // Selection changes during the pending submission cannot retarget it.
+    assert quick_draft_session_select_project(mut remote, "project-2")
+    let selectable: Vec<Project> = [p1, p2.clone(), remote_home.clone()]
+    let selectable_local = qds_overlay(p2).local_agents
+    let mut_input = QuickDraftOverlayInput {
+        projects: selectable, view: QuickDraftView { kind: "draft", project_id: "project-2" },
+        home_scope_enabled: true, local_agents: selectable_local
+    }
+    let pending_view = quick_draft_session_projection(remote, mut_input)
+    assert pending_view.project_id == "remote:studio:project:__lightcode_home__"
+    assert pending_view.file_access is .ClientDraft
+    assert quick_draft_session_handoff_failed(mut remote, remote_handoff[0].seq, "refused")
+    let _ = quick_draft_session_take_effects(mut remote)
+    let restored_view = quick_draft_session_projection(remote, mut_input)
+    assert restored_view.project_id == "project-2"
+}
+
+test "quick draft pending form stays mounted when its remote host disconnects" {
+    let remote_home = qds_remote_home()
+    let remote_agent = qds_agent("remote-sample", true)
+    let input = protocol.QuickDraftInput {
+        agent_kind: "sample", config: "{\"model\":\"fixture-model\"}", prompt: "remote draft"
+    }
+    let s = quick_draft_session_new()
+    assert quick_draft_session_mount(mut s)
+    let _ = quick_draft_session_take_effects(mut s)
+    let remote_projects: Vec<Project> = [remote_home.clone()]
+    let unused_local = qds_project("unused", "Unused")
+    let local_pools = qds_overlay(unused_local).local_agents
+    let online_windows: Vec<Agent> = [remote_agent.clone()]
+    let mut_view = QuickDraftOverlayInput {
+        projects: remote_projects, view: QuickDraftView { kind: "draft", project_id: remote_home.id.clone() },
+        home_scope_enabled: true, local_agents: local_pools,
+        runtime: QuickDraftHostRuntime { status: "online", windows: online_windows, wsl: [] }
+    }
+    let online = quick_draft_session_projection(s, mut_view)
+    assert online.state == .Composer && online.agent_statuses.len() == 1
+    let remote_statuses: Vec<Agent> = [remote_agent.clone()]
+    assert quick_draft_session_submit(mut s, remote_home, remote_statuses, input)
+    assert quick_draft_session_take_effects(mut s)[0].local_owner == false
+    let mut_offline = mut_view
+    mut_offline.runtime = QuickDraftHostRuntime { status: "offline", windows: [], wsl: [] }
+    let pending = quick_draft_session_projection(s, mut_offline.clone())
+    assert pending.state == .Composer && pending.submission_pending && pending.inert
+    assert !pending.remote_unavailable && pending.offline_message.is_empty()
+    assert pending.agent_statuses.len() == 1 && pending.agent_statuses[0].kind == "remote-sample"
+    assert pending.file_access is .ClientDraft
+    // After a refusal, the still-disconnected host shows its offline state.
+    assert quick_draft_session_handoff_failed(mut s, 1, "remote host disconnected")
+    let _ = quick_draft_session_take_effects(mut s)
+    let offline = quick_draft_session_projection(s, mut_offline)
+    assert offline.state == .Offline && offline.remote_unavailable
+    assert offline.offline_message ==
+        "This project's remote server is offline. Reconnect it to start a thread."
+    assert offline.offline_is_default && offline.file_access is .ClientDraft
+    assert !offline.submission_pending
+}
+
+test "quick draft projector exposes mirrored Home detection offline reason file access and Git gating" {
+    let p1 = qds_project("project-1", "Repo")
+    let remote_home = qds_remote_home()
+    let local_agent = qds_agent("local-sample", true)
+    let remote_agent = qds_agent("remote-sample", true)
+    let s = quick_draft_session_new()
+    assert quick_draft_session_mount(mut s)
+    let _ = quick_draft_session_take_effects(mut s)
+    let base_projects: Vec<Project> = [p1.clone(), remote_home.clone()]
+    let local_windows: Vec<Agent> = [local_agent.clone()]
+    let base = QuickDraftOverlayInput {
+        projects: base_projects, view: QuickDraftView { kind: "draft", project_id: remote_home.id.clone() },
+        home_scope_enabled: true, local_agents: qds_pools(local_windows),
+        runtime: QuickDraftHostRuntime { status: "connecting", windows: [], wsl: [] }
+    }
+    let connecting = quick_draft_session_projection(s, base)
+    assert connecting.state == .Detecting && connecting.is_detecting_agents
+    assert connecting.project_id == remote_home.id && connecting.file_access is .ClientDraft
+    assert connecting.owner.local == false && connecting.owner.remote_server_id == "studio"
+    assert connecting.owner.remote_id == "__lightcode_home__"
+    assert connecting.agent_statuses.is_empty()
+    let online_input = base.clone()
+    let online_windows: Vec<Agent> = [remote_agent.clone()]
+    online_input.runtime = QuickDraftHostRuntime { status: "online", windows: online_windows, wsl: [] }
+    let online = quick_draft_session_projection(s, online_input)
+    assert online.state == .Composer && !online.is_detecting_agents
+    assert online.agent_statuses.len() == 1 && online.agent_statuses[0].kind == "remote-sample"
+    assert online.has_installed_agent && online.file_access is .ClientDraft
+    let mut_offline = online_input
+    mut_offline.runtime = QuickDraftHostRuntime { status: "offline", message: "Host is restarting", windows: [], wsl: [] }
+    let offline = quick_draft_session_projection(s, mut_offline)
+    assert offline.state == .Offline && offline.remote_unavailable
+    assert offline.offline_message == "Host is restarting" && !offline.offline_is_default
+    mut_offline.runtime.message = ""
+    let default_offline = quick_draft_session_projection(s, mut_offline)
+    assert default_offline.state == .Offline && default_offline.offline_is_default
+    assert default_offline.offline_message ==
+        "This project's remote server is offline. Reconnect it to start a thread."
+    // Home scopes never refresh Git; a local non-Home project refreshes once per change.
+    assert !quick_draft_session_sync_git(mut s, .Some(remote_home.clone()))
+    assert quick_draft_session_take_effects(mut s).is_empty()
+    assert quick_draft_session_sync_git(mut s, .Some(p1.clone()))
+    let git_effects = quick_draft_session_take_effects(mut s)
+    assert git_effects.len() == 1 && git_effects[0].kind == .RefreshGit && git_effects[0].project_id == "project-1"
+    assert !quick_draft_session_sync_git(mut s, .Some(p1.clone()))
+    assert quick_draft_session_take_effects(mut s).is_empty()
+    // Local project uses the native quick-composer file dialog; remote session uses client drafts.
+    let local_projects: Vec<Project> = [p1.clone()]
+    let local_agents_windows: Vec<Agent> = [local_agent.clone()]
+    let local_input = QuickDraftOverlayInput {
+        projects: local_projects, view: QuickDraftView { kind: "draft", project_id: "project-1" },
+        local_agents: qds_pools(local_agents_windows)
+    }
+    let local_view = quick_draft_session_projection(s, local_input)
+    assert local_view.state == .Composer && local_view.file_access is .NativeBridge
+    assert local_view.refresh_git && local_view.project_id == "project-1"
+    let mut_remote_session = local_input
+    mut_remote_session.is_remote_session = true
+    assert quick_draft_session_projection(s, mut_remote_session).file_access is .ClientDraft
+    // Home disabled: both Home rows rejected and no project exists.
+    let mut_disabled = base.clone()
+    mut_disabled.home_scope_enabled = false
+    let disabled_homes: Vec<Project> = [remote_home.clone(), qds_canonical_home()]
+    mut_disabled.projects = disabled_homes
+    let hidden = quick_draft_session_projection(s, mut_disabled)
+    assert hidden.state == .Unavailable && !hidden.project_present && hidden.form_key.is_empty()
+}
+
+test "quick draft projector opens the composer as soon as an enabled agent finishes while discovery is pending" {
+    let p1 = qds_project("project-1", "Repo")
+    let s = quick_draft_session_new()
+    assert quick_draft_session_mount(mut s)
+    let _ = quick_draft_session_take_effects(mut s)
+    let input_projects: Vec<Project> = [p1.clone()]
+    let input = QuickDraftOverlayInput {
+        projects: input_projects, view: QuickDraftView { kind: "draft", project_id: "project-1" },
+        local_agents: QuickDraftHostAgents {}
+    }
+    let loading = quick_draft_session_projection(s, input)
+    assert loading.state == .Detecting && !loading.has_installed_agent && loading.is_detecting_agents
+    // Supervisor streams an enabled agent before windowsLoaded flips.
+    let detected = "{\"type\":\"agent-detected\",\"status\":${qds_agent_json("sample", true)}}"
+    assert quick_draft_agents_apply_supervisor_json(mut input.local_agents, detected)
+    assert !input.local_agents.windows_loaded
+    let opened = quick_draft_session_projection(s, input)
+    assert opened.state == .Composer && opened.has_installed_agent && opened.is_detecting_agents
+    assert opened.agent_statuses.len() == 1 && opened.agent_statuses[0].kind == "sample"
+    // A partial inventory containing only a disabled provider keeps loading.
+    input.disabled_agents = qds_disabled_sample()
+    let blocked = quick_draft_session_projection(s, input)
+    assert blocked.state == .Detecting && !blocked.has_installed_agent
+    input.disabled_agents = []
+    // Terminal bulk event replaces the list and completes discovery.
+    let terminal = "{\"type\":\"windows-agent-statuses\",\"statuses\":[${qds_agent_json("sample-two", true)}]}"
+    assert quick_draft_agents_apply_supervisor_json(mut input.local_agents, terminal)
+    assert input.local_agents.windows_loaded
+    let complete = quick_draft_session_projection(s, input)
+    assert complete.state == .Composer && !complete.is_detecting_agents
+    assert complete.agent_statuses.len() == 1 && complete.agent_statuses[0].kind == "sample-two"
+}

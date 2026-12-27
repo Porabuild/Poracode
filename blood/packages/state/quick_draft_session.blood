@@ -1,0 +1,524 @@
+/// Quick Composer overlay session, pending-form retention, submit lifecycle,
+/// timers and typed shell effects. This module owns no windows and performs no
+/// I/O: the shell executes the emitted effects (local agent refresh, native
+/// overlay dismiss/reveal, desktop handoff, draft clearing, error surface).
+namespace state
+
+pub const QUICK_DRAFT_OPEN_ANIMATION_MS: u64 = 220
+pub const QUICK_DRAFT_CLOSE_ANIMATION_MS: u64 = 180
+pub const QUICK_DRAFT_SUBMIT_DISMISS_DELAY_MS: u64 = 220
+
+@derive(Copy, Eq)
+pub enum QuickDraftPhase { Opening, Idle, Closing, Sending }
+
+/// Typed effects. `SubmitHandoff`, `DismissOverlay`, `RevealMainWindow` and
+/// `RefreshAgents` are desktop-window effects; a remote/web shell routes them
+/// to its own owner or ignores desktop-only ones.
+@derive(Copy, Eq)
+pub enum QuickDraftEffectKind {
+    FocusComposer
+    RefreshAgents
+    VerifyConnections
+    RefreshGit
+    SubmitHandoff
+    DismissOverlay
+    RevealMainWindow
+    ClearDraftContent
+    ShowError
+}
+
+@derive(Copy, Eq)
+pub enum QuickDraftSubmitStage { None, Handoff, AwaitReceipt, Completing }
+
+pub struct QuickDraftEffect {
+    pub kind: QuickDraftEffectKind = .FocusComposer
+    pub project_id: str = ""
+    pub remote_server_id: str = ""
+    pub remote_id: str = ""
+    pub local_owner: bool = true
+    /// Exact `QuickComposerSubmission` JSON for `.SubmitHandoff`.
+    pub payload: str = ""
+    /// Refusal message for `.ShowError`.
+    pub message: str = ""
+    pub seq: u64 = 0
+    pub generation: u64 = 0
+}
+
+/// Submitted form snapshot kept mounted/inert until acknowledgement. Holds
+/// the exact project, agent statuses and complete input (segments, attachment
+/// metadata, config JSON, presentation/permission choices, owner).
+pub struct QuickDraftPendingForm {
+    pub project: Project
+    pub agent_statuses: Vec<Agent> = []
+    pub input: protocol.QuickDraftInput = protocol.QuickDraftInput {}
+    pub seq: u64 = 0
+    pub generation: u64 = 0
+    pub stage: QuickDraftSubmitStage = .Handoff
+    pub has_client_receipt: bool = false
+    pub needs_worktree_receipt: bool = false
+    pub draft_cleared: bool = false
+}
+
+/// Current timer obligations for the shell. A zero duration means no timer.
+@derive(Copy)
+pub struct QuickDraftTimers {
+    pub open_token: u64 = 0
+    pub open_ms: u64 = 0
+    pub close_token: u64 = 0
+    pub close_ms: u64 = 0
+    pub submit_seq: u64 = 0
+    pub submit_ms: u64 = 0
+    pub reveal_pending: bool = false
+    pub reveal_generation: u64 = 0
+}
+
+pub struct QuickDraftSession {
+    pub phase: QuickDraftPhase = .Opening
+    pub composer_revision: u64 = 0
+    pub pending_form: Option<QuickDraftPendingForm> = .None
+    pub pending_seq: u64 = 0
+    pub selected_project_id: Option<str> = .None
+    pub show_generation: u64 = 0
+    pub mounted: bool = false
+    pub effects: Vec<QuickDraftEffect> = []
+    pub open_token: u64 = 0
+    pub open_timer_ms: u64 = 0
+    pub close_token: u64 = 0
+    pub close_timer_ms: u64 = 0
+    pub close_reveal: bool = false
+    pub close_generation: u64 = 0
+    pub reveal_pending: bool = false
+    pub reveal_generation: u64 = 0
+    pub submit_timer_seq: u64 = 0
+    pub submit_timer_ms: u64 = 0
+    pub git_synced: bool = false
+    pub last_git_project: str = ""
+    pub last_error: str = ""
+}
+
+/// Create the overlay session in its initial "opening" phase.
+pub fn quick_draft_session_new() -> QuickDraftSession { QuickDraftSession {} }
+
+/// Human-facing phase class suffix ("opening", "idle", "closing", "sending").
+pub fn quick_draft_phase_name(phase: QuickDraftPhase) -> str {
+    match phase {
+        .Opening => "opening"
+        .Idle => "idle"
+        .Closing => "closing"
+        .Sending => "sending"
+    }
+}
+
+/// Drain the queued effects for the shell adapter.
+pub fn quick_draft_session_take_effects(mut s: QuickDraftSession) -> Vec<QuickDraftEffect> {
+    let out: Vec<QuickDraftEffect> = std.mem.replace(mut s.effects, [])
+    move out
+}
+
+/// Snapshot of active timers for the shell.
+pub fn quick_draft_session_timers(s: QuickDraftSession) -> QuickDraftTimers {
+    QuickDraftTimers {
+        open_token: s.open_token,
+        open_ms: s.open_timer_ms,
+        close_token: s.close_token,
+        close_ms: s.close_timer_ms,
+        submit_seq: s.submit_timer_seq,
+        submit_ms: s.submit_timer_ms,
+        reveal_pending: s.reveal_pending,
+        reveal_generation: s.reveal_generation
+    }
+}
+
+priv fn qd_schedule_open(mut s: QuickDraftSession) {
+    s.open_token += 1
+    s.open_timer_ms = QUICK_DRAFT_OPEN_ANIMATION_MS
+}
+
+priv fn qd_cancel_open(mut s: QuickDraftSession) {
+    s.open_token += 1
+    s.open_timer_ms = 0
+}
+
+priv fn qd_cancel_close(mut s: QuickDraftSession) {
+    s.close_token += 1
+    s.close_timer_ms = 0
+    s.close_reveal = false
+    s.close_generation = 0
+    s.reveal_pending = false
+    s.reveal_generation = 0
+}
+
+/// Mount runs the entering sequence once: focus the composer, schedule the
+/// 220ms open animation and request a local agent refresh. It does not verify
+/// remote server connections (native show does).
+pub fn quick_draft_session_mount(mut s: QuickDraftSession) -> bool {
+    if s.mounted { return false }
+    s.mounted = true
+    s.phase = .Opening
+    qd_schedule_open(mut s)
+    s.effects.push(QuickDraftEffect { kind: .FocusComposer })
+    s.effects.push(QuickDraftEffect { kind: .RefreshAgents })
+    true
+}
+
+/// Unmount invalidates every outstanding callback generation and timer.
+pub fn quick_draft_session_unmount(mut s: QuickDraftSession) {
+    s.mounted = false
+    s.show_generation += 1
+    qd_cancel_open(mut s)
+    qd_cancel_close(mut s)
+    s.submit_timer_ms = 0
+    s.submit_timer_seq = 0
+}
+
+/// Native show is the authoritative resume signal: it starts a fresh show
+/// generation, replays the enter animation, focuses the composer, refreshes
+/// agent statuses and verifies remote connections. A submitted form stays
+/// mounted/inert across the reopen.
+pub fn quick_draft_session_shown(mut s: QuickDraftSession) -> bool {
+    if !s.mounted { return false }
+    s.show_generation += 1
+    qd_cancel_close(mut s)
+    qd_schedule_open(mut s)
+    s.phase = .Opening
+    s.effects.push(QuickDraftEffect { kind: .FocusComposer })
+    s.effects.push(QuickDraftEffect { kind: .RefreshAgents })
+    s.effects.push(QuickDraftEffect { kind: .VerifyConnections })
+    true
+}
+
+/// DOM focus returning from a file dialog is not a native show: no enter
+/// animation, no refresh, no generation change.
+pub fn quick_draft_session_dom_focus(s: QuickDraftSession) -> bool {
+    let _ = s
+    false
+}
+
+/// Finish the opening animation for the current open token. Stale tokens from
+/// a replaced timer are ignored.
+pub fn quick_draft_session_open_elapsed(mut s: QuickDraftSession, token: u64) -> bool {
+    if token != s.open_token || s.open_timer_ms == 0 { return false }
+    s.open_timer_ms = 0
+    if !s.mounted { return false }
+    s.phase = .Idle
+    true
+}
+
+/// Select a project locally for the next submission. A pending submission
+/// keeps its own project snapshot regardless of this selection.
+pub fn quick_draft_session_select_project(mut s: QuickDraftSession, project_id: str) -> bool {
+    if s.selected_project_id is .Some(previous) {
+        if previous == project_id { return false }
+    }
+    s.selected_project_id = .Some(project_id.clone())
+    true
+}
+
+/// Whether the submit control is enabled: no pending submission, a resolved
+/// project and an input with a non-empty model and sendable content.
+pub fn quick_draft_session_submit_enabled(s: QuickDraftSession, project: Option<Project>,
+    input: protocol.QuickDraftInput) -> bool {
+    if s.pending_form is .Some(_) { return false }
+    let .Some(active) = project else { return false }
+    protocol.quick_draft_submission_valid(active.id, input)
+}
+
+/// Start one submission. Invalid input (including an empty model) is refused
+/// before any launch, dismiss or draft-clear side effect; a second submit while
+/// pending is ignored. The submitted form is snapshotted with its resolved
+/// project owner and current show generation.
+pub fn quick_draft_session_submit(mut s: QuickDraftSession, project: Project,
+    agent_statuses: Vec<Agent>, input: protocol.QuickDraftInput) -> bool {
+    if !s.mounted || s.pending_form is .Some(_) { return false }
+    if !protocol.quick_draft_submission_valid(project.id, input) { return false }
+    s.pending_seq += 1
+    let seq = s.pending_seq
+    let generation = s.show_generation
+    let payload = protocol.quick_draft_submission_json(project.id, input)
+    let owner = quick_draft_project_owner(project)
+    let has_receipt = protocol.quick_draft_input_has_client_receipt(input)
+    let worktree = protocol.quick_draft_input_needs_worktree_receipt(input)
+    s.pending_form = .Some(QuickDraftPendingForm {
+        project: project.clone(),
+        agent_statuses: agent_statuses.clone(),
+        input: input.clone(),
+        seq: seq,
+        generation: generation,
+        stage: .Handoff,
+        has_client_receipt: has_receipt,
+        needs_worktree_receipt: worktree,
+        draft_cleared: false
+    })
+    s.phase = .Sending
+    s.last_error = ""
+    s.submit_timer_ms = 0
+    s.submit_timer_seq = 0
+    s.effects.push(QuickDraftEffect {
+        kind: .SubmitHandoff,
+        project_id: project.id.clone(),
+        remote_server_id: owner.remote_server_id.clone(),
+        remote_id: owner.remote_id.clone(),
+        local_owner: owner.local,
+        payload: move payload,
+        seq: seq,
+        generation: generation
+    })
+    true
+}
+
+/// The desktop handoff promise resolved. With a client receipt the form now
+/// waits for the worker's accepted settlement; without one the 220ms dismiss
+/// delay starts immediately.
+pub fn quick_draft_session_handoff_resolved(mut s: QuickDraftSession, seq: u64) -> bool {
+    let .Some(form) = s.pending_form.clone() else { return false }
+    if form.seq != seq || form.stage != .Handoff { return false }
+    let next_form = form
+    if next_form.has_client_receipt {
+        next_form.stage = .AwaitReceipt
+        s.pending_form = .Some(next_form)
+        return true
+    }
+    next_form.stage = .Completing
+    s.pending_form = .Some(next_form)
+    s.submit_timer_seq = seq
+    s.submit_timer_ms = QUICK_DRAFT_SUBMIT_DISMISS_DELAY_MS
+    true
+}
+
+/// The client draft worker settled. An accepted submission emits the draft
+/// clear for the ORIGINAL pending project and starts the completion delay; a
+/// failed/uncertain settlement takes the clean failure path (no clear, no
+/// revision bump, retry remains possible).
+pub fn quick_draft_session_client_settled(mut s: QuickDraftSession, seq: u64,
+    accepted: bool, message: str) -> bool {
+    let .Some(form) = s.pending_form.clone() else { return false }
+    if form.seq != seq || form.stage != .AwaitReceipt { return false }
+    if !accepted { return qd_session_fail(mut s, seq, message) }
+    let next_form = form
+    if next_form.has_client_receipt && !next_form.draft_cleared {
+        next_form.draft_cleared = true
+        let owner = quick_draft_project_owner(next_form.project)
+        s.effects.push(QuickDraftEffect {
+            kind: .ClearDraftContent,
+            project_id: next_form.project.id.clone(),
+            remote_server_id: owner.remote_server_id.clone(),
+            remote_id: owner.remote_id.clone(),
+            local_owner: owner.local,
+            seq: seq,
+            generation: next_form.generation
+        })
+    }
+    next_form.stage = .Completing
+    s.pending_form = .Some(next_form)
+    s.submit_timer_seq = seq
+    s.submit_timer_ms = QUICK_DRAFT_SUBMIT_DISMISS_DELAY_MS
+    true
+}
+
+/// The desktop handoff promise rejected. Late/stale sequence numbers are
+/// ignored. Failure restores idle only when the show generation still matches,
+/// never clears the saved draft and never bumps the revision.
+pub fn quick_draft_session_handoff_failed(mut s: QuickDraftSession, seq: u64, message: str) -> bool {
+    let .Some(form) = s.pending_form.clone() else { return false }
+    if form.seq != seq || form.stage == .Completing { return false }
+    qd_session_fail(mut s, seq, message)
+}
+
+priv fn qd_session_fail(mut s: QuickDraftSession, seq: u64, message: str) -> bool {
+    let .Some(form) = s.pending_form.clone() else { return false }
+    if form.seq != seq { return false }
+    let error_text = if message.is_empty() { "submission_failed" } else { message.clone() }
+    if s.mounted {
+        s.pending_form = .None
+        s.submit_timer_ms = 0
+        s.submit_timer_seq = 0
+        if form.generation == s.show_generation { s.phase = .Idle }
+    }
+    s.last_error = error_text.clone()
+    if !form.has_client_receipt {
+        s.effects.push(QuickDraftEffect {
+            kind: .ShowError,
+            project_id: form.project.id.clone(),
+            message: move error_text,
+            seq: seq,
+            generation: form.generation
+        })
+    }
+    true
+}
+
+/// Finish the 220ms completion delay after acceptance. The pending form clears
+/// and the composer revision advances even if a newer native show changed the
+/// generation; only a matching generation requests overlay dismissal.
+pub fn quick_draft_session_submit_complete(mut s: QuickDraftSession, seq: u64) -> bool {
+    let .Some(form) = s.pending_form.clone() else { return false }
+    if form.seq != seq || form.stage != .Completing { return false }
+    if s.submit_timer_seq == seq { s.submit_timer_ms = 0; s.submit_timer_seq = 0 }
+    if !s.mounted { return false }
+    s.composer_revision += 1
+    s.pending_form = .None
+    if form.generation == s.show_generation {
+        s.effects.push(QuickDraftEffect {
+            kind: .DismissOverlay,
+            project_id: form.project.id.clone(),
+            seq: seq,
+            generation: form.generation
+        })
+    }
+    true
+}
+
+/// Closing the overlay (backdrop, close button, or main-window dismiss
+/// request) is ignored while already closing or sending. A pending main-window
+/// reveal resolves after the 180ms close animation.
+pub fn quick_draft_session_dismiss(mut s: QuickDraftSession, open_main_window: bool) -> bool {
+    if !s.mounted || s.phase == .Closing || s.phase == .Sending { return false }
+    qd_cancel_open(mut s)
+    qd_cancel_close(mut s)
+    s.phase = .Closing
+    s.close_token += 1
+    s.close_timer_ms = QUICK_DRAFT_CLOSE_ANIMATION_MS
+    s.close_reveal = open_main_window
+    s.close_generation = s.show_generation
+    true
+}
+
+/// The 180ms close animation elapsed. A normal dismiss emits `DismissOverlay`;
+/// "Add a project" first emits `RevealMainWindow` and waits for its completion.
+/// A newer show generation invalidates the pending close/reveal.
+pub fn quick_draft_session_close_elapsed(mut s: QuickDraftSession, token: u64) -> bool {
+    if token != s.close_token || s.close_timer_ms == 0 { return false }
+    s.close_timer_ms = 0
+    if !s.mounted || s.phase != .Closing || s.close_generation != s.show_generation { return false }
+    if s.close_reveal {
+        s.reveal_pending = true
+        s.reveal_generation = s.show_generation
+        s.effects.push(QuickDraftEffect { kind: .RevealMainWindow })
+        return true
+    }
+    s.effects.push(QuickDraftEffect { kind: .DismissOverlay })
+    true
+}
+
+/// Finish the main-window reveal (success or rejected both dismiss). A show or
+/// match generation change in between drops the stale reveal without hiding
+/// the newly shown overlay.
+pub fn quick_draft_session_reveal_complete(mut s: QuickDraftSession, generation: u64) -> bool {
+    if !s.mounted || !s.reveal_pending || generation != s.reveal_generation ||
+        generation != s.show_generation { return false }
+    s.reveal_pending = false
+    s.effects.push(QuickDraftEffect { kind: .DismissOverlay })
+    true
+}
+
+/// Emit at most one Git refresh when the active project changes to a
+/// non-Home project. Home scopes (canonical or mirrored) never refresh Git.
+pub fn quick_draft_session_sync_git(mut s: QuickDraftSession, project: Option<Project>) -> bool {
+    let .Some(active) = project else {
+        s.git_synced = false
+        s.last_git_project = ""
+        return false
+    }
+    if !quick_draft_should_refresh_git(active) {
+        s.git_synced = false
+        s.last_git_project = ""
+        return false
+    }
+    let key = active.id.clone()
+    if s.git_synced && s.last_git_project == key { return false }
+    s.git_synced = true
+    s.last_git_project = move key
+    let project_id = active.id.clone()
+    s.effects.push(QuickDraftEffect { kind: .RefreshGit, project_id: move project_id })
+    true
+}
+
+/// Inputs needed to project the overlay view for one render.
+pub struct QuickDraftOverlayInput {
+    pub projects: Vec<Project> = []
+    pub threads: Vec<Thread> = []
+    pub view: QuickDraftView = QuickDraftView {}
+    pub home_scope_enabled: bool = false
+    pub disabled_agents: Vec<str> = []
+    pub local_agents: QuickDraftHostAgents = QuickDraftHostAgents {}
+    pub runtime: QuickDraftHostRuntime = QuickDraftHostRuntime {}
+    pub is_remote_session: bool = false
+}
+
+/// Complete shell-facing projection of the session.
+pub struct QuickDraftOverlayProjection {
+    pub state: QuickDraftOverlayState = .Unavailable
+    pub owner: QuickDraftOwner = QuickDraftOwner {}
+    pub project_present: bool = false
+    pub project_id: str = ""
+    pub project_name: str = ""
+    pub resolved_project_id: str = ""
+    pub agent_statuses: Vec<Agent> = []
+    pub is_detecting_agents: bool = false
+    pub has_installed_agent: bool = false
+    pub submission_pending: bool = false
+    pub remote_unavailable: bool = false
+    pub offline_message: str = ""
+    pub offline_is_default: bool = true
+    pub file_access: QuickDraftFileAccess = .NativeBridge
+    pub refresh_git: bool = false
+    pub form_key: str = ""
+    pub composer_revision: u64 = 0
+    pub phase: QuickDraftPhase = .Opening
+    pub inert: bool = false
+    pub aria_busy: bool = false
+}
+
+/// Project the active project (pending snapshot wins), its host environment,
+/// pending-form overrides, view state, offline reason, file access and the
+/// independent editor form key (`<projectId>:<composerRevision>`).
+pub fn quick_draft_session_projection(s: QuickDraftSession, input: QuickDraftOverlayInput) -> QuickDraftOverlayProjection {
+    let resolved = quick_draft_resolve_project(input.projects, input.threads,
+        input.view, input.home_scope_enabled, s.selected_project_id)
+    let view = QuickDraftOverlayProjection { phase: s.phase, composer_revision: s.composer_revision }
+    if resolved is .Some(project) { view.resolved_project_id = project.id.clone() }
+    let pending_opt = s.pending_form.clone()
+    let submission_pending = pending_opt is .Some(_)
+    let active: Option<Project> = if pending_opt is .Some(form) { .Some(form.project.clone()) } else { resolved.clone() }
+    view.submission_pending = submission_pending
+    view.inert = submission_pending
+    view.aria_busy = submission_pending
+    let env = if active is .Some(project) {
+        quick_draft_environment(project, input.local_agents, input.runtime, input.is_remote_session)
+    } else { QuickDraftEnvironment {} }
+    if pending_opt is .Some(form) {
+        view.agent_statuses = form.agent_statuses.clone()
+        view.is_detecting_agents = false
+    } else {
+        view.agent_statuses = env.agent_statuses.clone()
+        view.is_detecting_agents = env.is_detecting_agents
+    }
+    view.has_installed_agent = quick_draft_has_installed_agent(view.agent_statuses.clone(),
+        input.disabled_agents, submission_pending)
+    view.remote_unavailable = quick_draft_remote_unavailable(env, submission_pending)
+    if view.remote_unavailable {
+        view.offline_message = quick_draft_offline_message(env)
+        view.offline_is_default = quick_draft_offline_is_default(env)
+    }
+    view.file_access = env.file_access
+    if active is .Some(project) {
+        view.project_present = true
+        view.project_id = project.id.clone()
+        view.project_name = project.name.clone()
+        view.owner = quick_draft_project_owner(project)
+        view.form_key = "${project.id}:${s.composer_revision}"
+        view.refresh_git = quick_draft_should_refresh_git(project)
+    }
+    if active is .None {
+        view.state = .Unavailable
+    } else if view.is_detecting_agents && !view.has_installed_agent {
+        view.state = .Detecting
+    } else if view.remote_unavailable {
+        view.state = .Offline
+    } else if !view.has_installed_agent {
+        view.state = .NoAgents
+    } else {
+        view.state = .Composer
+    }
+    move view
+}

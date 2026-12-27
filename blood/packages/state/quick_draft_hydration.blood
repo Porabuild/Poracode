@@ -1,0 +1,152 @@
+/// Quick Composer window hydration gate and remote-connection bootstrap.
+/// The overlay waits only for the persisted store and the first managed-root
+/// catalog page (bounded by a timeout); once ready it never returns to the
+/// loader while persisted preferences are re-read.
+namespace state
+
+/// Longest the overlay holds its loader for the first catalog page.
+pub const QUICK_DRAFT_CATALOG_SETTLE_TIMEOUT_MS: u64 = 1500
+
+pub struct QuickDraftHydration {
+    pub managed_desktop: bool = true
+    pub store_hydrated: bool = false
+    /// "starting", "ready" or "failed".
+    pub catalog_status: str = "starting"
+    pub catalog_wait_expired: bool = false
+    pub ready: bool = false
+    pub timer_armed: bool = false
+}
+
+priv fn qd_hydration_recompute(mut h: QuickDraftHydration) {
+    let catalog_settled = !h.managed_desktop || h.catalog_status != "starting"
+    if !h.ready && h.store_hydrated && (catalog_settled || h.catalog_wait_expired) {
+        h.ready = true
+    }
+    if !h.managed_desktop || h.catalog_status != "starting" {
+        h.timer_armed = false
+    } else if h.catalog_wait_expired {
+        h.timer_armed = false
+    } else if !h.timer_armed {
+        // A catalog transition to "starting" (re)arms the timeout.
+        h.timer_armed = true
+    }
+}
+
+/// Create the hydration gate. The catalog timeout only applies to the managed
+/// desktop runtime; attached windows and browsers read from their owner.
+pub fn quick_draft_hydration_new(managed_desktop: bool) -> QuickDraftHydration {
+    let h = QuickDraftHydration { managed_desktop }
+    qd_hydration_recompute(mut h)
+    move h
+}
+
+/// Report persisted-store hydration changes. Re-reading preferences reports
+/// false but cannot clear the one-way ready latch.
+pub fn quick_draft_hydration_set_store(mut h: QuickDraftHydration, hydrated: bool) {
+    h.store_hydrated = hydrated
+    qd_hydration_recompute(mut h)
+}
+
+/// Report the managed-root catalog status ("starting", "ready", "failed").
+pub fn quick_draft_hydration_set_catalog(mut h: QuickDraftHydration, status: str) {
+    h.catalog_status = status.clone()
+    qd_hydration_recompute(mut h)
+}
+
+/// Report whether the window still runs in the managed desktop runtime.
+pub fn quick_draft_hydration_set_managed(mut h: QuickDraftHydration, managed_desktop: bool) {
+    h.managed_desktop = managed_desktop
+    qd_hydration_recompute(mut h)
+}
+
+/// Whether the catalog timeout is currently armed (the shell clears/restarts
+/// its timeout when this changes).
+pub fn quick_draft_hydration_timer_armed(h: QuickDraftHydration) -> bool {
+    h.timer_armed
+}
+
+/// Advance the catalog timeout by `elapsed_ms`. Fires only once per armed
+/// timeout; a settled catalog already disarmed it.
+pub fn quick_draft_hydration_advance(mut h: QuickDraftHydration, elapsed_ms: u64) -> bool {
+    if !h.timer_armed || elapsed_ms < QUICK_DRAFT_CATALOG_SETTLE_TIMEOUT_MS { return false }
+    h.catalog_wait_expired = true
+    h.timer_armed = false
+    qd_hydration_recompute(mut h)
+    true
+}
+
+/// True while the window shows its initial loader.
+pub fn quick_draft_hydration_initial_loading(h: QuickDraftHydration) -> bool {
+    !h.ready
+}
+
+/// Wrapper inputs: whether the persisted remote-server store is ready and
+/// whether this runtime is a browser client (desktop starts checked).
+@derive(Copy)
+pub struct QuickDraftBootstrapConfig {
+    pub persisted_hydrated: bool = true
+    pub browser_client: bool = false
+}
+
+/// Remote-server bootstrap of the quick-composer window wrapper. It hydrates
+/// the persisted remote-server store (if needed), then connects saved servers
+/// exactly once; settlement is reported back while the window is still active.
+@derive(Copy)
+pub struct QuickDraftRemoteBootstrap {
+    pub active: bool = true
+    pub checked: bool = false
+    pub initial_connect_settled: bool = false
+    pub needs_persisted_read: bool = false
+    pub needs_connect: bool = false
+    pub connect_started: bool = false
+    pub connect_pending: bool = false
+}
+
+/// Initialize the wrapper bootstrap. Desktop starts checked; a hydrated store
+/// skips the persisted read. An unhydrated store must finish its read (even a
+/// failed one) before connecting once.
+pub fn quick_draft_remote_bootstrap_new(config: QuickDraftBootstrapConfig) -> QuickDraftRemoteBootstrap {
+    let state = QuickDraftRemoteBootstrap { checked: !config.browser_client }
+    if config.persisted_hydrated {
+        state.needs_connect = true
+    } else {
+        state.needs_persisted_read = true
+    }
+    move state
+}
+
+/// Complete the persisted read (success or failure). Returns true when the
+/// caller should now connect; false when the window already unmounted.
+pub fn quick_draft_remote_bootstrap_read_finished(mut b: QuickDraftRemoteBootstrap) -> bool {
+    if !b.active { return false }
+    b.needs_persisted_read = false
+    b.checked = true
+    b.needs_connect = true
+    true
+}
+
+/// Claim the single initial connect pass. Returns false before hydration or
+/// on any repeated call, so connectAll cannot run twice.
+pub fn quick_draft_remote_bootstrap_take_connect(mut b: QuickDraftRemoteBootstrap) -> bool {
+    if !b.active || !b.needs_connect || b.connect_started { return false }
+    b.connect_started = true
+    b.needs_connect = false
+    b.connect_pending = true
+    true
+}
+
+/// Finish the initial connect pass (success or failure). Late settlement after
+/// unmount is ignored.
+pub fn quick_draft_remote_bootstrap_settled(mut b: QuickDraftRemoteBootstrap) {
+    if !b.active || !b.connect_pending { return }
+    b.connect_pending = false
+    b.initial_connect_settled = true
+}
+
+/// Unmount cleanup invalidates a pending persisted read and connect settlement.
+pub fn quick_draft_remote_bootstrap_unmount(mut b: QuickDraftRemoteBootstrap) {
+    b.active = false
+    b.connect_pending = false
+    b.needs_persisted_read = false
+    b.needs_connect = false
+}

@@ -1,0 +1,406 @@
+namespace state
+
+test "prompt index parse: validates response bounds and persisted byte estimates" {
+    let raw = "{\"prompts\":[{\"itemId\":\"p1\",\"position\":2,\"text\":\"Hi\",\"extra\":true},{\"itemId\":\"p2\",\"position\":7,\"text\":\"\"}],\"truncated\":true,\"future\":\"keep\"}"
+    let .Some(parsed) = prompt_index_parse(raw) else { assert false; return }
+    assert parsed.truncated && parsed.prompts.len() == 2
+    assert parsed.prompts[0].item_id == "p1" && parsed.prompts[0].position == 2 && parsed.prompts[0].text == "Hi"
+    assert parsed.prompts[1].item_id == "p2" && parsed.prompts[1].position == 7 && parsed.prompts[1].text.is_empty()
+    assert prompt_index_parse("{\"prompts\":[],\"truncated\":false} trailing").is_none()
+    assert prompt_index_parse("{\"prompts\":[]}").is_none()
+    assert prompt_index_parse("{\"prompts\":{},\"truncated\":false}").is_none()
+    assert prompt_index_parse("{\"prompts\":[{\"itemId\":\"\",\"position\":0,\"text\":\"\"}],\"truncated\":false}").is_none()
+    assert prompt_index_parse("{\"prompts\":[{\"itemId\":\"p\",\"position\":-1,\"text\":\"\"}],\"truncated\":false}").is_none()
+    assert prompt_index_parse("{\"prompts\":[{\"itemId\":\"p\",\"position\":1.5,\"text\":\"\"}],\"truncated\":false}").is_none()
+    assert prompt_index_parse("{\"prompts\":[{\"itemId\":\"p\",\"position\":9007199254740992,\"text\":\"\"}],\"truncated\":false}").is_none()
+    assert prompt_index_parse("{\"prompts\":[{\"itemId\":\"p\",\"position\":0,\"text\":1}],\"truncated\":false}").is_none()
+    assert prompt_index_parse("{broken").is_none()
+    let emoji = std.text.repeat("😀", 301)
+    let too_long = "{\"prompts\":[{\"itemId\":\"p\",\"position\":0,\"text\":${std.json.encode(emoji)}}],\"truncated\":false}"
+    assert prompt_index_parse(too_long).is_none()
+    let exact = std.text.repeat("😀", 300)
+    let allowed = "{\"prompts\":[{\"itemId\":\"p\",\"position\":0,\"text\":${std.json.encode(exact)}}],\"truncated\":false}"
+    assert prompt_index_parse(allowed).is_some()
+    let many = "{\"prompts\":["
+    for i in 0..2001 {
+        if i > 0 { many.push(",") }
+        many.push("{\"itemId\":\"p-$i\",\"position\":$i,\"text\":\"\"}")
+    }
+    many.push("],\"truncated\":true}")
+    assert prompt_index_parse(many).is_none()
+    assert prompt_index_estimate_bytes(pi_t_index(0)) == 100
+    assert prompt_index_estimate_bytes(pi_t_index(1)) == 276
+    assert prompt_index_estimate_bytes(pi_t_index(5)) == 980
+}
+
+test "prompt index incremental: indexes visible prompts and applies updates, truncation and authority fences" {
+    let owner = pi_t_owner()
+    let thread = "thread-inc"
+    let tracker = prompt_index_incremental_new(thread, owner)
+    let items = [
+        Item { id: "assistant-0", kind: "assistant_message", status: "completed", payload: "{}" },
+        Item { id: "prompt-1", kind: "user_message", status: "completed",
+            payload: r#"{"content":[{"kind":"text","text":"Hello **world**"}]}"# },
+        Item { id: "prompt-auto", kind: "user_message", status: "completed",
+            payload: r#"{"automatic":true,"content":[{"kind":"text","text":"Hidden"}]}"# },
+        Item { id: "prompt-child", kind: "user_message", status: "completed", parent: "assistant-0",
+            payload: r#"{"content":[{"kind":"text","text":"Child"}]}"# },
+        Item { id: "assistant-1", kind: "assistant_message", status: "completed", payload: "{}" }
+    ]
+    assert prompt_index_incremental_install(mut tracker, owner, 1, items)
+    let initial = prompt_index_incremental_index(tracker)
+    assert initial.prompts.len() == 1
+    assert initial.prompts[0].item_id == "prompt-1" && initial.prompts[0].position == 1
+    assert initial.prompts[0].text == "Hello **world**"
+    assert !prompt_index_incremental_install(mut tracker, owner, 0, items)
+    assert !prompt_index_incremental_install(mut tracker, pi_t_other_owner(), 2, items)
+    assert prompt_index_incremental_index(tracker).prompts.len() == 1
+    let started = protocol.RuntimeEvent {
+        kind: "item.started", thread: thread.clone(), item: "prompt-4", category: "user_message",
+        payload: r#"{"content":[{"kind":"text","text":"Fourth"}]}"#
+    }
+    assert prompt_index_incremental_apply_event(mut tracker, owner, started)
+    let grown = prompt_index_incremental_index(tracker)
+    assert grown.prompts.len() == 2 && grown.prompts[1].item_id == "prompt-4"
+    assert grown.prompts[1].position == 5 && grown.prompts[1].text == "Fourth"
+    assert !prompt_index_incremental_apply_event(mut tracker, owner, started)
+    let updated = protocol.RuntimeEvent {
+        kind: "item.updated", thread: thread.clone(), item: "prompt-4",
+        payload: r#"{"content":[{"kind":"text","text":"Fourth updated"}]}"#
+    }
+    assert prompt_index_incremental_apply_event(mut tracker, owner, updated)
+    let after_update = prompt_index_incremental_index(tracker)
+    assert after_update.prompts[1].text == "Fourth updated"
+    assert !prompt_index_incremental_apply_event(mut tracker, owner, updated)
+    let hidden = protocol.RuntimeEvent {
+        kind: "item.updated", thread: thread.clone(), item: "prompt-1",
+        payload: r#"{"automatic":true}"#
+    }
+    assert prompt_index_incremental_apply_event(mut tracker, owner, hidden)
+    let filtered = prompt_index_incremental_index(tracker)
+    assert filtered.prompts.len() == 1 && filtered.prompts[0].item_id == "prompt-4"
+    let delta = protocol.RuntimeEvent {
+        kind: "content.delta", thread: thread.clone(), item: "assistant-0", stream: "assistant_text", delta: "x"
+    }
+    assert !prompt_index_incremental_apply_event(mut tracker, owner, delta)
+    let foreign = protocol.RuntimeEvent {
+        kind: "item.started", thread: thread.clone(), item: "foreign", category: "user_message", payload: "{}"
+    }
+    assert !prompt_index_incremental_apply_event(mut tracker, pi_t_other_owner(), foreign)
+    let wrong_thread = protocol.RuntimeEvent {
+        kind: "item.started", thread: "other-thread", item: "wrong", category: "user_message", payload: "{}"
+    }
+    assert !prompt_index_incremental_apply_event(mut tracker, owner, wrong_thread)
+    let fifth = protocol.RuntimeEvent {
+        kind: "item.started", thread: thread.clone(), item: "prompt-5", category: "user_message",
+        payload: r#"{"content":[{"kind":"text","text":"Fifth"}]}"#
+    }
+    assert prompt_index_incremental_apply_event(mut tracker, owner, fifth)
+    assert prompt_index_incremental_prompt_count(tracker) == 2
+    let truncated = protocol.RuntimeEvent {
+        kind: "runtime.truncated", thread: thread.clone(), item: "prompt-4", payload: "[]"
+    }
+    assert prompt_index_incremental_apply_event(mut tracker, owner, truncated)
+    assert prompt_index_incremental_prompt_count(tracker) == 0
+    let sixth = protocol.RuntimeEvent {
+        kind: "item.started", thread: thread.clone(), item: "prompt-6", category: "user_message",
+        payload: r#"{"content":[{"kind":"image","source":"attachment","name":"shot.png"}]}"#
+    }
+    assert prompt_index_incremental_apply_event(mut tracker, owner, sixth)
+    let after_truncate = prompt_index_incremental_index(tracker)
+    assert after_truncate.prompts.len() == 1 && after_truncate.prompts[0].position == 5
+    assert after_truncate.prompts[0].text == "shot.png"
+    assert !prompt_index_incremental_remove_item(mut tracker, pi_t_other_owner(), "prompt-6")
+    assert prompt_index_incremental_remove_item(mut tracker, owner, "prompt-6")
+    assert !prompt_index_incremental_remove_item(mut tracker, owner, "prompt-6")
+    let replacement = [
+        Item { id: "prompt-new", kind: "user_message", status: "completed",
+            payload: r#"{"content":[{"kind":"text","text":"New"}]}"# }
+    ]
+    assert prompt_index_incremental_install(mut tracker, owner, 2, replacement)
+    let replaced = prompt_index_incremental_index(tracker)
+    assert replaced.prompts.len() == 1 && replaced.prompts[0].item_id == "prompt-new"
+    assert replaced.prompts[0].position == 0 && replaced.prompts[0].text == "New"
+    prompt_index_incremental_evict(mut tracker, pi_t_other_owner())
+    assert prompt_index_incremental_prompt_count(tracker) == 1
+    prompt_index_incremental_evict(mut tracker, owner)
+    assert prompt_index_incremental_prompt_count(tracker) == 0
+}
+
+test "prompt index cache: bounds entry bytes above the exact 4 MiB limit" {
+    let cache = PromptIndexCache {}
+    let owner = pi_t_owner()
+    let text = std.text.repeat("x", 300)
+    let prompts = Vec.new<RowWindowPromptIndexPrompt>()
+    for i in 0..2000 {
+        prompts.push(pi_t_prompt("p-$i", i, text))
+    }
+    let big = RowWindowPromptIndex { prompts, truncated: false }
+    assert prompt_index_estimate_bytes(big) > 1_000_000
+    assert prompt_index_estimate_bytes(big) < PROMPT_INDEX_CACHE_MAX_BYTES
+    pi_t_seed_cache(mut cache, "big-0", owner, big)
+    pi_t_seed_cache(mut cache, "big-1", owner, big)
+    assert prompt_index_cache_len(cache) == 2 && prompt_index_cache_bytes(cache) <= PROMPT_INDEX_CACHE_MAX_BYTES
+    pi_t_seed_cache(mut cache, "big-2", owner, big)
+    assert prompt_index_cache_len(cache) == 2 && prompt_index_cache_bytes(cache) <= PROMPT_INDEX_CACHE_MAX_BYTES
+    assert prompt_index_cache_cached(mut cache, "big-0", owner).is_none()
+    assert prompt_index_cache_cached(mut cache, "big-1", owner).is_some()
+    assert prompt_index_cache_cached(mut cache, "big-2", owner).is_some()
+}
+
+test "prompt index cache: retires in-flight refresh on soft invalidation and clears on stale-owner failure" {
+    let cache = PromptIndexCache {}
+    let owner = pi_t_owner()
+    let thread = "race-thread"
+    let saved = pi_t_index(2)
+    pi_t_seed_cache(mut cache, thread, owner, saved)
+    prompt_index_cache_invalidate(mut cache, thread)
+    let first = prompt_index_cache_begin(mut cache, thread, owner)
+    assert first.state == .Start && first.retained
+    prompt_index_cache_invalidate(mut cache, thread)
+    let retired = prompt_index_cache_complete(mut cache, first.token, first.entry_id, true, .Some(pi_t_index(3)))
+    assert retired.is_none()
+    let still = prompt_index_cache_cached(mut cache, thread, owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(still, saved)
+    assert prompt_index_cache_needs_refresh(cache, thread, owner)
+    let second = prompt_index_cache_begin(mut cache, thread, owner)
+    assert second.state == .Start && second.token != first.token && second.retained
+    let refreshed = pi_t_index(4)
+    let done = prompt_index_cache_complete(mut cache, second.token, second.entry_id, true, .Some(refreshed))
+    assert done is .Some(_)
+    assert !prompt_index_cache_needs_refresh(cache, thread, owner)
+    prompt_index_cache_invalidate(mut cache, thread)
+    let third = prompt_index_cache_begin(mut cache, thread, owner)
+    let dropped = prompt_index_cache_complete(mut cache, third.token, third.entry_id, false, .None)
+    assert dropped.is_none()
+    assert prompt_index_cache_cached(mut cache, thread, owner).is_none()
+    let snapshot_thread = "snapshot-thread"
+    pi_t_seed_cache(mut cache, snapshot_thread, owner, saved)
+    prompt_index_cache_apply_snapshot(mut cache, snapshot_thread, PromptIndexSnapshotReset { ids_removed: false, bounded_cursor: false })
+    assert prompt_index_cache_cached(mut cache, snapshot_thread, owner).is_some()
+    prompt_index_cache_apply_snapshot(mut cache, snapshot_thread, PromptIndexSnapshotReset { ids_removed: true, bounded_cursor: true })
+    assert prompt_index_cache_cached(mut cache, snapshot_thread, owner).is_some()
+    assert prompt_index_cache_needs_refresh(cache, snapshot_thread, owner)
+    prompt_index_cache_apply_snapshot(mut cache, snapshot_thread, PromptIndexSnapshotReset { ids_removed: true, bounded_cursor: false })
+    assert prompt_index_cache_cached(mut cache, snapshot_thread, owner).is_none()
+    let owner_thread = "owner-thread"
+    let other = pi_t_other_owner()
+    pi_t_seed_cache(mut cache, owner_thread, owner, saved)
+    let foreign = prompt_index_cache_begin(mut cache, owner_thread, other)
+    assert foreign.state == .Start && !foreign.retained
+    assert prompt_index_cache_cached(mut cache, owner_thread, owner).is_none()
+    let other_index = pi_t_index(1)
+    assert prompt_index_cache_complete(mut cache, foreign.token, foreign.entry_id, true, .Some(other_index)).is_some()
+    assert prompt_index_cache_cached(mut cache, owner_thread, other).is_some()
+    assert prompt_index_cache_cached(mut cache, owner_thread, owner).is_none()
+}
+
+priv fn pi_t_authority_fence_case(field: str) needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, protocol.Rejection } {
+    let engine = prompt_index_engine_new()
+    let c = pi_t_connection()?
+    let old_owner = prompt_index_authority(c)
+    let call_id = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", old_owner, false) ?? 0
+    assert call_id != 0
+    let .Some(req) = c.take() else { assert false; return }
+    let index = pi_t_index(1)
+    assert c.accept(req, 200, pi_t_response(index), "")
+    if field == "host" {
+        c.host_id = "host-b"
+    } else if field == "client" {
+        c.nonce = "client-b"
+    } else if field == "endpoint" {
+        c.endpoint = "https://other.example.test/tunnels/b"
+    } else {
+        c.epoch += 1
+    }
+    let next_owner = prompt_index_authority(c)
+    prompt_index_reader_poll(mut engine.reader, mut engine.cache, mut c)
+    let .Some(done) = prompt_index_reader_take_call(mut engine.reader, call_id) else { assert false; return }
+    assert done.done && done.index.is_none()
+    assert prompt_index_cache_cached(mut engine.cache, "thread-1", old_owner).is_none()
+    assert prompt_index_cache_cached(mut engine.cache, "thread-1", next_owner).is_none()
+    assert c.jobs.len() == 1 && c.retained > 0
+}
+
+test "prompt index read: selected host, client nonce, endpoint and epoch fence replies" {
+    provide { std.sys.Host } {
+        for field in ["host", "client", "endpoint", "epoch"] {
+            pi_t_authority_fence_case(field)?
+        }
+    }
+    let engine = prompt_index_engine_new()
+    let owner = prompt_index_local_authority("bridge-a")
+    let thread = "stale-local"
+    let call_id = prompt_index_reader_start_local(mut engine.reader, mut engine.cache, thread, owner, false) ?? 0
+    assert call_id != 0
+    let index = pi_t_index(1)
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, call_id,
+        pi_t_other_owner(), .Loaded(pi_t_response(index)))
+    let .Some(done) = prompt_index_reader_take_call(mut engine.reader, call_id) else { assert false; return }
+    assert done.done && done.index.is_none()
+    assert prompt_index_cache_cached(mut engine.cache, thread, owner).is_none()
+}
+
+test "prompt index read: teardown releases matching reads only and discards stale epochs" {
+    let engine = prompt_index_engine_new()
+    let c = provide { std.sys.Host } { pi_t_connection()? }
+    let owner = prompt_index_authority(c)
+    let call_id = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", owner, false) ?? 0
+    let .Some(req) = c.take() else { assert false; return }
+    prompt_index_reader_dispose(mut engine.reader, mut engine.cache, mut c)
+    let .Some(done) = prompt_index_reader_take_call(mut engine.reader, call_id) else { assert false; return }
+    assert done.done && done.index.is_none()
+    assert prompt_index_cache_cached(mut engine.cache, "thread-1", owner).is_none()
+    assert c.jobs.len() == 1 && c.jobs[0].discarded
+    assert c.accept(req, 200, pi_t_response(pi_t_index(1)), "")
+    assert c.jobs.is_empty() && c.retained == 0
+
+    let engine2 = prompt_index_engine_new()
+    let c2 = provide { std.sys.Host } { pi_t_connection()? }
+    let owner2 = prompt_index_authority(c2)
+    let second = prompt_index_reader_start_host(mut engine2.reader, mut engine2.cache, mut c2,
+        "thread-1", "host-thread-1", owner2, false) ?? 0
+    assert second != 0
+    let .Some(req2) = c2.take() else { assert false; return }
+    c2.epoch += 1
+    prompt_index_reader_dispose(mut engine2.reader, mut engine2.cache, mut c2)
+    assert c2.jobs.len() == 1 && !c2.jobs[0].discarded && c2.retained == 0
+    let .Some(discarded) = prompt_index_reader_take_call(mut engine2.reader, second) else { assert false; return }
+    assert discarded.done && discarded.index.is_none()
+    assert prompt_index_cache_cached(mut engine2.cache, "thread-1", owner2).is_none()
+    assert !c2.accept(req2, 200, pi_t_response(pi_t_index(1)), "")
+}
+
+test "prompt index read: permissions and credential rotation recover the host read" {
+    let engine = prompt_index_engine_new()
+    let c = provide { std.sys.Host } { pi_t_connection()? }
+    let owner = prompt_index_authority(c)
+    let all_scopes = c.scopes
+    c.scopes = 0
+    let denied = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", owner, false) ?? 0
+    assert denied != 0 && c.take().is_none()
+    let .Some(denied_call) = prompt_index_reader_take_call(mut engine.reader, denied) else { assert false; return }
+    assert denied_call.done && denied_call.index.is_none()
+    assert prompt_index_cache_cached(mut engine.cache, "thread-1", owner).is_none()
+    c.scopes = all_scopes
+    c.grant.refresh = "refresh-a"
+    let call_id = prompt_index_reader_start_host(mut engine.reader, mut engine.cache, mut c,
+        "thread-1", "host-thread-1", owner, false) ?? 0
+    let .Some(first) = c.take() else { assert false; return }
+    assert c.accept(first, 401, "{}", "")
+    let .Some(rotate) = c.take() else { assert false; return }
+    assert rotate.operation == "token-exchange" && rotate.bearer.is_empty()
+    let grant = r#"{"tokenType":"Bearer","accessToken":"token-b","expiresAt":"2099-01-01T00:00:00.000Z","refreshToken":"refresh-b","scopes":["session:read","session:operate","terminal:read","terminal:operate","requests:resolve","projects:manage","ports:forward"]}"#
+    assert c.accept(rotate, 200, grant, "")
+    let .Some(retry) = c.take() else { assert false; return }
+    assert retry.operation == "thread-history-prompts" && retry.path == "/api/threads/host-thread-1/history/prompts"
+    assert retry.bearer == "token-b"
+    let index = pi_t_index(2)
+    assert c.accept(retry, 200, pi_t_response(index), "")
+    prompt_index_reader_poll(mut engine.reader, mut engine.cache, mut c)
+    let .Some(done) = prompt_index_reader_take_call(mut engine.reader, call_id) else { assert false; return }
+    assert done.done && done.index is .Some(found) && pi_t_index_equal(found, index)
+    let cached = prompt_index_cache_cached(mut engine.cache, "thread-1", owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, index)
+    assert c.retained == 0 && c.jobs.is_empty()
+}
+
+test "prompt index hook: unmount abandons retries and leaves shared host reads for remount" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let _ = prompt_index_hook_render(mut hook, mut engine, "thread-1", true, owner)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let first = prompt_index_hook_read_call(hook)
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, first,
+        owner, .Unavailable)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    assert prompt_index_hook_next_deadline(hook) == .Some(1500)
+    prompt_index_hook_unmount(mut hook, mut engine)
+    assert prompt_index_hook_next_deadline(hook).is_none()
+    assert !prompt_index_hook_update(mut hook, mut engine, mut c, source, 5000)
+    assert prompt_index_hook_read_call(hook) == 0
+
+    let host_engine = prompt_index_engine_new()
+    let c2 = provide { std.sys.Host } { pi_t_connection()? }
+    let host_owner = prompt_index_authority(c2)
+    let host_source = pi_t_host_source("host-a")
+    let mounted = prompt_index_hook_new()
+    let thread = "thread-host"
+    let loading = prompt_index_hook_render(mut mounted, mut host_engine, thread, true, host_owner)
+    assert loading.kind == .Loading
+    assert prompt_index_hook_update(mut mounted, mut host_engine, mut c2, host_source, 0)
+    let .Some(req) = c2.take() else { assert false; return }
+    assert req.path == "/api/threads/thread-host/history/prompts"
+    prompt_index_hook_unmount(mut mounted, mut host_engine)
+    let index = pi_t_index(1)
+    assert c2.accept(req, 200, pi_t_response(index), "")
+    prompt_index_reader_poll(mut host_engine.reader, mut host_engine.cache, mut c2)
+    let cached = prompt_index_cache_cached(mut host_engine.cache, thread, host_owner) ?? RowWindowPromptIndex {}
+    assert pi_t_index_equal(cached, index)
+    let reopened = prompt_index_hook_new()
+    let retained = prompt_index_hook_render(mut reopened, mut host_engine, thread, true, host_owner)
+    assert pi_t_view_ready(retained, index)
+    assert !prompt_index_hook_update(mut reopened, mut host_engine, mut c2, host_source, 0)
+    assert c2.take().is_none()
+    assert prompt_index_cache_needs_refresh(host_engine.cache, thread, host_owner) == false
+}
+
+test "prompt index cache property: seeded loads and touches keep the most recent bounded threads" (seed: u64) {
+    let cache = PromptIndexCache {}
+    let owner = pi_t_owner()
+    let order = Vec.new<str>()
+    let value = seed
+    for _step in 0..120 {
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let action = value % 5
+        if action == 0 || action == 1 {
+            value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let id = "t-${value % 40}"
+            let loaded = pi_t_load_sync(mut cache, id, owner, .Some(pi_t_index(1)))
+            assert loaded.is_some()
+            let kept = Vec.new<str>()
+            for existing in order {
+                if existing != id { kept.push(existing.clone()) }
+            }
+            order = move kept
+            order.push(id.clone())
+            if order.len() > PROMPT_INDEX_CACHE_MAX_ENTRIES { let _ = order.try_remove(0) }
+        } else if action == 2 && !order.is_empty() {
+            value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let pos = value % order.len()
+            let id = order[pos].clone()
+            assert prompt_index_cache_cached(mut cache, id, owner).is_some()
+            let _ = order.try_remove(pos)
+            order.push(id)
+        } else if action == 3 && !order.is_empty() {
+            value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let pos = value % order.len()
+            let id = order[pos].clone()
+            prompt_index_cache_forget(mut cache, id)
+            let _ = order.try_remove(pos)
+        } else {
+            value = value.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let id = "t-${value % 40}"
+            let present = order.contains(id)
+            let cached = prompt_index_cache_cached(mut cache, id, owner).is_some()
+            assert cached == present
+            if cached {
+                let pos = order.index_of(id) catch { std.NotFound { .. } => 0u64 }
+                let _ = order.try_remove(pos)
+                order.push(id)
+            }
+        }
+        assert prompt_index_cache_len(cache) == order.len()
+        assert prompt_index_cache_bytes(cache) <= PROMPT_INDEX_CACHE_MAX_BYTES
+    }
+    for id in order {
+        assert prompt_index_cache_cached(mut cache, id, owner).is_some()
+    }
+}

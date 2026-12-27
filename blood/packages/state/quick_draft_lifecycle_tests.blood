@@ -1,0 +1,142 @@
+namespace state
+
+priv fn qdlk_effects_of(effects: Vec<QuickDraftLifecycleEffect>, kind: QuickDraftLifecycleEffectKind) -> u64 {
+    let count = 0u64
+    for effect in effects {
+        if effect.kind == kind { count += 1 }
+    }
+    count
+}
+
+pub fn qdlk_effect_delivered(effects: Vec<QuickDraftLifecycleEffect>) -> str {
+    for effect in effects {
+        if effect.kind is .DeliverSubmission { return effect.payload.clone() }
+    }
+    ""
+}
+
+test "quick draft lifecycle queues a submit while main is missing and delivers once on ready" {
+    let l = quick_draft_lifecycle_new()
+    quick_draft_lifecycle_set_window_presence(mut l, QuickDraftWindowPresence { main_present: false, main_destroyed: false, overlay_present: true, overlay_visible: true, overlay_destroyed: false })
+    assert quick_draft_lifecycle_submit(mut l, "{\"projectId\":\"project-1\"}")
+    assert quick_draft_lifecycle_pending_count(l) == 1
+    let effects = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(effects, .DeliverSubmission) == 0
+    assert qdlk_effects_of(effects, .EnsureMainWindow) == 1
+    assert l.main_present && !l.main_destroyed
+    assert quick_draft_lifecycle_main_ready(mut l)
+    let delivered = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(delivered, .DeliverSubmission) == 1
+    assert qdlk_effect_delivered(delivered) == "{\"projectId\":\"project-1\"}"
+    assert quick_draft_lifecycle_pending_count(l) == 0
+}
+
+test "quick draft lifecycle holds a submit until the ready ping and never duplicates it" {
+    let l = quick_draft_lifecycle_new()
+    quick_draft_lifecycle_set_window_presence(mut l, QuickDraftWindowPresence { main_present: true, main_destroyed: false, overlay_present: true, overlay_visible: true, overlay_destroyed: false })
+    assert quick_draft_lifecycle_submit(mut l, "submission-one")
+    let before = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(before, .DeliverSubmission) == 0
+    assert quick_draft_lifecycle_main_ready(mut l)
+    let first = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(first, .DeliverSubmission) == 1
+    // Repeating the ready ping must not deliver again.
+    assert !quick_draft_lifecycle_main_ready(mut l)
+    let second = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(second, .DeliverSubmission) == 0
+    assert quick_draft_lifecycle_pending_count(l) == 0
+}
+
+test "quick draft lifecycle dismisses gracefully after submit and reveals the recreated main" {
+    let l = quick_draft_lifecycle_new()
+    quick_draft_lifecycle_set_window_presence(mut l, QuickDraftWindowPresence { main_present: true, main_destroyed: false, overlay_present: true, overlay_visible: true, overlay_destroyed: false })
+    assert quick_draft_lifecycle_submit(mut l, "submission-one")
+    assert quick_draft_lifecycle_main_ready(mut l)
+    let taken = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(taken, .RequestOverlayDismiss) == 0
+    assert qdlk_effects_of(taken, .HideOverlay) == 0
+    assert qdlk_effects_of(taken, .RevealMainWindow) == 0
+    assert l.timer_ms == 800
+    let token = l.timer_token
+    assert !quick_draft_lifecycle_timer_elapsed(mut l, token + 4)
+    assert l.timer_ms == 800
+    assert quick_draft_lifecycle_timer_elapsed(mut l, token)
+    let finished = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(finished, .HideOverlay) == 1
+    assert qdlk_effects_of(finished, .RevealMainWindow) == 1
+    assert !l.overlay_visible && !l.reveal_main_after_dismiss
+}
+
+test "quick draft lifecycle requests a graceful dismiss on toggle of a visible overlay" {
+    let l = quick_draft_lifecycle_new()
+    quick_draft_lifecycle_set_window_presence(mut l, QuickDraftWindowPresence { main_present: true, main_destroyed: false, overlay_present: true, overlay_visible: true, overlay_destroyed: false })
+    assert quick_draft_lifecycle_toggle(mut l)
+    let requested = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(requested, .RequestOverlayDismiss) == 1
+    assert qdlk_effects_of(requested, .HideOverlay) == 0
+    assert l.timer_ms == 240
+    let token = l.timer_token
+    assert quick_draft_lifecycle_timer_elapsed(mut l, token)
+    let finished = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(finished, .HideOverlay) == 1
+    assert qdlk_effects_of(finished, .RevealMainWindow) == 0
+}
+
+test "quick draft lifecycle shows a hidden overlay on toggle and creates one when absent" {
+    let l = quick_draft_lifecycle_new()
+    quick_draft_lifecycle_set_window_presence(mut l, QuickDraftWindowPresence { main_present: true, main_destroyed: false, overlay_present: true, overlay_visible: false, overlay_destroyed: false })
+    assert quick_draft_lifecycle_toggle(mut l)
+    let shown = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(shown, .ShowOverlay) == 1 && l.overlay_visible
+    l.overlay_destroyed = true
+    assert quick_draft_lifecycle_toggle(mut l)
+    let created = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(created, .CreateOverlay) == 1
+    assert l.overlay_present && !l.overlay_destroyed
+}
+
+test "quick draft lifecycle suppresses blur dismiss while the picker is open and refocuses after" {
+    let l = quick_draft_lifecycle_new()
+    quick_draft_lifecycle_set_window_presence(mut l, QuickDraftWindowPresence { main_present: true, main_destroyed: false, overlay_present: true, overlay_visible: true, overlay_destroyed: false })
+    assert quick_draft_lifecycle_pick_files_start(mut l)
+    assert quick_draft_lifecycle_is_dialog_open(l)
+    assert !quick_draft_lifecycle_blur_dismiss(mut l)
+    assert quick_draft_lifecycle_take_effects(mut l).is_empty()
+    assert quick_draft_lifecycle_pick_files_end(mut l, false)
+    assert !quick_draft_lifecycle_is_dialog_open(l)
+    let refocused = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(refocused, .ShowOverlay) == 1 && l.overlay_visible
+}
+
+test "quick draft lifecycle does not reshow a hidden overlay after picking" {
+    let l = quick_draft_lifecycle_new()
+    quick_draft_lifecycle_set_window_presence(mut l, QuickDraftWindowPresence { main_present: true, main_destroyed: false, overlay_present: true, overlay_visible: false, overlay_destroyed: false })
+    assert quick_draft_lifecycle_pick_files_start(mut l)
+    assert !quick_draft_lifecycle_pick_files_end(mut l, false)
+    let effects = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(effects, .ShowOverlay) == 0
+    assert !l.overlay_visible
+    // Destroyed while picking: no refocus and destroyed state is retained.
+    l.overlay_visible = true
+    assert quick_draft_lifecycle_pick_files_start(mut l)
+    assert !quick_draft_lifecycle_pick_files_end(mut l, true)
+    assert quick_draft_lifecycle_take_effects(mut l).is_empty() && l.overlay_destroyed
+}
+
+test "quick draft lifecycle drops pending work on dispose without delivering" {
+    let l = quick_draft_lifecycle_new()
+    quick_draft_lifecycle_set_window_presence(mut l, QuickDraftWindowPresence { main_present: false, main_destroyed: false, overlay_present: true, overlay_visible: true, overlay_destroyed: false })
+    assert quick_draft_lifecycle_submit(mut l, "queued-submission")
+    assert quick_draft_lifecycle_pending_count(l) == 1
+    let token = l.timer_token
+    quick_draft_lifecycle_dispose(mut l)
+    assert quick_draft_lifecycle_pending_count(l) == 0
+    assert !quick_draft_lifecycle_is_main_ready(l)
+    assert l.timer_ms == 0
+    let cleared = quick_draft_lifecycle_take_effects(mut l)
+    assert qdlk_effects_of(cleared, .DeliverSubmission) == 0
+    assert !quick_draft_lifecycle_main_ready(mut l)
+    assert qdlk_effects_of(quick_draft_lifecycle_take_effects(mut l), .DeliverSubmission) == 0
+    assert !quick_draft_lifecycle_timer_elapsed(mut l, token)
+    assert quick_draft_lifecycle_take_effects(mut l).is_empty()
+}

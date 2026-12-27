@@ -1,0 +1,96 @@
+namespace state
+
+test "quick draft hydration waits for the persisted store then the first catalog page and stays ready" {
+    let h = quick_draft_hydration_new(true)
+    assert quick_draft_hydration_initial_loading(h) && quick_draft_hydration_timer_armed(h)
+    // Store still pending: ready catalog alone cannot reveal the overlay.
+    quick_draft_hydration_set_catalog(mut h, "ready")
+    assert quick_draft_hydration_initial_loading(h) && !quick_draft_hydration_timer_armed(h)
+    quick_draft_hydration_set_catalog(mut h, "starting")
+    assert quick_draft_hydration_timer_armed(h)
+    // Store hydrated while the catalog is still starting: keep loading.
+    quick_draft_hydration_set_store(mut h, true)
+    assert quick_draft_hydration_initial_loading(h)
+    // Catalog ready releases the loader and disarms the timeout.
+    quick_draft_hydration_set_catalog(mut h, "ready")
+    assert !quick_draft_hydration_initial_loading(h) && !quick_draft_hydration_timer_armed(h)
+    // Re-reading persisted preferences reports unhydrated but never returns to the loader.
+    quick_draft_hydration_set_store(mut h, false)
+    assert !quick_draft_hydration_initial_loading(h) && h.ready
+    quick_draft_hydration_set_store(mut h, true)
+    assert !quick_draft_hydration_initial_loading(h)
+}
+
+test "quick draft hydration shows the overlay when the catalog read fails" {
+    let h = quick_draft_hydration_new(true)
+    quick_draft_hydration_set_store(mut h, true)
+    assert quick_draft_hydration_initial_loading(h)
+    quick_draft_hydration_set_catalog(mut h, "failed")
+    assert !quick_draft_hydration_initial_loading(h)
+    assert !quick_draft_hydration_timer_armed(h)
+}
+
+test "quick draft hydration stops waiting for a catalog page that never arrives" {
+    let h = quick_draft_hydration_new(true)
+    quick_draft_hydration_set_store(mut h, true)
+    assert quick_draft_hydration_initial_loading(h) && quick_draft_hydration_timer_armed(h)
+    assert !quick_draft_hydration_advance(mut h, 1499)
+    assert quick_draft_hydration_initial_loading(h) && h.catalog_status == "starting"
+    assert quick_draft_hydration_advance(mut h, 1500)
+    assert h.catalog_wait_expired && !quick_draft_hydration_initial_loading(h)
+    assert !quick_draft_hydration_timer_armed(h)
+    // The timeout fires once; later ticks do nothing.
+    assert !quick_draft_hydration_advance(mut h, 5000)
+}
+
+test "quick draft hydration does not wait for the catalog outside the managed desktop runtime" {
+    let h = quick_draft_hydration_new(false)
+    assert quick_draft_hydration_initial_loading(h)
+    assert !quick_draft_hydration_timer_armed(h)
+    quick_draft_hydration_set_store(mut h, true)
+    assert !quick_draft_hydration_initial_loading(h)
+    assert h.catalog_status == "starting"
+    // Switching into the managed runtime after ready keeps the latch.
+    quick_draft_hydration_set_managed(mut h, true)
+    assert !quick_draft_hydration_initial_loading(h)
+    // A managed window with an already-ready store releases on hydration even while starting.
+    let second = quick_draft_hydration_new(true)
+    quick_draft_hydration_set_store(mut second, true)
+    quick_draft_hydration_set_catalog(mut second, "failed")
+    assert !quick_draft_hydration_initial_loading(second)
+}
+
+test "quick draft window bootstrap hydrates saved servers and connects exactly once" {
+    // Already-hydrated store: connect once, no persisted read.
+    let direct = quick_draft_remote_bootstrap_new(QuickDraftBootstrapConfig { persisted_hydrated: true })
+    assert direct.checked && !direct.needs_persisted_read && direct.needs_connect
+    assert quick_draft_remote_bootstrap_take_connect(mut direct)
+    assert direct.connect_started && direct.connect_pending && !direct.needs_connect
+    assert !quick_draft_remote_bootstrap_take_connect(mut direct)
+    quick_draft_remote_bootstrap_settled(mut direct)
+    assert direct.initial_connect_settled && !direct.connect_pending
+    // Unhydrated store: wait for the persisted read (even a failed one), then connect once.
+    let delayed = quick_draft_remote_bootstrap_new(QuickDraftBootstrapConfig { persisted_hydrated: false })
+    assert delayed.checked && delayed.needs_persisted_read && !delayed.needs_connect
+    assert !quick_draft_remote_bootstrap_take_connect(mut delayed)
+    assert quick_draft_remote_bootstrap_read_finished(mut delayed)
+    assert delayed.checked && !delayed.needs_persisted_read && delayed.needs_connect
+    assert quick_draft_remote_bootstrap_take_connect(mut delayed)
+    assert !quick_draft_remote_bootstrap_take_connect(mut delayed)
+    quick_draft_remote_bootstrap_settled(mut delayed)
+    assert delayed.initial_connect_settled
+    // Unmount before the persisted read finishes: no connect and no settlement.
+    let cancelled = quick_draft_remote_bootstrap_new(QuickDraftBootstrapConfig { persisted_hydrated: false })
+    quick_draft_remote_bootstrap_unmount(mut cancelled)
+    assert !quick_draft_remote_bootstrap_read_finished(mut cancelled)
+    assert !quick_draft_remote_bootstrap_take_connect(mut cancelled)
+    // Unmount before connect settles leaves the initial connect unsettled.
+    let unmounted = quick_draft_remote_bootstrap_new(QuickDraftBootstrapConfig { persisted_hydrated: true })
+    assert quick_draft_remote_bootstrap_take_connect(mut unmounted)
+    quick_draft_remote_bootstrap_unmount(mut unmounted)
+    quick_draft_remote_bootstrap_settled(mut unmounted)
+    assert !unmounted.initial_connect_settled
+    // Browser initial checked flag is false until hydration.
+    let browser = quick_draft_remote_bootstrap_new(QuickDraftBootstrapConfig { persisted_hydrated: true, browser_client: true })
+    assert !browser.checked && browser.needs_connect
+}

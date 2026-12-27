@@ -1,0 +1,170 @@
+/// Host-bound agent status refresh for Quick Composer. Uses the real
+/// `Connection.request_json("agent-statuses", ...)` route, a receipt token
+/// fenced by host/endpoint/epoch/client-nonce/generation, and partial application so a
+/// live supervisor event that lands during the read is never rolled back.
+namespace state
+
+pub struct QuickDraftHostRefresh {
+    pub host: str = ""
+    pub endpoint:str=""
+    pub epoch: u64 = 0
+    pub nonce: str = ""
+    pub token: u64 = 0
+    pub generation: u64 = 0
+    pub pending_generation: u64 = 0
+    pub agent_seq: u64 = 0
+    pub snapshot_revision: u64 = 0
+    pub before: QuickDraftHostAgents = QuickDraftHostAgents {}
+    pub failed: bool = false
+    pub last_error: str = ""
+    pub applied_count: u64 = 0
+    pub stale_rejected: u64 = 0
+}
+
+priv struct QdAgentResponse {
+    windows: Vec<Agent> = []
+    wsl: Vec<Agent> = []
+}
+
+priv fn qd_parse_agent_list(list: std.json.Cursor, environment: str) -> Vec<Agent>
+    fails { std.json.Bad, protocol.Rejection } {
+    let out: Vec<Agent> = []
+    let it = list
+    loop {
+        let next = it.next_elem()?
+        let .Some(row) = next else { break }
+        if out.len() >= 2048 { fail .Limit }
+        let parsed = agent(row)?
+        if parsed.environment.is_empty() && environment == "wsl" { parsed.environment = "wsl" }
+        out.push(move parsed)
+    }
+    move out
+}
+
+priv fn qd_parse_agent_response(data: str) -> QdAgentResponse
+    fails { std.json.Bad, protocol.Rejection } {
+    let row = std.json.Cursor.new(data)
+    let windows = qd_parse_agent_list(row.field("windows")?, "windows")?
+    let wsl = qd_parse_agent_list(row.field("wsl")?, "wsl")?
+    QdAgentResponse { windows: move windows, wsl: move wsl }
+}
+
+priv fn qd_refresh_drop_pending(mut r: QuickDraftHostRefresh, mut c: Connection) {
+    if r.token == 0 { return }
+    if r.host==c.host_id && r.endpoint==c.endpoint && r.nonce==c.nonce {
+        if r.epoch==c.epoch {let _=c.retract(r.token)}
+        else {c.retire_epoch(r.token,r.epoch)}
+    }
+    r.token = 0
+    r.pending_generation = 0
+}
+
+priv fn qd_refresh_sync(mut r: QuickDraftHostRefresh, mut c: Connection) -> bool {
+    if r.host.is_empty() {
+        r.host = c.host_id.clone()
+        r.endpoint=c.endpoint.clone()
+        r.epoch = c.epoch
+        r.nonce = c.nonce.clone()
+        return true
+    }
+    if r.host != c.host_id || r.endpoint!=c.endpoint || r.epoch != c.epoch || r.nonce != c.nonce {
+        // The previous owner's token belongs to another connection epoch or
+        // client instance. Never retract a coincident token on the new client:
+        // only clear the local fence and let the old transport retire it.
+        if r.token != 0 {r.stale_rejected+=1;qd_refresh_drop_pending(mut r,mut c)}
+        r.before=QuickDraftHostAgents {}
+        r.host = c.host_id.clone()
+        r.endpoint=c.endpoint.clone()
+        r.epoch = c.epoch
+        r.nonce = c.nonce.clone()
+        r.generation += 1
+        r.failed = false
+        r.last_error = ""
+        return true
+    }
+    false
+}
+
+/// Drop the active consumer and fence any late reply. A queued request is
+/// retracted before dispatch; an in-flight read is marked discarded so its
+/// eventual answer reads as stale and never touches local pools.
+pub fn quick_draft_host_refresh_cancel(mut r: QuickDraftHostRefresh, mut c: Connection) {
+    qd_refresh_drop_pending(mut r, mut c)
+    r.generation += 1
+    r.failed = false
+    r.last_error = ""
+}
+
+/// Issue one `agent-statuses` read on the owning host. Requires a live
+/// connection with the agent-statuses scope; any previous read is cancelled
+/// first. The current pools are captured for partial application.
+pub fn quick_draft_host_refresh_request(mut r: QuickDraftHostRefresh, mut c: Connection,
+    agents: QuickDraftHostAgents) -> bool {
+    let _ = qd_refresh_sync(mut r, mut c)
+    qd_refresh_drop_pending(mut r, mut c)
+    if c.phase != .Live {
+        r.failed = true
+        r.last_error = "not_live"
+        return false
+    }
+    if !c.permits("agent-statuses") {
+        r.failed = true
+        r.last_error = "permission_denied"
+        return false
+    }
+    let token_opt: Option<u64> = try c.request_json("agent-statuses", Command {})
+    let .Some(token) = token_opt else {
+        r.failed = true
+        r.last_error = "rejected"
+        return false
+    }
+    r.generation += 1
+    r.token = token
+    r.pending_generation = r.generation
+    r.agent_seq = c.agent_seq
+    r.snapshot_revision = c.revision
+    r.before = agents.clone()
+    r.failed = false
+    r.last_error = ""
+    true
+}
+
+/// Consume one completed agent-status receipt. A host/epoch/nonce change,
+/// cancelled consumer or mismatched generation drops the reply. A successful
+/// reply replaces both pools unless a newer live event arrived during the read;
+/// then only unchanged rows are merged. A failure or invalid payload records
+/// the reason for retry and never applies partial data.
+pub fn quick_draft_host_refresh_update(mut r: QuickDraftHostRefresh, mut c: Connection,
+    mut agents: QuickDraftHostAgents) -> bool {
+    let changed = qd_refresh_sync(mut r, mut c)
+    if changed { return false }
+    if r.token == 0 { return false }
+    let .Some(receipt) = c.receipt(r.token) else { return false }
+    let current=r.pending_generation==r.generation
+    r.token=0
+    r.pending_generation=0
+    if !current {r.stale_rejected+=1;return false}
+    if !receipt.ok() {
+        r.failed = true
+        r.last_error = receipt.explanation().to_owned()
+        return false
+    }
+    let parsed: Option<QdAgentResponse> = try qd_parse_agent_response(receipt.data)
+    let .Some(response) = parsed else {
+        r.failed = true
+        r.last_error = "invalid-response"
+        return false
+    }
+    if c.agent_seq > r.agent_seq {
+        // A live supervisor event landed while the read was in flight. Merge
+        // only rows that did not change since the request snapshot.
+        quick_draft_agents_apply_partial(mut agents, r.before, response.windows, response.wsl)
+    } else {
+        quick_draft_agents_hydrate_cache(mut agents, response.windows, response.wsl)
+    }
+    r.failed = false
+    r.last_error = ""
+    r.applied_count += 1
+    r.snapshot_revision = c.revision
+    true
+}

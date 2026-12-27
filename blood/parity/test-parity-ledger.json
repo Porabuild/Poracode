@@ -2505,9 +2505,18 @@
         "does not reshow a hidden overlay after picking",
         "drops pending work on dispose without delivering"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["client-quick-draft-1482"],
+        "2": ["client-quick-draft-1482"],
+        "3": ["client-quick-draft-1482"],
+        "4": ["client-quick-draft-1482"],
+        "5": ["client-quick-draft-1482"],
+        "6": ["client-quick-draft-1482"],
+        "7": ["client-quick-draft-1482"],
+        "8": ["client-quick-draft-1482"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/main/window/quitUiConceal.test.ts",
@@ -14576,9 +14585,23 @@
         "stops serving an outline the cache forgot while the same thread stays mounted",
         "refreshes a retained outline once the cache marks it stale for the mounted thread"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["client-prompt-index-538"],
+        "2": ["client-prompt-index-538"],
+        "3": ["client-prompt-index-538"],
+        "4": ["client-prompt-index-538"],
+        "5": ["client-prompt-index-538"],
+        "6": ["client-prompt-index-538"],
+        "7": ["client-prompt-index-538"],
+        "8": ["client-prompt-index-538"],
+        "9": ["client-prompt-index-538"],
+        "10": ["client-prompt-index-538"],
+        "11": ["client-prompt-index-538"],
+        "12": ["client-prompt-index-538"],
+        "13": ["client-prompt-index-538"]
+      },
+      "verifiedCases": 13,
+      "status": "verified"
     },
     {
       "source": "src/renderer/components/thread/ChatPane/useThreadTranscriptImageActions.test.tsx",
@@ -24599,9 +24622,19 @@
         "discards an old connection's response and reads from the new owner",
         "does not admit a response invalidated by rollback"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["client-prompt-index-994"],
+        "2": ["client-prompt-index-994"],
+        "3": ["client-prompt-index-994"],
+        "4": ["client-prompt-index-994"],
+        "5": ["client-prompt-index-994"],
+        "6": ["client-prompt-index-994"],
+        "7": ["client-prompt-index-994"],
+        "8": ["client-prompt-index-994"],
+        "9": ["client-prompt-index-994"]
+      },
+      "verifiedCases": 9,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/threadPromptIndexCache.test.ts",
@@ -24617,9 +24650,18 @@
         "is discarded when the connection owner changes while it is pending",
         "shows the completed outline without a retry after the baseline soft-invalidates"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["client-prompt-index-995"],
+        "2": ["client-prompt-index-995"],
+        "3": ["client-prompt-index-995"],
+        "4": ["client-prompt-index-995"],
+        "5": ["client-prompt-index-995"],
+        "6": ["client-prompt-index-995"],
+        "7": ["client-prompt-index-995"],
+        "8": ["client-prompt-index-995"]
+      },
+      "verifiedCases": 8,
+      "status": "verified"
     },
     {
       "source": "src/renderer/state/threadRuntimeItemSubscriptions.test.ts",
@@ -30473,9 +30515,13 @@
         "keeps a chosen model launchable",
         "refuses an empty-model submission without launching or clearing the draft"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["client-quick-draft-1287"],
+        "2": ["client-quick-draft-1287"],
+        "3": ["client-quick-draft-1287"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/QuickComposerOverlay/QuickComposerOverlay.test.tsx",
@@ -30505,9 +30551,32 @@
         "prefers the canonical Home fallback when a mirrored Home is listed first",
         "applies live agent status from the loopback-backed supervisor subscription"
       ],
-      "mapped": {},
+      "mapped": {
+        "1": ["client-quick-draft-1288"],
+        "2": ["client-quick-draft-1288"],
+        "3": ["client-quick-draft-1288"],
+        "4": ["client-quick-draft-1288"],
+        "5": ["client-quick-draft-1288"],
+        "6": ["client-quick-draft-1288"],
+        "7": ["client-quick-draft-1288"],
+        "8": ["client-quick-draft-1288"],
+        "9": ["client-quick-draft-1288"],
+        "10": ["client-quick-draft-1288"],
+        "11": ["client-quick-draft-1288"],
+        "12": ["client-quick-draft-1288"],
+        "13": ["client-quick-draft-1288"],
+        "14": ["client-quick-draft-1288"],
+        "15": ["client-quick-draft-1288"],
+        "16": ["client-quick-draft-1288"],
+        "17": ["client-quick-draft-1288"],
+        "18": ["client-quick-draft-1288"],
+        "19": ["client-quick-draft-1288"],
+        "20": ["client-quick-draft-1288"],
+        "21": ["client-quick-draft-1288"],
+        "22": ["client-quick-draft-1288"]
+      },
       "verifiedCases": 0,
-      "status": "planned"
+      "status": "partial"
     },
     {
       "source": "src/renderer/views/SettingsOverlay/SettingsOverlay.test.tsx",
@@ -32080,9 +32149,15 @@
         "does not wait for the catalog outside the managed desktop runtime",
         "stays ready while the overlay re-reads persisted preferences"
       ],
-      "mapped": {},
-      "verifiedCases": 0,
-      "status": "planned"
+      "mapped": {
+        "1": ["client-quick-draft-1360"],
+        "2": ["client-quick-draft-1360"],
+        "3": ["client-quick-draft-1360"],
+        "4": ["client-quick-draft-1360"],
+        "5": ["client-quick-draft-1360"]
+      },
+      "verifiedCases": 5,
+      "status": "verified"
     },
     {
       "source": "src/renderer/windowRoot.test.ts",

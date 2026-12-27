@@ -1,0 +1,206 @@
+/// Shared Quick Composer device lifecycle as a pure state machine. No window
+/// is created here: every host action is a typed effect the shell adapter
+/// executes (ensure/deliver/reveal main, show/create/hide overlay, dismiss
+/// request). Pending submissions queue until the main renderer is ready and
+/// flush exactly once; dispose drops them without delivery.
+namespace state
+
+pub const QUICK_DRAFT_LIFECYCLE_SUBMIT_DISMISS_DELAY_MS: u64 = 800
+pub const QUICK_DRAFT_LIFECYCLE_REQUEST_DISMISS_DELAY_MS: u64 = 240
+
+@derive(Copy, Eq)
+pub enum QuickDraftLifecycleEffectKind {
+    EnsureMainWindow
+    DeliverSubmission
+    ShowOverlay
+    CreateOverlay
+    RequestOverlayDismiss
+    HideOverlay
+    RevealMainWindow
+}
+
+pub struct QuickDraftLifecycleEffect {
+    pub kind: QuickDraftLifecycleEffectKind = .EnsureMainWindow
+    pub payload: str = ""
+    pub show_on_ready: bool = false
+}
+
+/// Window presence snapshot synced from the shell before lifecycle events.
+@derive(Copy)
+pub struct QuickDraftWindowPresence {
+    pub main_present: bool = true
+    pub main_destroyed: bool = false
+    pub overlay_present: bool = true
+    pub overlay_visible: bool = false
+    pub overlay_destroyed: bool = false
+}
+
+pub struct QuickDraftLifecycle {
+    pub main_ready: bool = false
+    pub main_present: bool = true
+    pub main_destroyed: bool = false
+    pub overlay_present: bool = true
+    pub overlay_visible: bool = false
+    pub overlay_destroyed: bool = false
+    pub pending: Vec<str> = []
+    pub reveal_main_after_dismiss: bool = false
+    pub dialog_open: bool = false
+    pub dialog_was_visible: bool = false
+    pub timer_token: u64 = 0
+    pub timer_ms: u64 = 0
+    pub disposed: bool = false
+    pub effects: Vec<QuickDraftLifecycleEffect> = []
+}
+
+pub fn quick_draft_lifecycle_new() -> QuickDraftLifecycle { QuickDraftLifecycle {} }
+
+/// Sync window presence from the shell (main/overlay created or destroyed).
+pub fn quick_draft_lifecycle_set_window_presence(mut l: QuickDraftLifecycle, presence: QuickDraftWindowPresence) {
+    l.main_present = presence.main_present
+    l.main_destroyed = presence.main_destroyed
+    l.overlay_present = presence.overlay_present
+    l.overlay_visible = presence.overlay_visible
+    l.overlay_destroyed = presence.overlay_destroyed
+}
+
+pub fn quick_draft_lifecycle_is_main_ready(l: QuickDraftLifecycle) -> bool { l.main_ready }
+pub fn quick_draft_lifecycle_is_dialog_open(l: QuickDraftLifecycle) -> bool { l.dialog_open }
+pub fn quick_draft_lifecycle_pending_count(l: QuickDraftLifecycle) -> u64 { l.pending.len() }
+
+/// Drain queued effects for the shell adapter.
+pub fn quick_draft_lifecycle_take_effects(mut l: QuickDraftLifecycle) -> Vec<QuickDraftLifecycleEffect> {
+    let out: Vec<QuickDraftLifecycleEffect> = std.mem.replace(mut l.effects, [])
+    move out
+}
+
+pub fn quick_draft_lifecycle_mark_main_not_ready(mut l: QuickDraftLifecycle) {
+    l.main_ready = false
+}
+
+/// Main renderer reports ready. Deliver every queued submission once, in
+/// order, only when a live main window exists.
+pub fn quick_draft_lifecycle_main_ready(mut l: QuickDraftLifecycle) -> bool {
+    l.main_ready = true
+    if !l.main_present || l.main_destroyed { return false }
+    if l.pending.is_empty() { return false }
+    let queued: Vec<str> = std.mem.replace(mut l.pending, [])
+    for submission in queued {
+        l.effects.push(QuickDraftLifecycleEffect { kind: .DeliverSubmission, payload: submission.clone() })
+    }
+    true
+}
+
+/// Accept one overlay submission: queue it, ensure the main window exists
+/// (without showing it yet), flush if ready, and schedule the 800ms dismiss.
+pub fn quick_draft_lifecycle_submit(mut l: QuickDraftLifecycle, submission: str) -> bool {
+    if l.disposed { return false }
+    l.pending.push(submission.clone())
+    l.reveal_main_after_dismiss = true
+    l.effects.push(QuickDraftLifecycleEffect { kind: .EnsureMainWindow, show_on_ready: false })
+    l.main_present = true
+    l.main_destroyed = false
+    if l.main_ready && l.main_present && !l.main_destroyed {
+        let queued: Vec<str> = std.mem.replace(mut l.pending, [])
+        for item in queued {
+            l.effects.push(QuickDraftLifecycleEffect { kind: .DeliverSubmission, payload: item.clone() })
+        }
+    }
+    qd_lifecycle_restart_timer(mut l, QUICK_DRAFT_LIFECYCLE_SUBMIT_DISMISS_DELAY_MS)
+    true
+}
+
+/// Request a graceful overlay dismiss (toggle of a visible overlay or blur).
+/// Hidden overlay after the 240ms fallback unless the overlay dismissed first.
+pub fn quick_draft_lifecycle_request_dismiss(mut l: QuickDraftLifecycle) -> bool {
+    if !l.overlay_present || l.overlay_destroyed { return false }
+    l.effects.push(QuickDraftLifecycleEffect { kind: .RequestOverlayDismiss })
+    qd_lifecycle_restart_timer(mut l, QUICK_DRAFT_LIFECYCLE_REQUEST_DISMISS_DELAY_MS)
+    true
+}
+
+/// Blur-dismiss is suppressed while the file picker is open.
+pub fn quick_draft_lifecycle_blur_dismiss(mut l: QuickDraftLifecycle) -> bool {
+    if l.dialog_open || !l.overlay_present || l.overlay_destroyed || !l.overlay_visible { return false }
+    quick_draft_lifecycle_request_dismiss(mut l)
+}
+
+/// Toggle the overlay: request dismiss when visible, show when hidden, create
+/// when absent/destroyed.
+pub fn quick_draft_lifecycle_toggle(mut l: QuickDraftLifecycle) -> bool {
+    if l.overlay_present && !l.overlay_destroyed {
+        if l.overlay_visible { return quick_draft_lifecycle_request_dismiss(mut l) }
+        l.effects.push(QuickDraftLifecycleEffect { kind: .ShowOverlay })
+        l.overlay_visible = true
+        return true
+    }
+    l.effects.push(QuickDraftLifecycleEffect { kind: .CreateOverlay })
+    l.overlay_present = true
+    l.overlay_destroyed = false
+    return true
+}
+
+priv fn qd_lifecycle_restart_timer(mut l: QuickDraftLifecycle, delay_ms: u64) {
+    l.timer_token += 1
+    l.timer_ms = delay_ms
+}
+
+/// Finish the active dismiss timer: hide a live overlay and (after a submit)
+/// reveal the recreated main window. A stale token is ignored.
+pub fn quick_draft_lifecycle_timer_elapsed(mut l: QuickDraftLifecycle, token: u64) -> bool {
+    if token != l.timer_token || l.timer_ms == 0 { return false }
+    l.timer_ms = 0
+    qd_lifecycle_finish_dismiss(mut l)
+    true
+}
+
+/// Overlay reports it dismissed itself before the fallback timer fired.
+pub fn quick_draft_lifecycle_finish_dismiss(mut l: QuickDraftLifecycle) {
+    l.timer_ms = 0
+    qd_lifecycle_finish_dismiss(mut l)
+}
+
+priv fn qd_lifecycle_finish_dismiss(mut l: QuickDraftLifecycle) {
+    if l.overlay_present && !l.overlay_destroyed {
+        l.effects.push(QuickDraftLifecycleEffect { kind: .HideOverlay })
+        l.overlay_visible = false
+    }
+    if !l.reveal_main_after_dismiss { return }
+    l.reveal_main_after_dismiss = false
+    l.effects.push(QuickDraftLifecycleEffect { kind: .RevealMainWindow, show_on_ready: true })
+}
+
+/// Begin a native file picker: remember visibility and suppress blur-dismiss
+/// until `quick_draft_lifecycle_pick_files_end` runs.
+pub fn quick_draft_lifecycle_pick_files_start(mut l: QuickDraftLifecycle) -> bool {
+    if !l.overlay_present || l.overlay_destroyed { return false }
+    l.dialog_open = true
+    l.dialog_was_visible = l.overlay_visible
+    true
+}
+
+/// Finish the picker. Refocus a previously visible, still-live overlay; a
+/// hidden overlay stays hidden. Returns true when a refocus/show was emitted.
+pub fn quick_draft_lifecycle_pick_files_end(mut l: QuickDraftLifecycle, overlay_destroyed_now: bool) -> bool {
+    if !l.dialog_open { return false }
+    l.dialog_open = false
+    if overlay_destroyed_now { l.overlay_destroyed = true }
+    let should_show = l.dialog_was_visible && l.overlay_present && !l.overlay_destroyed
+    l.dialog_was_visible = false
+    if !should_show { return false }
+    l.overlay_visible = true
+    l.effects.push(QuickDraftLifecycleEffect { kind: .ShowOverlay })
+    true
+}
+
+/// Application quit: cancel timers, drop pending submissions without
+/// delivering them, clear dialog/reveal state and mark the main not ready.
+pub fn quick_draft_lifecycle_dispose(mut l: QuickDraftLifecycle) {
+    l.disposed = true
+    l.timer_token += 1
+    l.timer_ms = 0
+    l.pending.clear()
+    l.reveal_main_after_dismiss = false
+    l.dialog_open = false
+    l.dialog_was_visible = false
+    l.main_ready = false
+}

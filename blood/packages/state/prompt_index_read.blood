@@ -1,0 +1,314 @@
+/// Connection-bound prompt-index reads over the portable cache: host-owned
+/// threads use the scoped `thread-history-prompts` v3 route through
+/// Connection.request_json and receipts; threads no host owns use an injected
+/// local-bridge result. Every pending host read keeps its captured connection
+/// authority (host, client nonce, endpoint, epoch) and only consumes or releases
+/// a receipt after that authority still matches the live connection.
+namespace state
+
+/// Which client owns a thread read: host route or local bridge.
+pub struct PromptIndexReadSource {
+    pub host_owned: bool = false
+    pub account: str = ""
+    pub host_thread_id: str = ""
+}
+
+/// One caller waiting on a shared cache load (host or local bridge).
+pub struct PromptIndexReadCall {
+    pub id: u64 = 0
+    pub thread_id: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub cache_token: u64 = 0
+    pub entry_id: u64 = 0
+    pub cancelled: bool = false
+    pub done: bool = false
+    pub index: Option<RowWindowPromptIndex> = .None
+}
+
+/// One host receipt awaiting a reply, fenced by its captured connection authority.
+pub struct PromptIndexHostPending {
+    pub cache_token: u64 = 0
+    pub entry_id: u64 = 0
+    pub connection_token: u64 = 0
+    pub authority: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub thread_id: str = ""
+}
+
+/// One local bridge read awaiting its injected result.
+pub struct PromptIndexLocalPending {
+    pub cache_token: u64 = 0
+    pub entry_id: u64 = 0
+    pub owner_call: u64 = 0
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub thread_id: str = ""
+}
+
+/// Tracks shared read callers and their outstanding host/local requests.
+pub struct PromptIndexReader {
+    priv next_call: u64 = 1
+    priv calls: Vec<PromptIndexReadCall> = []
+    priv host: Vec<PromptIndexHostPending> = []
+    priv local: Vec<PromptIndexLocalPending> = []
+}
+
+/// Shared cache + read coordinator owned by the client model.
+pub struct PromptIndexEngine {
+    pub cache: PromptIndexCache = PromptIndexCache {},
+    pub reader: PromptIndexReader = PromptIndexReader {}
+}
+
+/// Create a new empty cache and reader pair.
+pub fn prompt_index_engine_new() -> PromptIndexEngine { PromptIndexEngine {} }
+/// Create an empty reader for tests or standalone cache use.
+pub fn prompt_index_reader_new() -> PromptIndexReader { PromptIndexReader {} }
+
+/// Result supplied by the local bridge: raw JSON body or unavailable.
+pub enum PromptIndexLocalResult { Loaded(str), Unavailable }
+
+priv fn prompt_index_reader_find_call(reader: PromptIndexReader, call_id: u64) -> Option<u64> {
+    for i in 0..reader.calls.len() {
+        if reader.calls[i].id == call_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn prompt_index_reader_finish_calls(mut reader: PromptIndexReader, token: u64,
+    entry_id: u64, current: bool, result: Option<RowWindowPromptIndex>) {
+    for i in 0..reader.calls.len() {
+        if reader.calls[i].done || reader.calls[i].cache_token != token ||
+            reader.calls[i].entry_id != entry_id { continue }
+        let cancelled = reader.calls[i].cancelled
+        reader.calls[i].done = true
+        reader.calls[i].index = .None
+        if !current || cancelled { continue }
+        if result is .Some(value) { reader.calls[i].index = .Some(value.clone()) }
+    }
+}
+
+fn pi_read_start_common(mut reader: PromptIndexReader, thread_id: str, owner: CatalogAuthority,
+    load: PromptIndexLoad) -> u64 {
+    let call_id = reader.next_call
+    reader.next_call += 1
+    let call = PromptIndexReadCall {
+        id: call_id, thread_id: thread_id.clone(), owner: owner.clone(),
+        cache_token: load.token, entry_id: load.entry_id
+    }
+    reader.calls.push(move call)
+    if load.state == .Ready {
+        if prompt_index_reader_find_call(reader, call_id) is .Some(index) {
+            reader.calls[index].done = true
+            reader.calls[index].index = load.index.clone()
+        }
+    }
+    call_id
+}
+
+/// Start a host-owned prompt-index read. A cached complete outline resolves
+/// immediately; an in-flight read is shared without another host call; a stale
+/// retained outline starts one refresh; an old owner's retained outline is
+/// dropped. Aborting before start creates no entry and no request.
+pub fn prompt_index_reader_start_host(mut reader: PromptIndexReader, mut cache: PromptIndexCache,
+    mut c: Connection, thread_id: str, host_thread_id: str, owner: CatalogAuthority,
+    aborted: bool) -> Option<u64> {
+    if aborted || thread_id.is_empty() { return .None }
+    let load = prompt_index_cache_begin(mut cache, thread_id, owner)
+    let call_id = pi_read_start_common(mut reader, thread_id, owner, load)
+    if load.state == .Ready || load.state == .Pending { return .Some(call_id) }
+    if host_thread_id.is_empty() {
+        let current = prompt_index_owner_equal(owner, prompt_index_authority(c))
+        let _ = prompt_index_cache_complete(mut cache, load.token, load.entry_id, current, .None)
+        prompt_index_reader_finish_calls(mut reader, load.token, load.entry_id, current, .None)
+        return .Some(call_id)
+    }
+    let path = protocol.prompt_index_path(host_thread_id)
+    let token: Option<u64> = try c.request_json("thread-history-prompts", Command { path: move path })
+    let .Some(connection_token) = token else {
+        let current = prompt_index_owner_equal(owner, prompt_index_authority(c))
+        let _ = prompt_index_cache_complete(mut cache, load.token, load.entry_id, current, .None)
+        prompt_index_reader_finish_calls(mut reader, load.token, load.entry_id, current, .None)
+        return .Some(call_id)
+    }
+    reader.host.push(PromptIndexHostPending {
+        cache_token: load.token, entry_id: load.entry_id, connection_token,
+        authority: prompt_index_authority(c), owner: owner.clone(), thread_id: thread_id.clone()
+    })
+    .Some(call_id)
+}
+
+/// Start a local-bridge prompt-index read for a thread no host owns. No
+/// Connection request is issued; `prompt_index_reader_resolve_local` supplies
+/// the bridge result (or maps an older main's unknown procedure to unavailable).
+pub fn prompt_index_reader_start_local(mut reader: PromptIndexReader, mut cache: PromptIndexCache,
+    thread_id: str, owner: CatalogAuthority, aborted: bool) -> Option<u64> {
+    if aborted || thread_id.is_empty() { return .None }
+    let load = prompt_index_cache_begin(mut cache, thread_id, owner)
+    let call_id = pi_read_start_common(mut reader, thread_id, owner, load)
+    if load.state == .Ready || load.state == .Pending { return .Some(call_id) }
+    reader.local.push(PromptIndexLocalPending {
+        cache_token: load.token, entry_id: load.entry_id, owner_call: call_id,
+        owner: owner.clone(), thread_id: thread_id.clone()
+    })
+    .Some(call_id)
+}
+
+/// Choose the owning read source: host-owned threads resolve the host thread
+/// id and use the host route; all other threads use the local bridge path.
+pub fn prompt_index_reader_start(mut reader: PromptIndexReader, mut cache: PromptIndexCache,
+    mut c: Connection, thread_id: str, owner: CatalogAuthority, source: PromptIndexReadSource,
+    aborted: bool) -> Option<u64> {
+    if source.host_owned {
+        let host_thread_id = if source.host_thread_id.is_empty() {
+            prompt_index_host_thread_id(source.account, thread_id) ?? ""
+        } else {
+            source.host_thread_id.clone()
+        }
+        prompt_index_reader_start_host(mut reader, mut cache, mut c, thread_id, host_thread_id, owner, aborted)
+    } else {
+        prompt_index_reader_start_local(mut reader, mut cache, thread_id, owner, aborted)
+    }
+}
+
+/// Whether this call still needs the caller to perform one local bridge read.
+pub fn prompt_index_reader_needs_local(reader: PromptIndexReader, call_id: u64) -> bool {
+    let .Some(call_slot) = prompt_index_reader_find_call(reader, call_id) else { return false }
+    if reader.calls[call_slot].done { return false }
+    for pending in reader.local {
+        if pending.owner_call == call_id { return true }
+    }
+    false
+}
+
+/// First call id awaiting a local bridge result, if any.
+pub fn prompt_index_reader_next_local(reader: PromptIndexReader) -> Option<u64> {
+    for pending in reader.local {
+        for call in reader.calls {
+            if !call.done && call.cache_token == pending.cache_token &&
+                call.entry_id == pending.entry_id { return .Some(call.id) }
+        }
+    }
+    .None
+}
+
+/// Resolve a pending local read with the bridge's raw success body or an
+/// unavailable outcome (older main, unknown procedure, transport failure). The
+/// current owner must still match the captured owner or the result is discarded.
+pub fn prompt_index_reader_resolve_local(mut reader: PromptIndexReader, mut cache: PromptIndexCache,
+    call_id: u64, current_owner: CatalogAuthority, move result: PromptIndexLocalResult) -> bool {
+    let .Some(call_slot) = prompt_index_reader_find_call(reader, call_id) else { return false }
+    let call = reader.calls[call_slot]
+    if call.done { return false }
+    let pending_slot: Option<u64> = for i in 0..reader.local.len() {
+        if reader.local[i].cache_token == call.cache_token &&
+            reader.local[i].entry_id == call.entry_id { break Option.Some(i) }
+    } else { .None }
+    let .Some(slot) = pending_slot else { return false }
+    let pending = reader.local[slot].clone()
+    let _ = reader.local.try_remove(slot)
+    let current = prompt_index_owner_equal(pending.owner, current_owner)
+    let parsed: Option<RowWindowPromptIndex> = if current {
+        match result {
+            .Loaded(raw) => prompt_index_parse(raw),
+            .Unavailable => .None
+        }
+    } else { .None }
+    let resolved = prompt_index_cache_complete(mut cache, pending.cache_token, pending.entry_id,
+        current, parsed)
+    prompt_index_reader_finish_calls(mut reader, pending.cache_token, pending.entry_id,
+        current, resolved)
+    true
+}
+
+/// Poll completed host receipts and discard replies whose projection or
+/// connection authority changed. `current_owner` is the owner that must still
+/// be selected for the thread; a receipt is consumed only after the captured
+/// host/client/endpoint/epoch authority still matches the live Connection.
+pub fn prompt_index_reader_poll_for_owner(mut reader: PromptIndexReader, mut cache: PromptIndexCache,
+    mut c: Connection, current_owner: CatalogAuthority) {
+    let i = 0u64
+    while i < reader.host.len() {
+        let pending = reader.host[i].clone()
+        if !CatalogAuthority.matches(pending.authority, c) {
+            let _ = prompt_index_cache_complete(mut cache, pending.cache_token, pending.entry_id,
+                false, .None)
+            prompt_index_reader_finish_calls(mut reader, pending.cache_token, pending.entry_id,
+                false, .None)
+            let _ = reader.host.try_remove(i)
+            continue
+        }
+        let .Some(reply) = c.receipt(pending.connection_token) else {
+            i += 1
+            continue
+        }
+        let parsed: Option<RowWindowPromptIndex> = if reply.ok() {
+            prompt_index_parse(reply.data)
+        } else {
+            .None
+        }
+        let current = prompt_index_owner_equal(pending.owner, current_owner)
+        let resolved = prompt_index_cache_complete(mut cache, pending.cache_token, pending.entry_id,
+            current, parsed)
+        prompt_index_reader_finish_calls(mut reader, pending.cache_token, pending.entry_id,
+            current, resolved)
+        let _ = reader.host.try_remove(i)
+    }
+}
+
+/// Poll using the live connection's authority as the current thread owner.
+pub fn prompt_index_reader_poll(mut reader: PromptIndexReader, mut cache: PromptIndexCache,
+    mut c: Connection) {
+    let current = prompt_index_authority(c)
+    prompt_index_reader_poll_for_owner(mut reader, mut cache, mut c, current)
+}
+
+/// Clone one call so a caller can inspect pending/completed state without removing it.
+pub fn prompt_index_reader_call(reader: PromptIndexReader, call_id: u64) -> Option<PromptIndexReadCall> {
+    let .Some(slot) = prompt_index_reader_find_call(reader, call_id) else { return .None }
+    .Some(reader.calls[slot].clone())
+}
+
+/// Take a completed call once; a still-pending or unknown call returns None.
+pub fn prompt_index_reader_take_call(mut reader: PromptIndexReader, call_id: u64) -> Option<PromptIndexReadCall> {
+    let .Some(slot) = prompt_index_reader_find_call(reader, call_id) else { return .None }
+    if !reader.calls[slot].done { return .None }
+    let .Some(call) = reader.calls.try_remove(slot) else { return .None }
+    .Some(move call)
+}
+
+/// Abort one caller without invalidating a shared cache load or host read.
+/// The call completes as null once the shared read settles.
+pub fn prompt_index_reader_cancel(mut reader: PromptIndexReader, call_id: u64) -> bool {
+    let .Some(slot) = prompt_index_reader_find_call(reader, call_id) else { return false }
+    reader.calls[slot].cancelled = true
+    if reader.calls[slot].done { reader.calls[slot].index = .None }
+    true
+}
+
+/// Release every pending read on teardown. A host receipt is released only
+/// when its captured authority still matches the live Connection; stale-epoch
+/// tokens are never touched because a new epoch can reuse serial numbers.
+pub fn prompt_index_reader_dispose(mut reader: PromptIndexReader, mut cache: PromptIndexCache,
+    mut c: Connection) {
+    let pending_host = std.mem.replace(mut reader.host, [])
+    for pending in pending_host {
+        let matches = CatalogAuthority.matches(pending.authority, c)
+        if matches { c.release_read(pending.connection_token) }
+        let _ = prompt_index_cache_complete(mut cache, pending.cache_token, pending.entry_id,
+            matches, .None)
+        prompt_index_reader_finish_calls(mut reader, pending.cache_token, pending.entry_id,
+            false, .None)
+    }
+    let pending_local = std.mem.replace(mut reader.local, [])
+    for pending in pending_local {
+        let _ = prompt_index_cache_complete(mut cache, pending.cache_token, pending.entry_id,
+            false, .None)
+        prompt_index_reader_finish_calls(mut reader, pending.cache_token, pending.entry_id,
+            false, .None)
+    }
+    for i in 0..reader.calls.len() {
+        if !reader.calls[i].done {
+            reader.calls[i].done = true
+            reader.calls[i].index = .None
+        }
+    }
+}

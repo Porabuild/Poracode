@@ -1,0 +1,363 @@
+namespace state
+
+test "reads nothing while the rail has no room" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let thread = "thread-1"
+    let view = prompt_index_hook_render(mut hook, mut engine, thread, false, owner)
+    assert view.kind == .Loading
+    assert !prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    assert !prompt_index_hook_update(mut hook, mut engine, mut c, source, 10_000)
+    assert prompt_index_hook_read_call(hook) == 0
+    assert prompt_index_reader_next_local(engine.reader).is_none()
+    let idle = prompt_index_hook_render(mut hook, mut engine, thread, false, owner)
+    assert idle.kind == .Loading
+}
+
+test "does not read the index again when the rail hides and shows" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let thread = "thread-1"
+    let index = pi_t_index(1)
+    let response = pi_t_response(index)
+    let initial = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert initial.kind == .Loading
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let first_call = prompt_index_hook_read_call(hook)
+    assert first_call != 0
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, first_call,
+        owner, .Loaded(response))
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let ready = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(ready, index)
+    let hidden = prompt_index_hook_render(mut hook, mut engine, thread, false, owner)
+    assert hidden.kind == .Ready
+    let _ = prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let shown = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(shown, index)
+    let _ = prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    assert prompt_index_hook_read_call(hook) == 0
+    assert prompt_index_reader_next_local(engine.reader).is_none()
+}
+
+test "returns the index once it is read" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let index = pi_t_index(1)
+    let view = prompt_index_hook_render(mut hook, mut engine, "thread-1", true, owner)
+    assert view.kind == .Loading
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let call_id = prompt_index_hook_read_call(hook)
+    assert call_id != 0
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, call_id,
+        owner, .Loaded(pi_t_response(index)))
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let ready = prompt_index_hook_render(mut hook, mut engine, "thread-1", true, owner)
+    assert pi_t_view_ready(ready, index)
+    assert prompt_index_reader_next_local(engine.reader).is_none()
+}
+
+test "retries a failed read so one transient error does not cost the visit its history" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let thread = "thread-1"
+    let index = pi_t_index(1)
+    let initial = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert initial.kind == .Loading
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let first = prompt_index_hook_read_call(hook)
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, first,
+        owner, .Unavailable)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let waiting = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert waiting.kind == .Loading
+    assert prompt_index_hook_next_deadline(hook) == .Some(1500)
+    assert !prompt_index_hook_update(mut hook, mut engine, mut c, source, 1499)
+    assert prompt_index_hook_read_call(hook) == 0
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 1500)
+    let second = prompt_index_hook_read_call(hook)
+    assert second != 0 && second != first
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, second,
+        owner, .Loaded(pi_t_response(index)))
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 1500)
+    let ready = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(ready, index)
+    assert prompt_index_hook_next_deadline(hook).is_none()
+    assert prompt_index_reader_next_local(engine.reader).is_none()
+}
+
+test "stops after a bounded number of retries when the host has no index" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let thread = "thread-1"
+    let _ = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let first = prompt_index_hook_read_call(hook)
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, first,
+        owner, .Unavailable)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    assert prompt_index_hook_next_deadline(hook) == .Some(1500)
+    let waiting = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert waiting.kind == .Loading
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 1500)
+    let second = prompt_index_hook_read_call(hook)
+    assert second != 0
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, second,
+        owner, .Unavailable)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 1500)
+    assert prompt_index_hook_next_deadline(hook) == .Some(7500)
+    let still_loading = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert still_loading.kind == .Loading
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 7500)
+    let third = prompt_index_hook_read_call(hook)
+    assert third != 0
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, third,
+        owner, .Unavailable)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 7500)
+    let unavailable = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert unavailable.kind == .Unavailable
+    assert prompt_index_hook_next_deadline(hook).is_none()
+    assert !prompt_index_hook_update(mut hook, mut engine, mut c, source, 60_000)
+    let final_view = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert final_view.kind == .Unavailable
+    assert prompt_index_reader_next_local(engine.reader).is_none()
+}
+
+test "abandons a pending retry when the thread changes" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let index = pi_t_index(1)
+    let _ = prompt_index_hook_render(mut hook, mut engine, "thread-1", true, owner)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let first = prompt_index_hook_read_call(hook)
+    let .Some(first_call) = prompt_index_reader_call(engine.reader, first) else { assert false
+ return }
+    assert first_call.thread_id == "thread-1"
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, first,
+        owner, .Unavailable)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    assert prompt_index_hook_next_deadline(hook) == .Some(1500)
+    let switched = prompt_index_hook_render(mut hook, mut engine, "thread-2", true, owner)
+    assert switched.kind == .Loading
+    assert prompt_index_hook_next_deadline(hook).is_none()
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let second = prompt_index_hook_read_call(hook)
+    assert second != 0
+    let .Some(second_call) = prompt_index_reader_call(engine.reader, second) else { assert false
+ return }
+    assert second_call.thread_id == "thread-2"
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, second,
+        owner, .Loaded(pi_t_response(index)))
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let ready = prompt_index_hook_render(mut hook, mut engine, "thread-2", true, owner)
+
+    assert pi_t_view_ready(ready, index)
+
+    assert !prompt_index_hook_update(mut hook, mut engine, mut c, source, 2000)
+
+    assert prompt_index_reader_next_local(engine.reader).is_none()
+}
+
+test "returns the retained index on the first render after reopening" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let first = prompt_index_hook_new()
+    let index = pi_t_index(1)
+    let view = prompt_index_hook_render(mut first, mut engine, "thread-1", true, owner)
+    assert view.kind == .Loading
+    assert prompt_index_hook_update(mut first, mut engine, mut c, source, 0)
+    let call_id = prompt_index_hook_read_call(first)
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, call_id,
+        owner, .Loaded(pi_t_response(index)))
+    assert prompt_index_hook_update(mut first, mut engine, mut c, source, 0)
+    let ready = prompt_index_hook_render(mut first, mut engine, "thread-1", true, owner)
+    assert pi_t_view_ready(ready, index)
+    prompt_index_hook_unmount(mut first, mut engine)
+    let reopened = prompt_index_hook_new()
+    let retained = prompt_index_hook_render(mut reopened, mut engine, "thread-1", true, owner)
+    assert pi_t_view_ready(retained, index)
+    assert !prompt_index_hook_update(mut reopened, mut engine, mut c, source, 0)
+    assert prompt_index_hook_read_call(reopened) == 0
+}
+
+test "keeps the complete retained outline visible while recovery refreshes it" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let thread = "thread-1"
+    let index = pi_t_index(1)
+    pi_t_seed_cache(mut engine.cache, thread, owner, index)
+    prompt_index_cache_invalidate(mut engine.cache, thread)
+    let view = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(view, index)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let call_id = prompt_index_hook_read_call(hook)
+    assert call_id != 0 && prompt_index_reader_needs_local(engine.reader, call_id)
+    let still = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(still, index)
+    let refreshed = pi_t_index(2)
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, call_id,
+        owner, .Loaded(pi_t_response(refreshed)))
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let updated = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(updated, refreshed)
+}
+
+test "does not retain an earlier successful index after a real history reset" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let thread = "thread-1"
+    let index = pi_t_index(1)
+    let _ = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let first = prompt_index_hook_read_call(hook)
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, first,
+        owner, .Loaded(pi_t_response(index)))
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let ready = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(ready, index)
+    prompt_index_cache_forget(mut engine.cache, thread)
+    let after_reset = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert after_reset.kind == .Loading
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let pending = prompt_index_hook_read_call(hook)
+    assert pending != 0 && prompt_index_reader_needs_local(engine.reader, pending)
+    let still_loading = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+
+    assert still_loading.kind == .Loading
+
+}
+
+test "keeps each thread's index when switching away and back" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let first = pi_t_index(1)
+    let second = RowWindowPromptIndex {
+        prompts: [pi_t_prompt("other", 0, "Other")], truncated: false
+    }
+    let loading1 = prompt_index_hook_render(mut hook, mut engine, "thread-1", true, owner)
+    assert loading1.kind == .Loading
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let call1 = prompt_index_hook_read_call(hook)
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, call1,
+        owner, .Loaded(pi_t_response(first)))
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let ready1 = prompt_index_hook_render(mut hook, mut engine, "thread-1", true, owner)
+    assert pi_t_view_ready(ready1, first)
+    let loading2 = prompt_index_hook_render(mut hook, mut engine, "thread-2", true, owner)
+    assert loading2.kind == .Loading
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let call2 = prompt_index_hook_read_call(hook)
+    assert call2 != 0 && call2 != call1
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, call2,
+        owner, .Loaded(pi_t_response(second)))
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let ready2 = prompt_index_hook_render(mut hook, mut engine, "thread-2", true, owner)
+    assert pi_t_view_ready(ready2, second)
+    let back = prompt_index_hook_render(mut hook, mut engine, "thread-1", true, owner)
+    assert pi_t_view_ready(back, first)
+    assert !prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    assert prompt_index_hook_read_call(hook) == 0
+    assert prompt_index_reader_next_local(engine.reader).is_none()
+}
+
+test "shows an index that completes after the first render, without a retry" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let thread = "thread-1"
+    let index = pi_t_index(1)
+    let first = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert first.kind == .Loading
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let call_id = prompt_index_hook_read_call(hook)
+    assert call_id != 0
+    let pending_view = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pending_view.kind == .Loading
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, call_id,
+        owner, .Loaded(pi_t_response(index)))
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let ready = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(ready, index)
+    assert prompt_index_hook_next_deadline(hook).is_none()
+    assert !prompt_index_hook_update(mut hook, mut engine, mut c, source, 10_000)
+    let final_view = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(final_view, index)
+    assert prompt_index_reader_next_local(engine.reader).is_none()
+}
+
+test "stops serving an outline the cache forgot while the same thread stays mounted" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let thread = "thread-1"
+    let index = pi_t_index(1)
+    pi_t_seed_cache(mut engine.cache, thread, owner, index)
+    let view = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(view, index)
+    prompt_index_cache_forget(mut engine.cache, thread)
+    let forgotten = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert forgotten.kind == .Loading
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let pending = prompt_index_hook_read_call(hook)
+    assert pending != 0 && prompt_index_reader_needs_local(engine.reader, pending)
+}
+
+test "refreshes a retained outline once the cache marks it stale for the mounted thread" {
+    let engine = prompt_index_engine_new()
+    let owner = pi_t_owner()
+    let source = pi_t_local_source()
+    let c = Connection.new()
+    let hook = prompt_index_hook_new()
+    let thread = "thread-1"
+    let index = pi_t_index(1)
+    pi_t_seed_cache(mut engine.cache, thread, owner, index)
+    let view = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(view, index)
+    assert !prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    assert prompt_index_hook_read_call(hook) == 0
+    prompt_index_cache_invalidate(mut engine.cache, thread)
+    let stale_view = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(stale_view, index)
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let call_id = prompt_index_hook_read_call(hook)
+    assert call_id != 0 && prompt_index_reader_needs_local(engine.reader, call_id)
+    let refreshed = pi_t_index(2)
+    assert prompt_index_reader_resolve_local(mut engine.reader, mut engine.cache, call_id,
+        owner, .Loaded(pi_t_response(refreshed)))
+    assert prompt_index_hook_update(mut hook, mut engine, mut c, source, 0)
+    let ready = prompt_index_hook_render(mut hook, mut engine, thread, true, owner)
+    assert pi_t_view_ready(ready, refreshed)
+}

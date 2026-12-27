@@ -1,0 +1,312 @@
+/// Bounded document-local thread-prompt index cache. Successful outlines are
+/// retained across pane remounts; in-flight reads are shared; soft recovery
+/// invalidation keeps the outline as stale until a refresh replaces it, while
+/// hard resets, rollback, truncation and evictions forget it. Entries are
+/// bound to one projection authority and bounded by 32 entries / 4 MiB using
+/// the renderer's content-size estimate.
+namespace state
+
+pub const PROMPT_INDEX_CACHE_MAX_ENTRIES: u64 = 32
+pub const PROMPT_INDEX_CACHE_MAX_BYTES: u64 = 4194304
+
+/// One thread entry bound to a projection authority and a concrete load attempt.
+pub struct PromptIndexCacheEntry {
+    pub thread_id: str
+    pub owner: CatalogAuthority
+    pub entry_id: u64
+    pub token: u64
+    pub index: Option<RowWindowPromptIndex> = .None
+    pub bytes: u64 = 0
+    pub stale: bool = false
+    pub refreshing: bool = false
+    pub index_generation: u64 = 0
+}
+
+/// Bounded LRU cache of thread prompt outlines (entries stored oldest-first).
+pub struct PromptIndexCache {
+    priv entries: Vec<PromptIndexCacheEntry> = []
+    priv next_token: u64 = 1
+    priv next_entry: u64 = 1
+    priv next_index_generation: u64 = 1
+}
+
+/// Point-in-time cache projection for one thread/owner read.
+pub struct PromptIndexCacheRead {
+    pub found: bool = false
+    pub index: Option<RowWindowPromptIndex> = .None
+    pub stale: bool = false
+    pub refreshing: bool = false
+    pub token: u64 = 0
+    pub entry_id: u64 = 0
+    pub index_generation: u64 = 0
+}
+
+/// Create an empty prompt-index cache.
+pub fn prompt_index_cache_new() -> PromptIndexCache { PromptIndexCache {} }
+
+priv fn prompt_index_cache_slot(cache: PromptIndexCache, thread_id: str) -> Option<u64> {
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].thread_id == thread_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn prompt_index_cache_touch(mut cache: PromptIndexCache, slot: u64) {
+    if slot + 1 >= cache.entries.len() { return }
+    let .Some(entry) = cache.entries.try_remove(slot) else { return }
+    cache.entries.push(move entry)
+}
+
+priv fn prompt_index_cache_total_bytes(cache: PromptIndexCache) -> u64 {
+    let bytes = 0u64
+    for entry in cache.entries { bytes = bytes.saturating_add(entry.bytes) }
+    bytes
+}
+
+priv fn prompt_index_cache_bound(mut cache: PromptIndexCache) {
+    if cache.entries.is_empty() { return }
+    while !cache.entries.is_empty() &&
+        (cache.entries.len() > PROMPT_INDEX_CACHE_MAX_ENTRIES ||
+            prompt_index_cache_total_bytes(cache) > PROMPT_INDEX_CACHE_MAX_BYTES) {
+        let _ = cache.entries.try_remove(0)
+    }
+}
+
+/// Read one thread entry for an owner and mark it most recently used. Entries
+/// captured for another connection/owner are neither returned nor touched.
+pub fn prompt_index_cache_read(mut cache: PromptIndexCache, thread_id: str,
+    owner: CatalogAuthority) -> PromptIndexCacheRead {
+    let .Some(slot) = prompt_index_cache_slot(cache, thread_id) else { return PromptIndexCacheRead {} }
+    if !prompt_index_owner_equal(cache.entries[slot].owner, owner) {
+        return PromptIndexCacheRead {}
+    }
+    let read = PromptIndexCacheRead {
+        found: true,
+        index: cache.entries[slot].index.clone(),
+        stale: cache.entries[slot].stale,
+        refreshing: cache.entries[slot].refreshing,
+        token: cache.entries[slot].token,
+        entry_id: cache.entries[slot].entry_id,
+        index_generation: cache.entries[slot].index_generation
+    }
+    prompt_index_cache_touch(mut cache, slot)
+    move read
+}
+
+/// Convenience read: `None` while absent, in flight without a retained outline,
+/// or owned by another connection.
+pub fn prompt_index_cache_cached(mut cache: PromptIndexCache, thread_id: str,
+    owner: CatalogAuthority) -> Option<RowWindowPromptIndex> {
+    prompt_index_cache_read(mut cache, thread_id, owner).index
+}
+
+/// Whether an owned outline is retained but needs a recovery refresh.
+pub fn prompt_index_cache_needs_refresh(cache: PromptIndexCache, thread_id: str,
+    owner: CatalogAuthority) -> bool {
+    let .Some(slot) = prompt_index_cache_slot(cache, thread_id) else { return false }
+    prompt_index_owner_equal(cache.entries[slot].owner, owner) && cache.entries[slot].stale
+}
+
+/// Soft invalidation: transcript coverage changed while the host outline stays
+/// valid. A first read still in flight has no outline to stale and stays valid;
+/// an in-flight refresh is retired while the retained outline remains.
+pub fn prompt_index_cache_invalidate(mut cache: PromptIndexCache, thread_id: str) {
+    let .Some(slot) = prompt_index_cache_slot(cache, thread_id) else { return }
+    if cache.entries[slot].index.is_none() { return }
+    cache.entries[slot].stale = true
+    cache.entries[slot].refreshing = false
+    cache.next_entry += 1
+    cache.entries[slot].entry_id = cache.next_entry
+}
+
+/// Hard reset/rollback: drop any cached outline and in-flight read identity.
+pub fn prompt_index_cache_forget(mut cache: PromptIndexCache, thread_id: str) {
+    let .Some(slot) = prompt_index_cache_slot(cache, thread_id) else { return }
+    let _ = cache.entries.try_remove(slot)
+}
+
+/// Drop every cached entry (host/profile reset).
+pub fn prompt_index_cache_clear(mut cache: PromptIndexCache) {
+    cache.entries.clear()
+}
+
+/// Number of cached entries currently retained.
+pub fn prompt_index_cache_len(cache: PromptIndexCache) -> u64 { cache.entries.len() }
+
+/// Total estimated content bytes across retained entries.
+pub fn prompt_index_cache_bytes(cache: PromptIndexCache) -> u64 {
+    prompt_index_cache_total_bytes(cache)
+}
+
+/// Result state of one cache load request.
+@derive(Copy, Eq)
+pub enum PromptIndexLoadState { Start, Pending, Ready }
+
+/// Result of requesting one shared load attempt. `Start` means the caller owns
+/// performing the host/local read and reporting completion; `Pending` shares an
+/// existing attempt with the same token; `Ready` means a completed outline is
+/// already cached and no read is needed.
+pub struct PromptIndexLoad {
+    pub token: u64 = 0
+    pub entry_id: u64 = 0
+    pub state: PromptIndexLoadState = .Start
+    pub index: Option<RowWindowPromptIndex> = .None
+    pub retained: bool = false
+}
+
+/// Begin or join a load for one thread/owner. A shared in-flight/completed read
+/// is touched and returned. A stale retained outline starts a refresh that keeps
+/// the outline visible; another owner's retained outline is dropped.
+pub fn prompt_index_cache_begin(mut cache: PromptIndexCache, thread_id: str,
+    owner: CatalogAuthority) -> PromptIndexLoad {
+    if prompt_index_cache_slot(cache, thread_id) is .Some(slot) {
+        let same_owner = prompt_index_owner_equal(cache.entries[slot].owner, owner)
+        let stale = cache.entries[slot].stale
+        let refreshing = cache.entries[slot].refreshing
+        let retained_index = cache.entries[slot].index.clone()
+        let retained_bytes = cache.entries[slot].bytes
+        let retained_generation = cache.entries[slot].index_generation
+        let token = cache.entries[slot].token
+        let entry_id = cache.entries[slot].entry_id
+        if same_owner && (!stale || refreshing) {
+            prompt_index_cache_touch(mut cache, slot)
+            if refreshing {
+                return PromptIndexLoad {
+                    token, entry_id, state: .Pending, index: retained_index, retained: retained_index.is_some()
+                }
+            }
+            if retained_index.is_some() {
+                return PromptIndexLoad {
+                    token, entry_id, state: .Ready, index: retained_index, retained: true
+                }
+            }
+        }
+        let keep_retained = same_owner && retained_index.is_some()
+        let previous_stale = same_owner && stale
+        cache.next_token += 1
+        let next_token = cache.next_token
+        cache.next_entry += 1
+        let next_entry_id = cache.next_entry
+        cache.entries[slot] = PromptIndexCacheEntry {
+            thread_id: thread_id.clone(),
+            owner: owner.clone(),
+            entry_id: next_entry_id,
+            token: next_token,
+            index: if keep_retained { retained_index.clone() } else { .None },
+            bytes: if keep_retained { retained_bytes } else { 0u64 },
+            stale: if keep_retained { previous_stale } else { false },
+            refreshing: true,
+            index_generation: if keep_retained { retained_generation } else { 0u64 }
+        }
+        prompt_index_cache_bound(mut cache)
+        return PromptIndexLoad {
+            token: next_token, entry_id: next_entry_id, state: .Start,
+            index: if keep_retained { retained_index } else { .None }, retained: keep_retained
+        }
+    }
+    cache.next_token += 1
+    let token = cache.next_token
+    cache.next_entry += 1
+    let entry_id = cache.next_entry
+    cache.entries.push(PromptIndexCacheEntry {
+        thread_id: thread_id.clone(), owner: owner.clone(), entry_id, token,
+        index: .None, bytes: 0u64, stale: false, refreshing: true, index_generation: 0u64
+    })
+    prompt_index_cache_bound(mut cache)
+    PromptIndexLoad { token, entry_id, state: .Start, index: .None, retained: false }
+}
+
+/// Complete one started attempt. A response invalidated by forget/rollback or
+/// replaced by another owner/load is discarded. A stale owner-based response is
+/// also discarded and its entry dropped. Success updates the cached outline and
+/// byte bound; failure/null keeps a retained outline stale or deletes a first
+/// read. Returns the resolved outline for active callers (null/unavailable -> None).
+pub fn prompt_index_cache_complete(mut cache: PromptIndexCache, token: u64, entry_id: u64,
+    current: bool, result: Option<RowWindowPromptIndex>) -> Option<RowWindowPromptIndex> {
+    let slot: Option<u64> = for i in 0..cache.entries.len() {
+        if cache.entries[i].token == token && cache.entries[i].entry_id == entry_id &&
+            cache.entries[i].refreshing { break Option.Some(i) }
+    } else { .None }
+    let .Some(slot) = slot else { return .None }
+    if !current {
+        let _ = cache.entries.try_remove(slot)
+        return .None
+    }
+    let .Some(index) = result else {
+        if cache.entries[slot].index.is_some() {
+            cache.entries[slot].stale = true
+            cache.entries[slot].refreshing = false
+        } else {
+            let _ = cache.entries.try_remove(slot)
+        }
+        return .None
+    }
+    let bytes = prompt_index_estimate_bytes(index)
+    cache.next_index_generation += 1
+    let generation = cache.next_index_generation
+    cache.entries[slot].index = .Some(index.clone())
+    cache.entries[slot].bytes = bytes
+    cache.entries[slot].stale = false
+    cache.entries[slot].refreshing = false
+    cache.entries[slot].index_generation = generation
+    prompt_index_cache_bound(mut cache)
+    .Some(index.clone())
+}
+
+/// Which coverage survives a runtime-store clear (mirrors keepTranscript/keepPromptIndex).
+@derive(Copy)
+pub struct PromptIndexRuntimeClearOptions {
+    pub keep_transcript: bool = false
+    pub keep_prompt_index: bool = false
+}
+
+/// Whether a snapshot removed rows while an older bounded tail remains reachable.
+@derive(Copy)
+pub struct PromptIndexSnapshotReset {
+    pub ids_removed: bool = false
+    pub bounded_cursor: bool = false
+}
+
+/// Runtime store integration: baseline install/reset keeps the outline as stale
+/// when either transcript or prompt-index coverage is preserved.
+pub fn prompt_index_cache_clear_runtime_events(mut cache: PromptIndexCache, thread_id: str,
+    options: PromptIndexRuntimeClearOptions) {
+    if options.keep_transcript || options.keep_prompt_index {
+        prompt_index_cache_invalidate(mut cache, thread_id)
+    } else {
+        prompt_index_cache_forget(mut cache, thread_id)
+    }
+}
+
+/// Runtime store integration: eviction loses every prompt row.
+pub fn prompt_index_cache_evict_runtime_items(mut cache: PromptIndexCache, thread_id: str) {
+    prompt_index_cache_forget(mut cache, thread_id)
+}
+
+/// Runtime store integration: trimming any row may lose an old prompt's coverage.
+pub fn prompt_index_cache_trim_runtime_items(mut cache: PromptIndexCache, thread_id: str,
+    removed_any: bool) {
+    if removed_any { prompt_index_cache_forget(mut cache, thread_id) }
+}
+
+/// Runtime store integration: removing one row keeps the outline stale for refresh.
+pub fn prompt_index_cache_remove_runtime_item(mut cache: PromptIndexCache, thread_id: str) {
+    prompt_index_cache_invalidate(mut cache, thread_id)
+}
+
+/// Runtime store integration: rollback/truncation forgets the outline.
+pub fn prompt_index_cache_apply_truncation(mut cache: PromptIndexCache, thread_id: str) {
+    prompt_index_cache_forget(mut cache, thread_id)
+}
+
+/// Runtime store integration: a snapshot that removed rows keeps a stale outline
+/// only when the host still advertises an older bounded tail (cursor != null).
+pub fn prompt_index_cache_apply_snapshot(mut cache: PromptIndexCache, thread_id: str,
+    change: PromptIndexSnapshotReset) {
+    if !change.ids_removed { return }
+    if change.bounded_cursor {
+        prompt_index_cache_invalidate(mut cache, thread_id)
+    } else {
+        prompt_index_cache_forget(mut cache, thread_id)
+    }
+}

@@ -1,0 +1,313 @@
+/// Domain-specific incremental thread-prompt index: parses the host's
+/// persisted index, maintains the loaded prompt outline for one projection
+/// authority, and advances it per runtime event without rescanning the
+/// timeline. It reuses RowWindowPromptIndex*/row_window_prompt_item_visible,
+/// protocol.RuntimeEvent and state.Item; no UI, OS or provider dependency.
+namespace state
+
+/// Capture the selected host, current client nonce, endpoint and epoch that
+/// scope a host prompt-index read and cached outline.
+pub fn prompt_index_authority(c: Connection) -> CatalogAuthority {
+    CatalogAuthority {
+        client: c.nonce.clone(), endpoint: c.endpoint.clone(), host: c.host_id.clone(), epoch: c.epoch
+    }
+}
+
+/// A local bridge owner that cannot collide with a host authority: the bridge
+/// client identity plus the local endpoint marker.
+pub fn prompt_index_local_authority(bridge_client: str) -> CatalogAuthority {
+    CatalogAuthority {
+        client: bridge_client.clone(),
+        endpoint: "local://bridge",
+        host: "local",
+        epoch: 0
+    }
+}
+
+/// Field-wise owner identity. Two values captured for the same live host
+/// connection generation compare equal.
+pub fn prompt_index_owner_equal(left: CatalogAuthority, right: CatalogAuthority) -> bool {
+    left.host == right.host && left.client == right.client &&
+        left.endpoint == right.endpoint && left.epoch == right.epoch
+}
+
+/// Resolve the view thread id to the owning host's id when known: projected
+/// paired-host ids are unprojected through the existing sidebar mapping, plain
+/// local ids stay unchanged, and a projected id for another host is refused.
+pub fn prompt_index_host_thread_id(account: str, view_thread_id: str) -> Option<str> {
+    if view_thread_id.is_empty() { return .None }
+    if sidebar_rows_unproject_remote_thread_id(account, view_thread_id) is .Some(host_id) {
+        return .Some(host_id)
+    }
+    if sidebar_rows_is_projected_remote_thread_id(view_thread_id) { return .None }
+    .Some(view_thread_id.clone())
+}
+
+/// Whether a host owns a thread row: a projected row for this host or a row in
+/// the selected host's workspace snapshot. Unknown plain ids are local.
+pub fn prompt_index_host_owned(c: Connection, account: str, view_thread_id: str) -> bool {
+    if sidebar_rows_is_projected_remote_thread_id(view_thread_id) {
+        return sidebar_rows_unproject_remote_thread_id(account, view_thread_id).is_some()
+    }
+    if view_thread_id.is_empty() { return false }
+    for thread in c.workspace.threads {
+        if thread.id == view_thread_id { return true }
+    }
+    false
+}
+
+priv fn prompt_index_parse_works(raw: str) -> RowWindowPromptIndex fails { std.json.Bad, protocol.Rejection } {
+    if raw.is_empty() || raw.len() > 16777216 { fail .Limit }
+    let checked = std.json.Cursor.new(raw)
+    checked.skip_value()?
+    if !checked.at_end() { fail .Invalid }
+    let row = std.json.Cursor.new(raw)
+    if !(row.kind()? is .Object) { fail .Invalid }
+    let .Some(prompts_cursor) = row.get_field("prompts")? else { fail .Invalid }
+    if !(prompts_cursor.kind()? is .Array) { fail .Invalid }
+    let truncated_cursor = row.field("truncated")?
+    if !(truncated_cursor.kind()? is .Bool) { fail .Invalid }
+    let truncated = truncated_cursor.as_bool()?
+    let prompts = Vec.new<RowWindowPromptIndexPrompt>()
+    while prompts_cursor.next_elem()? is .Some(entry) {
+        if prompts.len() >= protocol.PROMPT_INDEX_MAX_PROMPTS { fail .Limit }
+        if !(entry.kind()? is .Object) { fail .Invalid }
+        let item_id = entry.field("itemId")?.as_str()?
+        if item_id.is_empty() { fail .Invalid }
+        let position_cursor = entry.field("position")?
+        if !(position_cursor.kind()? is .Number) { fail .Invalid }
+        let position_value = position_cursor.as_f64()?
+        if !std.f64.is_finite(position_value) || position_value < 0.0 ||
+            position_value > 9007199254740991.0 || position_value.trunc() != position_value { fail .Invalid }
+        let text = entry.field("text")?.as_str()?
+        if protocol.utf16_len(text) > protocol.PROMPT_INDEX_TEXT_LENGTH * 2 { fail .Invalid }
+        prompts.push(RowWindowPromptIndexPrompt {
+            item_id: move item_id, position: position_value.to_u64(), text: move text
+        })
+    }
+    RowWindowPromptIndex { prompts: move prompts, truncated }
+}
+
+/// Strict parser for `route.thread-history-prompts.response`. Rejects
+/// malformed identities, non-integer positions, over-long text, too many
+/// prompts and trailing garbage; unknown additive fields are ignored.
+pub fn prompt_index_parse(raw: str) -> Option<RowWindowPromptIndex> {
+    let parsed: Option<RowWindowPromptIndex> = try prompt_index_parse_works(raw)
+    parsed
+}
+
+/// Content cost of one persisted index matching the renderer's
+/// estimateCacheValueBytes graph walk for `{prompts:[{itemId,position,text}],truncated}`.
+pub fn prompt_index_estimate_bytes(index: RowWindowPromptIndex) -> u64 {
+    let total = 100u64
+    for prompt in index.prompts {
+        total = total.saturating_add(140)
+        total = total.saturating_add(protocol.utf16_len(prompt.item_id).saturating_mul(2))
+        total = total.saturating_add(protocol.utf16_len(prompt.text).saturating_mul(2))
+    }
+    total
+}
+
+priv fn prompt_index_item_preview(payload: str, fallback_text: str) -> str {
+    if protocol.prompt_index_preview(payload) is .Some(text) { return text }
+    row_window_strip_markdown_preview(fallback_text)
+}
+
+/// Incremental loaded-prompt outline for one thread and projection authority.
+/// Positions follow snapshot item order / event start order; updates touch
+/// only the affected prompt slot and truncation drops the suffix once.
+pub struct PromptIndexIncremental {
+    pub thread_id: str = ""
+    pub owner: CatalogAuthority = CatalogAuthority { client: "", endpoint: "", host: "", epoch: 0 }
+    pub generation: u64 = 0
+    pub revision: u64 = 0
+    pub prompts: Vec<RowWindowPromptIndexPrompt> = []
+    priv positions_all: Map<str, u64> = Map.new<str, u64>()
+    priv prompt_slots: Map<str, u64> = Map.new<str, u64>()
+    priv payloads: Map<str, str> = Map.new<str, str>()
+    priv next_position: u64 = 0
+}
+
+/// Create an empty incremental index for one thread projection authority.
+pub fn prompt_index_incremental_new(thread_id: str, owner: CatalogAuthority) -> PromptIndexIncremental {
+    PromptIndexIncremental { thread_id: thread_id.clone(), owner: owner.clone() }
+}
+
+priv fn prompt_index_incremental_clear(mut index: PromptIndexIncremental) {
+    index.prompts.clear()
+    index.positions_all.clear()
+    index.prompt_slots.clear()
+    index.payloads.clear()
+    index.next_position = 0
+}
+
+/// Reset identities for a new projection installation. The caller must hold
+/// the current authority; stale generations are still rejected afterwards.
+pub fn prompt_index_incremental_reset(mut index: PromptIndexIncremental, thread_id: str,
+    owner: CatalogAuthority, generation: u64) {
+    prompt_index_incremental_clear(mut index)
+    index.thread_id = thread_id.clone()
+    index.owner = owner.clone()
+    index.generation = generation
+    index.revision += 1
+}
+
+priv fn prompt_index_incremental_remove_slot(mut index: PromptIndexIncremental, slot: u64) -> bool {
+    if slot >= index.prompts.len() { return false }
+    let item_id = index.prompts[slot].item_id.clone()
+    let _ = index.prompts.try_remove(slot)
+    let _ = index.prompt_slots.remove(item_id.clone())
+    let _ = index.payloads.remove(item_id)
+    for i in slot..index.prompts.len() {
+        let id = index.prompts[i].item_id.clone()
+        let _ = index.prompt_slots.insert(id, i)
+    }
+    index.revision += 1
+    true
+}
+
+priv fn prompt_index_incremental_visible(kind: str, has_parent: bool, payload: str) -> bool {
+    row_window_prompt_item_visible(RowWindowPromptRuntimeItem {
+        kind: kind.clone(), has_parent, automatic: protocol.prompt_index_payload_automatic(payload)
+    })
+}
+
+/// Build the full loaded-prompt outline for a projection snapshot when its
+/// owner and generation are still current. Older generations and foreign
+/// owners are rejected without touching the existing index.
+pub fn prompt_index_incremental_install(mut index: PromptIndexIncremental,
+    owner: CatalogAuthority, generation: u64, items: [Item]) -> bool {
+    if index.thread_id.is_empty() || !prompt_index_owner_equal(index.owner, owner) ||
+        generation < index.generation { return false }
+    prompt_index_incremental_clear(mut index)
+    index.generation = generation
+    index.next_position = items.len()
+    for i in 0..items.len() {
+        let item = items[i]
+        let id = item.id.clone()
+        let _ = index.positions_all.insert(id.clone(), i)
+        if !prompt_index_incremental_visible(item.kind, !item.parent.is_empty(), item.payload) {
+            continue
+        }
+        let text = prompt_index_item_preview(item.payload, item.text)
+        let prompt = RowWindowPromptIndexPrompt {
+            item_id: id.clone(), position: i, text: move text
+        }
+        let slot = index.prompts.len()
+        let _ = index.prompt_slots.insert(id.clone(), slot)
+        let _ = index.payloads.insert(id, item.payload.clone())
+        index.prompts.push(move prompt)
+    }
+    index.revision += 1
+    true
+}
+
+priv fn prompt_index_merge_payload(previous: str, next: str) -> str {
+    let merged: Option<str> = try merge(previous, next)
+    merged ?? next.clone()
+}
+
+/// Apply one runtime event incrementally. Unrelated events, duplicate starts,
+/// foreign threads and stale owners return false and never touch the outline.
+/// `runtime.truncated` cuts the suffix at the named item; payload updates are
+/// merged like timeline items so completed content replaces earlier previews.
+pub fn prompt_index_incremental_apply_event(mut index: PromptIndexIncremental,
+    owner: CatalogAuthority, event: protocol.RuntimeEvent) -> bool {
+    if index.thread_id.is_empty() || event.thread != index.thread_id ||
+        !prompt_index_owner_equal(index.owner, owner) { return false }
+    match event.kind {
+        "item.started" => {
+            if index.positions_all.contains(event.item.clone()) { return false }
+            let position = index.next_position
+            index.next_position += 1
+            let _ = index.positions_all.insert(event.item.clone(), position)
+            if !prompt_index_incremental_visible(event.category, !event.parent.is_empty(), event.payload) {
+                return false
+            }
+            let text = prompt_index_item_preview(event.payload, "")
+            let id = event.item.clone()
+            let slot = index.prompts.len()
+            let _ = index.prompt_slots.insert(id.clone(), slot)
+            let _ = index.payloads.insert(id.clone(), event.payload.clone())
+            index.prompts.push(RowWindowPromptIndexPrompt {
+                item_id: id, position, text: move text
+            })
+            index.revision += 1
+            true
+        }
+        "item.updated" | "item.completed" => {
+            let .Some(slot) = index.prompt_slots.lookup_str(event.item.clone()) else { return false }
+            if slot >= index.prompts.len() { return false }
+            let id = index.prompts[slot].item_id.clone()
+            let previous_payload = index.payloads.lookup_str(id.clone()) ?? ""
+            let merged = prompt_index_merge_payload(previous_payload, event.payload)
+            let _ = index.payloads.insert(id, merged.clone())
+            if protocol.prompt_index_payload_automatic(merged) {
+                return prompt_index_incremental_remove_slot(mut index, slot)
+            }
+            let text = prompt_index_item_preview(merged, "")
+            if index.prompts[slot].text == text { return false }
+            index.prompts[slot].text = move text
+            index.revision += 1
+            true
+        }
+        "content.delta" => false
+        "runtime.truncated" => {
+            let .Some(cut) = index.positions_all.lookup_str(event.item.clone()) else { return false }
+            let kept: Vec<RowWindowPromptIndexPrompt> = []
+            let kept_slots = Map.new<str, u64>()
+            let removed_prompt = false
+            let previous = std.mem.replace(mut index.prompts, [])
+            for prompt in previous {
+                if prompt.position < cut {
+                    let id = prompt.item_id.clone()
+                    let _ = kept_slots.insert(id, kept.len())
+                    kept.push(prompt.clone())
+                } else {
+                    removed_prompt = true
+                    let _ = index.payloads.remove(prompt.item_id.clone())
+                }
+            }
+            index.prompts = move kept
+            index.prompt_slots = move kept_slots
+            let removed_ids = Vec.new<str>()
+            for id in index.positions_all.keys() {
+                if index.positions_all.lookup_str(id) is .Some(position) && position >= cut {
+                    removed_ids.push(id.clone())
+                }
+            }
+            for id in removed_ids { let _ = index.positions_all.remove(id) }
+            if index.next_position > cut { index.next_position = cut }
+            if removed_prompt { index.revision += 1 }
+            removed_prompt
+        }
+        _ => false
+    }
+}
+
+/// Remove one loaded item (for example a deleted prompt row) without
+/// rebuilding unrelated prompts. Later positions keep their stable order.
+pub fn prompt_index_incremental_remove_item(mut index: PromptIndexIncremental,
+    owner: CatalogAuthority, item_id: str) -> bool {
+    if !prompt_index_owner_equal(index.owner, owner) { return false }
+    let _ = index.positions_all.remove(item_id.clone())
+    let .Some(slot) = index.prompt_slots.lookup_str(item_id) else { return false }
+    prompt_index_incremental_remove_slot(mut index, slot)
+}
+
+/// Drop every loaded prompt while preserving thread/owner/generation identity.
+pub fn prompt_index_incremental_evict(mut index: PromptIndexIncremental, owner: CatalogAuthority) {
+    if !prompt_index_owner_equal(index.owner, owner) { return }
+    prompt_index_incremental_clear(mut index)
+    index.revision += 1
+}
+
+/// The loaded prompt outline as an ordinary persisted-index shape.
+pub fn prompt_index_incremental_index(index: PromptIndexIncremental) -> RowWindowPromptIndex {
+    RowWindowPromptIndex { prompts: index.prompts.clone(), truncated: false }
+}
+
+/// Number of visible loaded prompts currently tracked.
+pub fn prompt_index_incremental_prompt_count(index: PromptIndexIncremental) -> u64 {
+    index.prompts.len()
+}
