@@ -61,3 +61,38 @@ await test("the control tree follows the browser's real fixed, transformed and s
   const wasm = await capture(false, "client");
   assert.deepEqual(fields(wasm), expected);
 });
+
+await test("the reference retains partially exposed controls and raw evidence behind full-page overlays", async (t) => {
+  const root = new URL("../../tmp/blood/", import.meta.url);
+  await mkdir(root, { recursive: true });
+  const dir = await mkdtemp(new URL("overlay-controls-", root));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.setContent(`<style>
+    *{margin:0;box-sizing:border-box}
+    button{display:block;width:160px;height:40px}
+    .page{position:fixed;inset:0 auto auto 0;background:#121217;width:300px;height:70px;z-index:2}
+    .float{position:fixed;inset:80px auto auto 0;background:rgba(0,0,0,.2);width:300px;height:40px}
+  </style>
+  <button>Under overlay</button><button>Partially visible</button>
+  <button>Under translucent scrim</button><button disabled>Disabled</button>
+  <div class="page"><button><span>Return to app</span></button></div><div class="float"></div>`);
+  await captureControls(page, join(dir, "reference.png"), true);
+  const names = async (file) =>
+    JSON.parse(await readFile(join(dir, file), "utf8")).map((x) => x.label);
+  assert.deepEqual(await names("reference.json"), [
+    "Partially visible",
+    "Under translucent scrim",
+    "Disabled",
+    "Return to app",
+  ]);
+  assert.deepEqual(await names("reference.raw.json"), [
+    "Under overlay",
+    "Partially visible",
+    "Under translucent scrim",
+    "Disabled",
+    "Return to app",
+  ]);
+});

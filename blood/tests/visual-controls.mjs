@@ -58,6 +58,60 @@ export async function captureControls(page, image, reference) {
       ),
     ];
     const clips = await intersections(elements);
+    // An opaque utility page can cover an entire mounted workspace.
+    // IntersectionObserver only reports clipping. Require the same opaque
+    // element ahead of the target at every sample and across its full bounds.
+    // Retain transparent, partially visible and non-hit-testable controls.
+    const opaque = new WeakMap();
+    const solid = (element) => {
+      if (opaque.has(element)) return opaque.get(element);
+      const style = getComputedStyle(element);
+      const color = style.backgroundColor;
+      let result =
+        /^(?:rgb|oklab|oklch|lab|lch|color)\(/u.test(color) &&
+        !color.includes("/") &&
+        style.clipPath === "none" &&
+        style.maskImage === "none" &&
+        style.mixBlendMode === "normal";
+      for (let node = element; result && node; node = node.parentElement) {
+        const layer = getComputedStyle(node);
+        result = layer.opacity === "1" && layer.filter === "none";
+      }
+      opaque.set(element, result);
+      return result;
+    };
+    const covered = (element, box) => {
+      const x = box.left + box.width / 2,
+        y = box.top + box.height / 2;
+      const stack = document.elementsFromPoint(x, y);
+      const index = stack.indexOf(element);
+      if (index < 1) return false;
+      for (const above of stack.slice(0, index)) {
+        if (element.contains(above) || above.contains(element) || !solid(above)) continue;
+        const bounds = above.getBoundingClientRect();
+        if (
+          bounds.left > box.left ||
+          bounds.right < box.right ||
+          bounds.top > box.top ||
+          bounds.bottom < box.bottom
+        )
+          continue;
+        const dx = Math.min(0.5, box.width / 4),
+          dy = Math.min(0.5, box.height / 4);
+        const points = [box.left + dx, x, box.right - dx].flatMap((cx) =>
+          [box.top + dy, y, box.bottom - dy].map((cy) => [cx, cy]),
+        );
+        if (
+          points.every(([cx, cy]) => {
+            const hits = document.elementsFromPoint(cx, cy);
+            const covering = hits.indexOf(above);
+            return covering >= 0 && hits.indexOf(element) > covering;
+          })
+        )
+          return true;
+      }
+      return false;
+    };
     for (const el of elements) {
       const rect = el.getBoundingClientRect();
       if (!isOnscreen(rect) || !visible(el)) continue;
@@ -89,7 +143,7 @@ export async function captureControls(page, image, reference) {
         read(heading) || read(el.ariaLabel) || text || read(el.placeholder) || read(el.title);
       raw.push({ role, label, text, ...rectOf(rect) });
       const box = clips.get(el);
-      if (!isOnscreen(box)) continue;
+      if (!isOnscreen(box) || (react && covered(el, box))) continue;
       // A HeroUI tooltip can contribute a second, nameless role=button
       // around the same native button. Preserve it in the raw export.
       const child =
